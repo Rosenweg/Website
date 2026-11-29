@@ -2308,25 +2308,51 @@ app.get('/api/tv/channels', authMiddleware, async (req, res) => {
 // Player. Wird hier (statt im Streamer) ausgeliefert, weil die ISP-nginx den
 // Streamer im RK-Clients-VLAN nicht erreicht, die API ueber das Overlay aber schon.
 // Kein Auth — sind nur udpxy-URLs, abspielbar nur im Hausnetz.
+// Display-Kanal "Rosenweg Info" (tv7-streamer/display.js): display.rosenweg4303.ch als
+// Sender in beiden Hausnetz-Playlists, mit Dauersendung im EPG. Leer = aus.
+const TV_DISPLAY_KANAL_URL = process.env.TV_DISPLAY_KANAL_URL ?? `${TV7_STREAMER_URL}/display.ts`;
+const TV_DISPLAY_KANAL_ID = 'RosenwegInfo.ch';
+const TV_DISPLAY_KANAL_LOGO = 'https://www.rosenweg4303.ch/logo-rosenweg.png';
+// Init7-Multicast-Liste fuer native Player aufbereiten; `ziel(gruppe, port)` gibt die
+// Abspiel-Adresse je Sender.
+async function tvHausnetzM3u(ziel) {
+  const r = await fetch('https://api.init7.net/tvchannels.m3u', {
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!r.ok) throw new Error('init7 HTTP ' + r.status);
+  let body = await r.text();
+  // EPG-Referenz (Apps laden xmltv automatisch) + tvg-id (=tvg-name) fuers Mapping
+  body = body.replace(/^#EXTM3U.*/m, '#EXTM3U url-tvg="https://tv.rosenweg4303.ch/epg.xml" x-tvg-url="https://tv.rosenweg4303.ch/epg.xml"');
+  body = body.replace(/(#EXTINF:[^\n]*?)tvg-name="([^"]+)"/g, (m, pre, name) => m.includes('tvg-id=') ? m : `${pre}tvg-id="${name}" tvg-name="${name}"`);
+  // Live-Kanaele: Dauer 0 -> -1 (sonst behandeln viele Player den Kanal als
+  // 0-Sekunden-Clip und spielen ihn nicht, z.B. TiviMate).
+  body = body.replace(/^#EXTINF:0([ ,])/gm, '#EXTINF:-1$1');
+  body = body.replace(/^udp:\/\/@?([\d.]+):(\d+).*$/gm, (_m, g, p) => ziel(g, p));
+  if (TV_DISPLAY_KANAL_URL) {
+    body = body.replace(/^#EXTM3U.*$/m, k => `${k}\n#EXTINF:-1 tvg-id="${TV_DISPLAY_KANAL_ID}" tvg-name="${TV_DISPLAY_KANAL_ID}" tvg-logo="${TV_DISPLAY_KANAL_LOGO}" group-title="Rosenweg",Rosenweg Info\n${TV_DISPLAY_KANAL_URL}`);
+  }
+  return body;
+}
+function tvM3uSenden(res, body) {
+  res.set('Content-Type', 'audio/x-mpegurl; charset=utf-8');
+  res.set('Cache-Control', 'public, max-age=1800');
+  res.send(body);
+}
 app.get('/api/tv/playlist.m3u', async (req, res) => {
   try {
     const udpxy = process.env.UDPXY_BASE || 'http://100.64.9.24:4022';
-    const r = await fetch('https://api.init7.net/tvchannels.m3u', {
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!r.ok) throw new Error('init7 HTTP ' + r.status);
-    let body = await r.text();
-    // EPG-Referenz (Apps laden xmltv automatisch) + tvg-id (=tvg-name) fuers Mapping
-    body = body.replace(/^#EXTM3U.*/m, '#EXTM3U url-tvg="https://tv.rosenweg4303.ch/epg.xml" x-tvg-url="https://tv.rosenweg4303.ch/epg.xml"');
-    body = body.replace(/(#EXTINF:[^\n]*?)tvg-name="([^"]+)"/g, (m, pre, name) => m.includes('tvg-id=') ? m : `${pre}tvg-id="${name}" tvg-name="${name}"`);
-    // Live-Kanaele: Dauer 0 -> -1 (sonst behandeln viele Player den Kanal als
-    // 0-Sekunden-Clip und spielen ihn nicht, z.B. TiviMate).
-    body = body.replace(/^#EXTINF:0([ ,])/gm, '#EXTINF:-1$1');
     // udp://@<gruppe>:<port> -> http://<udpxy>/udp/<gruppe>:<port>
-    body = body.replace(/^udp:\/\/@?([\d.]+):(\d+).*$/gm, (_m, g, p) => `${udpxy}/udp/${g}:${p}`);
-    res.set('Content-Type', 'audio/x-mpegurl; charset=utf-8');
-    res.set('Cache-Control', 'public, max-age=1800');
-    res.send(body);
+    tvM3uSenden(res, await tvHausnetzM3u((g, p) => `${udpxy}/udp/${g}:${p}`));
+  } catch (e) {
+    res.status(502).json({ error: fehlerFuerClient(e, 'Senderliste nicht verfügbar') });
+  }
+});
+// Kompatible Hausnetz-Playlist (29.11.2026): ueber den tv7-streamer statt udpxy, fuer
+// Player, die den rohen Multicast nicht abspielen (Samsung Tizen, Smarters-Player).
+// Adresse endet auf .ts, Video unveraendert, nur eine Tonspur (AAC). Nur im Hausnetz.
+app.get('/api/tv/kompatibel.m3u', async (req, res) => {
+  try {
+    tvM3uSenden(res, await tvHausnetzM3u((g, p) => `${TV7_STREAMER_URL}/haus/${g}-${p}.ts`));
   } catch (e) {
     res.status(502).json({ error: fehlerFuerClient(e, 'Senderliste nicht verfügbar') });
   }
@@ -2421,6 +2447,7 @@ async function buildTV7Epg() {
     console.warn('[TV7-EPG] Init7 nicht erreichbar, nur Ersatz:', fehler && fehler.message);
   }
   const { zeilen, ergaenzt } = tvEpgErsatz.ergaenzen(init7 || [], ersatzZeilen);
+  if (TV_DISPLAY_KANAL_URL) zeilen.push(...tvEpgErsatz.dauerSendung({ id: TV_DISPLAY_KANAL_ID, name: 'Rosenweg Info', logo: TV_DISPLAY_KANAL_LOGO, titel: 'Rosenweg Info', text: 'Ankündigungen und Hinweise der Siedlung Rosenweg (display.rosenweg4303.ch)' }, minTs));
   const { xml, channels, programmes } = tvEpgErsatz.xmlBauen(zeilen, minTs);
   return {
     xml, index: tvEpg.indexBauen(zeilen, minTs), channels, programmes, ergaenzt,

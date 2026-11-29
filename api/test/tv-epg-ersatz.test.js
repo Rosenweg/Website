@@ -115,3 +115,18 @@ test('alsText erkennt gzip', async () => {
   assert.equal(await e.alsText(zlib.gzipSync(Buffer.from('<tv/>'))), '<tv/>');
   assert.equal(await e.alsText(Buffer.from('<tv/>')), '<tv/>');
 });
+
+test('dauerSendung fuellt 8 Tage in Stundenbloecken, die laufende Sendung ist im XMLTV', () => {
+  const jetzt = Date.parse('2026-11-29T13:30:00Z');
+  const ab = jetzt - 3 * 3600e3;
+  const z = e.dauerSendung({ id: 'RosenwegInfo.ch', name: 'Rosenweg Info', titel: 'Rosenweg Info', text: 'Hinweise' }, ab);
+  assert.equal(z[0].timeslot.lower, '2026-11-29T11:00:00.000Z');
+  assert.equal(z[0].timeslot.upper, '2026-11-29T12:00:00.000Z');
+  assert.equal(z.length, 8 * 24);
+  assert.ok(z.every((x, i) => i === 0 || x.timeslot.lower === z[i - 1].timeslot.upper));
+  assert.equal(e.xmlBauen(z, ab).programmes, z.length);
+  assert.match(e.xmlBauen(z, ab).xml, /start="20261129130000 \+0000"/);
+  const jn = tvEpg.jetztUndDanach(tvEpg.indexBauen(z, ab), jetzt);
+  assert.equal(jn['RosenwegInfo.ch'].jetzt.start, '2026-11-29T13:00:00.000Z');
+  assert.equal(jn['RosenwegInfo.ch'].danach.titel, 'Rosenweg Info');
+});
