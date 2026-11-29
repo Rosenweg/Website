@@ -15,6 +15,7 @@
  *   DISPLAY_FPS         Bilder pro Sekunde (Standard 10)
  *   DISPLAY_GROESSE     Aufloesung (Standard 1920x1080)
  *   DISPLAY_PROFIL      Chromium-Profil (Standard /var/lib/tv7-streamer/display-profil)
+ *   DISPLAY_TZ          Zeitzone der Uhr auf der Seite (Standard Europe/Zurich; der CT laeuft in UTC)
  */
 'use strict';
 const { spawn } = require('child_process');
@@ -26,6 +27,7 @@ const FPS = Math.max(1, Math.min(30, parseInt(process.env.DISPLAY_FPS || '10', 1
 const GROESSE = /^\d{3,4}x\d{3,4}$/.test(process.env.DISPLAY_GROESSE || '') ? process.env.DISPLAY_GROESSE : '1920x1080';
 const PROFIL = process.env.DISPLAY_PROFIL || '/var/lib/tv7-streamer/display-profil';
 const ANZEIGE = ':' + (process.env.DISPLAY_NUMMER || '99');
+const ZEITZONE = process.env.DISPLAY_TZ || 'Europe/Zurich';
 const NACHLAUF_MS = 15000;
 const STILL_MS = 15000;          // so lange ohne Ausgabe -> ffmpeg neu
 const CHROMIUM_VORLAUF_MS = 4000; // Seite laden lassen, bevor die Aufnahme beginnt
@@ -79,7 +81,8 @@ function erstelle({ log }) {
   let xvfb = null, chromium = null, ffmpeg = null;
   let laeuft = false, letzteAusgabe = 0, letzterClient = 0, startZeit = 0;
 
-  const env = () => ({ ...process.env, DISPLAY: ANZEIGE, HOME: PROFIL, LANG: 'de_CH.UTF-8' });
+  // TZ: der CT laeuft in UTC; die Display-Seite zeigt die Uhrzeit des Browsers.
+  const env = () => ({ ...process.env, DISPLAY: ANZEIGE, HOME: PROFIL, LANG: 'de_CH.UTF-8', TZ: ZEITZONE });
 
   function starteXvfb() {
     xvfb = spawn('Xvfb', [ANZEIGE, '-screen', '0', `${GROESSE}x24`, '-nolisten', 'tcp', '-ac'], { stdio: ['ignore', 'ignore', 'pipe'] });
