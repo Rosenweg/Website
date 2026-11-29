@@ -9,6 +9,9 @@ WhatsApp-Gateway) im Überblick: [`sicherheit.md`](sicherheit.md) Abschnitt 4.8.
 > Gmail-Konto und sein App-Passwort gelten als kompromittiert und sind zu
 > ändern (`sicherheit.md` Abschnitt 7.1, Punkt 2), auch wenn das Konto nicht
 > mehr gebraucht wird.
+> Es bleibt das Ausweich-Postfach bei einem Ausfall; Zugriff der Technik von den
+> geteilten Telefonen: [`../pbx/GETEILTE-TELEFONE.md`](../pbx/GETEILTE-TELEFONE.md),
+> Abschnitt „Ausweich-Postfach“.
 
 ## Bestandteile
 
