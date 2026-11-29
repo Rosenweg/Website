@@ -2294,7 +2294,12 @@ async function fetchTV7Channels() {
 app.get('/api/tv/channels', authMiddleware, async (req, res) => {
   try {
     const channels = await fetchTV7Channels();
-    res.json(channels);
+    // Display-Kanal zuerst (Web-Player, App Rosenweg TV); abgespielt ueber den
+    // tv7-streamer wie die anderen Sender (/stream/<id>?token=), im Haus direkt.
+    res.json(TV_DISPLAY_KANAL_URL ? [{
+      id: TV_DISPLAY_KANAL_STREAM_ID, name: 'Rosenweg Info', logo: TV_DISPLAY_KANAL_LOGO, group: 'Rosenweg',
+      hevc: true, h264: true, tvg: TV_DISPLAY_KANAL_ID, udpxy_url: TV_DISPLAY_KANAL_URL,
+    }, ...channels] : channels);
   } catch (err) {
     console.error('TV7 channels error:', err.message);
     res.status(500).json({ error: 'TV7-Kanäle konnten nicht geladen werden' });
@@ -2312,6 +2317,8 @@ app.get('/api/tv/channels', authMiddleware, async (req, res) => {
 // Sender in beiden Hausnetz-Playlists, mit Dauersendung im EPG. Leer = aus.
 const TV_DISPLAY_KANAL_URL = process.env.TV_DISPLAY_KANAL_URL ?? `${TV7_STREAMER_URL}/display.ts`;
 const TV_DISPLAY_KANAL_ID = 'RosenwegInfo.ch';
+// feste Sender-ID im Format der Init7-IDs (hex), muss zu DISPLAY_STREAM_ID in tv7-streamer/display.js passen
+const TV_DISPLAY_KANAL_STREAM_ID = 'a11e0000-0000-4000-8000-000000000001';
 const TV_DISPLAY_KANAL_LOGO = 'https://www.rosenweg4303.ch/logo-rosenweg.png';
 // Init7-Multicast-Liste fuer native Player aufbereiten; `ziel(gruppe, port)` gibt die
 // Abspiel-Adresse je Sender.

@@ -342,6 +342,7 @@ const server = http.createServer(async (req, res) => {
   if (m) {
     const token = url.searchParams.get('token');
     if (!verifyToken(token)) return sendJson(res, 401, { error: 'invalid token' });
+    if (m[1].toLowerCase() === displayKanal.DISPLAY_STREAM_ID) { display.anhaengen(res); return; }
     let ch;
     try { ch = (await getChannels()).find(c => c.id === m[1]); }
     catch (e) { return sendJson(res, 502, { error: e.message }); }
