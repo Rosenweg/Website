@@ -149,6 +149,29 @@ function xmlBauen(zeilen, ab = 0) {
   return { xml: kopf + teile.join('') + '</tv>\n', channels: channels.size, programmes };
 }
 
+/**
+ * Eigener Sender ohne Programm (z.B. Display-Kanal "Rosenweg Info"): eine durchgehende
+ * Sendung in Bloecken zu `stunden`, ab dem ersten Blockbeginn nicht vor `ab`, fuer `tage`.
+ * Bei `ab` = jetzt - 3 h und 1-h-Bloecken ist die laufende Sendung immer dabei
+ * (xmlBauen laesst Sendungen mit Start vor `ab` weg).
+ */
+function dauerSendung({ id, name, logo, titel, text }, ab, tage = 8, stunden = 1) {
+  const H = 3600 * 1000;
+  const block = stunden * H;
+  const zeilen = [];
+  let s = Math.ceil(ab / block) * block;
+  const ende = ab + tage * 24 * H;
+  while (s < ende) {
+    zeilen.push({
+      channel: { canonical_name: id, name: name || id, logo: logo || '' },
+      timeslot: { lower: new Date(s).toISOString(), upper: new Date(s + block).toISOString() },
+      title: titel || name || id, sub_title: '', desc: text || '',
+    });
+    s += block;
+  }
+  return zeilen;
+}
+
 /** Nur die Felder, die XMLTV und Index brauchen (Init7 liefert mehr). */
 function schlank(r) {
   const ch = r.channel || {};
@@ -181,6 +204,6 @@ async function standEntpacken(zeile) {
 }
 
 module.exports = {
-  normal, xmltvZeitEin, senderAusM3u, zeilenAusXmltv, ergaenzen, xmlBauen, schlank,
+  normal, xmltvZeitEin, senderAusM3u, zeilenAusXmltv, ergaenzen, xmlBauen, schlank, dauerSendung,
   alsText, standPacken, standEntpacken,
 };

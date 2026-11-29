@@ -15,6 +15,8 @@
  *     Sender werden nach H.264 transcodiert (HEVC->H.264 max 720p, mpeg2->H.264 SD).
  *   Audio immer AC-3/MP2 -> AAC (Browser koennen kein AC-3).
  *
+ * /display.ts: Display-Kanal "Rosenweg Info" (display.rosenweg4303.ch als Video, display.js).
+ *
  * /playlist.m3u: alle 242 als udpxy-HTTP-URLs (CT 109, cross-VLAN) fuer native Player.
  *
  * Auth: HMAC-Token (vom rosenweg_api erzeugt), pro Request geprueft.
@@ -23,6 +25,7 @@ const http = require('http');
 const https = require('https');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
+const displayKanal = require('./display');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HMAC_SECRET = process.env.TV7_HMAC_SECRET || '';
@@ -37,6 +40,9 @@ let channelsCache = { ts: 0, data: [] };
 let m3uCache = { ts: 0, body: '' };
 
 function log(...a) { console.log(new Date().toISOString(), ...a); }
+
+// Display-Kanal "Rosenweg Info" (display.js): /display.ts, nur bei Zuschauern.
+const display = displayKanal.erstelle({ log });
 
 function verifyToken(token) {
   if (!HMAC_SECRET || !token) return false;
@@ -275,6 +281,23 @@ function attachClient(ch, codec, vcodec, res) {
   });
 }
 
+async function senden(ch, codec, res) {
+  // Video-Codec der Quelle (gecacht) — entscheidet copy vs transcode.
+  const ckey = ch.id + ':' + codec;
+  let vcodec = codecCache.get(ckey);
+  if (vcodec === undefined) {
+    vcodec = await probeVcodec(sourceInput({ codec, httpId: ch.httpId, mcast: ch.mcast }));
+    codecCache.set(ckey, vcodec);
+  }
+  res.writeHead(200, {
+    'Content-Type': 'video/MP2T',
+    'Cache-Control': 'no-cache',
+    'Access-Control-Allow-Origin': '*',
+    'Connection': 'close',
+  });
+  attachClient(ch, codec, vcodec, res);
+}
+
 function sendJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
   res.end(JSON.stringify(body));
@@ -291,7 +314,13 @@ const server = http.createServer(async (req, res) => {
     res.end();
     return;
   }
-  if (url.pathname === '/health') return sendJson(res, 200, { ok: true, sessions: ffmpegSessions.size });
+  if (url.pathname === '/health') return sendJson(res, 200, { ok: true, sessions: ffmpegSessions.size, display: display.zustand() });
+  // Display-Kanal: ohne Token wie die udpxy-Playlist (nur im Hausnetz erreichbar).
+  if (String(req.url).split('?')[0] === '/display.ts' && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': 'video/MP2T' }); res.end(); return; }
+    display.anhaengen(res);
+    return;
+  }
   if (url.pathname === '/channels') {
     try { return sendJson(res, 200, { channels: await getChannels() }); }
     catch (e) { return sendJson(res, 502, { error: e.message }); }
@@ -317,22 +346,20 @@ const server = http.createServer(async (req, res) => {
     try { ch = (await getChannels()).find(c => c.id === m[1]); }
     catch (e) { return sendJson(res, 502, { error: e.message }); }
     if (!ch) return sendJson(res, 404, { error: 'unknown channel' });
-    const codec = url.searchParams.get('codec') === 'hevc' ? 'hevc' : 'h264';
-    // Video-Codec der Quelle (gecacht) — entscheidet copy vs transcode.
-    const ckey = ch.id + ':' + codec;
-    let vcodec = codecCache.get(ckey);
-    if (vcodec === undefined) {
-      vcodec = await probeVcodec(sourceInput({ codec, httpId: ch.httpId, mcast: ch.mcast }));
-      codecCache.set(ckey, vcodec);
-    }
-    res.writeHead(200, {
-      'Content-Type': 'video/MP2T',
-      'Cache-Control': 'no-cache',
-      'Access-Control-Allow-Origin': '*',
-      'Connection': 'close',
-    });
-    attachClient(ch, codec, vcodec, res);
-    return;
+    return senden(ch, url.searchParams.get('codec') === 'hevc' ? 'hevc' : 'h264', res);
+  }
+  // Kompatible Hausnetz-Playlist (29.11.2026, /api/tv/kompatibel.m3u): fuer TV-Player
+  // (Tizen/AVPlay, Smarters), die mit dem rohen udpxy-Strom nichts anfangen. Multicast,
+  // Video unveraendert (MPEG-2 -> H.264), nur die erste Tonspur als AAC, Endung .ts.
+  // Ohne Token wie udpxy: fe-isp leitet nur /stream/ weiter. Geprueft wird der rohe
+  // Pfad (req.url), nicht der normalisierte, damit nichts von dort hierher umbiegt.
+  const haus = /^\/haus\/(\d{1,3}(?:\.\d{1,3}){3})-(\d{1,5})\.ts$/.exec(String(req.url).split('?')[0]);
+  if (haus) {
+    let ch;
+    try { ch = (await getChannels()).find(c => c.mcast === `${haus[1]}:${haus[2]}`); }
+    catch (e) { return sendJson(res, 502, { error: e.message }); }
+    if (!ch) return sendJson(res, 404, { error: 'unknown channel' });
+    return senden(ch, 'hevc', res);
   }
   sendJson(res, 404, { error: 'not found' });
 });

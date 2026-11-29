@@ -28,10 +28,16 @@ ssh "$PVE" "pct exec $CT -- mkdir -p /opt/tv7-streamer"
 # Dienst-Benutzer (Unit: User=tv7; kein DynamicUser im CT ohne nesting, R2-Dh)
 ssh "$PVE" "pct exec $CT -- bash -c 'id tv7 >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin tv7'"
 
-# server.js + service-Unit pushen
+# Display-Kanal (display.js): Xvfb, Chromium, Schriften; Profil-Verzeichnis fuer tv7
+ssh "$PVE" "pct exec $CT -- bash -c 'command -v Xvfb >/dev/null && command -v chromium >/dev/null || { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends chromium xvfb fonts-dejavu-core fonts-noto-color-emoji; }'"
+ssh "$PVE" "pct exec $CT -- bash -c 'install -d -o tv7 -g tv7 -m 0750 /var/lib/tv7-streamer'"
+
+# server.js, display.js + service-Unit pushen
 scp "$SRC_DIR/server.js" "$PVE":/tmp/server.js
+scp "$SRC_DIR/display.js" "$PVE":/tmp/display.js
 scp "$SRC_DIR/tv7-streamer.service" "$PVE":/tmp/tv7-streamer.service
 ssh "$PVE" "pct push $CT /tmp/server.js /opt/tv7-streamer/server.js && \
+            pct push $CT /tmp/display.js /opt/tv7-streamer/display.js && \
             pct push $CT /tmp/tv7-streamer.service /etc/systemd/system/tv7-streamer.service && \
             pct exec $CT -- systemctl daemon-reload && \
             pct exec $CT -- systemctl enable --now tv7-streamer.service && \

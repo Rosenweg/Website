@@ -6,7 +6,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 # Nicht als root (D-11): eigener System-Benutzer (legt deploy.sh an). Der
-# Dienst schreibt keine Dateien (ffmpeg -> stdout), braucht nur Netz + Prozesse.
+# Dienst schreibt nur das Chromium-Profil des Display-Kanals
+# (/var/lib/tv7-streamer, legt deploy.sh an); sonst ffmpeg -> stdout.
 # Bewusst KEIN DynamicUser/ProtectSystem/ProtectHome/PrivateTmp (R2-Dh): die
 # brauchen Mount-Namespaces, die im unprivilegierten CT 250 ohne nesting
 # scheitern (Start-Fehler 226/NAMESPACE); DynamicUser impliziert sie.
@@ -20,8 +21,9 @@ ExecStart=/usr/bin/node /opt/tv7-streamer/server.js
 Restart=always
 RestartSec=3
 LimitNOFILE=8192
-# Etwas hartere Limits damit ein crashender ffmpeg den Server nicht killt
-TasksMax=200
+# Etwas hartere Limits damit ein crashender ffmpeg den Server nicht killt.
+# Chromium des Display-Kanals braucht allein gut 100 Threads (zaehlen als Tasks).
+TasksMax=800
 
 [Install]
 WantedBy=multi-user.target
