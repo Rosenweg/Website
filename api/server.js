@@ -2328,8 +2328,12 @@ async function tvHausnetzM3u(ziel) {
   // 0-Sekunden-Clip und spielen ihn nicht, z.B. TiviMate).
   body = body.replace(/^#EXTINF:0([ ,])/gm, '#EXTINF:-1$1');
   body = body.replace(/^udp:\/\/@?([\d.]+):(\d+).*$/gm, (_m, g, p) => ziel(g, p));
+  // Sendernummern (tvg-chno): Rosenweg Info ist Platz 1, die Init7-Sender folgen in
+  // ihrer Reihenfolge ab 2 — so bleibt die Reihenfolge auch bei Sortierung nach Nummer.
+  let nr = TV_DISPLAY_KANAL_URL ? 1 : 0;
+  body = body.replace(/^#EXTINF:(-?\d+) /gm, (m, d) => `#EXTINF:${d} tvg-chno="${++nr}" `);
   if (TV_DISPLAY_KANAL_URL) {
-    body = body.replace(/^#EXTM3U.*$/m, k => `${k}\n#EXTINF:-1 tvg-id="${TV_DISPLAY_KANAL_ID}" tvg-name="${TV_DISPLAY_KANAL_ID}" tvg-logo="${TV_DISPLAY_KANAL_LOGO}" group-title="Rosenweg",Rosenweg Info\n${TV_DISPLAY_KANAL_URL}`);
+    body = body.replace(/^#EXTM3U.*$/m, k => `${k}\n#EXTINF:-1 tvg-chno="1" tvg-id="${TV_DISPLAY_KANAL_ID}" tvg-name="${TV_DISPLAY_KANAL_ID}" tvg-logo="${TV_DISPLAY_KANAL_LOGO}" group-title="Rosenweg",Rosenweg Info\n${TV_DISPLAY_KANAL_URL}`);
   }
   return body;
 }
