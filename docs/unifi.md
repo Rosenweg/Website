@@ -235,6 +235,19 @@ Die UDM nutzt zonenbasierte Firewall-Regeln. Jede Zone enthält ein oder mehrere
 | Gateway | (leer) |
 | Dmz | (leer) |
 
+### TV aus den Häusern (Stand 29.11.2026)
+
+| Regel | Von | Nach | Ziel |
+|-------|-----|------|------|
+| Allow TV udpxy Rosenweg N | jede Hauszone (1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 16, 17, 18) | Rosenweg Kooperation | `100.64.9.24` TCP 4022 (udpxy, normale Playlist) |
+| Allow TV Streamer Rosenweg N | dieselben Hauszonen | Rosenweg Kooperation | `100.64.9.23` TCP 3000 (tv7-streamer: Display-Kanal `/display.ts`, kompatible Playlist `/haus/…`) |
+
+Beide nur neue Verbindungen, die UDM legt je eine „(Return)“-Regel dazu an. Die
+Streamer-Regeln am 29.11.2026 über die Network-API angelegt (Kopie der udpxy-Regeln,
+Ziel und Port geändert). Ohne sie lud `http://100.64.9.23:3000/health` aus einem Haus
+endlos (z. B. „Clientrouter R8-1.2“, UniFi Express in RW8-Clients). Neue Hauszone →
+beide Regeln dazu.
+
 ### Benötigte Regeln für CUPS Druckserver
 
 | Von | Nach | Ports | Beschreibung |

@@ -403,11 +403,20 @@
     if (!pdf) fitText();
   }
 
+  // Uhr immer in Schweizer Zeit, auch wenn das Geraet in UTC laeuft (Display-Kanal
+  // im tv7-streamer, Cast-Empfaenger): Datum mit den Zuercher Werten als Ortszeit.
+  function jetztZuerich() {
+    try {
+      const d = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Zurich' }));
+      if (!isNaN(d)) return d;
+    } catch (e) {}
+    return new Date();
+  }
   const WD = ['Sonntag','Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag'];
   const MO = ['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember'];
   function renderIdle() {
     document.body.classList.remove('emergency');
-    const n = new Date();
+    const n = jetztZuerich();
     const hh = String(n.getHours()).padStart(2, '0');
     const mm = String(n.getMinutes()).padStart(2, '0');
     const ss = String(n.getSeconds()).padStart(2, '0');
@@ -478,7 +487,7 @@
   function schirmUhr() {
     const el = $('uhr');
     if (!el) return;
-    const n = new Date();
+    const n = jetztZuerich();
     const p = (x) => String(x).padStart(2, '0');
     el.innerHTML = `${p(n.getHours())}:${p(n.getMinutes())}`
       + `<span class="dat">${WD[n.getDay()]}, ${n.getDate()}. ${MO[n.getMonth()]}</span>`;
