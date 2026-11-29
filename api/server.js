@@ -2336,78 +2336,181 @@ app.get('/api/tv/playlist.m3u', async (req, res) => {
 // Init7-EPG-API (api.tv.init7.net/api/epg/) ist zeitsortiert + paginiert.
 // Wir holen nur den Zukunfts-Tail (now-3h .. Ende) und bauen XMLTV.
 // channel id = canonical_name (= tvg-name in der Playlist). Cache 6h.
+// Ersatz (29.11.2026): eine zweite XMLTV-Quelle (TV_EPG_ERSATZ_URLS, Standard
+// epgshare01 CH1+DE1) traegt, wenn Init7 ausfaellt und kein Init7-Stand juenger
+// als 3 Tage da ist. Der fertige Stand
+// liegt in tv_epg_stand und wird nach einem Neustart zuerst geladen.
+const tvEpgErsatz = require('./lib/tv-epg-ersatz');
 let _tv7EpgCache = null;
 const TV7_EPG_TTL = 6 * 3600 * 1000;
-function tv7XmlEsc(s) {
-  return String(s == null ? '' : s).replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
-}
-function tv7XmltvTime(iso) {
-  const d = new Date(iso); const p = n => String(n).padStart(2, '0');
-  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())} +0000`;
-}
-async function buildTV7Epg() {
+const TV_EPG_ERSATZ_TTL = 24 * 3600 * 1000;
+const TV_EPG_INIT7_HALTEN = 3 * 24 * 3600 * 1000;   // so lange bleibt ein alter Init7-Stand vor dem Ersatz
+const TV_EPG_ERSATZ_URLS = (process.env.TV_EPG_ERSATZ_URLS ??
+  'https://epgshare01.online/epgshare01/epg_ripper_CH1.xml.gz,https://epgshare01.online/epgshare01/epg_ripper_DE1.xml.gz')
+  .split(',').map(x => x.trim()).filter(Boolean);
+let _tvEpgErsatzCache = null;   // { ts, zeilen, sender }
+
+async function tv7Init7Zeilen(minTs) {
   const BASE = 'https://api.tv.init7.net/api/epg/';
   const head = await (await fetch(`${BASE}?limit=1`, { signal: AbortSignal.timeout(15000) })).json();
   const total = head.count || 0;
-  const minTs = Date.now() - 3 * 3600 * 1000; // ab 3h vor jetzt
+  if (!total) throw new Error('Init7-EPG leer');
   const LIMIT = 20000;
   let offset = Math.max(0, total - 90000); // Zukunfts-Tail (~letzte ~7 Tage)
-  const channels = new Map();
-  const programmes = [];
-  const roh = [];   // fuer den JSON-Index (lib/tv-epg.js)
+  const zeilen = [];
   while (offset < total) {
     const page = await (await fetch(`${BASE}?limit=${LIMIT}&offset=${offset}`, { signal: AbortSignal.timeout(30000) })).json();
     for (const r of (page.results || [])) {
-      if (new Date(r.timeslot.lower).getTime() < minTs) continue;
-      const ch = r.channel || {}; const id = ch.canonical_name;
-      if (!id) continue;
-      if (!channels.has(id)) channels.set(id, { name: ch.name || id, logo: ch.logo || '' });
-      programmes.push({ id, start: r.timeslot.lower, stop: r.timeslot.upper, title: r.title, sub: r.sub_title, desc: r.desc });
-      roh.push(r);
+      if (!r || !r.timeslot || new Date(r.timeslot.lower).getTime() < minTs) continue;
+      if (!r.channel || !r.channel.canonical_name) continue;
+      zeilen.push(tvEpgErsatz.schlank(r));
     }
     offset += LIMIT;
   }
-  let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="rosenweg-tv">\n';
-  for (const [id, c] of channels) {
-    xml += `  <channel id="${tv7XmlEsc(id)}"><display-name>${tv7XmlEsc(c.name)}</display-name>${c.logo ? `<icon src="${tv7XmlEsc(c.logo)}"/>` : ''}</channel>\n`;
-  }
-  for (const p of programmes) {
-    xml += `  <programme start="${tv7XmltvTime(p.start)}" stop="${tv7XmltvTime(p.stop)}" channel="${tv7XmlEsc(p.id)}">`;
-    xml += `<title>${tv7XmlEsc(p.title)}</title>`;
-    if (p.sub) xml += `<sub-title>${tv7XmlEsc(p.sub)}</sub-title>`;
-    if (p.desc) xml += `<desc>${tv7XmlEsc(p.desc)}</desc>`;
-    xml += `</programme>\n`;
-  }
-  xml += '</tv>\n';
-  return { xml, index: tvEpg.indexBauen(roh, minTs), channels: channels.size, programmes: programmes.length };
+  if (!zeilen.length) throw new Error('Init7-EPG ohne aktuelle Sendungen');
+  return zeilen;
 }
+
+// Ersatzquelle, hoechstens einmal am Tag; bei Fehlern der letzte Ersatz-Stand.
+async function tvEpgErsatzZeilen(minTs) {
+  if (!TV_EPG_ERSATZ_URLS.length) return [];
+  if (_tvEpgErsatzCache && Date.now() - _tvEpgErsatzCache.ts < TV_EPG_ERSATZ_TTL) return _tvEpgErsatzCache.zeilen;
+  try {
+    const pl = await fetch('https://api.init7.net/tvchannels.m3u', { signal: AbortSignal.timeout(10000) });
+    if (!pl.ok) throw new Error('Playlist HTTP ' + pl.status);
+    const sender = tvEpgErsatz.senderAusM3u(await pl.text());
+    let zeilen = [];
+    const zugeordnet = new Set();
+    for (const url of TV_EPG_ERSATZ_URLS) {
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(60000) });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const xml = await tvEpgErsatz.alsText(await r.arrayBuffer());
+        // jeder Sender nur aus einer Quelle (die erste in der Liste gewinnt)
+        const offen = sender.filter(x => !zugeordnet.has(x.id));
+        const teil = tvEpgErsatz.zeilenAusXmltv(xml, offen, minTs);
+        for (const z of teil.zeilen) zugeordnet.add(z.channel.canonical_name);
+        zeilen = zeilen.concat(teil.zeilen);
+      } catch (e) {
+        console.warn('[TV7-EPG] Ersatzquelle', url, e.message);
+      }
+    }
+    if (!zeilen.length) throw new Error('keine Ersatzdaten');
+    _tvEpgErsatzCache = { ts: Date.now(), zeilen, sender: zugeordnet.size };
+    console.log(`[TV7-EPG] Ersatz geladen: ${zugeordnet.size} Sender, ${zeilen.length} Sendungen`);
+    return zeilen;
+  } catch (e) {
+    console.warn('[TV7-EPG] Ersatz:', e.message);
+    return _tvEpgErsatzCache ? _tvEpgErsatzCache.zeilen.filter(z => Date.parse(z.timeslot.lower) >= minTs) : [];
+  }
+}
+
+async function buildTV7Epg() {
+  const minTs = Date.now() - 3 * 3600 * 1000; // ab 3h vor jetzt
+  let init7 = null, fehler = null;
+  try { init7 = await tv7Init7Zeilen(minTs); } catch (e) { fehler = e; }
+  // Ersatz nur bei Ausfall: Init7 deckt fast alle Sender ab (29.11.2026: 241 von 242),
+  // und das Einlesen der Ersatzquelle braucht kurz einige hundert MB.
+  let ersatzZeilen = [];
+  if (!init7) {
+    const alt = _tv7EpgCache && _tv7EpgCache.init7Ts && Date.now() - _tv7EpgCache.init7Ts < TV_EPG_INIT7_HALTEN;
+    // ein nicht zu alter Init7-Stand ist vollstaendiger als der Ersatz: weiter ausliefern
+    if (alt) throw fehler;
+    ersatzZeilen = await tvEpgErsatzZeilen(minTs);
+    if (!ersatzZeilen.length) throw fehler;
+    console.warn('[TV7-EPG] Init7 nicht erreichbar, nur Ersatz:', fehler && fehler.message);
+  }
+  const { zeilen, ergaenzt } = tvEpgErsatz.ergaenzen(init7 || [], ersatzZeilen);
+  const { xml, channels, programmes } = tvEpgErsatz.xmlBauen(zeilen, minTs);
+  return {
+    xml, index: tvEpg.indexBauen(zeilen, minTs), channels, programmes, ergaenzt,
+    quelle: init7 ? (ergaenzt ? 'init7+ersatz' : 'init7') : 'ersatz',
+    init7Ts: init7 ? Date.now() : (_tv7EpgCache && _tv7EpgCache.init7Ts) || 0,
+  };
+}
+
+// Gespeicherter Stand (eine Zeile, gzip): nach einem Neustart sofort ein EPG,
+// auch wenn Init7 gerade nicht antwortet.
+let _tvEpgTabelle = null;
+function tvEpgTabelle() {
+  if (!_tvEpgTabelle) {
+    _tvEpgTabelle = pool.query(`CREATE TABLE IF NOT EXISTS tv_epg_stand (
+      id SMALLINT PRIMARY KEY, erstellt TIMESTAMPTZ NOT NULL, init7_ts TIMESTAMPTZ,
+      quelle TEXT, xml_gz BYTEA NOT NULL, index_gz BYTEA NOT NULL)`).catch(e => { _tvEpgTabelle = null; throw e; });
+  }
+  return _tvEpgTabelle;
+}
+async function tvEpgStandSpeichern(cache) {
+  try {
+    await tvEpgTabelle();
+    const { xml_gz, index_gz } = await tvEpgErsatz.standPacken(cache);
+    await pool.query(`INSERT INTO tv_epg_stand (id, erstellt, init7_ts, quelle, xml_gz, index_gz)
+      VALUES (1, $1, $2, $3, $4, $5)
+      ON CONFLICT (id) DO UPDATE SET erstellt = EXCLUDED.erstellt, init7_ts = EXCLUDED.init7_ts,
+        quelle = EXCLUDED.quelle, xml_gz = EXCLUDED.xml_gz, index_gz = EXCLUDED.index_gz`,
+      [new Date(cache.ts), cache.init7Ts ? new Date(cache.init7Ts) : null, cache.quelle, xml_gz, index_gz]);
+  } catch (e) {
+    console.warn('[TV7-EPG] Stand speichern:', e.message);
+  }
+}
+let _tvEpgStandGeladen = null;
+function tvEpgStandLaden() {
+  if (!_tvEpgStandGeladen) {
+    _tvEpgStandGeladen = (async () => {
+      try {
+        await tvEpgTabelle();
+        const r = await pool.query('SELECT erstellt, init7_ts, quelle, xml_gz, index_gz FROM tv_epg_stand WHERE id = 1');
+        if (!r.rows[0] || _tv7EpgCache) return;
+        const { xml, index } = await tvEpgErsatz.standEntpacken(r.rows[0]);
+        if (_tv7EpgCache) return;
+        _tv7EpgCache = {
+          xml, index, ts: new Date(r.rows[0].erstellt).getTime(), quelle: r.rows[0].quelle || 'gespeichert',
+          init7Ts: r.rows[0].init7_ts ? new Date(r.rows[0].init7_ts).getTime() : 0,
+        };
+        console.log(`[TV7-EPG] gespeicherter Stand geladen (${r.rows[0].quelle}, ${new Date(r.rows[0].erstellt).toISOString()})`);
+      } catch (e) {
+        console.warn('[TV7-EPG] Stand laden:', e.message);
+        _tvEpgStandGeladen = null;   // beim naechsten Abruf nochmals versuchen
+      }
+    })();
+  }
+  return _tvEpgStandGeladen;
+}
+
 // Ein Aufbau fuer alle gleichzeitigen Anfragen (S1-2-4): die Route ist offen, und
 // jeder Aufbau laedt ~90'000 Eintraege von Init7 — parallele Abrufe vervielfachten
 // Last und Speicher. Nach einem Fehlschlag eine Minute Pause statt Dauerversuchen.
 let _tv7EpgBau = null;
 let _tv7EpgFehlerTs = 0;
-function tv7EpgHolen() {
-  if (_tv7EpgCache && (Date.now() - _tv7EpgCache.ts) <= TV7_EPG_TTL) return Promise.resolve(_tv7EpgCache);
+async function tv7EpgHolen() {
+  if (!_tv7EpgCache) await tvEpgStandLaden();
+  if (_tv7EpgCache && (Date.now() - _tv7EpgCache.ts) <= TV7_EPG_TTL) return _tv7EpgCache;
   if (_tv7EpgBau) return _tv7EpgBau;
-  if (Date.now() - _tv7EpgFehlerTs < 60 * 1000) return Promise.reject(new Error('EPG-Aufbau kurz pausiert'));
+  if (Date.now() - _tv7EpgFehlerTs < 60 * 1000) throw new Error('EPG-Aufbau kurz pausiert');
   _tv7EpgBau = buildTV7Epg()
     .then(built => {
-      _tv7EpgCache = { xml: built.xml, index: built.index, ts: Date.now() };
-      console.log(`[TV7-EPG] gebaut: ${built.channels} Kanaele, ${built.programmes} Sendungen`);
+      _tv7EpgCache = { xml: built.xml, index: built.index, ts: Date.now(), quelle: built.quelle, init7Ts: built.init7Ts };
+      console.log(`[TV7-EPG] gebaut (${built.quelle}): ${built.channels} Kanaele, ${built.programmes} Sendungen, ${built.ergaenzt} aus Ersatz`);
+      tvEpgStandSpeichern(_tv7EpgCache);
       return _tv7EpgCache;
     })
     .catch(e => { _tv7EpgFehlerTs = Date.now(); throw e; })
     .finally(() => { _tv7EpgBau = null; });
   return _tv7EpgBau;
 }
+function tvEpgXmlSenden(res, cache) {
+  res.set('Content-Type', 'application/xml; charset=utf-8');
+  res.set('X-EPG-Quelle', cache.quelle || 'init7');
+  res.set('X-EPG-Stand', new Date(cache.ts).toISOString());
+  res.send(cache.xml);
+}
 app.get('/api/tv/epg.xml', async (req, res) => {
   try {
     const cache = await tv7EpgHolen();
-    res.set('Content-Type', 'application/xml; charset=utf-8');
     res.set('Cache-Control', 'public, max-age=3600');
-    res.send(cache.xml);
+    tvEpgXmlSenden(res, cache);
   } catch (e) {
-    if (_tv7EpgCache) { res.set('Content-Type', 'application/xml; charset=utf-8'); return res.send(_tv7EpgCache.xml); }
+    if (_tv7EpgCache) return tvEpgXmlSenden(res, _tv7EpgCache);
     console.error('[TV7-EPG] error:', e.message);
     res.status(502).json({ error: 'EPG derzeit nicht verfügbar' });
   }
