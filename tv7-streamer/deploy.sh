@@ -35,9 +35,13 @@ ssh "$PVE" "pct exec $CT -- bash -c 'install -d -o tv7 -g tv7 -m 0750 /var/lib/t
 # server.js, display.js + service-Unit pushen
 scp "$SRC_DIR/server.js" "$PVE":/tmp/server.js
 scp "$SRC_DIR/display.js" "$PVE":/tmp/display.js
+# Chromium-Richtlinie des Display-Kanals: keine Uebersetzungsleiste u.a. im Bild
+scp "$SRC_DIR/chromium-richtlinie.json" "$PVE":/tmp/rosenweg-display.json
 scp "$SRC_DIR/tv7-streamer.service" "$PVE":/tmp/tv7-streamer.service
 ssh "$PVE" "pct push $CT /tmp/server.js /opt/tv7-streamer/server.js && \
             pct push $CT /tmp/display.js /opt/tv7-streamer/display.js && \
+            pct exec $CT -- install -d /etc/chromium/policies/managed && \
+            pct push $CT /tmp/rosenweg-display.json /etc/chromium/policies/managed/rosenweg-display.json --perms 644 && \
             pct push $CT /tmp/tv7-streamer.service /etc/systemd/system/tv7-streamer.service && \
             pct exec $CT -- systemctl daemon-reload && \
             pct exec $CT -- systemctl enable --now tv7-streamer.service && \

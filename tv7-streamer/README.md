@@ -38,6 +38,12 @@ Eigenständiger Node-Proxy für Init7-TV. Liefert alle 242 Sender an Browser
   Haupt-API erzeugt ihn; beide Seiten brauchen denselben `TV7_HMAC_SECRET`.
   Seit 17.11.2026 wird die Signatur zeitkonstant verglichen.
 - `/health`.
+- `/display.ts` — Display-Kanal „Rosenweg Info“: `display.rosenweg4303.ch` als
+  Video (Xvfb + Chromium + ffmpeg, `display.js`), 1080p 10 fps, nur bei Zuschauern.
+  Chromium-Richtlinie `chromium-richtlinie.json` (keine Übersetzungsleiste).
+- `/haus/<gruppe>-<port>.ts` — kompatibler Hausnetz-Strom für
+  `/api/tv/kompatibel.m3u` (Video unverändert, eine Tonspur AAC). Ohne Token wie
+  udpxy; `fe-isp` leitet nur `/stream/` weiter.
 
 Seit 17.11.2026 stürzt der Prozess bei einem ungültigen `Host`-Header nicht mehr
 ab (feste Basis-URL beim Parsen, sonst 400).
