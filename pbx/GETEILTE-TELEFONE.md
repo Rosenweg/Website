@@ -122,6 +122,61 @@ darum im Katalog auf **„immer“** (bleiben sichtbar) und löschen die Daten d
 Samsung Knox (kostenlose Knox-Platform-Schnittstelle) kann einige dieser
 Punkte vermutlich lösen — vor dem Bau der QR-Einrichtung prüfen.
 
+## Ausweich-Postfach rosenweg4303@gmail.com auf den geteilten Telefonen (29.11.2026)
+
+`rosenweg4303@gmail.com` ist der Ausweichweg, falls das eigene Mailsystem (Mailcow/PMG)
+ausfällt. Die Technik soll das Postfach auch von einem geteilten Telefon aus öffnen und die
+zweite Stufe der Anmeldung dort erledigen können (Entscheid Stefan 29.11.2026).
+
+**Harte Regel: Google übernimmt die Telefone nie.** Rosenweg Gerät ist Device Owner; daneben
+darf es keine Verwaltung durch Google geben. Deshalb:
+
+- **Nie ein Google-Konto auf dem Telefon anmelden** – weder in den Einstellungen („Konto
+  hinzufügen“) noch über Chrome („In Chrome anmelden“, „Synchronisierung aktivieren“,
+  „Konto zum Gerät hinzufügen“), noch im Play Store, in Gmail- oder Authenticator-Apps.
+  Für die Technik ist `DISALLOW_MODIFY_ACCOUNTS` aufgehoben (`Sperre.GEFAEHRLICH`), das
+  Telefon hält einen Fehlgriff also nicht auf.
+- Keine Geräteverwaltung von Google (Android Enterprise, Google-Workspace-Richtlinien,
+  „Arbeitsprofil einrichten“, Zero-Touch) und kein „Mein Gerät finden“ mit Google-Konto.
+  Auch eine Aufforderung, eine „Geräterichtlinie“ oder App zur Verwaltung zu installieren,
+  immer ablehnen.
+- Das Konto bleibt ein reines Web-Postfach; das Telefon merkt sich davon nichts.
+
+### So geht’s
+
+1. Am geteilten Telefon mit der eigenen Rosenweg-Karte anmelden (Gruppe `technik`).
+2. Chrome öffnen, am besten ein **Inkognito-Tab**, und `https://mail.google.com` aufrufen.
+   Bei der Frage, ob Chrome oder das Gerät das Konto übernehmen soll: **Nein / Ohne Konto
+   fortfahren**.
+3. Passwort aus dem Passwortmanager eingeben.
+4. Zweite Stufe: den **NFC-Sicherheitsschlüssel** der Technik hinten ans Telefon halten
+   (dieselbe Stelle wie die Rosenweg-Karte).
+5. Fertig: Inkognito-Tab schliessen und abmelden. Rosenweg Gerät löscht beim Abmelden ohnehin
+   Verlauf, Cookies und Anmeldungen von Chrome.
+
+Weil das Telefon nach dem Abmelden nichts behält, fragt Google bei jeder Anmeldung wieder
+nach der zweiten Stufe. Das ist gewollt.
+
+### Einrichtung des Kontos (einmalig, Technik, am PC)
+
+- Passwort ändern und das alte App-Passwort widerrufen (beides gilt als kompromittiert,
+  `docs/sicherheit.md` 7.1 Punkt 2).
+- Bestätigung in zwei Schritten einschalten, **zwei** NFC-Sicherheitsschlüssel (FIDO2 mit NFC)
+  hinterlegen: einer in Gebrauch, einer als Reserve an einem sicheren Ort.
+- Ersatzcodes erzeugen und in den Passwortmanager legen.
+- Wiederherstellung auf eine Adresse/Nummer **ausserhalb** von Mailcow, damit sie bei einem
+  Ausfall erreichbar bleibt.
+- Unter „Sicherheit → Deine Geräte“ prüfen, dass kein geteiltes Telefon als angemeldetes
+  Gerät auftaucht; falls doch: dort abmelden und am Telefon das Konto mit Technik-Rechten
+  entfernen.
+
+### Offen
+
+- Einmal an einem geteilten Telefon (A15, XCover) testen, dass der Sicherheitsschlüssel per NFC
+  in Chrome ohne Google-Konto auf dem Gerät angenommen wird und dass Chrome kein Konto
+  anlegt. Ergebnis hier nachtragen.
+- Monatlich einmal die Anmeldung testen, damit der Ausweichweg im Ernstfall funktioniert.
+
 ## Listen auf der Anlage
 
 Im pbx-Admin unter „Geteilte Telefone“:
