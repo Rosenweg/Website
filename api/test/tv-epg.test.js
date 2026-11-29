@@ -74,3 +74,13 @@ test('Anbindung: Routen verlangen Anmeldung, channels liefert tvg und udpxy_url'
   assert.match(q, /udpxy_url: `\$\{UDPXY_BASE_URL\}\/udp\/\$\{u\[1\]\}:\$\{u\[2\]\}`/);
   assert.match(q, /tvg: e\.tvg \|\| ''/);
 });
+
+test('Display-Kanal: gleiche Sender-ID in API und tv7-streamer, gueltig fuer stream-url', () => {
+  const q = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const api = (q.match(/const TV_DISPLAY_KANAL_STREAM_ID = '([^']+)'/) || [])[1];
+  const { DISPLAY_STREAM_ID } = require('../../tv7-streamer/display.js');
+  assert.ok(api);
+  assert.equal(api, DISPLAY_STREAM_ID);
+  assert.match(api, /^[a-f0-9-]+$/i);        // Pruefung in /api/tv/stream-url/:channelId und im Streamer /stream/([a-f0-9-]+)
+  assert.match(q, /id: TV_DISPLAY_KANAL_STREAM_ID, name: 'Rosenweg Info'/);
+});

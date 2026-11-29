@@ -176,4 +176,8 @@ function erstelle({ log }) {
   return { anhaengen, zustand, stop };
 }
 
-module.exports = { erstelle, chromiumArgs, ffmpegArgs };
+// Sender-ID im Web-Player und in der App (/stream/<id>?token=); gleich wie
+// TV_DISPLAY_KANAL_STREAM_ID in api/server.js.
+const DISPLAY_STREAM_ID = 'a11e0000-0000-4000-8000-000000000001';
+
+module.exports = { erstelle, chromiumArgs, ffmpegArgs, DISPLAY_STREAM_ID };
