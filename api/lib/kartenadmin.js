@@ -17,8 +17,8 @@
 //     Abschalten: KARTEN_QUITTUNG=aus.
 //  3. Die zwölf heiklen Aktionen (Rechte, Proxmox-ACL, Konto löschen,
 //     Personen zusammenführen, SSH-Schlüssel und -Zugang; dazu seit dem
-//     01.12.2026 drei bei den PC-Sicherungen: PC neu starten, PC ausschalten,
-//     PC-Eintrag löschen) laufen mit der
+//     01.12.2026 fünf bei den PC-Sicherungen: PC neu starten, PC ausschalten,
+//     PC-Eintrag löschen, als VM wiederherstellen, auf virtio umstellen) laufen mit der
 //     Karte NICHT sofort: Die API speichert sie (karten_bestaetigungen),
 //     antwortet 202 { bestaetigung: 'email', id, ablauf, hinweis } und
 //     schickt einen einmaligen Link. Erst "Bestätigen" führt die Aktion aus
@@ -89,6 +89,7 @@ const VERBEN = {
   zuordnen: 'Karte zugeordnet', entziehen: 'Karte entzogen', loeschen: 'Karte gelöscht',
   'alle-abmelden': 'alle Anmeldungen abgemeldet',
   neustart: 'PC neu gestartet', ausschalten: 'PC ausgeschaltet',
+  wiederherstellen: 'als VM wiederhergestellt', umstellen: 'auf virtio umgestellt',
 };
 function aktionText(methode, pfad) {
   const p = pfadNormal(pfad);

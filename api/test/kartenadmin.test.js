@@ -268,9 +268,10 @@ const HEIKEL = [
   ['POST', '/api/stations/admin/:id/ssh-wartung'], ['POST', '/api/stations/admin/wartungsschluessel'],
   // Sicherungen (PC-Abbilder): PC neu starten/ausschalten und einen PC-Eintrag löschen
   ['DELETE', '/api/sicherungen/pcs/:id'], ['POST', '/api/sicherungen/pcs/:id/neustart'], ['POST', '/api/sicherungen/pcs/:id/ausschalten'],
+  ['POST', '/api/sicherungen/pcs/:id/wiederherstellen'], ['POST', '/api/sicherungen/pcs/:id/umstellen'],
 ];
 
-test('Die heiklen Routen (zwoelf plus drei Sicherungs-Aktionen) verlangen mit der Karte die Bestaetigung', () => {
+test('Die heiklen Routen (zwoelf plus fuenf Sicherungs-Aktionen) verlangen mit der Karte die Bestaetigung', () => {
   for (const [m, p] of HEIKEL) {
     const r = route(m, p);
     assert.match(r.kopf, /kartenAdmin\.bestaetigungVerlangen/, `${m} ${p} (${r.datei}:${r.zeile})`);

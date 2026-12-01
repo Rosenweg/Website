@@ -14,6 +14,16 @@
 //                                                trägt die Vormerkung danach selbst aus
 //   POST   /api/sicherungen/pcs/:id/neustart     PC nach ERFOLG neu starten (rosenweg-neustart im Live-System)
 //   POST   /api/sicherungen/pcs/:id/ausschalten  PC nach ERFOLG ausschalten (rosenweg-ausschalten)
+//   POST   /api/sicherungen/pcs/:id/wiederherstellen  neueste PC-Sicherung als VM wiederherstellen
+//                                                {vmid?, knoten?, umstellen?=true}; danach machine, EFI-Disk, Netz
+//                                                (eigene MAC) und Beschreibung aus der echten Konfiguration, auf
+//                                                Wunsch gleich „Auf virtio umstellen“ (Proxmox-API, kein SSH)
+//   POST   /api/sicherungen/pcs/:id/umstellen    „Auf virtio umstellen“ (vm-auf-virtio.sh auf dem Knoten,
+//                                                über einen SSH-Schlüssel mit erzwungenem Befehl)
+//
+// „Für Sicherung vorbereiten“ (Treiber, Gast-Agent, Secure Boot, BitLocker) ist der Agent-Befehl
+// sicherung_vorbereiten (POST /api/stations/v2/admin/:id/befehle); GET /pcs zeigt sein Ergebnis als
+// `vorbereitung`. Der Stand des Abbilds auf CT 135 steht in GET /pcs als `abbild`.
 //
 // „Einmal vom Netz starten“ für Windows-PCs mit Rosenweg-Agent läuft nicht
 // hier, sondern über denselben Befehlsweg wie auf /stationen
@@ -55,6 +65,7 @@ const kartenAdmin = require('../lib/kartenadmin'); // Admin-Aktionen mit der Kar
 const { isTechnik, isPraesident } = require('../lib/groups');
 const { createSemaphore } = require('../lib/utils');
 const S = require('../lib/sicherungen');
+const V = require('../lib/sicherungen-vm');
 const P = require('../lib/stationprotokoll');
 
 const a = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -74,6 +85,21 @@ const SSH_SCHLUESSEL = process.env.SICHERUNG_SSH_KEY || '/sicherung/id_ed25519';
 const PXE_ZIEL = process.env.PXE_VORMERK_ZIEL || '';                  // z. B. pxe-vormerkung@<CT 135>
 const PXE_SCHLUESSEL = process.env.PXE_VORMERK_SSH_KEY || '/sicherung/pxe_vormerkung';
 const PXE_KNOWN_HOSTS = process.env.PXE_KNOWN_HOSTS || '/sicherung/known_hosts_pxe';
+
+// Wiederherstellen: Proxmox-Speicher mit dem PBS-Namespace der PC-Abbilder und Zielspeicher der Platten.
+const PVE_PC_SPEICHER = process.env.PVE_PC_SPEICHER || 'PBS-PC-Sicherungen';
+const PVE_VM_SPEICHER = process.env.PVE_VM_SPEICHER || 'vms';
+const PVE_RESTORE_KNOTEN = process.env.PVE_RESTORE_KNOTEN || '';       // Vorgabe: erster erreichbarer Knoten
+// Umstellen auf virtio: SSH zum Knoten der VM, Schlüssel mit erzwungenem Befehl
+// (os-stationen sicherung/pve/rosenweg-vm-umstellen). Knotenname -> Adresse.
+const UMSTELLEN_BENUTZER = process.env.PVE_UMSTELLEN_BENUTZER || 'root';
+const UMSTELLEN_SCHLUESSEL = process.env.PVE_UMSTELLEN_SSH_KEY || '/sicherung/vm_umstellen';
+const UMSTELLEN_KNOWN_HOSTS = process.env.PVE_UMSTELLEN_KNOWN_HOSTS || '/sicherung/known_hosts_pve';
+const KNOTEN_ADRESSEN = new Map(String(process.env.PVE_KNOTEN_ADRESSEN || '').split(',').map((t) => t.trim().split('='))
+  .filter(([k, v]) => /^[A-Za-z0-9-]+$/.test(k || '') && /^[A-Za-z0-9.:[\]-]+$/.test(v || '')));
+// Soll-Stand des Abbilds: letzter Commit unter sicherung/ auf main
+const GITHUB_REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(process.env.SICHERUNG_GITHUB_REPO || '') ? process.env.SICHERUNG_GITHUB_REPO : 'Rosenweg/os-stationen';
+const GITHUB_TOKEN = process.env.SICHERUNG_GITHUB_TOKEN || '';
 
 const UNIFI_HOST = process.env.UNIFI_HOST || 'https://100.64.2.1';
 const UNIFI_API_KEY = process.env.UNIFI_API_KEY || '';
@@ -100,7 +126,19 @@ function einrichtung() {
   if (!FP_RE.test(PBS_FINGERPRINT.toLowerCase())) sichern.push('PBS_FINGERPRINT');
   if (!dateiDa(SSH_SCHLUESSEL)) sichern.push(`Schlüssel ${SSH_SCHLUESSEL}`);
   const adressen = UNIFI_API_KEY ? [] : ['UNIFI_API_KEY (sonst Adresse von Hand eintragen)'];
-  return { pbs, vormerken, sichern, adressen };
+  // Wiederherstellen: Proxmox-API und PBS-Lesezugang (für den Namen des neuesten Snapshots)
+  const wiederherstellen = [];
+  if (!pveAPI) wiederherstellen.push('Proxmox-Anbindung (PVE_API_TOKEN)');
+  wiederherstellen.push(...pbs);
+  // Umstellen: SSH-Schlüssel mit erzwungenem Befehl auf den Knoten
+  const umstellen = [];
+  if (!dateiDa(UMSTELLEN_SCHLUESSEL)) umstellen.push(`Schlüssel ${UMSTELLEN_SCHLUESSEL}`);
+  if (!dateiDa(UMSTELLEN_KNOWN_HOSTS)) umstellen.push(`known_hosts ${UMSTELLEN_KNOWN_HOSTS}`);
+  if (!KNOTEN_ADRESSEN.size) umstellen.push('PVE_KNOTEN_ADRESSEN (knoten=adresse,…)');
+  // Abbild-Stand: lesen über CT 135 (wie Vormerken); der Vergleich mit main braucht ein GitHub-Token
+  const abbild = [...vormerken];
+  const abbildSoll = GITHUB_TOKEN ? [] : ['SICHERUNG_GITHUB_TOKEN (nur lesen)'];
+  return { pbs, vormerken, sichern, adressen, wiederherstellen, umstellen, abbild, abbild_soll: abbildSoll };
 }
 
 // ─── PBS (nur lesend, Zertifikat gepinnt) ──────────────────────────
@@ -183,7 +221,7 @@ async function clusterVms() {
   if (!pveAPI) throw new Error('Proxmox-Anbindung fehlt');
   const r = await pveAPI('GET', '/cluster/resources?type=vm');
   return new Map((r || []).map((x) => [Number(x.vmid), {
-    name: x.name || null, type: x.type, status: x.status, template: Boolean(x.template),
+    name: x.name || null, type: x.type, status: x.status, template: Boolean(x.template), node: x.node || null,
   }]));
 }
 
@@ -377,6 +415,54 @@ async function liveLesen(ip) {
   return wert;
 }
 
+// ─── Stand des Abbilds auf CT 135 (und main) ───────────────────────
+
+let sollCache = { zeit: 0, wert: null, fehler: null };
+
+/** Letzter Commit unter sicherung/ auf main (GitHub-API), 5 Minuten zwischengespeichert. */
+async function sollHolen(frisch = false) {
+  if (!GITHUB_TOKEN) return { wert: null, fehler: 'kein GitHub-Token (SICHERUNG_GITHUB_TOKEN)' };
+  if (!frisch && Date.now() - sollCache.zeit < 5 * 60 * 1000) return sollCache;
+  try {
+    const r = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/commits?sha=main&path=sicherung&per_page=1`, {
+      headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'rosenweg-api' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) throw new Error(`GitHub ${r.status}`);
+    const c = (await r.json())[0];
+    if (!c || !/^[0-9a-f]{40}$/.test(c.sha || '')) throw new Error('keine Commits unter sicherung/');
+    sollCache = { zeit: Date.now(), wert: { sha: c.sha, datum: c.commit?.committer?.date || null, titel: String(c.commit?.message || '').split('\n')[0].slice(0, 120) }, fehler: null };
+  } catch (e) {
+    sollCache = { zeit: Date.now(), wert: null, fehler: e.message };
+  }
+  return sollCache;
+}
+
+let abbildCache = { zeit: 0, daten: null };
+
+/**
+ * Stand des Abbilds, das CT 135 ausliefert, im Vergleich zu main.
+ * { version, soll, bewertung, fehler } — nie ein Wurf: die Übersicht soll nicht
+ * daran scheitern, dass CT 135 oder GitHub nicht antwortet.
+ */
+async function abbildStand(frisch = false) {
+  if (!frisch && abbildCache.daten && Date.now() - abbildCache.zeit < 60 * 1000) return abbildCache.daten;
+  let version = null;
+  let fehler = null;
+  if (einrichtung().vormerken.length) fehler = 'CT 135 ist nicht angebunden (Vormerken nicht eingerichtet)';
+  else {
+    try { version = V.abbildVersionParsen(await pxe('version')); } catch (e) {
+      // Ein Abbild ohne version.txt (oder ein älteres pxe-vormerkung) heisst: kein Stand.
+      fehler = /fehlt|erlaubt:/.test(e.message) ? null : e.message;
+    }
+  }
+  const soll = await sollHolen();
+  const bewertung = fehler ? { stufe: 'unbekannt', veraltet: null, text: `Stand des Abbilds nicht lesbar: ${fehler}` } : V.abbildBewerten(version, soll.wert);
+  const daten = { version, soll: soll.wert, soll_fehler: soll.fehler, bewertung, fehler };
+  abbildCache = { zeit: Date.now(), daten };
+  return daten;
+}
+
 // ─── Datenbank ─────────────────────────────────────────────────────
 
 let schemaReady = null;
@@ -423,6 +509,29 @@ function ensureSchema() {
     ALTER TABLE pc_sicherung ADD COLUMN IF NOT EXISTS auto_sichern BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE pc_sicherung ADD COLUMN IF NOT EXISTS auto_versuch_am TIMESTAMPTZ;
     ALTER TABLE pc_sicherung ADD COLUMN IF NOT EXISTS auto_fehler TEXT;
+    -- Wiederherstellen und Umstellen auf virtio: ein Auftrag je Knopfdruck, von alleNachfuehren
+    -- schrittweise weitergeführt (überlebt einen Neustart der API).
+    CREATE TABLE IF NOT EXISTS pc_sicherung_job (
+      id            BIGSERIAL PRIMARY KEY,
+      station_id    TEXT NOT NULL,
+      art           TEXT NOT NULL,              -- 'wiederherstellen' | 'umstellen'
+      vmid          INT NOT NULL,               -- VM-Nummer der wiederhergestellten VM
+      backup_vmid   INT,                        -- VM-Nummer der Sicherung im PBS
+      knoten        TEXT,
+      snapshot      TEXT,
+      upid          TEXT,
+      umstellen_danach BOOLEAN NOT NULL DEFAULT FALSE,
+      secure_boot   TEXT,
+      zustand       TEXT NOT NULL DEFAULT 'laeuft',  -- laeuft | erfolg | fehler
+      schritt       TEXT,                       -- restore | nachbearbeiten | umstellung
+      schritt_seit  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      text          TEXT,
+      hinweise      JSONB,
+      gestartet_von TEXT,
+      gestartet_am  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      beendet_am    TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS pc_sicherung_job_station_idx ON pc_sicherung_job (station_id, gestartet_am DESC);
   `).catch((e) => { schemaReady = null; throw e; });
   return schemaReady;
 }
@@ -481,16 +590,27 @@ async function agentInfos() {
     const r = await pool.query(`
       SELECT s.id, s.agent_protokoll, s.agent_plattform, s.agent_modus, s.agent_gesehen_am,
              b.id AS b_id, b.angelegt_von AS b_von, b.angelegt_am AS b_angelegt, b.gueltig_bis AS b_gueltig,
-             b.abgeholt_am AS b_abgeholt, b.erledigt_am AS b_erledigt, b.ergebnis AS b_ergebnis, b.ergebnis_text AS b_text
+             b.abgeholt_am AS b_abgeholt, b.erledigt_am AS b_erledigt, b.ergebnis AS b_ergebnis, b.ergebnis_text AS b_text,
+             v.id AS v_id, v.angelegt_von AS v_von, v.angelegt_am AS v_angelegt, v.gueltig_bis AS v_gueltig,
+             v.abgeholt_am AS v_abgeholt, v.erledigt_am AS v_erledigt, v.ergebnis AS v_ergebnis, v.ergebnis_text AS v_text
         FROM stations s
         LEFT JOIN LATERAL (
           SELECT * FROM station_befehle WHERE station_id = s.id AND art = 'netzstart_einmal'
            ORDER BY angelegt_am DESC LIMIT 1) b ON true
+        LEFT JOIN LATERAL (
+          SELECT * FROM station_befehle WHERE station_id = s.id AND art = 'sicherung_vorbereiten'
+           ORDER BY angelegt_am DESC LIMIT 1) v ON true
        WHERE s.revoked_at IS NULL`);
     for (const z of r.rows) {
       const kann = Number(z.agent_protokoll) === P.PROTOKOLL && z.agent_plattform === 'windows' && z.agent_modus !== 'parallel';
+      const vb = z.v_id ? {
+        id: Number(z.v_id), von: z.v_von, angelegt_am: z.v_angelegt, gueltig_bis: z.v_gueltig,
+        abgeholt_am: z.v_abgeholt, erledigt_am: z.v_erledigt, ergebnis: z.v_ergebnis, text: z.v_text,
+      } : null;
       m.set(z.id, {
         kann_netzstart: kann,
+        kann_vorbereiten: kann || (Number(z.agent_protokoll) === P.PROTOKOLL && z.agent_plattform === 'windows'),
+        vorbereitung: V.vorbereitungBewerten(vb),
         plattform: z.agent_protokoll ? z.agent_plattform : null,
         gesehen_am: z.agent_gesehen_am,
         netzstart: z.b_id ? {
@@ -664,6 +784,7 @@ async function alleNachfuehren() {
       try { await laufNachfuehren(l); } catch (e) { console.warn('[sicherungen] Lauf', l.id, e.message); }
     }
     try { await autoStarten(); } catch (e) { console.warn('[sicherungen] Auto-Start:', e.message); }
+    try { await jobsNachfuehren(); } catch (e) { console.warn('[sicherungen] Aufträge:', e.message); }
   } catch (e) {
     console.warn('[sicherungen] Nachführen:', e.message);
   } finally { nachfuehrenLaeuft = false; }
@@ -676,6 +797,17 @@ function starteNachfuehren(intervalle) {
 }
 
 const AUTO = 'automatisch';
+
+/** 'aus' | 'an' | null: Secure Boot laut der letzten erfolgreichen Vorbereitung dieses PCs. */
+async function secureBootGemeldet(stationId) {
+  try {
+    const r = await pool.query(`SELECT ergebnis_text FROM station_befehle
+                                 WHERE station_id = $1 AND art = 'sicherung_vorbereiten' AND ergebnis = 'ok'
+                                 ORDER BY erledigt_am DESC LIMIT 1`, [stationId]);
+    const v = V.vorbereitungParsen(r.rows[0]?.ergebnis_text);
+    return v && (v.secure_boot === 'aus' || v.secure_boot === 'an') ? v.secure_boot : null;
+  } catch (e) { return null; }
+}
 
 /**
  * Die Sicherung eines PCs im Sicherungs-System starten — derselbe Code für den
@@ -724,11 +856,15 @@ async function sicherungStarten(p, wen) { // wen: Person oder AUTO
     [p.id, vmid, wen]);
   }
 
+  // Secure Boot am PC, wie Windows es bei „Für Sicherung vorbereiten“ meldete: bestimmt, ob die
+  // wiederhergestellte VM eine EFI-Disk mit pre-enrolled-keys=0 oder =1 bekommt. Als Umgebung,
+  // nicht als Option: ein älteres Abbild ohne diese Angabe nimmt sie einfach nicht an.
+  const secureBoot = await secureBootGemeldet(p.id);
   const befehl = ['sichern', '--repo', S.shQuote(PC_REPO), '--ns', S.shQuote(PC_NS),
     '--id', S.shQuote(p.sicherungs_id), '--vmid', String(Number(vmid)), '--token-stdin', '--hintergrund'].join(' ');
   const r = await ssh({
     ziel: `root@${p.ip}`, schluessel: SSH_SCHLUESSEL, befehl,
-    eingabe: PC_TOKEN + '\n', sendEnv: { PBS_FINGERPRINT }, timeoutMs: 60000,
+    eingabe: PC_TOKEN + '\n', sendEnv: { PBS_FINGERPRINT, ...(secureBoot ? { ROSENWEG_SECURE_BOOT: secureBoot } : {}) }, timeoutMs: 60000,
   });
   if (r.code !== 0) {
     return { code: 502, body: { error: `sichern hat nicht gestartet: ${letzteZeile(r.err || r.out) || 'Exit ' + r.code}` } };
@@ -738,7 +874,7 @@ async function sicherungStarten(p, wen) { // wen: Person oder AUTO
     VALUES ($1,$2,$3,$4,$5,$6,$7,NOW()) RETURNING id`,
   [p.id, p.sicherungs_id, vmid, p.mac, p.ip, PC_NS, wen]);
   liveCache.delete(p.ip);
-  await ereignis(p.id, 'sicherung-gestartet', wen, `VM ${vmid}, ${p.ip}, Namespace ${PC_NS}${wen === AUTO ? ', automatisch gestartet (Häkchen „danach automatisch sichern“)' : ''}`);
+  await ereignis(p.id, 'sicherung-gestartet', wen, `VM ${vmid}, ${p.ip}, Namespace ${PC_NS}${secureBoot ? ', Secure Boot am PC: ' + secureBoot : ''}${wen === AUTO ? ', automatisch gestartet (Häkchen „danach automatisch sichern“)' : ''}`);
   // Das System läuft jetzt im Arbeitsspeicher; die Vormerkung wird nicht mehr
   // gebraucht. Ein späterer Neustart soll wieder Windows bzw. das Menü starten.
   let vormerkung = 'offen';
@@ -749,6 +885,242 @@ async function sicherungStarten(p, wen) { // wen: Person oder AUTO
     }
   } catch (e) { console.warn('[sicherungen] Vormerkung nach dem Start austragen:', e.message); }
   return { code: 200, body: { ok: true, lauf: Number(l.rows[0].id), vmid, vormerkung } };
+}
+
+// ─── Wiederherstellen und Umstellen auf virtio ─────────────────────
+
+const JOB_MAX_STUNDEN = 12;
+
+/** Ein Befehl auf einem PVE-Knoten (Schlüssel mit erzwungenem Befehl rosenweg-vm-umstellen). */
+async function knotenBefehl(knoten, befehl, timeoutMs = 30000) {
+  const adr = KNOTEN_ADRESSEN.get(knoten);
+  if (!adr) throw new Error(`Für den Knoten „${knoten}“ gibt es keine Adresse (PVE_KNOTEN_ADRESSEN)`);
+  const r = await ssh({
+    ziel: `${UMSTELLEN_BENUTZER}@${adr}`, schluessel: UMSTELLEN_SCHLUESSEL, knownHosts: UMSTELLEN_KNOWN_HOSTS, befehl, timeoutMs,
+  });
+  return r;
+}
+
+/** Namen der erreichbaren Knoten (online), in der Reihenfolge von Proxmox. */
+async function knotenOnline() {
+  const l = await pveAPI('GET', '/nodes');
+  return (l || []).filter((n) => n.status === 'online').map((n) => n.node).filter((n) => /^[A-Za-z0-9-]+$/.test(n || ''));
+}
+
+/** Neueste PC-Sicherung dieser VM-Nummer im PBS: { sek, iso, pruefung } oder null. */
+async function neuesterSnapshot(backupVmid) {
+  const snaps = (await pbsSnapshots(PC_NS)).filter((x) => x['backup-type'] === 'vm' && String(x['backup-id']) === String(backupVmid));
+  if (!snaps.length) return null;
+  const n = snaps.reduce((a, b) => (b['backup-time'] > a['backup-time'] ? b : a));
+  return {
+    sek: Number(n['backup-time']), iso: V.snapshotZeit(n['backup-time']),
+    pruefung: n.verification?.state === 'failed' ? 'fehler' : n.verification?.state === 'ok' ? 'ok' : 'offen',
+  };
+}
+
+async function jobLaeuft(stationId) {
+  const r = await pool.query(`SELECT id, art FROM pc_sicherung_job WHERE station_id = $1 AND zustand = 'laeuft' LIMIT 1`, [stationId]);
+  return r.rows[0] || null;
+}
+
+const jobZeile = (j) => (j ? {
+  id: Number(j.id), art: j.art, vmid: j.vmid, knoten: j.knoten, snapshot: j.snapshot, zustand: j.zustand, schritt: j.schritt,
+  text: j.text, hinweise: j.hinweise || [], umstellen_danach: Boolean(j.umstellen_danach), von: j.gestartet_von,
+  gestartet_am: j.gestartet_am, beendet_am: j.beendet_am,
+} : null);
+
+/**
+ * „Als VM wiederherstellen“: neueste Sicherung des PCs per Proxmox-Restore (unique=1: neue
+ * MAC-Adressen und SMBIOS-UUID) in eine freie VM-Nummer 9001–9999. Den Rest (machine, EFI-Disk,
+ * Netz, Beschreibung, auf Wunsch die Umstellung) erledigt jobNachfuehren, wenn der Restore fertig ist.
+ */
+async function wiederherstellenStarten(p, opt, wen) {
+  const fehlt = einrichtung().wiederherstellen;
+  if (fehlt.length) return { code: 503, body: { error: `Wiederherstellen ist noch nicht eingerichtet: ${fehlt.join(', ')}` } };
+  if (!p) return { code: 404, body: { error: 'PC nicht gefunden' } };
+  if (!p.vmid) return { code: 400, body: { error: 'Dieser PC hat noch keine Sicherung (keine VM-Nummer)' } };
+  const umstellen = opt.umstellen !== false;
+  if (umstellen && einrichtung().umstellen.length) {
+    return { code: 503, body: { error: `Umstellen auf virtio ist noch nicht eingerichtet: ${einrichtung().umstellen.join(', ')} – ohne das Häkchen „danach auf virtio umstellen“ geht das Wiederherstellen trotzdem` } };
+  }
+  if (await jobLaeuft(p.id)) return { code: 409, body: { error: 'Für diesen PC läuft schon eine Wiederherstellung oder Umstellung' } };
+
+  const snap = await neuesterSnapshot(p.vmid);
+  if (!snap) return { code: 404, body: { error: `Im Backup-Server liegt keine Sicherung vm/${p.vmid} in ${PC_NS}` } };
+  if (snap.pruefung === 'fehler') return { code: 409, body: { error: 'Die neueste Sicherung hat die Prüfung des Backup-Servers nicht bestanden – nicht wiederhergestellt' } };
+
+  // VM-Nummer: gewünscht (im Bereich, frei) oder die der Sicherung, wenn frei, sonst die nächste freie.
+  let cluster;
+  try { cluster = await clusterVms(); } catch (e) { return { code: 502, body: { error: `Proxmox nicht lesbar (${e.message})` } }; }
+  let vmid = opt.vmid != null && opt.vmid !== '' ? Number(opt.vmid) : null;
+  if (vmid != null) {
+    if (!V.vmidImBereich(vmid)) return { code: 400, body: { error: `VM-Nummer ${V.VMID_VON} bis ${V.VMID_BIS}` } };
+    if (cluster.has(vmid)) return { code: 409, body: { error: `Die VM-Nummer ${vmid} gibt es im Cluster schon` } };
+  } else if (!cluster.has(Number(p.vmid)) && V.vmidImBereich(p.vmid)) {
+    vmid = Number(p.vmid);
+  } else {
+    const belegt = new Set(cluster.keys());
+    for (const r of (await pool.query('SELECT vmid FROM pc_sicherung WHERE vmid IS NOT NULL')).rows) belegt.add(r.vmid);
+    vmid = S.naechsteVmid(belegt);
+    if (!vmid) return { code: 409, body: { error: 'Keine freie VM-Nummer zwischen 9001 und 9999' } };
+  }
+
+  // Knoten
+  let knoten = String(opt.knoten || PVE_RESTORE_KNOTEN || '');
+  try {
+    const online = await knotenOnline();
+    if (knoten && !online.includes(knoten)) return { code: 400, body: { error: `Knoten „${knoten}“ ist nicht erreichbar` } };
+    if (!knoten) knoten = (umstellen ? online.find((n) => KNOTEN_ADRESSEN.has(n)) : online[0]) || '';
+  } catch (e) { return { code: 502, body: { error: `Proxmox nicht lesbar (${e.message})` } }; }
+  if (!knoten) return { code: 502, body: { error: 'Kein erreichbarer Proxmox-Knoten' } };
+  if (umstellen && !KNOTEN_ADRESSEN.has(knoten)) return { code: 400, body: { error: `Für „${knoten}“ ist kein Umstell-Zugang eingerichtet (PVE_KNOTEN_ADRESSEN)` } };
+
+  const archiv = `${PVE_PC_SPEICHER}:backup/vm/${Number(p.vmid)}/${snap.iso}`;
+  let upid;
+  try {
+    upid = await pveAPI('POST', `/nodes/${knoten}/qemu`, { vmid, archive: archiv, storage: PVE_VM_SPEICHER, unique: 1 });
+  } catch (e) { return { code: 502, body: { error: `Proxmox hat den Restore nicht angenommen: ${String(e.message).slice(0, 300)}` } }; }
+  if (typeof upid !== 'string' || !upid.startsWith('UPID:')) return { code: 502, body: { error: 'Proxmox hat keine Aufgabe gemeldet' } };
+
+  const secureBoot = await secureBootGemeldet(p.id);
+  const j = await pool.query(`
+    INSERT INTO pc_sicherung_job (station_id, art, vmid, backup_vmid, knoten, snapshot, upid, umstellen_danach, secure_boot, schritt, text, gestartet_von)
+    VALUES ($1,'wiederherstellen',$2,$3,$4,$5,$6,$7,$8,'restore',$9,$10) RETURNING id`,
+  [p.id, vmid, Number(p.vmid), knoten, `vm/${p.vmid}/${snap.iso}`, upid, umstellen, secureBoot, 'Restore läuft …', wen]);
+  await ereignis(p.id, 'sicherung-wiederherstellen', wen, `vm/${p.vmid}/${snap.iso} -> VM ${vmid} auf ${knoten}${umstellen ? ', danach auf virtio umstellen' : ''}`);
+  return { code: 200, body: { ok: true, job: Number(j.rows[0].id), vmid, knoten, snapshot: snap.iso, umstellen } };
+}
+
+/** „Auf virtio umstellen“ einer VM, die es im Cluster gibt. */
+async function umstellenStarten(p, opt, wen) {
+  const fehlt = einrichtung().umstellen;
+  if (fehlt.length) return { code: 503, body: { error: `Umstellen auf virtio ist noch nicht eingerichtet: ${fehlt.join(', ')}` } };
+  if (!pveAPI) return { code: 503, body: { error: 'Proxmox-Anbindung fehlt' } };
+  if (!p) return { code: 404, body: { error: 'PC nicht gefunden' } };
+  if (await jobLaeuft(p.id)) return { code: 409, body: { error: 'Für diesen PC läuft schon eine Wiederherstellung oder Umstellung' } };
+  // Welche VM? Die zuletzt wiederhergestellte dieses PCs, sonst die Nummer der Sicherung; oder ausdrücklich.
+  let vmid = opt.vmid != null && opt.vmid !== '' ? Number(opt.vmid) : null;
+  if (vmid == null) {
+    const r = await pool.query(`SELECT vmid FROM pc_sicherung_job WHERE station_id = $1 AND art = 'wiederherstellen' AND zustand = 'erfolg' ORDER BY gestartet_am DESC LIMIT 1`, [p.id]);
+    vmid = r.rows[0]?.vmid ?? p.vmid ?? null;
+  }
+  if (!vmid || !V.vmidImBereich(vmid)) return { code: 400, body: { error: `Welche VM? Nummer ${V.VMID_VON} bis ${V.VMID_BIS} angeben` } };
+  let cluster;
+  try { cluster = await clusterVms(); } catch (e) { return { code: 502, body: { error: `Proxmox nicht lesbar (${e.message})` } }; }
+  const vm = cluster.get(Number(vmid));
+  if (!vm || vm.type !== 'qemu') return { code: 404, body: { error: `Die VM ${vmid} gibt es im Cluster nicht – erst wiederherstellen` } };
+  if (!vm.node || !KNOTEN_ADRESSEN.has(vm.node)) return { code: 400, body: { error: `Für den Knoten „${vm.node}“ ist kein Umstell-Zugang eingerichtet (PVE_KNOTEN_ADRESSEN)` } };
+
+  // Erst prüfen (vm-auf-virtio.sh --trocken ändert nichts): so gibt es sofort eine Antwort, wenn etwas nicht passt.
+  const t = await knotenBefehl(vm.node, `pruefen ${Number(vmid)}`, 90000);
+  if (t.code !== 0) return { code: 409, body: { error: `Die Prüfung vor dem Umstellen ist nicht bestanden: ${letzteZeile(t.err || t.out) || 'Exit ' + t.code}` } };
+  const r = await knotenBefehl(vm.node, `umstellen ${Number(vmid)}`, 30000);
+  if (r.code !== 0) return { code: 502, body: { error: `Umstellen hat nicht gestartet: ${letzteZeile(r.err || r.out) || 'Exit ' + r.code}` } };
+  const j = await pool.query(`
+    INSERT INTO pc_sicherung_job (station_id, art, vmid, knoten, schritt, text, gestartet_von)
+    VALUES ($1,'umstellen',$2,$3,'umstellung',$4,$5) RETURNING id`, [p.id, Number(vmid), vm.node, 'Umstellung gestartet …', wen]);
+  await ereignis(p.id, 'sicherung-umstellen', wen, `VM ${vmid} auf ${vm.node}: auf virtio umstellen gestartet`);
+  return { code: 200, body: { ok: true, job: Number(j.rows[0].id), vmid: Number(vmid), knoten: vm.node } };
+}
+
+async function jobAbschliessen(j, zustand, text, hinweise = null) {
+  await pool.query(`UPDATE pc_sicherung_job SET zustand=$2, text=$3, hinweise=$4, beendet_am=NOW() WHERE id=$1`, [j.id, zustand, String(text).slice(0, 600), hinweise ? JSON.stringify(hinweise) : null]);
+  await ereignis(j.station_id, `sicherung-${j.art === 'umstellen' ? 'umstellen' : 'wiederherstellen'}-${zustand}`, null, `VM ${j.vmid}: ${String(text).slice(0, 300)}`);
+}
+async function jobSchritt(j, schritt, text) {
+  await pool.query(`UPDATE pc_sicherung_job SET schritt=$2, text=$3, schritt_seit = CASE WHEN schritt IS DISTINCT FROM $2 THEN NOW() ELSE schritt_seit END WHERE id=$1`, [j.id, schritt, String(text).slice(0, 600)]);
+  j.schritt = schritt;
+}
+
+/** Nach dem Restore: machine, EFI-Disk, Netz richten, Beschreibung aus der echten Konfiguration schreiben. */
+async function nachbearbeiten(j) {
+  const pfad = `/nodes/${j.knoten}/qemu/${j.vmid}/config`;
+  const [z] = await stationenLesen(j.station_id);
+  const pcMacs = z ? [z.p_mac, ...macsDerStation(z)].filter(Boolean) : [];
+  let konfig = await pveAPI('GET', pfad);
+  const k = V.konfigKorrektur(konfig, { secureBoot: j.secure_boot, pcMacs, speicher: PVE_VM_SPEICHER });
+  if (Object.keys(k.set).length) {
+    await pveAPI('PUT', pfad, k.set);
+    konfig = await pveAPI('GET', pfad);
+  }
+  // Danach nochmal prüfen: stimmt es jetzt wirklich?
+  const rest = V.konfigKorrektur(konfig, { secureBoot: j.secure_boot, pcMacs, speicher: PVE_VM_SPEICHER });
+  if (Object.keys(rest.set).length) throw new Error(`Die Konfiguration liess sich nicht richten (${Object.keys(rest.set).join(', ')})`);
+  await pveAPI('PUT', pfad, {
+    description: V.beschreibungAusKonfig(konfig, { snapshot: j.snapshot, ns: PC_NS, secureBoot: j.secure_boot, zeit: new Date() }),
+  });
+  return [...k.hinweise, ...rest.hinweise.filter((h) => !k.hinweise.includes(h))];
+}
+
+/** Einen laufenden Auftrag einen Schritt weiterbringen. Wirft nie nach aussen. */
+async function jobNachfuehren(j) {
+  try {
+    if (Date.now() - new Date(j.gestartet_am) > JOB_MAX_STUNDEN * 3600 * 1000) {
+      return await jobAbschliessen(j, 'fehler', `Nach ${JOB_MAX_STUNDEN} Stunden aufgegeben`);
+    }
+    if (j.schritt === 'restore') {
+      const t = await pveAPI('GET', `/nodes/${j.knoten}/tasks/${encodeURIComponent(j.upid)}/status`);
+      if (t.status !== 'stopped') return await jobSchritt(j, 'restore', 'Restore läuft …');
+      if (!/^(OK|WARNINGS)/.test(t.exitstatus || '')) return await jobAbschliessen(j, 'fehler', `Der Restore ist fehlgeschlagen: ${t.exitstatus || 'ohne Angabe'}`);
+      await jobSchritt(j, 'nachbearbeiten', 'Konfiguration wird geprüft und gerichtet …');
+      j.schritt = 'nachbearbeiten';
+    }
+    if (j.schritt === 'nachbearbeiten') {
+      const hinweise = await nachbearbeiten(j);
+      await pool.query('UPDATE pc_sicherung_job SET hinweise = $2 WHERE id = $1', [j.id, JSON.stringify(hinweise)]);
+      if (!j.umstellen_danach) return await jobAbschliessen(j, 'erfolg', 'Wiederhergestellt (startet an SATA). Konfiguration geprüft, Beschreibung neu geschrieben.', hinweise);
+      const r = await knotenBefehl(j.knoten, `umstellen ${Number(j.vmid)}`, 30000);
+      if (r.code !== 0) return await jobAbschliessen(j, 'fehler', `Wiederhergestellt, aber die Umstellung hat nicht gestartet: ${letzteZeile(r.err || r.out) || 'Exit ' + r.code}`, hinweise);
+      await jobSchritt(j, 'umstellung', 'Umstellung auf virtio läuft (Windows startet, Treiber, Umhängen) …');
+      return;
+    }
+    if (j.schritt === 'umstellung') {
+      const r = await knotenBefehl(j.knoten, `status ${Number(j.vmid)}`, 20000);
+      if (r.code !== 0) return; // Knoten kurz nicht erreichbar: nächster Takt
+      const zeilen = r.out.split('\n');
+      const zustand = (zeilen[0] || '').trim();
+      const log = zeilen.slice(1).filter(Boolean).slice(-4).join(' · ').slice(0, 300);
+      if (zustand === 'fertig') {
+        return await jobAbschliessen(j, 'erfolg', j.art === 'wiederherstellen' ? 'Wiederhergestellt und auf virtio umgestellt (Windows läuft von scsi0).' : 'Auf virtio umgestellt (Windows läuft von scsi0).', j.hinweise);
+      }
+      if (zustand === 'fehler') return await jobAbschliessen(j, 'fehler', `Umstellung nicht gelungen (VM läuft, wenn möglich, wieder an SATA): ${log}`, j.hinweise);
+      if (zustand === 'keiner' && Date.now() - new Date(j.schritt_seit) > 3 * 60 * 1000) {
+        return await jobAbschliessen(j, 'fehler', 'Die Umstellung ist auf dem Knoten nicht zu finden (nie gestartet?)', j.hinweise);
+      }
+      await jobSchritt(j, 'umstellung', log || 'Umstellung läuft …');
+    }
+  } catch (e) {
+    console.warn('[sicherungen] Auftrag', j.id + ':', e.message);
+    // Ein Proxmox-Hänger darf den Auftrag nicht beenden; echte Fehler der Nachbearbeitung schon.
+    if (j.schritt === 'nachbearbeiten') await jobAbschliessen(j, 'fehler', `Nach dem Restore: ${String(e.message).slice(0, 300)}`).catch(() => {});
+  }
+}
+
+async function jobsNachfuehren() {
+  if (!pveAPI) return;
+  const r = await pool.query(`SELECT * FROM pc_sicherung_job WHERE zustand = 'laeuft' ORDER BY id`);
+  for (const j of r.rows) await jobNachfuehren(j);
+}
+
+const vmBusCache = new Map(); // "knoten/vmid" -> {zeit, bus}
+/** Wo steht die VM im Cluster, und an welchem Bus hängt die Systemplatte? */
+async function vmInfo(cluster, vmid) {
+  const vm = vmid && cluster ? cluster.get(Number(vmid)) : null;
+  if (!vm || vm.type !== 'qemu') return null;
+  const info = { vmid: Number(vmid), name: vm.name, knoten: vm.node, status: vm.status, bus: null, machine: null, netz: null };
+  const key = `${vm.node}/${vmid}`;
+  const c = vmBusCache.get(key);
+  if (c && Date.now() - c.zeit < 30000) return { ...info, ...c.wert };
+  try {
+    const k = await pveAPI('GET', `/nodes/${vm.node}/qemu/${vmid}/config`);
+    const wert = {
+      bus: k.sata0 ? 'sata' : k.scsi0 ? 'scsi' : k.virtio0 ? 'virtio' : null,
+      machine: k.machine || null, netz: k.net0 ? V.netParsen(k.net0).bruecke : null,
+    };
+    vmBusCache.set(key, { zeit: Date.now(), wert });
+    if (vmBusCache.size > 100) vmBusCache.delete(vmBusCache.keys().next().value);
+    return { ...info, ...wert };
+  } catch { return info; }
 }
 
 // ─── Router ────────────────────────────────────────────────────────
@@ -800,9 +1172,28 @@ function sicherungenRouter(deps = {}) {
         if (g) p.letzte_pbs = { zeit: g.letzte, groesse: g.groesse, pruefung: g.pruefung, anzahl: g.anzahl };
       }
     }
+    // Stand des Abbilds (CT 135 gegen main), VM im Cluster und letzter Auftrag je PC
+    const abbild = await abbildStand(req.query.frisch === '1');
+    let cluster = null;
+    try { cluster = await clusterVms(); } catch { /* ohne Cluster keine VM-Angaben */ }
+    let jobs = new Map();
+    try {
+      const r = await pool.query(`SELECT DISTINCT ON (station_id) * FROM pc_sicherung_job ORDER BY station_id, gestartet_am DESC`);
+      jobs = new Map(r.rows.map((x) => [x.station_id, x]));
+    } catch (e) { console.warn('[sicherungen] Aufträge nicht lesbar:', e.message); }
+    await Promise.all(pcs.map(async (p) => {
+      const job = jobs.get(p.id);
+      p.job = jobZeile(job);
+      // Die VM: die zuletzt wiederhergestellte dieses PCs, sonst die Nummer der Sicherung
+      const vmid = job && job.art === 'wiederherstellen' && job.zustand !== 'fehler' ? job.vmid : (job?.art === 'umstellen' ? job.vmid : p.vmid);
+      p.vm = await vmInfo(cluster, vmid);
+      // Das Abbild, in dem der PC gerade läuft, gegen main
+      const ab = p.live?.erreichbar ? p.live.status?.abbild : null;
+      if (p.live?.erreichbar) p.live_abbild = V.abbildBewerten(ab, abbild.soll);
+    }));
     const einr = einrichtung();
     res.json({
-      pcs, einrichtung: einr, vormerk_fehler: vm.fehler, ns: PC_NS,
+      pcs, einrichtung: einr, vormerk_fehler: vm.fehler, ns: PC_NS, abbild,
       // Für Menschen: was fehlt, was geht deshalb nicht, wer richtet es ein (nie Werte).
       hilfe: S.einrichtungErklaeren(einr, { vormerkFehler: vm.fehler }),
     });
@@ -1005,6 +1396,17 @@ function sicherungenRouter(deps = {}) {
   }
   router.post('/pcs/:id/neustart', kartenAdmin.bestaetigungVerlangen, a((req, res) => fernbedienen(req, res, 'neustart')));
   router.post('/pcs/:id/ausschalten', kartenAdmin.bestaetigungVerlangen, a((req, res) => fernbedienen(req, res, 'ausschalten')));
+
+  // Wiederherstellen und Umstellen: heikel (legt eine VM an bzw. stellt eine um) — mit der Karte
+  // erst nach Bestätigung per E-Mail, wie PC neu starten.
+  router.post('/pcs/:id/wiederherstellen', kartenAdmin.bestaetigungVerlangen, a(async (req, res) => {
+    const r = await wiederherstellenStarten(await pcFuer(req), req.body || {}, wer(req));
+    res.status(r.code).json(r.body);
+  }));
+  router.post('/pcs/:id/umstellen', kartenAdmin.bestaetigungVerlangen, a(async (req, res) => {
+    const r = await umstellenStarten(await pcFuer(req), req.body || {}, wer(req));
+    res.status(r.code).json(r.body);
+  }));
 
   router.use((err, req, res, _next) => {
     console.error('[sicherungen]', err.message);
