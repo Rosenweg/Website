@@ -29,7 +29,7 @@
 #     (hoechstens alle TOT_MIN), in der Kaskade zaehlt er wie busy (die naechsten werden
 #     zugeschaltet), Exit 1 -> Dienstwacht meldet.
 #   * Aufraeumen je Runner-CT: Arbeitsordner (_work) und Build-Caches (~/.cache/rosenweg-*,
-#     go-build), wenn die Platte des CT >= AUFRAEUMEN_AB % ist oder das letzte Aufraeumen
+#     go-build, ~/.gradle-<runner> = GRADLE_USER_HOME je Runner aus der .env), wenn die Platte des CT >= AUFRAEUMEN_AB % ist oder das letzte Aufraeumen
 #     AUFRAEUMEN_TAGE her ist. Nur wenn kein Job wartet und kein Runner des CT busy ist; die
 #     laufenden Dienste des CT werden dafuer kurz gestoppt (busy unmittelbar vorher nochmals
 #     geprueft) und wieder gestartet, danach pct fstrim (Platz zurueck an den Thin-Pool).
@@ -217,7 +217,7 @@ for d in "$@"; do
   [ -d "$d/_work" ] && find "$d/_work" -mindepth 1 -maxdepth 1 -exec rm -rf {} + && echo "GELEERT $d/_work"
 done
 if [ "${CACHES:-0}" = 1 ]; then
-  for c in /home/runner/.cache/rosenweg-* /home/runner/.cache/go-build; do
+  for c in /home/runner/.cache/rosenweg-* /home/runner/.cache/go-build /home/runner/.gradle-rosenweg-runner-*; do
     [ -d "$c" ] && rm -rf "$c" && echo "GELOESCHT $c"
   done
 fi

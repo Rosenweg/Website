@@ -32,7 +32,7 @@ viele Runner tragen, wie Arbeit da ist.
 | Fehler | Exit 1 → Unit `failed` → fällt der Dienstwacht auf (WhatsApp-Gruppe Technik) |
 
 | Tot-Erkennung (01.12.2026) | Dienst aktiv, aber bei GitHub länger als `TOT_MIN` (5) Minuten offline → Neustart (höchstens alle `TOT_MIN`), zählt in der Kaskade wie busy (die nächsten werden zugeschaltet), Exit 1 |
-| Aufräumen (01.12.2026) | je Runner-CT, wenn die Platte ≥ `AUFRAEUMEN_AB` (70) % ist oder das letzte Aufräumen `AUFRAEUMEN_TAGE` (7) her ist, nur ohne wartende Jobs und ohne busy Runner im CT: laufende Runner-Dienste des CT kurz stoppen (busy direkt vorher nochmals geprüft), `_work` aller Runner des CT und `~/.cache/rosenweg-*`, `go-build` löschen, Dienste wieder starten, `pct fstrim` |
+| Aufräumen (01.12.2026) | je Runner-CT, wenn die Platte ≥ `AUFRAEUMEN_AB` (70) % ist oder das letzte Aufräumen `AUFRAEUMEN_TAGE` (7) her ist, nur ohne wartende Jobs und ohne busy Runner im CT: laufende Runner-Dienste des CT kurz stoppen (busy direkt vorher nochmals geprüft), `_work` aller Runner des CT und `~/.cache/rosenweg-*`, `go-build`, `~/.gradle-rosenweg-runner-*` löschen, Dienste wieder starten, `pct fstrim` |
 | Notaufräumen | Platte ≥ `NOT_AB` (88) % und Jobs laufen: nur `_work` der gestoppten Runner des CT, Exit 1 |
 | Thin-Pool | `lvs pve/data` je Knoten ≥ `POOL_MAX` (85) % → Exit 1 |
 
@@ -198,3 +198,11 @@ sieht das SDK also erst nach einem Neustart seines Dienstes. Java bringt weiterh
 `actions/setup-java` (Temurin 17) mit, im Container selbst ist keines installiert. Weitere
 Plattformen oder Build-Tools nachinstallieren: als `runner` mit `JAVA_HOME` auf ein JDK
 `/opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk <Paket>`.
+
+## Gradle je Runner (01.12.2026)
+
+Zwei Runner im selben CT teilten sich `~/.gradle`. Der Abschlussschritt von `gradle/actions`
+stoppt alle Daemons dieses Verzeichnisses und beendete damit den Build des anderen Runners
+(„Gradle build daemon has been stopped: stop command received“, Pakete v7.1.3-rosenweg.12).
+Darum steht in der `.env` jedes Runners `GRADLE_USER_HOME=/home/runner/.gradle-<runner>`.
+Der Wächter räumt diese Ordner beim Aufräumen mit ab.
