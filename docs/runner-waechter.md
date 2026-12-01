@@ -186,3 +186,15 @@ GitHub-gehostet stehen bis zu 20 gleichzeitige Jobs zur Verfügung (davon nur 5 
 Runner (4 Linux, win-runner). Die Grenzen sind darauf abgestimmt: Massen-PR 6 Repos / 15 wartende
 Jobs / 2 Releases, Release-Reihe 2 gleichzeitig, Stau ab 25 Jobs über 20 Minuten oder einem Job über
 45 Minuten. Zu streng gewordene Werte per Umgebung ändern, nicht im Code.
+
+## Android-SDK auf den Runnern
+
+Stand 01.12.2026. In CT 140 (pve2) und CT 145 (pve3) liegt das Android-SDK unter `/opt/android-sdk`
+(Besitzer `runner`, rund 473 MB je Container). Installiert sind die cmdline-tools (13114758),
+`platforms;android-36`, `build-tools;36.0.0` und `platform-tools`; die Lizenzen sind angenommen.
+In der `.env` aller vier Runner-Verzeichnisse stehen `ANDROID_HOME=/opt/android-sdk` und
+`ANDROID_SDK_ROOT=/opt/android-sdk`. Die `.env` wird nur beim Dienststart gelesen, ein Runner
+sieht das SDK also erst nach einem Neustart seines Dienstes. Java bringt weiterhin
+`actions/setup-java` (Temurin 17) mit, im Container selbst ist keines installiert. Weitere
+Plattformen oder Build-Tools nachinstallieren: als `runner` mit `JAVA_HOME` auf ein JDK
+`/opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk <Paket>`.
