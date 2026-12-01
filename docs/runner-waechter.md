@@ -31,7 +31,17 @@ viele Runner tragen, wie Arbeit da ist.
 | Protokoll | Journal (`journalctl -u rw-runner-waechter`), jeder Schaltvorgang eine Zeile |
 | Fehler | Exit 1 → Unit `failed` → fällt der Dienstwacht auf (WhatsApp-Gruppe Technik) |
 
-Schwellen in der Konfiguration: `IDLE_MIN`, `LAST_MAX`, `LABEL`, `TROCKEN=1`.
+| Tot-Erkennung (01.12.2026) | Dienst aktiv, aber bei GitHub länger als `TOT_MIN` (5) Minuten offline → Neustart (höchstens alle `TOT_MIN`), zählt in der Kaskade wie busy (die nächsten werden zugeschaltet), Exit 1 |
+| Aufräumen (01.12.2026) | je Runner-CT, wenn die Platte ≥ `AUFRAEUMEN_AB` (70) % ist oder das letzte Aufräumen `AUFRAEUMEN_TAGE` (7) her ist, nur ohne wartende Jobs und ohne busy Runner im CT: laufende Runner-Dienste des CT kurz stoppen (busy direkt vorher nochmals geprüft), `_work` aller Runner des CT und `~/.cache/rosenweg-*`, `go-build`, `~/.gradle-rosenweg-runner-*` löschen, Dienste wieder starten, `pct fstrim` |
+| Notaufräumen | Platte ≥ `NOT_AB` (88) % und Jobs laufen: nur `_work` der gestoppten Runner des CT, Exit 1 |
+| Thin-Pool | `lvs pve/data` je Knoten ≥ `POOL_MAX` (85) % → Exit 1 |
+
+Schwellen in der Konfiguration: `IDLE_MIN`, `LAST_MAX`, `LABEL`, `TROCKEN=1`, `TOT_MIN`,
+`AUFRAEUMEN_AB`, `AUFRAEUMEN_TAGE`, `NOT_AB`, `POOL_MAX`.
+
+Anlass: Am 30.11.2026 lief der Thin-Pool auf pve2 voll (überbucht), CT 140 und CT 149 wurden
+read-only, der Listener von Runner 1 stürzte bei jedem Start ab, der Dienst blieb aber „active“.
+Der Wächter zählte ihn als idle und schaltete 1,5 Tage lang nichts zu.
 
 ## Einrichten
 
@@ -176,3 +186,23 @@ GitHub-gehostet stehen bis zu 20 gleichzeitige Jobs zur Verfügung (davon nur 5 
 Runner (4 Linux, win-runner). Die Grenzen sind darauf abgestimmt: Massen-PR 6 Repos / 15 wartende
 Jobs / 2 Releases, Release-Reihe 2 gleichzeitig, Stau ab 25 Jobs über 20 Minuten oder einem Job über
 45 Minuten. Zu streng gewordene Werte per Umgebung ändern, nicht im Code.
+
+## Android-SDK auf den Runnern
+
+Stand 01.12.2026. In CT 140 (pve2) und CT 145 (pve3) liegt das Android-SDK unter `/opt/android-sdk`
+(Besitzer `runner`, rund 473 MB je Container). Installiert sind die cmdline-tools (13114758),
+`platforms;android-36`, `build-tools;36.0.0` und `platform-tools`; die Lizenzen sind angenommen.
+In der `.env` aller vier Runner-Verzeichnisse stehen `ANDROID_HOME=/opt/android-sdk` und
+`ANDROID_SDK_ROOT=/opt/android-sdk`. Die `.env` wird nur beim Dienststart gelesen, ein Runner
+sieht das SDK also erst nach einem Neustart seines Dienstes. Java bringt weiterhin
+`actions/setup-java` (Temurin 17) mit, im Container selbst ist keines installiert. Weitere
+Plattformen oder Build-Tools nachinstallieren: als `runner` mit `JAVA_HOME` auf ein JDK
+`/opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk <Paket>`.
+
+## Gradle je Runner (01.12.2026)
+
+Zwei Runner im selben CT teilten sich `~/.gradle`. Der Abschlussschritt von `gradle/actions`
+stoppt alle Daemons dieses Verzeichnisses und beendete damit den Build des anderen Runners
+(„Gradle build daemon has been stopped: stop command received“, Pakete v7.1.3-rosenweg.12).
+Darum steht in der `.env` jedes Runners `GRADLE_USER_HOME=/home/runner/.gradle-<runner>`.
+Der Wächter räumt diese Ordner beim Aufräumen mit ab.

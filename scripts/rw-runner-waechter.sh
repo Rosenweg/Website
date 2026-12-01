@@ -23,6 +23,19 @@
 # Fortschritt, Warteschlange und Auslastung ans NOC. API-Last: Laufliste je
 # Repo mit ETag (304 zaehlt nicht), nur laufende Laeufe holen Jobs.
 #
+# Seit 01.12.2026 zusaetzlich (Ausfall 30.11.: Thin-Pool pve2 voll, CT 140 read-only, Runner 1
+# 1,5 Tage tot, aber als "idle" gezaehlt, also kein Zuschalten):
+#   * Tot-Erkennung: Dienst aktiv, aber bei GitHub laenger als TOT_MIN offline -> Neustart
+#     (hoechstens alle TOT_MIN), in der Kaskade zaehlt er wie busy (die naechsten werden
+#     zugeschaltet), Exit 1 -> Dienstwacht meldet.
+#   * Aufraeumen je Runner-CT: Arbeitsordner (_work) und Build-Caches (~/.cache/rosenweg-*,
+#     go-build, ~/.gradle-<runner> = GRADLE_USER_HOME je Runner aus der .env), wenn die Platte des CT >= AUFRAEUMEN_AB % ist oder das letzte Aufraeumen
+#     AUFRAEUMEN_TAGE her ist. Nur wenn kein Job wartet und kein Runner des CT busy ist; die
+#     laufenden Dienste des CT werden dafuer kurz gestoppt (busy unmittelbar vorher nochmals
+#     geprueft) und wieder gestartet, danach pct fstrim (Platz zurueck an den Thin-Pool).
+#     Ab NOT_AB % auch waehrend Jobs: _work der gestoppten Runner des CT.
+#   * Thin-Pool je Knoten (lvs data_percent): ab POOL_MAX % Fehler -> Exit 1 -> Dienstwacht.
+#
 # Aufruf: rw-runner-waechter [--trocken]   (Trockenlauf: nur ausgeben)
 # Fehler -> Exit 1 + Journal; das failed-Unit faellt der Dienstwacht auf.
 set -euo pipefail
@@ -51,6 +64,8 @@ export MESS_S="${MESS_S:-20}" MESSUNGEN="${MESSUNGEN:-3}" WIN_VM="${WIN_VM:-142}
 export RELEASE_QUEUE="${RELEASE_QUEUE:-0}" RELEASE_PARALLEL_MAX="${RELEASE_PARALLEL_MAX:-2}" RELEASE_PRUEF_S="${RELEASE_PRUEF_S:-300}"
 export RELEASE_WORKFLOW="${RELEASE_WORKFLOW:-app.yml}" RELEASE_BRANCH="${RELEASE_BRANCH:-main}" STAU_S="${STAU_S:-1200}"
 export LOKAL_IP="${LOKAL_IP:-100.64.2.21}"
+export TOT_MIN="${TOT_MIN:-5}" AUFRAEUMEN_AB="${AUFRAEUMEN_AB:-70}" AUFRAEUMEN_TAGE="${AUFRAEUMEN_TAGE:-7}"
+export NOT_AB="${NOT_AB:-88}" POOL_MAX="${POOL_MAX:-85}" POOL_VG="${POOL_VG:-pve}" POOL_LV="${POOL_LV:-data}"
 [ -r "$APP_KEY" ] || { echo "rw-runner-waechter: App-Schluessel $APP_KEY fehlt" >&2; exit 1; }
 mkdir -p "$(dirname "$STATE")"
 
@@ -191,6 +206,51 @@ def messen_ct(ip, ct, units):
         except (ValueError, IndexError):
             pass
     return aus
+
+# ── Aufraeumen und Platte (01.12.2026) ──
+# Nur feste Pfade unter /home/runner; das Runner-Verzeichnis kommt aus WorkingDirectory der
+# Unit und muss /home/runner/actions-runner[-N] sein, sonst wird nichts geloescht.
+AUFRAEUMEN_SH = r"""
+set -u
+for d in "$@"; do
+  case "$d" in /home/runner/actions-runner|/home/runner/actions-runner-[0-9]*) ;; *) echo "UEBERSPRUNGEN $d"; continue;; esac
+  [ -d "$d/_work" ] && find "$d/_work" -mindepth 1 -maxdepth 1 -exec rm -rf {} + && echo "GELEERT $d/_work"
+done
+if [ "${CACHES:-0}" = 1 ]; then
+  for c in /home/runner/.cache/rosenweg-* /home/runner/.cache/go-build /home/runner/.gradle-rosenweg-runner-*; do
+    [ -d "$c" ] && rm -rf "$c" && echo "GELOESCHT $c"
+  done
+fi
+df --output=pcent / | tail -1 | tr -dc 0-9; echo
+"""
+
+def ct_befehl(ip, cmd):
+    return cmd if ip == E["LOKAL_IP"] else ssh(ip, [" ".join(shlex.quote(x) for x in cmd)])
+
+def ct_platte(ip, ct):
+    p = run(ct_befehl(ip, ["pct", "exec", ct, "--", "df", "--output=pcent", "/"]))
+    try: return int(re.sub(r"\D", "", p.stdout.splitlines()[-1]))
+    except (IndexError, ValueError): return None
+
+def arbeitsordner(r):
+    p = run(ct_befehl(r["ip"], ["pct", "exec", r["ct"], "--", "systemctl", "show", "-p", "WorkingDirectory", "--value", r["unit"]]))
+    return p.stdout.strip()
+
+def pool_prozent(ip):
+    cmd = ct_befehl(ip, ["lvs", "--noheadings", "-o", "data_percent", "%s/%s" % (E["POOL_VG"], E["POOL_LV"])])
+    p = run(cmd)
+    try: return float(p.stdout.strip().replace(",", "."))
+    except ValueError: return None
+
+def aufraeumen(ip, ct, rs, caches):
+    """_work der Runner rs (und mit caches die Build-Caches) im CT leeren, danach fstrim."""
+    ordner = [o for o in (arbeitsordner(r) for r in rs) if o]
+    cmd = ["pct", "exec", ct, "--", "env", "CACHES=%d" % int(caches), "sh", "-c", AUFRAEUMEN_SH, "x"] + ordner
+    p = subprocess.run(ct_befehl(ip, cmd), capture_output=True, text=True, timeout=900)
+    zeilen = [z for z in p.stdout.splitlines() if z.strip()]
+    nachher = zeilen[-1] if zeilen and zeilen[-1].isdigit() else "?"
+    t = run(ct_befehl(ip, ["pct", "fstrim", ct]))
+    return len([z for z in zeilen if z.startswith(("GELEERT", "GELOESCHT"))]), nachher, (t.stdout.strip() or t.stderr.strip())[-80:]
 
 def messen_vm(vmid):
     p = run(["qm", "status", vmid, "--verbose"])
@@ -404,9 +464,26 @@ try:
         if r["busy"] or not r["aktiv"]:
             z["zuletzt_busy"] = now
         if not r["aktiv"]: z["aktiv_seit"] = now
+        # Tot: Dienst laeuft, GitHub sieht ihn aber nicht (z.B. CT read-only, Listener stuerzt ab)
+        if r["aktiv"] and not r["online"]:
+            z.setdefault("offline_seit", now)
+        else:
+            z.pop("offline_seit", None)
+        r["tot"] = r["aktiv"] and now - z.get("offline_seit", now) >= int(E["TOT_MIN"]) * 60
+
+    stoerungen = []
+    for r in runner:
+        if not r["tot"]: continue
+        z = zustand[r["name"]]
+        minuten = (now - z["offline_seit"]) // 60
+        stoerungen.append("%s seit %d Min offline, Dienst laeuft" % (r["name"], minuten))
+        if now - z.get("neustart", 0) >= int(E["TOT_MIN"]) * 60:
+            z["neustart"] = now
+            log("%s ist tot (seit %d Min offline bei GitHub, Dienst aktiv) -> Neustart" % (r["name"], minuten), err=True)
+            if not TROCKEN: ctl(r, "restart", r["unit"])
 
     log("Zustand: wartend=%d; %s" % (wartend, ", ".join(
-        "%s=%s" % (r["name"][-1], "busy" if r["busy"] else ("idle" if r["aktiv"] else "aus")) for r in runner)))
+        "%s=%s" % (r["name"][-1], "busy" if r["busy"] else ("tot" if r["tot"] else ("idle" if r["aktiv"] else "aus"))) for r in runner)))
 
     letzter = zustand.get("_letzter")
     def schalten(text):
@@ -423,13 +500,14 @@ try:
     else:
         # ── Zuschalten: niedrigster ausgeschalteter, alle Vorgaenger an und busy ──
         ziel = next((i for i, r in enumerate(runner) if not r["aktiv"]), None)
-        if ziel is not None and wartend > 0 and all(r["aktiv"] and r["busy"] for r in runner[:ziel]):
+        if ziel is not None and wartend > 0 and all(r["aktiv"] and (r["busy"] or r["tot"]) for r in runner[:ziel]):
             r = runner[ziel]
             last = knoten_last(r["ip"])
             if last >= LAST_MAX:
                 log("Zuschalten %s verzichtet: Last %s %.1f >= %.1f" % (r["name"], r["ip"], last, LAST_MAX))
             else:
-                schalten("Zuschalten %s (Vorgaenger busy, %d Job(s) warten, Last %.1f)" % (r["name"], wartend, last))
+                schalten("Zuschalten %s (Vorgaenger busy%s, %d Job(s) warten, Last %.1f)" % (
+                    r["name"], " oder tot" if any(x["tot"] for x in runner[:ziel]) else "", wartend, last))
                 if not TROCKEN:
                     p = ctl(r, "start", r["unit"])
                     if p.returncode: raise RuntimeError("Start %s: %s" % (r["name"], p.stderr.strip()))
@@ -456,6 +534,42 @@ try:
                             p = ctl(r, "stop", r["unit"])
                             if p.returncode: raise RuntimeError("Stopp %s: %s" % (r["name"], p.stderr.strip()))
                             r["aktiv"] = False
+
+    # ── Aufraeumen je Runner-CT und Thin-Pool je Knoten (01.12.2026) ──
+    aufr = zustand.setdefault("_aufraeumen", {})
+    for ck in dict.fromkeys((r["ip"], r["ct"]) for r in runner):
+        ip, ct = ck
+        im_ct = [r for r in runner if (r["ip"], r["ct"]) == ck]
+        platte = ct_platte(ip, ct)
+        if platte is None: continue
+        schluessel = "%s/%s" % ck
+        aufr.setdefault(schluessel, now)   # Wochenfrist ab dem ersten Lauf, nicht sofort alles leeren
+        faellig = platte >= int(E["AUFRAEUMEN_AB"]) or now - aufr[schluessel] >= int(E["AUFRAEUMEN_TAGE"]) * 86400
+        if faellig and wartend == 0 and not any(r["busy"] for r in im_ct):
+            neu = {x["name"]: x for x in api("/orgs/%s/actions/runners" % ORG, tok)["runners"]}
+            if any(neu.get(r["name"], {}).get("busy") for r in im_ct):
+                log("Aufraeumen CT %s verschoben: inzwischen busy" % ct)
+                continue
+            an = [r for r in im_ct if r["aktiv"]]
+            schalten("Aufraeumen CT %s (Platte %d%%): Arbeitsordner und Build-Caches" % (ct, platte))
+            if TROCKEN: continue
+            for r in an: ctl(r, "stop", r["unit"])
+            try:
+                n, nachher, trim = aufraeumen(ip, ct, im_ct, caches=True)
+            finally:
+                for r in an: ctl(r, "start", r["unit"])
+            aufr[schluessel] = now
+            log("Aufraeumen CT %s: %d Ordner geleert, Platte jetzt %s%%, fstrim %s" % (ct, n, nachher, trim))
+        elif platte >= int(E["NOT_AB"]):
+            aus = [r for r in im_ct if not r["aktiv"]]
+            stoerungen.append("CT %s Platte %d%%" % (ct, platte))
+            if aus and not TROCKEN:
+                n, nachher, trim = aufraeumen(ip, ct, aus, caches=False)
+                log("Notaufraeumen CT %s (Platte %d%%, Jobs laufen): %d Arbeitsordner gestoppter Runner geleert, jetzt %s%%" % (ct, platte, n, nachher), err=True)
+    for ip in dict.fromkeys(r["ip"] for r in runner):
+        pz = pool_prozent(ip)
+        if pz is not None and pz >= float(E["POOL_MAX"]):
+            stoerungen.append("Thin-Pool %s/%s auf %s bei %.1f%%" % (E["POOL_VG"], E["POOL_LV"], ip, pz))
 
     release = None
     try:
@@ -511,6 +625,10 @@ try:
                         "trocken": TROCKEN, "letzter_schaltvorgang": letzter, "api_aufrufe": dict(calls),
                         "release": release, "stau": stau, "offen": offen})
     log("API-Aufrufe in diesem Lauf: %d (davon 304: %d)" % (calls["gesamt"], calls["304"]))
+    if stoerungen:
+        # Unit failed -> Dienstwacht (WhatsApp Technik); geschaltet und berichtet ist schon
+        log("STOERUNG: " + "; ".join(stoerungen), err=True)
+        sys.exit(1)
 except Exception as e:
     log("FEHLER: %s" % e, err=True)
     try:
