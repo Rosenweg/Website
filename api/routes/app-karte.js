@@ -220,7 +220,13 @@ function appKarteRoutes(app, deps) {
   async function zugangSperren(key, paket, email, durch) {
     await pool.query(`INSERT INTO app_zugang_sperren (eltern_key, app, email, created_by) VALUES ($1,$2,$3,$4)
                       ON CONFLICT (eltern_key, app) DO NOTHING`, [key, paket, String(email || '').toLowerCase(), String(durch || '').slice(0, 200)]);
-    if (Math.random() < 0.02) pool.query("DELETE FROM app_zugang_sperren WHERE created_at < NOW() - INTERVAL '90 days'").catch(() => {});
+    if (Math.random() < 0.02) sperrenAufraeumen().catch(() => {});
+  }
+  // Nur Sperren wegraeumen, deren Haupt-Sitzung widerrufen oder abgelaufen ist (sie ist dann ohnehin tot).
+  // Nie nach Alter und nie 'konto:'-Sperren (ohne Eltern-Zeile): die gehen nur ueber zugang-zulassen.
+  async function sperrenAufraeumen() {
+    return (await pool.query(`DELETE FROM app_zugang_sperren s WHERE s.eltern_key NOT LIKE 'konto:%'
+        AND NOT EXISTS (SELECT 1 FROM app_karten_sitzungen e WHERE e.id = s.eltern_key AND e.revoked_at IS NULL AND e.expires_at > NOW())`)).rowCount || 0;
   }
   async function zugangZulassen(key, paket) {
     return (await pool.query('DELETE FROM app_zugang_sperren WHERE eltern_key = $1 AND app = $2', [key, paket])).rowCount || 0;
@@ -1057,7 +1063,7 @@ function appKarteRoutes(app, deps) {
     }
   });
 
-  return { tabellen, karteEntzogen };
+  return { tabellen, karteEntzogen, sperrenAufraeumen };
 }
 
 /**

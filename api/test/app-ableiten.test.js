@@ -444,3 +444,14 @@ test('app_pfade sperrt Wiederzulassen und Entziehen fuer Kind-Token', () => {
   assert.equal(ap.erlaubt(s, 'POST', 'apps/sitzung/zugang-zulassen', r, REGISTER), false);
   assert.equal(ap.erlaubt(s, 'POST', 'apps/sitzungen/ks_x/apps/ch.rosenweg4303.salz/zulassen', r, REGISTER), false);
 });
+
+test('Sperren verfallen nicht nach Alter: nur die einer toten Haupt-Sitzung werden aufgeraeumt, konto:-Sperren nie', async () => {
+  const x = dienst(() => ({ rows: [], rowCount: 1 }));
+  assert.equal(await x.d.sperrenAufraeumen(), 1);
+  const q = x.anfragen.find(a => /^DELETE FROM app_zugang_sperren/.test(a.sql)).sql;
+  assert.doesNotMatch(q, /INTERVAL|created_at/, 'kein Alterskriterium, auch eine 90 Tage alte Sperre einer gueltigen Haupt-Sitzung bleibt');
+  assert.match(q, /s\.eltern_key NOT LIKE 'konto:%'/);
+  assert.match(q, /NOT EXISTS \(SELECT 1 FROM app_karten_sitzungen e WHERE e\.id = s\.eltern_key AND e\.revoked_at IS NULL AND e\.expires_at > NOW\(\)\)/);
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'routes', 'app-karte.js'), 'utf8');
+  assert.doesNotMatch(src, /DELETE FROM app_zugang_sperren WHERE created_at/);
+});
