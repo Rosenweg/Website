@@ -2,9 +2,9 @@
 
 Stand 01.12.2026 · Grundlage: `Rosenweg/Website` origin/main (bd998ca), `commons-rosenweg` (Modul `cloud`), `android-sip-rosenweg` (Rosenweg Gerät), `rosenweg-basis`, `rosenweg-agent`, `os-stationen` · nur Plan, nichts geändert
 
-Entschieden: Stefan hat am 01.12.2026 alle 14 Empfehlungen aus Abschnitt 6 übernommen. Die Wellen unten folgen dem, macOS kommt zuletzt.
+Entschieden: Stefan hat am 01.12.2026 alle 14 Empfehlungen aus Abschnitt 6 übernommen. Die Wellen unten folgen dem. Präzisierung am selben Tag: private Windows-, macOS- und Debian-Rechner sind Pflichtziele, macOS braucht keine Team-ID.
 
-Auftrag Stefan 01.12.2026: einmal anmelden, dann sind alle Rosenweg-Apps angemeldet; Abmelden und Sperren zentral. (A) Android, private Handys: Begleit-App „Rosenweg Anmeldung“ mit derselben Schnittstelle wie Rosenweg Gerät. (B) Desktop: Kerberos auf Domänen-PCs und Stationen, gemeinsamer Token-Speicher auf privaten Rechnern.
+Auftrag Stefan 01.12.2026: einmal anmelden, dann sind alle Rosenweg-Apps angemeldet; Abmelden und Sperren zentral. (A) Android, private Handys: Begleit-App „Rosenweg Anmeldung“ mit derselben Schnittstelle wie Rosenweg Gerät. (B) Desktop: Kerberos auf Domänen-PCs und Stationen, ein Broker je Benutzer mit gemeinsamem Token-Speicher auf privaten Windows-, macOS- und Debian-Rechnern.
 
 Feste Vorgaben (hier nicht neu diskutiert): Die Begleit-App kommt **nie absichtlich** auf ein geteiltes Telefon (Abschnitt 2.5). Rosenweg Gerät bleibt der Weg dort. Die Rosenweg-Karte meldet weiterhin allein an (Entscheid 26.11.2026). IPv6 wird nirgends umgangen.
 
@@ -129,28 +129,75 @@ Zu ändern in der Basis: Abmelden an Stationen/Domäne ausblenden (die Windows- 
 
 ### 3.2 Privater Rechner: Rosenweg-Anmeldedienst (Broker je Benutzer)
 
-Ein kleines Programm je Benutzer hält die Haupt-Anmeldung (Browser einmal, oder „Mit dem Handy anmelden“), die Apps holen über **denselben** Server-Endpunkt wie auf Android (`/api/apps/sitzung/ableiten`) ein Kind-Token (5 min, je App, Widerruf je App, Kaskade beim Abmelden). Die Basis bekommt dafür `BrokerKonto implements Zugangsquelle` und einen einheitlichen IPC-Vertrag `zustand` / `zugang_token(app)` / `abmelden` / `ereignisse` (Abonnement).
+**Pflichtziele (Stefan 01.12.2026): private Windows-, macOS- und Debian-Rechner.** Domänen-PCs und Stationen brauchen den Broker nicht (3.1), dürfen ihn aber installieren (Notebook unterwegs).
 
-| | Windows | Linux | macOS |
-|---|---|---|---|
-| Prozess | kleines Infobereich-Programm **je Benutzer**, Autostart `HKCU\…\Run`, kein Administrator, **kein** SYSTEM-Dienst (ein SYSTEM-Dienst bediente fremde Benutzer und bräuchte einen Zweitweg zum Benutzer) | `systemd --user`-Dienst `rosenweg-anmeldung.service` mit D-Bus-Namen `ch.rosenweg4303.Anmeldung` (Session-Bus), Tray optional | Menüleisten-Programm je Benutzer (LaunchAgent), kein Root |
-| Token-Speicher | Refresh-Token mit **DPAPI** (`CryptProtectData`, Benutzer-gebunden) unter `%LOCALAPPDATA%\Rosenweg\anmeldung`, Rechte nur der Benutzer | **Secret Service** (libsecret), ein Eintrag `service=rosenweg-anmeldung`; wo keiner da ist, nur im Speicher (wie heute auf Stationen) | Schlüsselbund mit **gemeinsamer Access Group** (siehe 3.3) |
-| IPC | **Named Pipe** `\\.\pipe\rosenweg-anmeldung-<SID>-<Sitzung>`, DACL nur dieser SID, `PIPE_REJECT_REMOTE_CLIENTS`, Aufrufer über `GetNamedPipeClientProcessId` | D-Bus-Methoden; Aufrufer über `GetConnectionCredentials` (UID, PID); Session-Bus ist ohnehin nur für den Benutzer erreichbar | XPC-Dienst des Programms; Aufrufer-Prüfung über die Code-Signatur (Team-ID) |
-| Prüfung des Aufrufers | Pfad des Programms gegen die Installationsordner der Rosenweg-Apps; **Authenticode-Signatur nur, wenn `WINDOWS_ZERTIFIKAT_*` eingerichtet ist** (heute nicht) | `/proc/<pid>/exe` gegen `/opt/rosenweg-*`/Paketliste | Code-Signatur und Team-ID über `SecCode` (stark) |
-| Kein Broker da | Apps nehmen die eigene Anmeldung | wie links | wie links |
+Ein kleines Programm je Benutzer, „Rosenweg Anmeldung“ (wie die Begleit-App auf Android, gleicher Name), hält die Haupt-Anmeldung. Die Apps holen über **denselben** Server-Endpunkt wie auf Android (`/api/apps/sitzung/ableiten`) ein Kind-Token (5 min, je App, Widerruf je App, Kaskade beim Abmelden). Die Basis bekommt `BrokerKonto implements Zugangsquelle` und einen einheitlichen Vertrag über einen lokalen Socket (JSON je Zeile): `zustand`, `zugang_token(app)`, `abmelden`, `ereignisse` (Abonnement, damit Apps beim Abmelden sofort reagieren).
 
-Entscheid der Bauform (Frage 8): Windows in **Go** im Repo `rosenweg-agent` (dort liegen SSPI, Dienst-Gerüst) oder als Flutter-Programm in der Basis. Empfehlung: **eigenes kleines Programm** (Go für Windows und Linux, Swift oder Flutter für macOS), damit kein App-Start den Broker braucht; die Basis spricht nur das Protokoll.
+**Bauform (Empfehlung): ein Broker in Go für alle drei Systeme**, ein Repo `rosenweg-anmeldung-desktop`, statisch gebaut, rund 10 MB, ohne Flutter-Laufzeit. Gründe:
+- **Aufruferprüfung** braucht Betriebssystemaufrufe, die Dart nicht anbietet: `SO_PEERCRED` (Linux), `LOCAL_PEERPID` (macOS), `GetNamedPipeClientProcessId` (Windows). In Go gibt es sie fertig (`x/sys`, `go-winio`); in Dart wäre ein Zusatzstück in C nötig (Dart gibt den Socket-Deskriptor nicht heraus).
+- Läuft ohne Fenster als Dienst des Benutzers, startet in Millisekunden, kein Bildschirmaufbau.
+- `rosenweg-agent` zeigt schon, dass Go für Windows/Linux bei Rosenweg läuft (SSPI, `svc`, `.deb`-Gerüst, `go 1.26`).
+- Oberfläche ohne Toolkit: Anmelden öffnet den Browser (PKCE, Rücksprung `http://localhost:<port>/anmeldung`, die Authentik-Regel gibt es schon); „Mit dem Handy anmelden“ und der Status sind eine **lokale Seite** (`http://127.0.0.1:<port>/` mit Zufallswort), kein QR-Widget nötig. Ein Infobereich-/Menüleistensymbol (Anmelden, Status, Abmelden, Beenden) ist ein Zusatz (`systray`), unter Debian nur mit AppIndicator, sonst Benachrichtigung und Befehl `rosenweg-anmeldung abmelden`.
+- Gegenvorschlag Flutter (Code der Basis wiederverwenden: PKCE, Kerberos, PC/SC, Updater, Logo, Release-Vorlage). Spricht dagegen: Aufruferprüfung, Hintergrundbetrieb. Den Kartenleser (PC/SC) lassen wir beim Broker weg: Browser und Handy-QR genügen auf privaten Rechnern, die Karte bleibt für das Handy.
+- **Spike vor Welle 6 (S):** Dart-Apps sprechen mit dem Broker (Unix-Socket in `dart:io` auf Linux/macOS, Named Pipe unter Windows über `dart:ffi` oder AF_UNIX), Aufruferprüfung in Go.
 
-### 3.3 macOS: Access Group und Team-ID
+#### Gemeinsame Vorgaben (alle drei Systeme)
 
-- Einträge in der **Data-Protection-Keychain** mit `kSecAttrAccessGroup = <TeamID>.ch.rosenweg4303.anmeldung`; jede App trägt das Entitlement `keychain-access-groups`. Nur Programme mit **derselben Team-ID** kommen daran; ein fremdes Programm des gleichen Benutzers nicht. Das ist der einzige Weg dieses Plans mit echtem Schutz gegen fremde Programme.
-- Voraussetzung: **Developer-ID-Signatur mit Team-ID** (Apple Developer Program) und Provisioning Profile für das eingeschränkte Entitlement (zu bestätigen). Heute baut die Basis macOS **ad hoc** signiert und nutzt bewusst `usesDataProtectionKeychain: false` (siehe `schluesselbund.dart`). Die Secrets `MACOS_*` und `NOTAR_*` sind vorgesehen, aber der Plan `flutter-apps` nennt das Developer Program als offene Grenze. **Prüfung der Workflows (01.12.2026):** In den Xcode-Projekten (`rosenweg-salz/ios`, Vorlage und Beispiel der Basis, `wt-wetter`) steht `DEVELOPMENT_TEAM = D9UDWRZ242`, eingetragen von Stefan (Merge 26.11.2026). Der Release-Workflow `macos.yml` kennt `MACOS_ZERTIFIKAT_P12` („Developer ID Application“), `NOTAR_KEY_P8`, `NOTAR_KEY_ID`, `NOTAR_ISSUER`, aber nur **optional**; ob diese Secrets gesetzt sind und die Notarisierung je lief, ließ sich ohne `admin:org` nicht sehen. Die Team-ID ist also bekannt, **die Frage ist nicht als geklärt zu führen**, bis Stefan bestätigt, dass `D9UDWRZ242` ein bezahltes Apple Developer Program mit Developer-ID-Zertifikat ist. Ohne Team-ID kein gemeinsamer Speicher auf macOS: dann bleibt es bei der eigenen Anmeldung je App, und der Broker-Weg gilt nur für Windows und Linux.
-- Mit Team-ID entfällt auf macOS der Broker-Prozess: alle Apps lesen dieselbe Access Group (Haupt-Token) und fragen den Server selbst nach einem Kind-Token. **Abwägung:** dann hält jede App das Haupt-Token; ein Broker (XPC) hielte es nur selbst. Empfehlung: Broker-Prozess auch auf macOS, Access Group nur für dessen Speicher und die Prüfung der Aufrufer.
-- iOS: dieselbe Access Group wäre einfach, aber iOS ist nicht verteilt (kein Developer Program); nicht Teil dieses Plans.
+| Punkt | Festlegung |
+|---|---|
+| Haupt-Token | Authentik-Refresh-Token (Browser) oder Karten-/QR-/Handy-Sitzung wie auf Android; verlässt den Broker nie, Kind-Tokens nur im Speicher der Apps |
+| Apps finden den Broker | fester, nur dem Benutzer zugänglicher Pfad (siehe unten); Datei/Socket nicht da → Rückfall auf die eigene Anmeldung der App, mit Hinweis „Rosenweg Anmeldung installieren“ (Link /apps) |
+| Abmelden | Broker (Menü, Befehl, lokale Seite) widerruft die Haupt-Sitzung am Server (Kaskade auf alle Kinder), löscht das Token, schickt `abgemeldet` an alle Abonnenten; Apps zeigen dann ihren Anmeldeschirm. Der „Abmelden“-Knopf der Apps wird zu „In Rosenweg Anmeldung abmelden“ (startet/öffnet den Broker). Abmeldung am Betriebssystem meldet **nicht** ab (privater Rechner, Wunsch der Person; Option „beim Abmelden vom Rechner auch abmelden“) |
+| Updates | Der Broker prüft täglich `GET /api/apps/index.json` (Eintrag `rosenweg-anmeldung-desktop`, Dateien `windows`, `macos`, `linux-deb`) nach derselben Regel wie `aktualisierung.dart`: Größe und SHA-256 prüfen, Installieren **nur nach Klick**, aus auf verwalteten Installationen (GPO). Der Eintrag kommt wie die anderen Apps über `apps-release` ins Register |
+| Mehrere Benutzer | je Benutzer und Sitzung ein Broker, nie ein gemeinsamer Zustand |
+
+#### Windows (privat)
+
+| | |
+|---|---|
+| Installation | Installer je Benutzer (ohne Administrator), Ziel `%LOCALAPPDATA%\Programs\Rosenweg\Anmeldung` oder, mit Administrator, `Program Files`; gleicher Installer-Weg wie die Flutter-Apps (SmartScreen fragt einmal, solange kein Zertifikat) |
+| Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; kein SYSTEM-Dienst (der bediente fremde Benutzer) |
+| Token-Speicher | Refresh-Token mit **DPAPI** (`CryptProtectData`, Benutzer) in `%LOCALAPPDATA%\Rosenweg\anmeldung\token.bin`, Datei-Rechte nur der Benutzer; beim Deinstallieren gelöscht |
+| Apps finden ihn | Named Pipe `\\.\pipe\rosenweg-anmeldung-<SID>` (Name aus der SID des Benutzers), DACL nur diese SID, `PIPE_REJECT_REMOTE_CLIENTS` |
+| Aufruferprüfung | `GetNamedPipeClientProcessId` → Pfad der Datei gegen die Rosenweg-Ordner; Authenticode nur mit `WINDOWS_ZERTIFIKAT_*`. **Zu prüfen:** wohin die Flutter-Apps privat installieren; liegen sie im Benutzerordner, kann der Benutzer (und Schadsoftware des Benutzers) das Programm austauschen, die Pfadprüfung ist dann nur ein Anstandsschutz |
+
+#### macOS (privat), Standard ohne Team-ID
+
+Der Weg ohne Keychain Access Group ist der **Standard**. Er läuft mit der heutigen Ad-hoc-Signatur der Basis; die Access Group bleibt eine spätere Option (3.3).
+
+| | |
+|---|---|
+| Installation | `.pkg` bzw. App in `/Applications`; Gatekeeper fragt beim ersten Start wie bei den übrigen Apps (ad hoc, nicht notarisiert, solange kein Developer-ID-Zertifikat) |
+| Autostart | LaunchAgent `~/Library/LaunchAgents/ch.rosenweg4303.anmeldung.plist` (`RunAtLoad`, `KeepAlive`), beim ersten Start angelegt und mit `launchctl bootstrap gui/<uid>` geladen; läuft nur in der Sitzung des Benutzers, kein Root |
+| Token-Speicher | **eigener Eintrag des Brokers** im Schlüsselbund des Benutzers (Generic Password, `kSecClassGenericPassword`, klassischer Anmelde-Schlüsselbund, **kein** Data-Protection-Keychain und keine Access Group); nur der Broker liest ihn, die Apps sehen nur Kind-Tokens. **Zu prüfen (Spike):** bei einer ad hoc signierten App ändert sich mit jedem Update die Code-Identität, und der Schlüsselbund fragt dann einmal „Immer erlauben“. Das ist lästig, kein Sicherheitsproblem. Rückfall, wenn es stört: offener Zugriff für den eigenen Benutzer plus Dateischutz, gleiche Stufe wie unter Linux |
+| Apps finden ihn | Unix-Socket `$TMPDIR/rosenweg-anmeldung.sock` (`$TMPDIR` ist je Benutzer, Modus 0700; Pfadlänge ≤ 104 Zeichen), Datei-Modus 0600 |
+| Aufruferprüfung | `LOCAL_PEERPID` → Pfad der Datei (`proc_pidpath`): nur Programme in `/Applications/Rosenweg *.app` (dort kann ein normaler Benutzer nicht schreiben). Mit Team-ID später stärker: `SecCodeCheckValidity` gegen die Anforderung „Team-ID = …“ |
+
+Zum Team: `DEVELOPMENT_TEAM = D9UDWRZ242` steht in den Xcode-Projekten (3.3). Das zeigt, dass es **schon ein Team gibt**, trägt den Standardweg aber nicht, weil er sie nicht braucht.
+
+#### Debian (privat)
+
+| | |
+|---|---|
+| Installation | `.deb` `rosenweg-anmeldung` (wie die Apps über /apps, `linux-deb`; auf Stationen bräuchte man es nicht, `os-stationen` bekommt es nur auf Wunsch ins Paketlist). Paket legt `/usr/bin/rosenweg-anmeldung` und die User-Unit `/usr/lib/systemd/user/rosenweg-anmeldung.service` an; `postinst` ruft `systemctl --global enable`. `Recommends: gnome-keyring | kwalletmanager`. Kein Root-Dienst |
+| Autostart | systemd-**User**-Dienst (`default.target`), startet mit der Sitzung; ohne systemd-user: `/etc/xdg/autostart` als zweite Datei |
+| Token-Speicher | **Secret Service** (D-Bus `org.freedesktop.secrets`): GNOME Keyring (Debian GNOME) und KWallet (ab Plasma 6 mit Secret-Service-Schnittstelle) werden gleich behandelt; Eintrag `service=rosenweg-anmeldung`. Vorab prüfen wie `Schluesselbund.linuxSecretServiceBereit` (keine Standard-Sammlung → nichts speichern statt eine Passwortabfrage auszulösen) |
+| Rückfall ohne Schlüsselbund (XFCE, Fenstermanager) | Stufe 1: Token nur im Speicher, Neuanmeldung nach Neustart (wie heute auf Stationen). Stufe 2, nur auf Wunsch „Angemeldet bleiben“: Datei `~/.local/state/rosenweg-anmeldung/token.enc` (0600), AES-256-GCM, Schlüssel per HKDF aus `/etc/machine-id` und UID. **Ehrlich:** das schützt vor Kopien der Datei (Datensicherung, anderer Rechner), **nicht** vor Programmen des Benutzers und nicht vor Root, denn der Schlüssel ist ableitbar. Wer mehr will, nimmt einen Schlüsselbund |
+| Apps finden ihn | Unix-Socket `$XDG_RUNTIME_DIR/rosenweg-anmeldung/sock` (Ordner 0700, Datei 0600) |
+| Aufruferprüfung | `SO_PEERCRED` (UID muss die eigene sein), `/proc/<pid>/exe` gegen `/opt/rosenweg-*` und die Paketordner (root-eigen, über `dpkg`). Flatpak/Snap-Fassungen der Apps sind nicht vorgesehen |
+| Updates | wie gemeinsame Vorgabe; Installieren der `.deb` über das, was die Basis heute unter Linux benutzt |
+
+### 3.3 macOS: Access Group und Team-ID (Option für später)
+
+- **Nicht mehr Voraussetzung** (Stefan 01.12.2026). Standard ist der Broker mit eigenem Schlüsselbund-Eintrag und Socket (3.2).
+- **Option später:** Einträge in der **Data-Protection-Keychain** mit `kSecAttrAccessGroup = <TeamID>.ch.rosenweg4303.anmeldung`, Entitlement `keychain-access-groups` in jeder App; nur Programme mit **derselben Team-ID** kommen daran, ein fremdes Programm desselben Benutzers nicht. Das ist der einzige Weg dieses Plans mit echtem Schutz gegen fremde Programme desselben Benutzers (auch die Aufruferprüfung per Team-ID im Broker wird dann stark).
+- **Team-ID:** In den Xcode-Projekten (`rosenweg-salz/ios`, Vorlage und Beispiel der Basis, `wt-wetter`) steht `DEVELOPMENT_TEAM = D9UDWRZ242`, eingetragen von Stefan (Merge 26.11.2026). Der Release-Workflow `macos.yml` kennt `MACOS_ZERTIFIKAT_P12` („Developer ID Application“), `NOTAR_KEY_P8`, `NOTAR_KEY_ID`, `NOTAR_ISSUER`, aber nur **optional**; ob diese Secrets gesetzt sind und je notarisiert wurde, ließ sich ohne `admin:org` nicht sehen. Es gibt also ein Team, ob es ein bezahltes Developer Program mit Developer-ID-Zertifikat ist, ist **nicht bestätigt**. Die Basis baut macOS heute ad hoc signiert mit `usesDataProtectionKeychain: false` (`schluesselbund.dart`).
+- Voraussetzung der Option: Developer-ID-Signatur und Provisioning Profile für das eingeschränkte Entitlement (zu bestätigen).
+- iOS: dieselbe Access Group wäre einfach, iOS ist aber nicht verteilt; nicht Teil dieses Plans.
 
 ### 3.4 Ehrlich: was nicht geht
 
-- **Windows und Linux:** Jedes Programm desselben Benutzers kann DPAPI-Daten bzw. den Secret-Service-Eintrag lesen oder den Prozess des Brokers ptracen/abfragen und dessen Antworten nachahmen. Die Pfadprüfung des Aufrufers hält nur ehrliche Programme auf. **Schutz gegen fremde Benutzer:** ja (DACL, Session-Bus, Dateirechte). **Gegen fremde Programme desselben Benutzers:** nein (Schadsoftware mit Benutzerrechten bekommt das Token oder ein Kind-Token). Gegenmittel nur mildernd: kurze Kind-Tokens, Haupt-Token mit Schlüssel im TPM (Windows CNG Platform Provider; Linux TPM2 nur für Eingeweihte; macOS Secure Enclave): das hält den **Export** auf, nicht die **Nutzung** am Gerät.
+- **Windows, Debian und macOS (Standardweg):** Jedes Programm desselben Benutzers kann DPAPI-Daten, den Secret-Service-Eintrag bzw. den Schlüsselbund-Eintrag lesen (macOS evtl. nach einer Rückfrage) oder den Prozess des Brokers ptracen/abfragen und dessen Antworten nachahmen. Die Aufruferprüfung hält nur ehrliche Programme auf. **Schutz gegen fremde Benutzer:** ja (DACL, Session-Bus, Dateirechte). **Gegen fremde Programme desselben Benutzers:** nein (Schadsoftware mit Benutzerrechten bekommt das Token oder ein Kind-Token). Gegenmittel nur mildernd: kurze Kind-Tokens, Haupt-Token mit Schlüssel im TPM (Windows CNG Platform Provider; Linux TPM2 nur für Eingeweihte; macOS Secure Enclave, braucht Signatur mit Team-ID): das hält den **Export** auf, nicht die **Nutzung** am Gerät.
 - **Administrator/root** kommt an alles.
 - **Unverschlüsselte Platte:** Token lesbar (BitLocker/FileVault/LUKS empfehlen, bei privaten Rechnern nicht erzwingbar).
 - **Mehrere Benutzer, Remote Desktop:** je Benutzer und Sitzung ein Broker, kein gemeinsamer Zustand.
@@ -211,12 +258,12 @@ Aufwand: S bis 1 Tag, M bis 1 Woche, L länger. Reihenfolge so, dass jede Welle 
 | **3 Begleit-App** | neues Repo `rosenweg-anmeldung` (Kotlin, baut auf `commons-rosenweg` anmeldeschirm, `KartenSitzung`, `RosenwegAnmeldung`): Provider, Methoden 2.2, Anmeldeschirm, Liste der Apps, Abmelden, Erkennung und Selbststilllegung 2.5, Release auf /apps (`nur_privat`) | neu, `commons-rosenweg` | M bis L | 1, 2 |
 | **4 Apps nehmen die neue Quelle** | `commons-rosenweg` `cloud`: Quellenwahl Gerät > Begleit-App > eigene (`Konto.kt`, `RosenwegAnmeldung.kt`, `NextcloudZugang.kt`), Broadcasts, Texte, Migration 5.3; Version heben in den 7 Fossify-Forks (nur Abhängigkeit, je S) und in `rosenweg-basis` (Plugin, `AndroidKonto`, Texte, „Abmelden“ ausblenden); Flutter-Apps nur Basis-Version heben (Skript, wie in den bisherigen Wellen) | `commons-rosenweg`, 7 Forks, `rosenweg-basis`, ~40 Apps | M (Kern), dann S je App | 3 |
 | **5 Kerberos aufräumen** | Authentik-Stand prüfen und nachziehen (`authentik-apps-sso.py`), „Abmelden“ an Stationen/Domäne ausblenden, Notebooks ohne Ticket → Rückfall | Website (Skript), `rosenweg-basis`, `os-stationen` | S | 0 |
-| **6 Broker Windows und Linux** | Protokoll und `BrokerKonto` in der Basis; Windows-Programm (Pipe, DPAPI, Tray); Linux-Dienst (D-Bus, Secret Service); Pakete (`.deb`, Installer), Aufnahme in die Stationspakete nicht nötig (Kerberos) | `rosenweg-basis`, `rosenweg-agent` oder neues Repo | L | 1 |
-| **7 macOS (zuletzt)** | erst klären, ob die Team-ID ein bezahltes Developer Program mit Developer-ID-Zertifikat ist; dann Signatur, Entitlement, Broker (XPC). Bis dahin bleibt macOS bei der Anmeldung je App | `rosenweg-basis`, Signatur-Secrets | M | Klärung Apple Developer Program |
+| **6 Desktop-Broker (Windows, Debian, macOS gemeinsam)** | ein Go-Broker, drei Pakete. **6a** Spike (Dart↔Broker-Socket, Aufruferprüfung, Schlüsselbund-Rückfrage auf macOS) S. **6b** Kern: Protokoll, PKCE/Browser, lokale Seite mit Handy-QR, Kind-Tokens, Abmelden, Updater-Prüfung M. **6c** Windows (Named Pipe, DPAPI, Run-Key, Installer) M. **6d** Debian (`.deb`, User-Dienst, Secret Service GNOME/KWallet, Rückfall) M. **6e** macOS (LaunchAgent, Schlüsselbund, Unix-Socket, `.pkg`, ad hoc) M. **6f** Basis: `BrokerKonto`, Rangfolge Kerberos > Broker > eigene, Texte, Basis-Bump in den Apps (Skript) M. **6g** `/apps`-Eintrag, `apps-release`, Dauertest M | neues Repo `rosenweg-anmeldung-desktop`, `rosenweg-basis`, Website (Register) | L (zusammen) | 1; 6c bis 6e unabhängig voneinander nach 6b |
+| **7 macOS Access Group (Option, später)** | nur falls Team-ID und Developer-ID bestätigt sind: Entitlement `keychain-access-groups`, Aufruferprüfung per Team-ID; ersetzt den Standardweg nicht, macht ihn stärker | `rosenweg-basis`, Broker, Signatur-Secrets | M | Klärung Apple Developer Program |
 
 ### 5.1 Reihenfolge-Empfehlung
 
-1 → 2 → 3 → 4 liefert den größten Nutzen (private Handys, die meisten Bewohner). 5 ist klein und gleichzeitig möglich. 6 und 7 danach; macOS hängt an der Team-ID.
+1 → 2 → 3 → 4 liefert den größten Nutzen (private Handys, die meisten Bewohner). 5 ist klein und gleichzeitig möglich. **Danach Welle 6: der Desktop-Broker für private Windows-, Debian- und macOS-Rechner in einer gemeinsamen Welle** (ein Kern, drei Pakete, derselbe Server-Endpunkt wie Android). macOS hängt **nicht** mehr an der Team-ID; die Access Group (Welle 7) ist eine spätere Verstärkung.
 
 ### 5.2 Abhängigkeiten in Kürze
 
@@ -235,13 +282,13 @@ Server vor App, Gerät vor der Begleit-App im Umlauf (sonst kann sie auf einem g
 - **Server:** Kaskade (Haupt widerrufen, Kinder tot), Ablauf 5 min, `app_pfade`, Ratenbegrenzung, Konto inaktiv, Karte entzogen, Nextcloud-Widerruf je Gerät.
 - **Android (Emulator, zwei Testpakete mit Test-Zertifikat):** richtige/falsche Signatur, mit und ohne Begleit-App, Begleit-App nicht angemeldet, Abmelden, Personenwechsel, **Gerät-Attrappe plus Begleit-App** (Stilllegung, Entfernen), Berechtigung doppelt deklariert, Update einer der beiden Apps.
 - **Dauertest CT 149:** `apps.json` bekommt die Begleit-App; neuer Ablauf `anmelden-begleit.yaml` (einmal in der Begleit-App mit dem Konto `apptest` anmelden, dann prüfen, dass Salz/Profil/VM ohne eigenen Schirm angemeldet sind); Abmelden in der Begleit-App muss alle Apps zurück auf den Anmeldeschirm bringen. Der Emulator-Stand `dauer` hält die Anmeldung; die Richtlinie `apptest-nur-ct149` in Authentik gilt auch für die Begleit-App (nur dieselbe Anwendung `rosenweg-apps`). Gerätebindung der Karten-Sitzung lässt sich im Emulator nur mit Software-Keystore prüfen.
-- **Desktop:** Pipe/D-Bus-Zugriff als anderer Benutzer (muss scheitern), als gleicher Benutzer (geht, dokumentiert), Broker beendet (Rückfall), zwei Benutzer gleichzeitig, Ticket abgelaufen.
+- **Desktop (je Windows 11, Debian 13 mit GNOME und mit KDE, ein Debian ohne Schlüsselbund, macOS 14 und 15):** Socket/Pipe als anderer Benutzer (muss scheitern), als gleicher Benutzer (geht, dokumentiert), Aufruf aus einem Programm außerhalb der Rosenweg-Ordner (muss scheitern), Broker beendet (Rückfall), zwei Benutzer gleichzeitig, Abmelden (Apps wechseln auf den Anmeldeschirm), Update per Klick, Neustart mit und ohne Schlüsselbund, ad hoc Update auf macOS (Rückfrage des Schlüsselbunds), Ticket abgelaufen. Ein Dauertest wie CT 149 fehlt für den Desktop; die Basis hat Bildschirmfoto-Tests, der Broker bekommt Integrationstests in der CI auf den drei Systemen.
 
 ---
 
 ## 6. Entscheide (Stefan 01.12.2026)
 
-Alle 14 Empfehlungen übernommen. Offen bleibt nur die Apple-Team-ID (Zeile 10).
+Alle 14 Empfehlungen übernommen. Am 01.12.2026 präzisiert: Zeilen 8, 10 und 15.
 
 | # | Frage | Entscheid |
 |---|---|---|
@@ -252,9 +299,10 @@ Alle 14 Empfehlungen übernommen. Offen bleibt nur die Apple-Team-ID (Zeile 10).
 | 5 | Gleiche Berechtigung `ANLAGE` doppelt deklarieren oder neue Berechtigung `ANMELDUNG` (dann Update aller Apps)? | **erst `ANLAGE` testen**, sonst `ANMELDUNG` |
 | 6 | Nextcloud: Widerruf aller App-Passwörter eines Handys per Namenspräfix oder Liste im Token-Dienst (CT 104) bauen? | **ja**, sonst bleibt das Abmelden unvollständig |
 | 7 | Bildschirmsperre als Voraussetzung der Begleit-App? | **ja** (`isDeviceSecure`) |
-| 8 | Desktop-Broker: eigenes kleines Programm (Go für Windows/Linux, nativ für macOS) oder Teil der Flutter-Basis? Wo liegt der Code (`rosenweg-agent` oder neues Repo)? | **eigenes Programm**, neues Repo `rosenweg-anmeldung-desktop` |
+| 8 | Desktop-Broker: eigenes kleines Programm oder Teil der Flutter-Basis? Wo liegt der Code? | **eigenes Programm**, neues Repo `rosenweg-anmeldung-desktop`. Präzisiert 01.12.2026: **ein Broker in Go für Windows, Debian und macOS** (3.2) |
 | 9 | Kerberos nur aus dem Hausnetz (`--hausnetz`)? | **ja**; unterwegs Broker oder Browser |
-| 10 | Apple Developer Program und Team-ID für macOS? | **übernommen: macOS kommt zuletzt, bis geklärt.** Stand der Prüfung: siehe 3.3 (Team-ID `D9UDWRZ242` im iOS-Projekt, nicht bestätigt) |
+| 10 | Apple Developer Program und Team-ID für macOS? | **Präzisiert 01.12.2026:** macOS hängt nicht mehr daran. Standard ist der Broker mit eigenem Schlüsselbund-Eintrag und Unix-Socket; die Access Group bleibt Option für später (3.3, Team-ID `D9UDWRZ242` gefunden, Developer-ID nicht bestätigt) |
+| 15 | Private Windows, macOS und Debian sind Pflichtziele des Desktops | **ja** (Stefan 01.12.2026), Abschnitt 3.2 je System |
 | 11 | Windows-Zertifikat (`WINDOWS_ZERTIFIKAT_*`) beschaffen, damit der Broker den Aufrufer per Authenticode prüfen kann? | **ja**, sonst nur Pfadprüfung |
 | 12 | SIP-Zugang privater Handys (`sip_person`, `Rosenweg Telefon`) in diese Anmeldung aufnehmen oder wie heute eigener Zugang je Handy lassen? | **vorerst lassen**, zweiter Schritt |
 | 13 | Gerätedaten beim Abmelden in der Begleit-App löschen (Galerie-Cache)? | **nein** (privates Handy), nur Zugänge widerrufen |
