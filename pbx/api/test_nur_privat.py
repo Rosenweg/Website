@@ -252,5 +252,33 @@ class NextcloudWiderrufTest(unittest.TestCase):
             self.assertEqual(self.c.post("/api/telefon/privat/nextcloud/widerrufen", json={"geraet_kennung": KENNUNG}).status_code, 502)
 
 
+class KindTokenTest(unittest.TestCase):
+    """Befund 2 (Pruefung PR 276): ein Kind-Token (auth_art 'abgeleitet') ist nie Admin und bekommt kein
+    Nextcloud-App-Passwort, auch wenn die Person Technik ist."""
+
+    KIND = {"email": "erika@example.org", "name": "E", "groups": ["Technik"], "auth_art": "abgeleitet"}
+
+    def test_nie_admin(self):
+        self.assertFalse(pbx.is_admin(self.KIND))
+        self.assertTrue(pbx.is_admin({"email": "t@example.org", "groups": ["Technik"]}), "gewoehnliche Anmeldung bleibt Admin")
+
+    def test_kein_nextcloud_passwort_und_kein_konto(self):
+        with pbx.app.test_request_context("/", headers={"Authorization": "Bearer rw_app_" + "x" * 43}), \
+                mock.patch.object(pbx, "current_user", return_value=self.KIND):
+            self.assertIsNone(pbx._rosenweg_konto())
+        with mock.patch.object(pbx, "current_user", return_value=self.KIND), \
+                mock.patch.object(pbx.requests, "post") as post:
+            r = pbx.app.test_client().post("/api/telefon/privat/nextcloud", headers={"Authorization": "Bearer rw_app_" + "x" * 43},
+                                           json={"app": PAKET, "geraet_kennung": KENNUNG})
+        self.assertEqual(r.status_code, 401)
+        post.assert_not_called()
+
+    def test_haupt_zugang_bekommt_es_weiter(self):
+        normal = {"email": "erika@example.org", "name": "E", "groups": []}
+        with pbx.app.test_request_context("/", headers={"Authorization": "Bearer rw_app_" + "x" * 43}), \
+                mock.patch.object(pbx, "current_user", return_value=normal):
+            self.assertEqual(pbx._rosenweg_konto()["email"], "erika@example.org")
+
+
 if __name__ == "__main__":
     unittest.main()

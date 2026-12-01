@@ -279,7 +279,8 @@ test('Kaskade: Karte entzogen und "alle abmelden" nehmen die Kind-Token mit', as
 test('Widerruf je App: Begleit-App und Portal, nur Kinder unter der Haupt-Sitzung, Person nur eigene', async () => {
   const eltern = 'ks_' + '1'.repeat(32);
   const zeile = { id: 'ks_' + '3'.repeat(32), email: 'erika@example.org', app_name: 'Rosenweg Salz', geraet_name: 'Pixel 9' };
-  const x = dienst((sql) => (/RETURNING id, email, app_name/.test(sql) ? { rows: [zeile] } : null));
+  const elternRow = (sql) => (/SELECT email FROM app_karten_sitzungen WHERE id = \$1 AND art <> 'abgeleitet'/.test(sql) ? { rows: [{ email: 'erika@example.org' }] } : null);
+  const x = dienst((sql) => (/RETURNING id, email, app_name/.test(sql) ? { rows: [zeile] } : elternRow(sql)));
   let res = antwortObjekt();
   await x.routen['POST /api/apps/sitzung/zugang-entziehen']({ ...begleit({ appKarte: { id: eltern, app: ak.BEGLEIT_PAKET, art: 'karte' } }), user: person, body: { app: 'ch.rosenweg4303.salz' } }, res);
   assert.deepEqual(res.body, { ok: true, entzogen: 1 });
@@ -294,8 +295,11 @@ test('Widerruf je App: Begleit-App und Portal, nur Kinder unter der Haupt-Sitzun
   res = antwortObjekt();
   await route({ params: { id: eltern, app: 'ch.rosenweg4303.salz' }, user: { ...person, groups: ['bewohner'] } }, res);
   assert.equal(res.body.ok, true);
-  assert.ok(x.anfragen.some(q => /eltern_id = \$1 AND app = \$2 AND LOWER\(email\) = LOWER\(\$3\)/.test(q.sql)), 'Person: nur eigene');
-  const z = dienst((sql) => (/RETURNING id, email, app_name/.test(sql) ? { rows: [zeile] } : null));
+  assert.ok(x.anfragen.some(q => /SELECT email FROM app_karten_sitzungen WHERE id = \$1 AND art <> 'abgeleitet'/.test(q.sql)), 'Person: Besitz der Haupt-Sitzung geprueft');
+  res = antwortObjekt();
+  await route({ params: { id: eltern, app: 'ch.rosenweg4303.salz' }, user: { ...person, email: 'fremd@example.org' } }, res);
+  assert.equal(res.code, 404, 'fremde Sitzung');
+  const z = dienst((sql) => (/RETURNING id, email, app_name/.test(sql) ? { rows: [zeile] } : elternRow(sql)));
   await z.routen['DELETE /api/apps/sitzungen/:id/apps/:app']({ params: { id: eltern, app: 'ch.rosenweg4303.salz' }, user: { ...person, groups: ['Technik'] } }, antwortObjekt());
   assert.ok(z.anfragen.some(q => /eltern_id = \$1 AND app = \$2 RETURNING/.test(q.sql)), 'Technik: ohne E-Mail-Bedingung');
   res = antwortObjekt();
@@ -313,7 +317,7 @@ test('Kind-Token pruefen: nur solange die Haupt-Sitzung gilt, mit Paket und Haup
     return { rows: [{ id: 'ks_' + '3'.repeat(32), app: 'ch.rosenweg4303.salz', art: 'abgeleitet', eltern_id: 'ks_' + '1'.repeat(32),
       groups_json: '["bewohner"]', app_name: 'Rosenweg Salz', geraet_name: 'Pixel 9', user_id: 7, email: 'erika@example.org', name: 'Erika' }] };
   } };
-  const k = await karteZugangPruefen(pool, 'rw_app_' + 'x'.repeat(43), '198.51.100.7');
+  const k = await karteZugangPruefen(pool, 'rw_app_' + 'x'.repeat(43), '198.51.100.7', { methode: 'GET', pfad: 'salz/x' });
   assert.match(sql, /LEFT JOIN app_karten_sitzungen e ON e\.id = s\.eltern_id/);
   assert.match(sql, /s\.eltern_id IS NULL OR \(e\.id IS NOT NULL AND e\.revoked_at IS NULL AND e\.expires_at > NOW\(\)\)/);
   assert.equal(k.sitzung.art, 'abgeleitet');
@@ -323,12 +327,120 @@ test('Kind-Token pruefen: nur solange die Haupt-Sitzung gilt, mit Paket und Haup
   assert.equal(params[0], ak.hash('rw_app_' + 'x'.repeat(43)));
 });
 
-test('authMiddleware: Kind-Token laeuft durch die Pfadpruefung app_pfade', () => {
+// ── Sicherheitsbefunde (Pruefung von PR 276) ─────────────────────────────────
+
+const kindZeile = (extra = {}) => ({ id: 'ks_' + '3'.repeat(32), app: 'ch.rosenweg4303.salz', art: 'abgeleitet', eltern_id: 'ks_' + '1'.repeat(32),
+  groups_json: '["bewohner","Technik","praesident"]', app_name: 'Rosenweg Salz', geraet_name: 'Pixel 9', user_id: 7,
+  email: 'erika@example.org', name: 'Erika', ...extra });
+const poolMit = (zeile) => ({ async query(sql) { return /^SELECT s\.id/.test(sql.replace(/\s+/g, ' ')) ? { rows: [zeile] } : { rows: [] }; } });
+const TOKEN = 'rw_app_' + 'x'.repeat(43);
+
+test('Befund 1: karteZugangPruefen ist die eine Stelle fuer app_pfade; ohne Anfrage wird ein Kind-Token nicht angenommen', async () => {
+  const pool = poolMit(kindZeile());
+  assert.equal(await karteZugangPruefen(pool, TOKEN, '198.51.100.7'), null, 'ohne anfrage: nie');
+  const gesperrt = await karteZugangPruefen(pool, TOKEN, '198.51.100.7', { methode: 'POST', pfad: 'apps/sitzung/ableiten' });
+  assert.deepEqual(gesperrt, { gesperrt: 'app-pfade' });
+  assert.deepEqual(await karteZugangPruefen(pool, TOKEN, '198.51.100.7', { methode: 'POST', pfad: 'auth/change-password' }), { gesperrt: 'app-pfade' });
+  const ok = await karteZugangPruefen(pool, TOKEN, '198.51.100.7', { methode: 'GET', pfad: 'salz/lager' });
+  assert.equal(ok.sitzung.art, 'abgeleitet');
+  // Karten-Sitzungen (Haupt-Zugang) brauchen keine Anfrage
+  const haupt = await karteZugangPruefen(poolMit(kindZeile({ art: 'karte', eltern_id: null, app: ak.BEGLEIT_PAKET })), TOKEN, '198.51.100.7');
+  assert.equal(haupt.sitzung.art, 'karte');
+});
+
+test('Befund 1: authMiddleware und app-tunnel reichen die Anfrage durch, keine Stelle prueft rw_app_ ohne sie', () => {
   const fs = require('node:fs'), path = require('node:path');
-  const src = fs.readFileSync(path.join(__dirname, '..', 'middleware', 'auth.js'), 'utf8');
-  const i = src.indexOf("k.sitzung.art === 'abgeleitet'");
-  assert.ok(i > 0, 'Pruefung vorhanden');
-  assert.ok(i > src.indexOf('karteGesperrt(req.method, vollerPfad)'), 'nach der Sperrliste');
-  assert.ok(i < src.indexOf('req.user = k.user;'), 'vor dem Setzen des Benutzers');
-  assert.match(src.slice(i, i + 300), /apppfade\.erlaubt\(k\.sitzung\.app, req\.method, vollerPfad\)/);
+  const lies = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  for (const f of ['middleware/auth.js', 'routes/app-tunnel.js']) {
+    const src = lies(f);
+    const aufrufe = src.match(/karteZugangPruefen\(/g) || [];
+    const mit = src.match(/karteZugangPruefen\(pool, token, absenderIp\(req\),\s*\{ methode/g) || [];
+    assert.ok(aufrufe.length >= 1 && aufrufe.length === mit.length, `${f}: jeder Aufruf mit Anfrage`);
+    assert.match(src, /k\.gesperrt/, `${f} antwortet 403`);
+  }
+  // alle Nutzer im ganzen api/-Baum
+  const alle = [];
+  const gehe = (d) => { for (const n of fs.readdirSync(d, { withFileTypes: true })) {
+    if (n.name === 'node_modules' || n.name === 'test') continue;
+    const p = path.join(d, n.name);
+    if (n.isDirectory()) gehe(p); else if (n.name.endsWith('.js') && /karteZugangPruefen\(/.test(fs.readFileSync(p, 'utf8'))) alle.push(n.name);
+  } };
+  gehe(path.join(__dirname, '..'));
+  assert.deepEqual(alle.sort(), ['app-karte.js', 'app-tunnel.js', 'auth.js'], 'neue Nutzer bitte hier aufnehmen und app_pfade pruefen');
+});
+
+test('Befund 2: Kind-Token ist nie Admin (Rolle, Gruppen), /auth/me nennt Art und Paket', async () => {
+  const k = await karteZugangPruefen(poolMit(kindZeile()), TOKEN, '198.51.100.7', { methode: 'GET', pfad: 'auth/me' });
+  assert.equal(k.user.role, 'bewohner');
+  assert.equal(k.user.isAdmin, false);
+  assert.deepEqual(k.user.groups, ['bewohner']);
+  const fs = require('node:fs'), path = require('node:path');
+  const srv = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(srv, /auth_art: 'abgeleitet', app_paket: req\.appKarte\.app/);
+  assert.match(srv, /const kindToken = req\.appKarte\?\.art === 'abgeleitet';/);
+});
+
+test('Befund 3: Zugang entziehen sperrt, /ableiten gibt 403 bis zum ausdruecklichen Wiederzulassen', async () => {
+  const eltern = 'ks_' + '1'.repeat(32);
+  const sperren = new Set();
+  const x = dienst((sql, p) => {
+    const s = sql.replace(/\s+/g, ' ');
+    if (/^INSERT INTO app_zugang_sperren/.test(s)) { sperren.add(p[0] + '|' + p[1]); return { rows: [], rowCount: 1 }; }
+    if (/^DELETE FROM app_zugang_sperren WHERE eltern_key/.test(s)) { const n = sperren.delete(p[0] + '|' + p[1]); return { rows: [], rowCount: n ? 1 : 0 }; }
+    if (/^SELECT 1 FROM app_zugang_sperren/.test(s)) return { rows: [], rowCount: sperren.has(p[0] + '|' + p[1]) ? 1 : 0 };
+    if (/FROM app_karten_sitzungen WHERE id = \$1 AND revoked_at IS NULL/.test(s)) return { rows: [elternZeile] };
+    if (/SELECT email FROM app_karten_sitzungen WHERE id = \$1 AND art <> 'abgeleitet'/.test(s)) return { rows: [{ email: 'erika@example.org' }] };
+    if (/RETURNING id, email, app_name/.test(s)) return { rows: [{ id: 'ks_k', email: 'erika@example.org', app_name: 'Rosenweg Salz', geraet_name: 'Pixel' }] };
+    return null;
+  });
+  const haupt = { appKarte: { id: elternZeile.id, app: ak.BEGLEIT_PAKET, art: 'karte' }, auth: { art: 'karte' }, user: person };
+  const salz = 'ch.rosenweg4303.salz';
+  assert.equal((await ableiten(x, { ...haupt, body: { app: salz } })).code, 200);
+  // entziehen in der Begleit-App
+  let res = antwortObjekt();
+  await x.routen['POST /api/apps/sitzung/zugang-entziehen']({ ...haupt, body: { app: salz } }, res);
+  assert.equal(res.body.ok, true);
+  assert.ok(sperren.has(eltern + '|' + salz), 'Sperre je Haupt-Sitzung und App');
+  let r = await ableiten(x, { ...haupt, body: { app: salz } });
+  assert.equal(r.code, 403); assert.equal(r.body.grund, 'zugang-entzogen');
+  // andere App bleibt moeglich
+  assert.equal((await ableiten(x, { ...haupt, body: { app: 'ch.rosenweg4303.profil' } })).code, 200);
+  // wieder zulassen
+  res = antwortObjekt();
+  await x.routen['POST /api/apps/sitzung/zugang-zulassen']({ ...haupt, body: { app: salz } }, res);
+  assert.deepEqual(res.body, { ok: true, zugelassen: 1 });
+  assert.equal((await ableiten(x, { ...haupt, body: { app: salz } })).code, 200);
+  // Portal: entziehen sperrt ebenfalls, zulassen hebt auf; fremde Person: 404
+  res = antwortObjekt();
+  await x.routen['DELETE /api/apps/sitzungen/:id/apps/:app']({ params: { id: eltern, app: salz }, user: person }, res);
+  assert.equal(res.body.gesperrt, true);
+  assert.equal((await ableiten(x, { ...haupt, body: { app: salz } })).code, 403);
+  res = antwortObjekt();
+  await x.routen['POST /api/apps/sitzungen/:id/apps/:app/zulassen']({ params: { id: eltern, app: salz }, user: person }, res);
+  assert.equal(res.body.zugelassen, 1);
+  assert.equal((await ableiten(x, { ...haupt, body: { app: salz } })).code, 200);
+  res = antwortObjekt();
+  await x.routen['POST /api/apps/sitzungen/:id/apps/:app/zulassen']({ params: { id: eltern, app: salz }, user: { ...person, email: 'fremd@example.org' } }, res);
+  assert.equal(res.code, 404);
+});
+
+test('Befund 3: Konto-Anmeldung ohne Eltern-Zeile sperrt je Person und App', async () => {
+  const sperren = new Set();
+  const x = dienst((sql, p) => {
+    const s = sql.replace(/\s+/g, ' ');
+    if (/^INSERT INTO app_zugang_sperren/.test(s)) { sperren.add(p[0] + '|' + p[1]); return { rows: [], rowCount: 1 }; }
+    if (/^SELECT 1 FROM app_zugang_sperren/.test(s)) return { rows: [], rowCount: sperren.has(p[0] + '|' + p[1]) ? 1 : 0 };
+    return null;
+  });
+  const req = { auth: { art: 'app' }, rosenwegApp: { paket: ak.BEGLEIT_PAKET }, user: person };
+  await x.routen['POST /api/apps/sitzung/zugang-entziehen']({ ...req, body: { app: 'ch.rosenweg4303.salz' } }, antwortObjekt());
+  assert.ok(sperren.has('konto:erika@example.org|ch.rosenweg4303.salz'));
+  assert.equal((await ableiten(x, { ...req, body: { app: 'ch.rosenweg4303.salz' } })).code, 403);
+});
+
+test('app_pfade sperrt Wiederzulassen und Entziehen fuer Kind-Token', () => {
+  const r = ap.regeln({ '*': ['/api/'] });
+  const s = 'ch.rosenweg4303.salz';
+  assert.equal(ap.erlaubt(s, 'POST', 'apps/sitzung/zugang-zulassen', r, REGISTER), false);
+  assert.equal(ap.erlaubt(s, 'POST', 'apps/sitzungen/ks_x/apps/ch.rosenweg4303.salz/zulassen', r, REGISTER), false);
 });

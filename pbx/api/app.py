@@ -178,6 +178,8 @@ def current_user():
 def is_admin(user):
     if (user or {}).get("im_auftrag"):
         return False  # geteiltes Telefon ueber die Haupt-API: nur fuer sich selbst
+    if (user or {}).get("auth_art") == "abgeleitet":
+        return False  # Kind-Token der Rosenweg Anmeldung (Plan 2.3): nie Admin, auch wenn die Person Technik ist
     groups = [str(g).lower() for g in (user or {}).get("groups", [])]
     return "technik" in groups or "präsident" in groups or "praesident" in groups
 
@@ -1597,6 +1599,10 @@ def _rosenweg_konto():
         # Karten-Anmeldung einer App auf einem privaten Handy (Website api/routes/app-karte.js):
         # kein Authentik-Token, die Haupt-API kennt es (/api/auth/me).
         u = current_user()
+        if (u or {}).get("auth_art") == "abgeleitet":
+            # Kind-Token einer App (Plan 2.3): kein Nextcloud-Passwort und keine Portal-Konto-Aktionen ueber
+            # dieses Konto; das App-Passwort holt die Begleit-App mit ihrem Haupt-Zugang je Aufruferpaket.
+            return None
         email = str((u or {}).get("email") or "").strip().lower()
         if not email:
             return None
