@@ -20999,6 +20999,10 @@ kartenAdmin.einrichten({
     const bedingung = wo.id ? 'id = $1' : 'LOWER(email) = LOWER($1)';
     await pool.query(`UPDATE app_karten_sitzungen SET revoked_at = NOW(), revoked_by = 'bestaetigungslink', revoked_reason = $2,
         zugang_hash = NULL, herausforderung_hash = NULL WHERE revoked_at IS NULL AND ${bedingung}`, [wo.id || wo.email, grund]);
+    // Kind-Token der Rosenweg Anmeldung (art 'abgeleitet') mit abmelden
+    await pool.query(`UPDATE app_karten_sitzungen SET revoked_at = NOW(), revoked_by = 'bestaetigungslink', revoked_reason = $2,
+        zugang_hash = NULL, herausforderung_hash = NULL
+        WHERE revoked_at IS NULL AND eltern_id IN (SELECT id FROM app_karten_sitzungen WHERE ${bedingung})`, [wo.id || wo.email, grund]);
   },
   ausfuehren: kartenAdmin.loopbackAusfuehren(process.env.PORT || 3000),
 });

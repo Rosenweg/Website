@@ -31,13 +31,13 @@ const FRISCH_MIN = zahlAusEnv('STUFE_FRISCH_MIN', 15, 1, 240);
 
 // Art des Ausweises -> Grundstufe. Unbekannte Arten zählen als karte.
 const GRUNDSTUFE = {
-  karte: 'karte', qr: 'karte', handy: 'karte', anlage: 'karte',
+  karte: 'karte', qr: 'karte', handy: 'karte', anlage: 'karte', abgeleitet: 'karte',
   website: 'konto', otp: 'konto', app: 'konto', authentik: 'konto', pat: 'konto', bestaetigt: 'konto',
 };
 // Nur diese Arten tragen eine echte Anmeldezeit von Authentik.
 const KANN_FRISCH = new Set(['website', 'app', 'authentik']);
 // Arten, die mit der Rosenweg-Karte (bzw. einem davon abgeleiteten Geräte-Ausweis) entstehen
-const KARTEN_ARTEN = new Set(['karte', 'qr', 'handy', 'anlage']);
+const KARTEN_ARTEN = new Set(['karte', 'qr', 'handy', 'anlage', 'abgeleitet']);
 
 /** Claims eines JWT OHNE Signaturprüfung (nur für Tokens, die Authentik bestätigt hat bzw. die wir selbst geholt haben). */
 function jwtClaims(token) {

@@ -9,6 +9,7 @@ const { validateAuthentikToken, validateAppToken, istAppToken, resolveAncestorGr
 const { istAnlageToken, anlageTokenPruefen } = require('../lib/anlagetoken');
 const { isTechnik, isPraesident } = require('../lib/groups');
 const { karteZugangPruefen } = require('../routes/app-karte');
+const apppfade = require('../lib/apppfade');
 const appKennungLib = require('../lib/appkennung');
 const { anmeldung, jwtClaims, authTimeAus } = require('../lib/stufen');
 const kartenAdmin = require('../lib/kartenadmin');
@@ -192,6 +193,11 @@ async function authMiddleware(req, res, next) {
       // frei (Karte wie Schluessel, mit Protokoll); der Rest von auth/ bleibt zu.
       if (karteGesperrt(req.method, vollerPfad)) {
         return res.status(403).json({ error: 'Mit der Karten-Anmeldung nicht erlaubt — bitte im Portal mit dem Rosenweg-Konto anmelden' });
+      }
+      // Kind-Token der Rosenweg Anmeldung (art 'abgeleitet'): nur die Pfade, die app_pfade fuer dieses
+      // Paket erlaubt (lib/apppfade.js); nie weiter, als die eigene Anfrage der App ohnehin ginge.
+      if (k.sitzung.art === 'abgeleitet' && !apppfade.erlaubt(k.sitzung.app, req.method, vollerPfad)) {
+        return res.status(403).json({ error: 'Mit dem Zugang dieser App nicht erlaubt', grund: 'app-pfade' });
       }
       req.user = k.user;
       req.appKarte = k.sitzung;

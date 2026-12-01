@@ -1702,6 +1702,12 @@ NC_PRIVAT_MAX_STUNDE = 10
 _NC_PRIVAT = {}   # email -> [Zeitpunkte]
 
 
+def _nc_geraet_praefix(kennung):
+    """Praefix der App-Passwoerter eines Handys: "g<10 Zeichen der Geraetekennung> "; ohne Kennung leer."""
+    k = _geraet_kennung(kennung)
+    return f"g{k[:10]} " if k else ""
+
+
 @app.post("/api/telefon/privat/nextcloud")
 def telefon_privat_nextcloud():
     """Bearer = Zugang der App (Authentik rosenweg-apps oder Karten-Sitzung rw_app_).
@@ -1731,7 +1737,11 @@ def telefon_privat_nextcloud():
     # nc-token (CT 104) erlaubt im Namen nur [A-Za-z0-9 ._äöüÄÖÜ-]{3,64} - keine Klammern
     # (sonst 400 -> "Nextcloud-Zugang fehlgeschlagen" bei jeder App auf dem eigenen Handy).
     roh = re.sub(r"[^A-Za-z0-9 ._äöüÄÖÜ-]", " ", f"{app_name} auf {geraet}")
-    name = re.sub(r"\s+", " ", roh).strip()[:55] + " - " + pysecrets.token_hex(3)
+    # Mit Geraetekennung (Rosenweg Anmeldung, Plan 2.3): Praefix "g<10 Zeichen> ", damit beim Abmelden des
+    # Handys alle App-Passwoerter auf einmal widerrufen werden koennen (POST .../nextcloud/widerrufen)
+    praefix = _nc_geraet_praefix(b.get("geraet_kennung"))
+    name = re.sub(r"\s+", " ", roh).strip()[:55 - len(praefix)] + " - " + pysecrets.token_hex(3)
+    name = praefix + name
     try:
         a = requests.post(f"{NC_TOKEN_URL}/ausstellen", json={"email": konto["email"], "name": name},
                           headers={"X-NC-Token-Secret": NC_TOKEN_SECRET}, timeout=60)
@@ -1747,6 +1757,38 @@ def telefon_privat_nextcloud():
     d = a.json()
     app.logger.warning("Nextcloud-Zugang eigenes Handy (%s): ausgestellt", app_kennung)
     res = jsonify({"server": NEXTCLOUD_SERVER, "benutzer": d["benutzer"], "app_passwort": d["app_passwort"]})
+    res.headers["Cache-Control"] = "no-store"
+    return res
+
+
+@app.post("/api/telefon/privat/nextcloud/widerrufen")
+def telefon_privat_nextcloud_widerrufen():
+    """Alle Nextcloud-App-Passwoerter dieses Handys widerrufen (Abmelden der Rosenweg Anmeldung, Plan
+    docs/plans/rosenweg-anmeldung-sso.md 2.3). Bearer = Zugang der Person (Authentik oder rw_app_),
+    Body {geraet_kennung}. Nur die Passwoerter der eigenen Person mit dem Praefix dieses Handys; Apps, die
+    mit aelteren Fassungen ohne Kennung ausgestellt wurden, bleiben (sie melden sich selbst ab).
+    -> {geloescht: n}"""
+    b = request.get_json(silent=True) or {}
+    konto = _rosenweg_konto()
+    if not konto:
+        return jsonify({"error": "Rosenweg-Anmeldung ungueltig"}), 401
+    praefix = _nc_geraet_praefix(b.get("geraet_kennung"))
+    if not praefix:
+        return jsonify({"error": "geraet_kennung fehlt oder ungueltig"}), 400
+    if not NC_TOKEN_URL:
+        return jsonify({"error": "Nextcloud-Zugang nicht eingerichtet"}), 503
+    try:
+        a = requests.post(f"{NC_TOKEN_URL}/widerrufen-praefix", json={"email": konto["email"], "praefix": praefix},
+                          headers={"X-NC-Token-Secret": NC_TOKEN_SECRET}, timeout=60)
+    except requests.RequestException as e:
+        app.logger.warning("Nextcloud-Widerruf Handy: nc-token nicht erreichbar (%s)", type(e).__name__)
+        return jsonify({"error": "Nextcloud nicht erreichbar"}), 502
+    if a.status_code == 404:
+        return jsonify({"ok": True, "geloescht": 0})   # kein Nextcloud-Konto: nichts zu widerrufen
+    if a.status_code != 200:
+        app.logger.warning("Nextcloud-Widerruf Handy: nc-token antwortet %s", a.status_code)
+        return jsonify({"error": "Widerruf fehlgeschlagen"}), 502
+    res = jsonify({"ok": True, "geloescht": int(a.json().get("geloescht", 0))})
     res.headers["Cache-Control"] = "no-store"
     return res
 
@@ -2237,6 +2279,8 @@ def _apps_fuer(conn, sitzung):
         gruppen = set()
     out = []
     for r in conn.execute("SELECT * FROM telefon_apps WHERE aktiv = 1 ORDER BY reihenfolge, name"):
+        if r["paket"] in APPS_NUR_PRIVAT:
+            continue   # Rosenweg Anmeldung u.ae.: nie auf einem geteilten Telefon
         erlaubt = {g.strip().lower() for g in (r["gruppen"] or "").split(",") if g.strip()}
         if erlaubt and not (erlaubt & gruppen):
             continue
@@ -2255,6 +2299,8 @@ def telefon_katalog():
     conn = db.connect()
     try:
         rows = conn.execute("SELECT * FROM telefon_apps WHERE aktiv = 1 ORDER BY reihenfolge, name").fetchall()
+        # nur_privat (apps-register.json): Rosenweg Anmeldung gehoert nie auf ein geteiltes Telefon
+        rows = [r for r in rows if r["paket"] not in APPS_NUR_PRIVAT]
         cfg = _cfg(conn)
         aus = [p.strip() for p in re.split(r"[,\s]+", cfg.get("telefon_ausblenden", "")) if p.strip()]
         unsichtbar = [p.strip() for p in re.split(r"[,\s]+", cfg.get("telefon_unsichtbar", "")) if p.strip()]
@@ -2272,6 +2318,8 @@ def telefon_apk(paket):
     ext, deny = _geraet()
     if deny:
         return deny
+    if paket in APPS_NUR_PRIVAT:
+        return jsonify({"error": "unbekannt"}), 404
     conn = db.connect()
     try:
         r = conn.execute("SELECT apk_datei FROM telefon_apps WHERE paket = ? AND art = 'apk' AND aktiv = 1",
@@ -2346,6 +2394,8 @@ APPS_PLATTFORMEN = {
 #   APPS_KATALOG_REPOS    "katalog": Repo -> Paketname der Katalog-Apps (geteilte Telefone)
 #   APPS_KATALOG_INFO     "katalog": Logo, Name, Satz, fuer wen, technik je Paketname
 #   APPS_OEFFENTLICH_OHNE "katalog": nicht_oeffentlich (z.B. Rosenweg Geraet: kein Download)
+#   APPS_NUR_PRIVAT       "apps"/"katalog": nur_privat (Rosenweg Anmeldung: nie auf geteilte Telefone,
+#                         nicht in den Katalog der Telefone, nicht an Rosenweg Geraet ausgeliefert)
 # Welche Katalog-Apps es gibt, Name, Version und Stand kommen weiter live aus telefon_apps;
 # fehlt ein Info-Eintrag, zeigt /apps die App trotzdem (Rosenweg-Logo, ohne Satz).
 # technik: gehoert in die Gruppe "Technik" auf /apps.
@@ -2357,6 +2407,7 @@ APPS_REGISTER = {}
 APPS_KATALOG_REPOS = {}
 APPS_KATALOG_INFO = {}
 APPS_OEFFENTLICH_OHNE = set()
+APPS_NUR_PRIVAT = set()        # aus apps-register.json "nur_privat": gehoert nie auf ein geteiltes Telefon
 APPS_AUFGEGEBEN = set()        # aus apps-register.json "aufgegeben": nicht mehr auf /apps
 _APPS_REGISTER_STAND = {"zeit": 0.0, "quelle": "", "fehler": ""}
 _APP_SCHLUESSEL = re.compile(r"[a-z][a-z0-9-]{0,30}")
@@ -2377,7 +2428,7 @@ def _apps_logos(logos):
 
 def _apps_register_uebernehmen(d, quelle):
     """Register pruefen und die vier Namen neu binden (atomar je Name). True = uebernommen."""
-    global APPS_REGISTER, APPS_KATALOG_REPOS, APPS_KATALOG_INFO, APPS_OEFFENTLICH_OHNE, APPS_AUFGEGEBEN
+    global APPS_REGISTER, APPS_KATALOG_REPOS, APPS_KATALOG_INFO, APPS_OEFFENTLICH_OHNE, APPS_AUFGEGEBEN, APPS_NUR_PRIVAT
     try:
         if d.get("version") != 1:
             raise ValueError("version")
@@ -2391,6 +2442,7 @@ def _apps_register_uebernehmen(d, quelle):
             register[k].setdefault("fuer", "")
             register[k].setdefault("logo", "")
         repos, info, ohne = {}, {}, set()
+        privat = {e["paket"] for e in register.values() if e.get("nur_privat") is True}
         for paket, e in d["katalog"].items():
             if not _APP_PAKET.fullmatch(paket) or not _APP_REPO.fullmatch(e["repo"]):
                 raise ValueError(f"katalog.{paket}")
@@ -2400,6 +2452,8 @@ def _apps_register_uebernehmen(d, quelle):
                 info[paket] = i
             if e.get("nicht_oeffentlich"):
                 ohne.add(paket)
+            if e.get("nur_privat") is True:
+                privat.add(paket)
         # Aufgegebene Apps (z.B. Rosenweg Karten, 27.11.2026): nicht mehr auf /apps, keine Releases
         aus = set()
         for paket in (d.get("aufgegeben") or {}):
@@ -2412,6 +2466,7 @@ def _apps_register_uebernehmen(d, quelle):
         return False
     APPS_REGISTER, APPS_KATALOG_REPOS, APPS_KATALOG_INFO, APPS_OEFFENTLICH_OHNE = register, repos, info, ohne
     APPS_AUFGEGEBEN = aus
+    APPS_NUR_PRIVAT = privat
     _APPS_REGISTER_STAND.update(quelle=quelle, fehler="")
     return True
 
@@ -2631,13 +2686,13 @@ def _apps_liste(rows, apps, karten, nur_anzeige):
             gruppen.append("handy")
         if any(d["plattform"] != "android" for d in downloads):
             gruppen.append("computer")
-        if paket in im_katalog:
+        if paket in im_katalog and paket not in APPS_NUR_PRIVAT:
             gruppen.append("telefone")
         if technik:
             gruppen.append("technik")
         return {"paket": paket, "name": name, "text": text or "", "fuer": fuer or "",
-                "logo": logo or "/logo-rosenweg.png", "logos": _apps_logos(logos), "gruppen": gruppen, "geteilte_telefone": paket in im_katalog,
-                "nur_anzeige": nur, "version": version or "", "stand": stand or "", "downloads": downloads}
+                "logo": logo or "/logo-rosenweg.png", "logos": _apps_logos(logos), "gruppen": gruppen, "geteilte_telefone": paket in im_katalog and paket not in APPS_NUR_PRIVAT,
+                "nur_anzeige": nur, "nur_privat": paket in APPS_NUR_PRIVAT, "version": version or "", "stand": stand or "", "downloads": downloads}
 
     for app_id, e in sorted(APPS_REGISTER.items(), key=lambda x: x[1]["reihenfolge"]):
         k = karte_nach_paket.get(e["paket"])
@@ -2795,9 +2850,12 @@ def _apps_einspielen(schluessel, plattform, quelle, version_soll=None):
             if plattform == "android":
                 katalog = conn.execute("SELECT apk_datei FROM telefon_apps WHERE paket = ? AND art = 'apk'",
                                        (paket_soll,)).fetchone()
+                if paket_soll in APPS_NUR_PRIVAT:
+                    # Rosenweg Anmeldung u.ae.: nie in den Katalog der geteilten Telefone (Plan 2.5)
+                    katalog = None
                 ohne = {x.strip() for x in re.split(r"[,\s]+", _cfg(conn).get(
                     "telefon_katalog_ohne", "ch.rosenweg4303.kiosk")) if x.strip()}
-                if not katalog and register and paket_soll not in ohne and not conn.execute(
+                if not katalog and register and paket_soll not in ohne and paket_soll not in APPS_NUR_PRIVAT and not conn.execute(
                         "SELECT 1 FROM telefon_apps WHERE paket = ?", (paket_soll,)).fetchone():
                     # Jede Rosenweg-App gehoert auch auf die geteilten Telefone (Stefan 28.11.2026),
                     # ausser den Ausnahmen in config telefon_katalog_ohne (Standard: Kiosk = TV-Startseite):

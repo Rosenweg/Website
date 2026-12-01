@@ -17,6 +17,10 @@
 //   katalog: Android-Apps aus dem Katalog der geteilten Telefone, Schlüssel =
 //            Paketname. Felder: repo, logo?, name?, text?, fuer?, technik?, logos?,
 //            nicht_oeffentlich? (kein Download auf /apps)
+//   nur_privat (apps und katalog, Ja/Nein): die App gehoert nur auf private Handys und nie auf geteilte
+//            Telefone (Rosenweg Anmeldung, Plan docs/plans/rosenweg-anmeldung-sso.md 2.5): die Anlage
+//            nimmt sie beim ersten Android-Release nicht in den Katalog der Telefone auf, liefert sie
+//            Rosenweg Geraet nicht aus und /apps fuehrt sie nicht unter "geteilte Telefone".
 //   logos:   (apps und katalog) Symbole der anderen Gruppenfarben, { blau, gruen }:
 //            Pfad wie logo. 'logo' ist das rote Standard-Symbol; /apps zeigt
 //            je App alle vorhandenen Farben nebeneinander.
@@ -74,7 +78,9 @@ function pruefen(d) {
     if (!PAKET_RE.test(String(e.paket || ''))) fehler.push(`${wo}: paket ungültig`); else merken('paket', e.paket, wo);
     if (!Number.isInteger(e.reihenfolge)) fehler.push(`${wo}: reihenfolge fehlt`);
     for (const f of ['logo', 'text', 'fuer']) if (!text(e[f])) fehler.push(`${wo}: ${f} ist kein Text`);
-    if (e.technik !== undefined && typeof e.technik !== 'boolean') fehler.push(`${wo}: technik ist kein Ja/Nein`);
+    for (const f of ['technik', 'nur_privat']) {
+      if (e[f] !== undefined && typeof e[f] !== 'boolean') fehler.push(`${wo}: ${f} ist kein Ja/Nein`);
+    }
     logos(e.logos, wo);
   }
   for (const [p, e] of Object.entries(katalog || {})) {
@@ -84,7 +90,7 @@ function pruefen(d) {
     if (!REPO_RE.test(String(e.repo || ''))) fehler.push(`${wo}: repo ungültig`); else merken('repo', e.repo, wo);
     for (const f of ['logo', 'name', 'text', 'fuer']) if (!text(e[f])) fehler.push(`${wo}: ${f} ist kein Text`);
     logos(e.logos, wo);
-    for (const f of ['technik', 'nicht_oeffentlich']) {
+    for (const f of ['technik', 'nicht_oeffentlich', 'nur_privat']) {
       if (e[f] !== undefined && typeof e[f] !== 'boolean') fehler.push(`${wo}: ${f} ist kein Ja/Nein`);
     }
   }
