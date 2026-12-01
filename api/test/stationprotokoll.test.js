@@ -91,6 +91,11 @@ test('Befehle: Art, Plattform und Parameter werden geprüft', () => {
   assert.match(P.befehlPruefen('neustart', { verzoegerung_sekunden: 5 }, 'windows').fehler, /60 bis 3600/);
   assert.equal(P.befehlPruefen('abmelden', {}, 'linux').wert.parameter.vorwarnung_sekunden, 60);
   assert.equal(P.befehlPruefen('netzstart_einmal', {}, 'windows').wert.parameter.verzoegerung_sekunden, 120);
+  // Für Sicherung vorbereiten: nur Windows, keine Parameter, 15 Minuten gültig
+  assert.match(P.befehlPruefen('sicherung_vorbereiten', {}, 'linux').fehler, /gibt es auf linux nicht/);
+  const v = P.befehlPruefen('sicherung_vorbereiten', { boese: 1 }, 'windows').wert;
+  assert.deepEqual(v.parameter, {});
+  assert.equal(v.minuten, 15);
 });
 
 test('Quittungen und Meldungen: nur gültige', () => {

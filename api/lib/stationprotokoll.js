@@ -258,6 +258,17 @@ const BEFEHLE = {
       return { wert: { verzoegerung_sekunden: verz, text: text(p?.text, 300) } };
     },
   },
+  // Für die Sicherung vorbereiten (Windows): virtio-Treiber und QEMU-Gast-Agent
+  // einspielen, Secure Boot und BitLocker melden — netzstart-einmal.ps1
+  // -Vorbereiten aus os-stationen. Setzt nichts und startet nicht neu. Das
+  // Ergebnis (Text „ROSENWEG-VORBEREITUNG {json}“) liest /sicherungen. Der
+  // erste Lauf lädt rund 840 MB; darum 15 Minuten Gültigkeit.
+  sicherung_vorbereiten: {
+    titel: 'Für Sicherung vorbereiten',
+    plattformen: ['windows'],
+    minuten: 15,
+    pruefen() { return { wert: {} }; },
+  },
   // Sofort ein volles Inventar schicken (BitLocker, Updates werden sonst nur
   // alle 30 Minuten gelesen).
   inventar: {

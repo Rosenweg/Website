@@ -83,11 +83,13 @@
                 <ol class="list-decimal ml-5 space-y-1 text-slate-700">
                     <li><b>MAC-Adresse eintragen</b> – die „Hausnummer“ der Netzwerkkarte. Damit erkennt der Server den PC, wenn er vom Netz startet. Die Seite schlägt eine vor, wenn sie eine kennt.</li>
                     <li><b>Sicherung vormerken</b> – beim nächsten Start vom Netz landet der PC im Sicherungs-System statt im normalen Menü.</li>
+                    <li><b>Für Sicherung vorbereiten</b> (Windows-PCs mit Rosenweg-Agent): der PC spielt die virtio-Treiber und den Gast-Agenten ein und meldet Secure Boot und BitLocker. Das gehört vor „vom Netz starten“; ist Secure Boot an, wird der Netzstart abgewiesen.</li>
                     <li><b>PC vom Netz starten</b> – bei Windows-PCs mit Rosenweg-Agent per Knopf (der PC startet nach etwa 2 Minuten einmal neu), sonst am PC beim Einschalten im Startmenü „Netzwerk / PXE“ wählen.</li>
                     <li><b>Sicherung starten</b>, sobald „wartet auf Start“ dasteht. Das dauert Stunden. Die Vormerkung wird jetzt von selbst wieder entfernt.</li>
                     <li><b>Erfolg</b> heisst: vollständig kopiert und geprüft.</li>
                     <li><b>PC neu starten</b> (er startet wieder normal, z. B. mit Windows) <b>oder ausschalten</b> – ebenfalls hier per Knopf.</li>
                 </ol>
+                <div id="abbildBox" class="hidden rounded-lg px-3 py-2 text-sm"></div>
                 <div id="pcFehlt" class="hidden rounded-lg bg-amber-50 text-amber-900 px-3 py-2 space-y-2"></div>
             </div>
 
@@ -130,12 +132,13 @@
             </div>
 
             <details class="bg-white rounded-xl shadow p-5 text-sm">
-                <summary class="cursor-pointer font-medium">Als VM wiederherstellen</summary>
+                <summary class="cursor-pointer font-medium">Als VM wiederherstellen (von Hand)</summary>
+                <p class="mt-2 text-slate-700">Bequemer: der Knopf <b>„Als VM wiederherstellen“</b> beim PC (mit Häkchen „danach auf virtio umstellen“). Von Hand:</p>
                 <ol class="list-decimal ml-5 mt-2 space-y-1 text-slate-700">
                     <li>Proxmox → Knoten → Speicher <b>PBS-PC-Sicherungen</b> → <b>Backups</b>. Die Sicherung heisst <code>vm/&lt;Nummer&gt;/&lt;Zeit&gt;</code>, die Notiz nennt den PC.</li>
                     <li><b>Restore</b>: freie VM-Nummer, Speicher <code>vms</code>, <b>„Unique“ ankreuzen</b>.</li>
                     <li>Bei UEFI nach Wunsch eine EFI-Disk anlegen („Pre-Enroll keys“ aus).</li>
-                    <li>Starten. Windows startet an SATA. Netz erst hinzufügen, wenn der echte PC umgestellt ist.</li>
+                    <li>Starten. Windows startet an SATA. Die VM bekommt ein Netz mit eigener MAC (nie die des PCs).</li>
                 </ol>
                 <p class="mt-2 text-slate-500">Ausführlich (auch virtio, einzelne Dateien, alte Sicherungen):
                     <a class="text-blue-800 underline" href="https://github.com/Rosenweg/os-stationen/blob/main/sicherung/README.md#als-vm-im-cluster-starten" target="_blank" rel="noopener">os-stationen, sicherung/README.md</a></p>
@@ -262,7 +265,8 @@ function zeichnePbs(d) {
 }
 
 // ── PCs ──────────────────────────────────────────────────────────
-let pcs = [], einr = null, pcNs = 'Rosenweg9/pc', offen = null, pcTimer = null;
+let pcs = [], einr = null, pcNs = 'Rosenweg9/pc', offen = null, pcTimer = null, abbild = null;
+const umstellWahl = {};  // Häkchen „danach auf virtio umstellen“ je PC (Standard: an)
 const extraPruefen = new Set();
 const autoWahl = {};   // Häkchen „danach automatisch sichern“ je PC (Standard: an)
 
@@ -327,7 +331,79 @@ function autoFehlerHtml(p) {
 }
 
 function standHtml(p, x) {
-    return standGrund(p, x) + schrittHtml(p, x) + (x.art === 'vorgemerkt' ? netzstartText(p) : '');
+    return standGrund(p, x) + schrittHtml(p, x) + (x.art === 'vorgemerkt' ? netzstartText(p) : '')
+        + (['bereit', 'vorgemerkt'].includes(x.art) ? vorbereitungHtml(p) : '') + abbildPcHtml(p, x) + vmHtml(p);
+}
+
+// ── Stand des Abbilds ────────────────────────────────────────────
+function zeigeAbbild() {
+    const b = $('abbildBox');
+    if (!abbild) { b.classList.add('hidden'); return; }
+    const v = abbild.version, bw = abbild.bewertung || {};
+    const farbe = bw.stufe === 'warnung' ? 'bg-amber-50 text-amber-900' : bw.stufe === 'ok' ? 'bg-green-50 text-green-900' : 'bg-slate-50 text-slate-700';
+    b.className = 'rounded-lg px-3 py-2 text-sm ' + farbe;
+    b.innerHTML = `<div><b>Abbild auf dem Netzstart-Server (CT 135):</b> ${v ? `Stand <span class="font-mono">${esc((v.sicherung_commit || v.commit || '?').slice(0, 8))}</span>, gebaut ${esc(datum(v.bau))}${v.ungespeichert ? ' (mit nicht committeten Änderungen)' : ''}` : 'kein Stand bekannt'}
+        ${abbild.soll ? ` · letzter Stand von <code>sicherung/</code> auf main: <span class="font-mono">${esc(abbild.soll.sha.slice(0, 8))}</span>${abbild.soll.titel ? ' „' + esc(abbild.soll.titel) + '“' : ''}` : ''}</div>
+        <div class="${bw.stufe === 'warnung' ? 'font-medium' : 'text-xs'}">${bw.stufe === 'warnung' ? '⚠ ' : ''}${esc(bw.text || '')}</div>`;
+}
+const abbildVeraltet = () => Boolean(abbild && abbild.bewertung && abbild.bewertung.veraltet);
+
+/** Das Abbild, in dem der PC gerade läuft (nur wenn er im Sicherungs-System erreichbar ist). */
+function abbildPcHtml(p, x) {
+    if (!p.live || !p.live.erreichbar) return '';
+    const st = p.live.status && p.live.status.abbild;
+    const bw = p.live_abbild;
+    if (!bw) return '';
+    const kurz = st ? `Stand ${esc((st.sicherung_commit || st.commit || '?').slice(0, 8))}, gebaut ${esc(datum(st.bau))}` : 'Stand unbekannt (älteres Abbild)';
+    return `<div class="text-xs mt-1 ${bw.veraltet ? 'text-amber-800 font-medium' : 'text-slate-500'}">Abbild im PC: ${kurz}${bw.veraltet ? ' – älter als main, vor dem Sichern neu bauen und ausrollen' : ''}</div>`;
+}
+
+// ── Für Sicherung vorbereiten (Agent-Befehl) ─────────────────────
+function vorbereitungHtml(p) {
+    const a = p.agent;
+    if (!a || !a.kann_vorbereiten) return '';
+    const v = a.vorbereitung || { zustand: 'offen', hinweise: [] };
+    const farbe = { ok: 'm-gut', warnung: 'm-warn', fehler: 'm-schlecht', wartet: 'm-info', offen: 'm-grau' }[v.zustand] || 'm-grau';
+    const titel = { ok: 'vorbereitet', warnung: 'vorbereitet, mit Hinweisen', fehler: 'Vorbereitung fehlgeschlagen', wartet: 'wird vorbereitet …', offen: 'noch nicht vorbereitet' }[v.zustand];
+    const r = v.ergebnis;
+    const sb = r ? ` · Secure Boot ${r.secure_boot === 'aus' ? 'aus' : r.secure_boot === 'an' ? '<b class="text-red-700">an</b>' : esc(r.secure_boot)} · BitLocker ${r.bitlocker === 'an' ? '<b class="text-amber-700">an</b>' : esc(r.bitlocker)} · Treiber ${esc(r.treiber)} · Gast-Agent ${esc(r.gastagent)}` : '';
+    return `<div class="mt-2 border-t pt-2 text-xs"><b>Vorbereitung:</b> <span class="marke ${farbe}">${esc(titel)}</span>${sb}
+        <div class="text-slate-600">${esc(v.text || '')}${v.erledigt_am ? ' (' + esc(datum(v.erledigt_am)) + ')' : ''}</div>
+        ${(v.hinweise || []).map(h => `<div class="text-amber-800">⚠ ${esc(h)}</div>`).join('')}
+        ${v.zustand === 'wartet' ? '' : `<button class="knopf mt-1" onclick="vorbereiten('${esc(p.id)}')" title="Spielt auf dem PC alle virtio-Treiber und den Gast-Agenten ein und meldet Secure Boot und BitLocker. Der PC startet dabei nicht neu.">${v.zustand === 'offen' ? 'Für Sicherung vorbereiten' : 'Erneut vorbereiten'}</button>`}</div>`;
+}
+
+// ── VM: wiederherstellen und umstellen ───────────────────────────
+const JOB_ART = { wiederherstellen: 'Wiederherstellung', umstellen: 'Umstellung auf virtio' };
+function vmHtml(p) {
+    const e = einr || {};
+    const job = p.job, vm = p.vm;
+    if (!p.vmid && !vm && !job) return '';
+    const id = esc(p.id);
+    let h = '<div class="mt-2 border-t pt-2 text-xs"><b>VM im Cluster:</b> ';
+    if (job && job.zustand === 'laeuft') {
+        h += `<span class="marke m-info">${esc(JOB_ART[job.art])} läuft</span> VM ${Number(job.vmid)} auf ${esc(job.knoten || '?')}
+            <div class="text-slate-600">${esc(job.text || '')}</div><div class="text-slate-500">Diese Seite aktualisiert sich selbst.</div></div>`;
+        return h;
+    }
+    h += vm ? `VM ${Number(vm.vmid)}${vm.name ? ' „' + esc(vm.name) + '“' : ''} auf ${esc(vm.knoten)}, ${esc(vm.status)}${vm.bus ? ', Platten an ' + esc(vm.bus) : ''}${vm.netz ? ', Netz ' + esc(vm.netz) : ''}${vm.machine ? ', ' + esc(vm.machine) : ''}`
+        : '<span class="text-slate-500">noch keine</span>';
+    if (job) {
+        h += `<div class="${job.zustand === 'fehler' ? 'text-red-800' : 'text-green-800'}">${esc(JOB_ART[job.art])} (${esc(datum(job.beendet_am || job.gestartet_am))}): ${esc(job.text || job.zustand)}</div>`
+            + (job.hinweise || []).map(t => `<div class="text-slate-600">· ${esc(t)}</div>`).join('');
+    }
+    const knoepfe = [];
+    if (p.vmid) {
+        if (!(e.wiederherstellen || []).length) {
+            const umst = !(e.umstellen || []).length;
+            knoepfe.push(`${umst ? `<label class="inline-flex items-center gap-1 mr-1" title="Nach dem Restore startet Windows, richtet den virtio-Treiber ein und die Platten werden auf virtio-scsi umgehängt (mit Rückfall auf SATA)"><input type="checkbox" ${umstellWahl[p.id] === false ? '' : 'checked'} onchange="umstellWahl['${id}']=this.checked"> danach auf virtio umstellen</label>` : ''}
+                <button class="knopf" onclick="wiederherstellen('${id}')" title="Legt aus der neuesten Sicherung eine VM an (neue MAC, machine pc-q35-11.1, EFI-Disk nach Secure Boot am PC)">Als VM wiederherstellen</button>`);
+        } else knoepfe.push('<span class="text-slate-500">Wiederherstellen noch nicht eingerichtet (siehe Hinweis oben).</span>');
+    }
+    if (vm && vm.bus === 'sata' && !(e.umstellen || []).length) {
+        knoepfe.push(`<button class="knopf" onclick="umstellen('${id}')" title="Hängt die Platten von SATA auf virtio-scsi um; die VM wird dazu neu gestartet. Bei Misserfolg zurück auf SATA.">Auf virtio umstellen</button>`);
+    }
+    return h + (knoepfe.length ? `<div class="mt-1 flex items-center gap-2 flex-wrap">${knoepfe.join(' ')}</div>` : '') + '</div>';
 }
 
 function standGrund(p, x) {
@@ -453,13 +529,15 @@ async function ladePcs() {
     clearTimeout(pcTimer);
     try {
         const d = await api('/pcs' + (extraPruefen.size ? '?pruefen=' + encodeURIComponent([...extraPruefen].join(',')) : ''));
-        pcs = d.pcs || []; einr = d.einrichtung; pcNs = d.ns || pcNs;
+        pcs = d.pcs || []; einr = d.einrichtung; pcNs = d.ns || pcNs; abbild = d.abbild || null;
+        zeigeAbbild();
         zeigeHilfe(d.hilfe || []);
         $('pcStand').textContent = 'Stand ' + new Date().toLocaleTimeString('de-CH');
         if (offen === null) zeichnePcs();
     } catch (e) { melde(e.message, true); }
     // Solange etwas geschieht, alle 5 s; sonst jede Minute.
-    const aktiv = pcs.some(p => !['bereit', 'keine_mac'].includes(stand(p).art));
+    const aktiv = pcs.some(p => !['bereit', 'keine_mac'].includes(stand(p).art) || (p.job && p.job.zustand === 'laeuft')
+        || (p.agent && p.agent.vorbereitung && p.agent.vorbereitung.zustand === 'wartet'));
     if (!$('sek-pc').classList.contains('hidden')) pcTimer = setTimeout(ladePcs, aktiv ? 5000 : 60000);
 }
 
@@ -505,6 +583,7 @@ async function pruefen(id) { extraPruefen.add(id); await ladePcs(); }
 
 async function starten(id) {
     const p = pcs.find(x => x.id === id);
+    if (abbildVeraltet() && !confirm('Achtung: Das Abbild auf dem Netzstart-Server ist älter als der letzte Stand von sicherung/ auf main (' + ((abbild.bewertung || {}).text || '') + ')\n\nMit einem alten Abbild kann die Sicherung ein anderes VM-Format schreiben (VM 9001: machine pc-i440fx, kein SATA, Handarbeit). Trotzdem sichern?')) return;
     if (!confirm(`${p.hostname} jetzt sichern?\n\nGesichert wird jede interne Platte als VM-Sicherung ${p.vmid ? 'VM ' + p.vmid : '(nächste freie Nummer ab 9001)'} in ${pcNs}. Die Platten werden nur gelesen. Es dauert mehrere Stunden; der PC muss so lange an bleiben.`)) return;
     try {
         const r = await api(`/pcs/${encodeURIComponent(id)}/start`, { method: 'POST' });
@@ -542,12 +621,47 @@ async function loeschen(id) {
 // Gleicher Weg wie auf /stationen: ein Befehl für den Rosenweg-Agenten.
 async function netzstart(id) {
     const p = pcs.find(x => x.id === id);
+    const vb = p.agent && p.agent.vorbereitung;
+    if (vb && vb.ergebnis && vb.ergebnis.secure_boot === 'an') { melde('Secure Boot ist an – der Netzstart würde von der Firmware abgewiesen. Erst im BIOS ausschalten, dann erneut vorbereiten.', true); return; }
+    if (p.agent && p.agent.kann_vorbereiten && (!vb || vb.zustand === 'offen' || vb.zustand === 'fehler')
+        && !confirm('Dieser PC ist noch nicht für die Sicherung vorbereitet (Treiber, Gast-Agent, Secure Boot, BitLocker). Ohne das fehlt der VM später der Gast-Agent und der Secure-Boot-Zustand ist unbekannt.\n\nTrotzdem vom Netz starten?')) return;
     if (!confirm(`${p.hostname} jetzt einmal vom Netz starten?\n\nDer PC startet in etwa 2 Minuten neu und landet im Sicherungs-System. Wer gerade am PC arbeitet, sieht eine Warnung. Bitte vorher speichern lassen.`)) return;
     try {
         const d = await api(`/api/stations/v2/admin/${encodeURIComponent(id)}/befehle`, {
             method: 'POST', body: { art: 'netzstart_einmal', parameter: { verzoegerung_sekunden: 120, text: 'Sicherung des PCs' } } });
         if (d._wartet) { melde(AuthentikAuth.bestaetigungsText(d)); return; }
         melde('Befehl gesendet. Der PC holt ihn gleich ab und startet nach etwa 2 Minuten neu.'); await ladePcs();
+    } catch (e) { melde(e.message, true); }
+}
+
+async function vorbereiten(id) {
+    const p = pcs.find(x => x.id === id);
+    if (!confirm(`${p.hostname} für die Sicherung vorbereiten?\n\nDer PC spielt alle virtio-Treiber und den QEMU-Gast-Agenten ein (beim ersten Mal lädt er rund 840 MB vom Netzstart-Server, das kann einige Minuten dauern) und meldet Secure Boot und BitLocker. Der PC startet dabei NICHT neu.`)) return;
+    try {
+        const d = await api(`/api/stations/v2/admin/${encodeURIComponent(id)}/befehle`, { method: 'POST', body: { art: 'sicherung_vorbereiten', parameter: {} } });
+        if (d._wartet) { melde(AuthentikAuth.bestaetigungsText(d)); return; }
+        melde('Befehl gesendet. Der PC holt ihn gleich ab; das Ergebnis erscheint hier.'); await ladePcs();
+    } catch (e) { melde(e.message, true); }
+}
+
+async function wiederherstellen(id) {
+    const p = pcs.find(x => x.id === id);
+    const umst = umstellWahl[id] !== false && !((einr || {}).umstellen || []).length;
+    if (!confirm(`Die neueste Sicherung von ${p.hostname} (VM ${p.vmid}) als VM im Cluster wiederherstellen?\n\nDie VM bekommt eine neue MAC-Adresse (nie die des PCs) und ein verbundenes Netz, machine pc-q35-11.1 und eine EFI-Disk passend zu Secure Boot am PC. Der Restore dauert je nach Grösse Stunden.${umst ? '\n\nDanach wird die VM gestartet und von SATA auf virtio umgestellt (mit Rückfall auf SATA).' : ''}`)) return;
+    try {
+        const d = await api(`/pcs/${encodeURIComponent(id)}/wiederherstellen`, { method: 'POST', body: { umstellen: umst } });
+        if (d._wartet) { melde(AuthentikAuth.bestaetigungsText(d)); return; }
+        melde(`Gestartet: VM ${d.vmid} auf ${d.knoten}${d.umstellen ? ', danach Umstellung auf virtio' : ''}.`); await ladePcs();
+    } catch (e) { melde(e.message, true); }
+}
+
+async function umstellen(id) {
+    const p = pcs.find(x => x.id === id);
+    if (!confirm(`VM ${p.vm ? p.vm.vmid : ''} von SATA auf virtio umstellen?\n\nDie VM wird dazu gestartet und einmal neu gestartet; Windows muss hochkommen (QEMU-Gast-Agent nötig). Kommt es nicht hoch, geht es von selbst zurück auf SATA. Dauert etwa 10 bis 20 Minuten.`)) return;
+    try {
+        const d = await api(`/pcs/${encodeURIComponent(id)}/umstellen`, { method: 'POST', body: p.vm ? { vmid: p.vm.vmid } : {} });
+        if (d._wartet) { melde(AuthentikAuth.bestaetigungsText(d)); return; }
+        melde(`Umstellung gestartet (VM ${d.vmid} auf ${d.knoten}).`); await ladePcs();
     } catch (e) { melde(e.message, true); }
 }
 

@@ -12,6 +12,7 @@
 // geprüft.
 // ═══════════════════════════════════════════════════════════════════
 
+const V = require('./sicherungen-vm');
 const STUNDE = 60 * 60 * 1000;
 
 // ─── MAC-Adressen ──────────────────────────────────────────────────
@@ -123,6 +124,7 @@ function liveStatus(roh) {
       promille: zahl(j.gesamt?.promille),
       rest_s: zahl(j.gesamt?.rest),
       stand: zahl(j.stand),
+      abbild: V.abbildAusStatus(j.abbild),
     };
   }
   const kv = statusKvParsen(s.replace(/^#kv\s*\n?/, ''));
@@ -147,6 +149,7 @@ function liveStatus(roh) {
     promille,
     rest_s: null,
     stand: zahl(kv.stand),
+    abbild: null, // ältere Abbilder kennen ihren Stand nicht
   };
 }
 
@@ -349,6 +352,27 @@ function einrichtungErklaeren(e, { vormerkFehler = null } = {}) {
       id: 'sichern', titel: 'Das Starten der Sicherung ist noch nicht eingerichtet',
       folge: 'Der Knopf „Sicherung starten“ geht nicht, ebenso „PC neu starten“ und „PC ausschalten“ nach der Sicherung.',
       fehlt: e.sichern, wer,
+    });
+  }
+  if (e.wiederherstellen?.length) {
+    raus.push({
+      id: 'wiederherstellen', titel: 'Wiederherstellen als VM ist noch nicht eingerichtet',
+      folge: 'Der Knopf „Als VM wiederherstellen“ geht nicht.',
+      fehlt: e.wiederherstellen, wer,
+    });
+  }
+  if (e.umstellen?.length) {
+    raus.push({
+      id: 'umstellen', titel: 'Umstellen auf virtio ist noch nicht eingerichtet',
+      folge: 'Der Knopf „Auf virtio umstellen“ und das Häkchen „danach auf virtio umstellen“ gehen nicht; eine wiederhergestellte VM bleibt an SATA.',
+      fehlt: e.umstellen, wer,
+    });
+  }
+  if (e.abbild_soll?.length) {
+    raus.push({
+      id: 'abbild-soll', titel: 'Ob das Abbild veraltet ist, lässt sich nicht prüfen',
+      folge: 'Die Warnung „Abbild älter als der letzte Stand auf main“ fehlt; der Stand des Abbilds selbst wird trotzdem angezeigt.',
+      fehlt: e.abbild_soll, wer,
     });
   }
   if (e.pbs?.length) {
