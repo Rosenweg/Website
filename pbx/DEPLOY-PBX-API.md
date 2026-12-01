@@ -184,3 +184,16 @@ Wenn die PBX-API produktiv ist: die `/api/pbx/*`-Endpoints (Ring/Config/Trunk/Ca
   in die echte Bewohner-/Technik-Gruppe.
 - **Hinweis:** `*100`-Eskalation (ConfBridge-Menu + Dial-G + DTMF vom Handy über
   peoplefone) am Gerät live testen — DTMF-Erkennung hängt vom Carrier-RTP ab.
+
+## Platz-Wächter (01.12.2026)
+
+Die App-Dateien (`PBX_TELEFON_APPS_DIR`) füllten die 16-GB-Platte von CT 220; danach lieferte sqlite
+„disk I/O error“. Seitdem: Platte 32 GB, `PBX_APPS_BEHALTEN` (Standard 2 Fassungen je App und
+Plattform) und ein Wächter, der ab `PBX_PLATZ_MAX` (85) % die Unit `pbx-platz` auf „failed“ setzt;
+die Dienstwacht meldet das an die Technik.
+
+```sh
+install -m 0755 pbx/api/pbx-platz.sh /usr/local/bin/pbx-platz
+install -m 0644 pbx/api/pbx-platz.service pbx/api/pbx-platz.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now pbx-platz.timer
+```
