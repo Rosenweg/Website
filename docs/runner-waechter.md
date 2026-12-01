@@ -35,6 +35,7 @@ viele Runner tragen, wie Arbeit da ist.
 | Aufräumen (01.12.2026) | je Runner-CT, wenn die Platte ≥ `AUFRAEUMEN_AB` (70) % ist oder das letzte Aufräumen `AUFRAEUMEN_TAGE` (7) her ist, nur ohne wartende Jobs und ohne busy Runner im CT: laufende Runner-Dienste des CT kurz stoppen (busy direkt vorher nochmals geprüft), `_work` aller Runner des CT und `~/.cache/rosenweg-*`, `go-build`, `~/.gradle-rosenweg-runner-*` löschen, Dienste wieder starten, `pct fstrim` |
 | Notaufräumen | Platte ≥ `NOT_AB` (88) % und Jobs laufen: nur `_work` der gestoppten Runner des CT, Exit 1 |
 | IO-Druck (01.12.2026) | Zuschalten nur, wenn `/proc/pressure/io` (some, avg60) des Zielknotens < `IO_MAX` (15) % ist. Anlass: pve3 lag bei Load 169 lahm, weil CT 145 am Speicherlimit (16 GB) die Datei-Puffer ständig neu las (6 TB gelesen); CT 145 hat seither 24 GB |
+| fstrim (01.12.2026) | je Runner-CT alle `FSTRIM_MIN` (60) Minuten `pct fstrim`, im Betrieb, löscht nichts |
 | Thin-Pool | `lvs pve/data` je Knoten ≥ `POOL_MAX` (85) % → Exit 1 |
 
 Schwellen in der Konfiguration: `IDLE_MIN`, `LAST_MAX`, `LABEL`, `TROCKEN=1`, `TOT_MIN`,
