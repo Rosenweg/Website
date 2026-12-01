@@ -197,3 +197,15 @@ print(json.dumps({"ok": ok, "kaputt": kaputt, "register": g["APPS_REGISTER"], "r
   assert.deepEqual(e.ohne, ['ch.rosenweg4303.telefon']);
   assert.equal(e.register.kiosk._notiz, undefined);
 });
+
+test('Rosenweg Anmeldung: nur_privat, Logo da, Paket und Repo wie die Begleit-App', () => {
+  const a = daten.apps.anmeldung;
+  assert.ok(a);
+  assert.equal(a.paket, 'ch.rosenweg4303.anmeldung');
+  assert.equal(a.repo, 'Rosenweg/rosenweg-anmeldung');
+  assert.equal(a.nur_privat, true);
+  assert.ok(fs.existsSync(path.join(WURZEL, a.logo.split('?')[0])));
+  // sie steht nur unter apps, nie im Katalog der geteilten Telefone
+  assert.equal(daten.katalog['ch.rosenweg4303.anmeldung'], undefined);
+  assert.equal(reg.nachPaket('ch.rosenweg4303.anmeldung', daten).name, 'Rosenweg Anmeldung');
+});
