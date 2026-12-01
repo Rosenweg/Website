@@ -90,8 +90,10 @@ function appTunnelRoutes(app, { pool, rateLimitGuard }) {
       // Karte, Anmelde-QR, "Mit dem Handy anmelden": Zugang lebt 15 min, darum
       // nicht merken (jede Anfrage prüft ihn, widerrufen greift sofort).
       if (token.startsWith('rw_app_')) {
-        const k = await karteZugangPruefen(pool, token, absenderIp(req));
+        const k = await karteZugangPruefen(pool, token, absenderIp(req),
+          { methode: req.method, pfad: String(req.path || '').toLowerCase().replace(/\/{2,}/g, '/').replace(/^\/api\//, '').replace(/^\/+|\/+$/g, '') });
         if (!k) return res.status(401).json({ error: 'Anmeldung abgelaufen' });
+        if (k.gesperrt) return res.status(403).json({ error: 'Mit dem Zugang dieser App nicht erlaubt', grund: k.gesperrt });
         const email = String(k.user.email || '').trim().toLowerCase();
         if (!email) return res.status(400).json({ error: 'Zu diesem Konto ist keine Mailadresse hinterlegt' });
         req.konto = { email };

@@ -181,10 +181,12 @@ async function authMiddleware(req, res, next) {
     //     schwaecherer Ausweis als das Passwort — darum dieselbe Sperrliste
     //     wie fuer PATs (kein Token, Passkey, Passwort, MQTT-Zugang).
     if (token.startsWith('rw_app_')) {
-      const k = await karteZugangPruefen(pool, token, absenderIp(req));
-      if (!k) return res.status(401).json({ error: 'Anmeldung abgelaufen' });
       const vollerPfad = ((req.baseUrl || '') + req.path).toLowerCase()
         .replace(/\/{2,}/g, '/').replace(/^\/api\//, '').replace(/^\/+|\/+$/g, '');
+      // Kind-Token (art 'abgeleitet'): karteZugangPruefen prueft den Geltungsbereich app_pfade selbst
+      const k = await karteZugangPruefen(pool, token, absenderIp(req), { methode: req.method, pfad: vollerPfad });
+      if (!k) return res.status(401).json({ error: 'Anmeldung abgelaufen' });
+      if (k.gesperrt) return res.status(403).json({ error: 'Mit dem Zugang dieser App nicht erlaubt', grund: k.gesperrt });
       // auth/me (nur lesen: wer bin ich) braucht die Telefonanlage, um den Zugang
       // einer App zu pruefen (pbx current_user -> /api/auth/me), z.B. beim
       // Nextcloud-Zugang der App auf dem eigenen Handy. Der Rest von auth/ bleibt zu.

@@ -297,6 +297,79 @@ function abzuloesen(sitzungen, grenze) {
   return zuViel > 0 ? liste.slice(0, zuViel).map(s => s.id) : [];
 }
 
+// ─── Kind-Token je App (Rosenweg Anmeldung, Welle 1; Plan docs/plans/rosenweg-anmeldung-sso.md 2.3) ──
+// Die Begleit-App haelt die Haupt-Sitzung und leitet fuer jede Rosenweg-App auf dem Handy ein kurzes
+// Token ab (art 'abgeleitet', eigene Zeile in app_karten_sitzungen mit eltern_id). Das Haupt-Token
+// verlaesst die Begleit-App nie. Der Server stellt nur aus, wenn der Aufrufer die Begleit-App ist.
+const BEGLEIT_PAKET = 'ch.rosenweg4303.anmeldung';
+const ABGELEITET_MIN = Math.min(30, Math.max(1, parseInt(process.env.APP_ABGELEITET_MIN || '5', 10) || 5));
+const ABLEITEN_JE_PERSON = Math.max(10, parseInt(process.env.APP_ABLEITEN_MAX || '240', 10) || 240);   // je 10 Minuten
+const ABLEITEN_FENSTER_MS = 10 * 60 * 1000;
+const ABLEITEN_ZIEL_RE = /^ch\.rosenweg4303\.[a-z][a-z0-9_]*(\.[a-z0-9_]+){0,4}$/;
+
+/**
+ * Wer darf ableiten? req: { appKarte, auth, pat, anlage, rosenwegApp, user }.
+ *  - Haupt-Sitzung der Begleit-App (rw_app_ art karte/qr/handy, app = BEGLEIT_PAKET): Eltern = ihre Zeile
+ *  - Anmeldung mit dem Rosenweg-Konto (Authentik-Token der Apps, art 'app'): kein Eltern-Eintrag; Authentik
+ *    sagt nicht, welche App fragt, darum muss die Kennung X-Rosenweg-App die Begleit-App nennen. Das ist
+ *    keine Sicherheitsgrenze (wer das Authentik-Token hat, hat ohnehin alles, was das Kind-Token darf),
+ *    aber es haelt andere Apps davon ab, den Weg aus Versehen zu nehmen.
+ * -> { ok:true, eltern: id|null } | { ok:false, status, fehler, grund }
+ */
+function ableitenErlaubtVon(req) {
+  const nein = (grund, fehler, status = 403) => ({ ok: false, status, fehler, grund });
+  if (req?.pat || req?.anlage || req?.kartenBestaetigung) return nein('ausweis', 'Mit diesem Ausweis nicht möglich');
+  const s = req?.appKarte;
+  if (s) {
+    if (s.art === 'abgeleitet') return nein('kind', 'Ein Kind-Token leitet nichts ab');
+    if (String(s.app || '').toLowerCase() !== BEGLEIT_PAKET) return nein('keine-begleit-app', 'Nur die Rosenweg Anmeldung leitet ab');
+    return { ok: true, eltern: s.id };
+  }
+  if (req?.auth?.art === 'app') {
+    if (req.rosenwegApp?.paket !== BEGLEIT_PAKET) return nein('keine-begleit-app', 'Nur die Rosenweg Anmeldung leitet ab');
+    return { ok: true, eltern: null };
+  }
+  return nein('ausweis', 'Mit diesem Ausweis nicht möglich');
+}
+
+/**
+ * Body von /api/apps/sitzung/ableiten pruefen: { app: "<Paket>", geraet_kennung?: Hex }.
+ * register: appregister.register(). apppfade: lib/apppfade (hatApiZugang). Fehler mit status und grund.
+ * -> { ok:true, paket, kennung|null } | { ok:false, status, fehler, grund }
+ */
+function ableitenPruefen(body, { register, hatApiZugang } = {}) {
+  const b = body && typeof body === 'object' ? body : {};
+  const paket = String(b.app || '').toLowerCase();
+  const nein = (status, grund, fehler) => ({ ok: false, status, grund, fehler });
+  if (!ABLEITEN_ZIEL_RE.test(paket)) return nein(400, 'app-ungueltig', 'App fehlt oder ist ungültig');
+  if (paket === BEGLEIT_PAKET) return nein(400, 'app-ungueltig', 'Die Rosenweg Anmeldung braucht kein Kind-Token');
+  if (!appregister.nachPaket(paket, register)) return nein(404, 'app-unbekannt', 'Diese Rosenweg-App ist nicht bekannt');
+  if (hatApiZugang && !hatApiZugang(paket)) return nein(403, 'kein-api-zugang', 'Diese App bekommt kein API-Token (nur Nextcloud-Zugang)');
+  let kennung = null;
+  if (b.geraet_kennung !== undefined && b.geraet_kennung !== null) {
+    kennung = String(b.geraet_kennung).toLowerCase();
+    if (!KENNUNG_RE.test(kennung)) return nein(400, 'geraet-ungueltig', 'Gerätekennung ungültig');
+  }
+  return { ok: true, paket, kennung };
+}
+
+/** Ratenbegrenzung je Person im Speicher (pro Instanz): hoechstens max in fensterMs. jetzt: Millisekunden. */
+function ratenBremse({ max = ABLEITEN_JE_PERSON, fensterMs = ABLEITEN_FENSTER_MS } = {}) {
+  const liste = new Map();
+  return {
+    /** true = durchlassen (und zaehlen), false = zu viele */
+    pruefen(schluessel, jetzt = Date.now()) {
+      const k = String(schluessel || '').toLowerCase();
+      const neu = (liste.get(k) || []).filter(t => jetzt - t < fensterMs);
+      if (neu.length >= max) { liste.set(k, neu); return false; }
+      neu.push(jetzt);
+      liste.set(k, neu);
+      if (liste.size > 5000) for (const [kk, v] of liste) if (!v.some(t => jetzt - t < fensterMs)) liste.delete(kk);
+      return true;
+    },
+  };
+}
+
 function istTechnikOderPraesident(groups) {
   return (groups || []).some(g => ['technik', 'präsident', 'praesident'].includes(String(g).toLowerCase()));
 }
@@ -308,4 +381,5 @@ module.exports = {
   anmeldungPruefen, qrAnmeldungPruefen, gebremst, abzuloesen, istTechnikOderPraesident,
   neuerBenutzerCode, benutzerCode, handyCodePruefen, ohneKarte, qrAusstellenErlaubt, qrVomKonto, KONTO_ARTEN,
   kartenHerkunftAusSitzung, entzugBedingung, entzugMail,
+  BEGLEIT_PAKET, ABGELEITET_MIN, ableitenErlaubtVon, ableitenPruefen, ratenBremse,
 };

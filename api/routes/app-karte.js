@@ -79,6 +79,7 @@
 //  - Wer nur den Benutzer-Code kennt, kann ihn höchstens für sein EIGENES
 //    Konto bestätigen; abholen kann nur, wer den Abhol-Code hat (die App).
 const ak = require('../lib/appkarte');
+const apppfade = require('../lib/apppfade');
 const appregister = require('../lib/appregister');
 const appkennung = require('../lib/appkennung');
 const gg = require('../lib/geraet-gruppe');
@@ -157,6 +158,12 @@ function appKarteRoutes(app, deps) {
     ALTER TABLE app_karten_sitzungen ADD COLUMN IF NOT EXISTS herkunft_karte_besitzer TEXT;
     CREATE INDEX IF NOT EXISTS idx_aks_karte ON app_karten_sitzungen(access_karten_token) WHERE revoked_at IS NULL;
     CREATE INDEX IF NOT EXISTS idx_aks_hkarte ON app_karten_sitzungen(herkunft_karte_token) WHERE revoked_at IS NULL;
+    ALTER TABLE app_karten_sitzungen ADD COLUMN IF NOT EXISTS eltern_id TEXT;
+    CREATE INDEX IF NOT EXISTS idx_aks_eltern ON app_karten_sitzungen(eltern_id) WHERE eltern_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS app_zugang_sperren (
+      eltern_key TEXT NOT NULL, app TEXT NOT NULL, email TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW(), created_by TEXT,
+      PRIMARY KEY (eltern_key, app)
+    );
   `).catch(e => { bereit = null; throw e; }));
   // Gleich beim Start anlegen bzw. ergänzen (Spalte art): karteZugangPruefen liest sie schon,
   // bevor eine der Routen hier gelaufen ist.
@@ -195,12 +202,45 @@ function appKarteRoutes(app, deps) {
     return { zugang, zugang_bis: bis.toISOString(), expires_in: ZUGANG_MIN * 60 };
   }
 
+  /** Kind-Token (art 'abgeleitet') der Haupt-Sitzungen mit diesen IDs mit abmelden. -> Anzahl */
+  async function kinderWiderrufen(ids, durch, grund) {
+    if (!ids.length) return 0;
+    const r = await pool.query(
+      `UPDATE app_karten_sitzungen SET revoked_at = NOW(), revoked_by = $2, revoked_reason = $3,
+              zugang_hash = NULL, herausforderung_hash = NULL
+        WHERE revoked_at IS NULL AND eltern_id = ANY($1) RETURNING id`,
+      [ids, String(durch || '').slice(0, 200), `Haupt-Sitzung abgemeldet: ${String(grund || '')}`.slice(0, 200)]);
+    return r.rows.length;
+  }
+
+  // Sperre je Haupt-Sitzung (bzw. je Person ohne Eltern-Zeile: 'konto:<email>') und App: "Zugang entziehen" ist
+  // ein Grabstein, nicht nur revoked_at — sonst stellt das naechste /ableiten sofort ein neues Token aus.
+  // Aufgehoben nur durch ausdrueckliches Wiederzulassen.
+  const sperrKey = (eltern, email) => eltern || 'konto:' + String(email || '').toLowerCase();
+  async function zugangSperren(key, paket, email, durch) {
+    await pool.query(`INSERT INTO app_zugang_sperren (eltern_key, app, email, created_by) VALUES ($1,$2,$3,$4)
+                      ON CONFLICT (eltern_key, app) DO NOTHING`, [key, paket, String(email || '').toLowerCase(), String(durch || '').slice(0, 200)]);
+    if (Math.random() < 0.02) sperrenAufraeumen().catch(() => {});
+  }
+  // Nur Sperren wegraeumen, deren Haupt-Sitzung widerrufen oder abgelaufen ist (sie ist dann ohnehin tot).
+  // Nie nach Alter und nie 'konto:'-Sperren (ohne Eltern-Zeile): die gehen nur ueber zugang-zulassen.
+  async function sperrenAufraeumen() {
+    return (await pool.query(`DELETE FROM app_zugang_sperren s WHERE s.eltern_key NOT LIKE 'konto:%'
+        AND NOT EXISTS (SELECT 1 FROM app_karten_sitzungen e WHERE e.id = s.eltern_key AND e.revoked_at IS NULL AND e.expires_at > NOW())`)).rowCount || 0;
+  }
+  async function zugangZulassen(key, paket) {
+    return (await pool.query('DELETE FROM app_zugang_sperren WHERE eltern_key = $1 AND app = $2', [key, paket])).rowCount || 0;
+  }
+
   async function widerrufen(where, params, durch, grund) {
     const r = await pool.query(
       `UPDATE app_karten_sitzungen SET revoked_at = NOW(), revoked_by = $${params.length + 1},
               revoked_reason = $${params.length + 2}, zugang_hash = NULL, herausforderung_hash = NULL
         WHERE revoked_at IS NULL AND ${where} RETURNING id, email, app_name, geraet_name`,
       [...params, String(durch || '').slice(0, 200), String(grund || '').slice(0, 200)]);
+    // Kaskade: wer die Haupt-Sitzung verliert, verliert auch die Kind-Token der Apps (karteZugangPruefen
+    // prueft die Haupt-Sitzung ohnehin bei jeder Anfrage; das hier haelt Liste und Protokoll ehrlich)
+    await kinderWiderrufen(r.rows.map(z => z.id), durch, grund);
     return r.rows;
   }
 
@@ -257,7 +297,7 @@ function appKarteRoutes(app, deps) {
     // Obergrenze je Person
     const aktiv = (await pool.query(
       `SELECT id, COALESCE(last_used_at, created_at) AS zuletzt FROM app_karten_sitzungen
-        WHERE LOWER(email) = $1 AND revoked_at IS NULL AND expires_at > NOW()`, [email])).rows;
+        WHERE LOWER(email) = $1 AND revoked_at IS NULL AND expires_at > NOW() AND art <> 'abgeleitet'`, [email])).rows;
     const weg = ak.abzuloesen(aktiv, MAX_SITZUNGEN);
     if (weg.length) await widerrufen('id = ANY($1)', [weg], art, `abgeloest (hoechstens ${MAX_SITZUNGEN})`);
     const id = ak.neueSitzungsId();
@@ -292,6 +332,7 @@ function appKarteRoutes(app, deps) {
         WHERE revoked_at IS NULL AND ${b.where}
         RETURNING id, email, name, app, app_name, geraet_name, art, karte_anzeige, herkunft_karte`,
       [...b.params, String(durch || '').slice(0, 200), String(grund || '').slice(0, 200)]);
+    await kinderWiderrufen(r.rows.map(z => z.id), durch, grund);
     // Noch nicht eingelöste QR aus dieser Karte gelten nicht mehr
     const q = ak.entzugBedingung({ token, anzeige }, { nurHerkunft: true });
     await pool.query(`DELETE FROM app_qr_ausweise WHERE eingeloest_at IS NULL AND ${q.where}`, q.params)
@@ -783,6 +824,115 @@ function appKarteRoutes(app, deps) {
     }
   });
 
+  // ── Kind-Token je App (Rosenweg Anmeldung, Plan docs/plans/rosenweg-anmeldung-sso.md 2.3) ──
+  // Bearer = Haupt-Zugang der Begleit-App (ch.rosenweg4303.anmeldung). Body { app: "<Paket>" }.
+  // Antwort: ein eigenes rw_app_-Token nur fuer dieses Paket, ABGELEITET_MIN Minuten, mit dem
+  // Geltungsbereich app_pfade (lib/apppfade.js, in authMiddleware). Katalog-Apps (Fossify-Forks,
+  // Rosenweg Geraet) bekommen keines. Je Haupt-Sitzung und App gibt es eine Zeile, sie wird bei jedem
+  // Ableiten neu ausgestellt (kein Zeilenwachstum); Widerruf je App: Zeile mit eltern_id und app.
+  const ablBremse = ak.ratenBremse();
+  const AUFRAEUMEN_ANTEIL = 0.02;
+
+  app.post('/api/apps/sitzung/ableiten', authMiddleware, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const von = ak.ableitenErlaubtVon(req);
+    if (!von.ok) return res.status(von.status).json({ error: von.fehler, grund: von.grund });
+    const p = ak.ableitenPruefen(req.body, { hatApiZugang: (pk) => apppfade.hatApiZugang(pk) });
+    if (!p.ok) return res.status(p.status).json({ error: p.fehler, grund: p.grund });
+    const email = String(req.user?.email || '').toLowerCase();
+    const userId = parseInt(req.user?.id ?? req.user?.user_id, 10);
+    if (!email || !Number.isInteger(userId)) return res.status(403).json({ error: 'Kein Rosenweg-Konto', grund: 'ausweis' });
+    if (!ablBremse.pruefen(email)) {
+      return res.status(429).json({ error: 'Zu viele Anfragen – bitte in ein paar Minuten nochmals.', grund: 'gebremst' });
+    }
+    const ip = absenderIp(req);
+    try {
+      await tabellen();
+      if ((await pool.query('SELECT 1 FROM app_zugang_sperren WHERE eltern_key = $1 AND app = $2',
+        [sperrKey(von.eltern, email), p.paket])).rowCount) {
+        return res.status(403).json({ error: 'Der Zugang dieser App wurde entzogen – in der Rosenweg Anmeldung wieder zulassen.', grund: 'zugang-entzogen' });
+      }
+      let eltern = null;
+      if (von.eltern) {
+        // Haupt-Sitzung noch gueltig (authMiddleware hat es eben geprueft; hier fuer Geraet und Ablauf)
+        eltern = (await pool.query(`SELECT id, geraet_kennung, geraet_name, plattform, expires_at FROM app_karten_sitzungen
+                                     WHERE id = $1 AND revoked_at IS NULL AND expires_at > NOW()`, [von.eltern])).rows[0];
+        if (!eltern) return res.status(401).json({ error: 'Anmeldung abgelaufen – bitte neu anmelden.', grund: 'abgelaufen' });
+      }
+      const kennung = eltern?.geraet_kennung || p.kennung || '0'.repeat(64);
+      const appName = ak.anzeigeText(appregister.nachPaket(p.paket)?.name || p.paket, 60);
+      const zugang = ak.neuesZugangsToken();
+      const bis = new Date(Date.now() + ak.ABGELEITET_MIN * 60 * 1000);
+      const laeuftBis = eltern ? new Date(eltern.expires_at) : bis;
+      const gruppen = JSON.stringify((req.user.groups || []).map(String));
+      // Die Zeile dieser App unter dieser Haupt-Sitzung neu ausstellen (sonst anlegen)
+      const alt = (await pool.query(
+        `UPDATE app_karten_sitzungen SET zugang_hash = $1, zugang_bis = $2, expires_at = $3, groups_json = $4,
+                last_used_at = NOW(), last_used_ip = $5
+          WHERE id = (SELECT id FROM app_karten_sitzungen
+                       WHERE art = 'abgeleitet' AND revoked_at IS NULL AND app = $6 AND LOWER(email) = $7
+                         AND eltern_id IS NOT DISTINCT FROM $8
+                       ORDER BY created_at DESC LIMIT 1)
+          RETURNING id`,
+        [ak.hash(zugang), bis, laeuftBis, gruppen, ip, p.paket, email, von.eltern])).rows[0];
+      let id = alt?.id;
+      if (!id) {
+        id = ak.neueSitzungsId();
+        await pool.query(`INSERT INTO app_karten_sitzungen
+            (id, user_id, email, name, app, app_name, geraet_kennung, geraet_name, plattform, schluessel, groups_json,
+             created_ip, expires_at, art, eltern_id, zugang_hash, zugang_bis, last_used_at, last_used_ip)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'',$10,$11,$12,'abgeleitet',$13,$14,$15,NOW(),$11)`,
+          [id, userId, email, ak.anzeigeText(req.user.name || email, 80), p.paket, appName, kennung,
+           eltern?.geraet_name || null, eltern?.plattform || null, gruppen, ip, laeuftBis, von.eltern, ak.hash(zugang), bis]);
+        if (Math.random() < AUFRAEUMEN_ANTEIL) {
+          pool.query("DELETE FROM app_karten_sitzungen WHERE art = 'abgeleitet' AND expires_at < NOW() - INTERVAL '1 day'").catch(() => {});
+        }
+      }
+      res.json({ ok: true, sitzung: id, app: p.paket, zugang, zugang_bis: bis.toISOString(),
+        expires_in: ak.ABGELEITET_MIN * 60, name: req.user.name, email });
+    } catch (e) {
+      console.error('[app-karte] ableiten:', e.message);
+      res.status(500).json({ error: 'Ableiten fehlgeschlagen' });
+    }
+  });
+
+  // Zugang einer App entziehen (die Begleit-App, Liste "Apps auf diesem Handy"): wirkt nach hoechstens
+  // ABGELEITET_MIN Minuten (Ablauf des Kind-Tokens) und leitet nichts Neues mehr ab, bis die Person es erlaubt.
+  app.post('/api/apps/sitzung/zugang-entziehen', authMiddleware, async (req, res) => {
+    const von = ak.ableitenErlaubtVon(req);
+    if (!von.ok) return res.status(von.status).json({ error: von.fehler, grund: von.grund });
+    const paket = String(req.body?.app || '').toLowerCase();
+    if (!/^ch\.rosenweg4303\.[a-z][a-z0-9_]*(\.[a-z0-9_]+){0,4}$/.test(paket)) return res.status(400).json({ error: 'App fehlt oder ist ungültig' });
+    try {
+      await tabellen();
+      await zugangSperren(sperrKey(von.eltern, req.user.email), paket, req.user.email, req.user.email);
+      const r = von.eltern
+        ? await widerrufen("art = 'abgeleitet' AND eltern_id = $1 AND app = $2", [von.eltern, paket], req.user.email, 'zugang entzogen (Begleit-App)')
+        : await widerrufen("art = 'abgeleitet' AND eltern_id IS NULL AND LOWER(email) = $1 AND app = $2",
+          [String(req.user.email || '').toLowerCase(), paket], req.user.email, 'zugang entzogen (Begleit-App)');
+      res.json({ ok: true, entzogen: r.length });
+    } catch (e) {
+      console.error('[app-karte] zugang entziehen:', e.message);
+      res.status(500).json({ error: 'Entziehen fehlgeschlagen' });
+    }
+  });
+
+  // Zugang einer App wieder zulassen (Begleit-App, Liste "Apps auf diesem Handy"): hebt die Sperre auf.
+  app.post('/api/apps/sitzung/zugang-zulassen', authMiddleware, async (req, res) => {
+    const von = ak.ableitenErlaubtVon(req);
+    if (!von.ok) return res.status(von.status).json({ error: von.fehler, grund: von.grund });
+    const paket = String(req.body?.app || '').toLowerCase();
+    if (!/^ch\.rosenweg4303\.[a-z][a-z0-9_]*(\.[a-z0-9_]+){0,4}$/.test(paket)) return res.status(400).json({ error: 'App fehlt oder ist ungültig' });
+    try {
+      await tabellen();
+      const n = await zugangZulassen(sperrKey(von.eltern, req.user.email), paket);
+      res.json({ ok: true, zugelassen: n });
+    } catch (e) {
+      console.error('[app-karte] zugang zulassen:', e.message);
+      res.status(500).json({ error: 'Zulassen fehlgeschlagen' });
+    }
+  });
+
   // ── Übersicht im Portal und in Rosenweg Zutritt: eigene; Technik/Präsident mit ?alle=1 alle ──
   // Entscheid Stefan 27.11.2026 ("Karte = volle Rechte"): auch mit einer Karten-, QR- oder
   // Handy-Sitzung und am geteilten Telefon ansehen und abmelden — protokolliert. Ansehen mit der
@@ -804,7 +954,7 @@ function appKarteRoutes(app, deps) {
     }).catch?.(() => {});
   };
   const spalten = `id, email, name, app, app_name, geraet_name, plattform, LEFT(geraet_kennung, 8) AS geraet, geraet_kennung,
-                   karte_anzeige, art, herkunft, created_at, created_ip, last_used_at, last_used_ip, expires_at,
+                   karte_anzeige, art, herkunft, eltern_id, created_at, created_ip, last_used_at, last_used_ip, expires_at,
                    revoked_at, revoked_by, revoked_reason`;
   app.get('/api/apps/sitzungen', authMiddleware, kontoOderKarte, async (req, res) => {
     try {
@@ -847,6 +997,55 @@ function appKarteRoutes(app, deps) {
     }
   });
 
+  // Zugang einer einzelnen App unter einer Haupt-Sitzung entziehen (Portal /smartphones, Technik):
+  // alle Kind-Token dieser App unter der Haupt-Sitzung :id. Die Person darf es fuer die eigene, Technik fuer jede.
+  async function elternPruefen(req, res) {
+    const id = String(req.params.id || '');
+    const paket = String(req.params.app || '').toLowerCase();
+    if (!ak.SITZUNG_RE.test(id)) { res.status(400).json({ error: 'Ungültige Sitzung' }); return null; }
+    if (!/^ch\.rosenweg4303\.[a-z][a-z0-9_]*(\.[a-z0-9_]+){0,4}$/.test(paket)) { res.status(400).json({ error: 'Ungültige App' }); return null; }
+    await tabellen();
+    const technik = ak.istTechnikOderPraesident(req.user.groups);
+    const e = (await pool.query("SELECT email FROM app_karten_sitzungen WHERE id = $1 AND art <> 'abgeleitet'", [id])).rows[0];
+    if (!e || (!technik && String(e.email).toLowerCase() !== String(req.user.email || '').toLowerCase())) {
+      res.status(404).json({ error: 'Sitzung nicht gefunden' }); return null;
+    }
+    return { id, paket, technik, email: e.email };
+  }
+
+  // Zugang einer einzelnen App unter einer Haupt-Sitzung entziehen (Portal /smartphones, Technik): Sperre setzen
+  // und alle Kind-Token dieser App unter der Haupt-Sitzung :id abmelden. Die Person darf es fuer die eigene, Technik fuer jede.
+  app.delete('/api/apps/sitzungen/:id/apps/:app', authMiddleware, kontoOderKarte, async (req, res) => {
+    try {
+      const z = await elternPruefen(req, res);
+      if (!z) return;
+      await zugangSperren(z.id, z.paket, z.email, req.user.email);
+      const r = await widerrufen("art = 'abgeleitet' AND eltern_id = $1 AND app = $2", [z.id, z.paket], req.user.email,
+        z.technik ? 'zugang entzogen (Technik)' : 'zugang entzogen im Portal');
+      await kartenProtokollieren('app-abmeldung', { email: z.email, durch: req.user.email, erfolg: true,
+        detail: `Zugang ${z.paket} unter ${z.id} entzogen und gesperrt${z.technik ? ' durch Technik' : ''}` });
+      res.json({ ok: true, entzogen: r.length, gesperrt: true });
+    } catch (e) {
+      console.error('[app-karte] zugang entziehen (Portal):', e.message);
+      res.status(500).json({ error: 'Entziehen fehlgeschlagen' });
+    }
+  });
+
+  // Wieder zulassen (Portal): hebt die Sperre auf; die App bekommt beim naechsten Mal wieder ein Token.
+  app.post('/api/apps/sitzungen/:id/apps/:app/zulassen', authMiddleware, kontoOderKarte, async (req, res) => {
+    try {
+      const z = await elternPruefen(req, res);
+      if (!z) return;
+      const n = await zugangZulassen(z.id, z.paket);
+      await kartenProtokollieren('app-abmeldung', { email: z.email, durch: req.user.email, erfolg: true,
+        detail: `Zugang ${z.paket} unter ${z.id} wieder zugelassen${z.technik ? ' durch Technik' : ''}` });
+      res.json({ ok: true, zugelassen: n });
+    } catch (e) {
+      console.error('[app-karte] zugang zulassen (Portal):', e.message);
+      res.status(500).json({ error: 'Zulassen fehlgeschlagen' });
+    }
+  });
+
   // Alle Karten-Sitzungen einer Person (Karte verloren, Konto gesperrt) — Technik.
   app.post('/api/apps/sitzungen/alle-abmelden', authMiddleware, kontoOderKarte, async (req, res) => {
     const technik = ak.istTechnikOderPraesident(req.user.groups);
@@ -864,39 +1063,57 @@ function appKarteRoutes(app, deps) {
     }
   });
 
-  return { tabellen, karteEntzogen };
+  return { tabellen, karteEntzogen, sperrenAufraeumen };
 }
 
 /**
  * Für authMiddleware: Zugangs-Token einer Karten-Sitzung -> req.user (wie ein
  * App-Token) oder null. Rolle aus den Gruppen der letzten Kartenprüfung.
  */
-async function karteZugangPruefen(pool, token, ip) {
+/**
+ * anfrage { methode, pfad }: PFLICHT fuer ein Kind-Token (art 'abgeleitet'). Die Pruefung gegen app_pfade
+ * (lib/apppfade.js) steht hier, an der einen Stelle, die jeder Nutzer von rw_app_-Tokens aufruft
+ * (authMiddleware, app-tunnel). Ohne anfrage wird ein Kind-Token nicht angenommen (null); ausserhalb des
+ * Geltungsbereichs kommt { gesperrt: 'app-pfade' } zurueck (Aufrufer antwortet 403).
+ * Ein Kind-Token ist nie Admin (Rolle bewohner, Gruppen technik/praesident entfernt).
+ */
+async function karteZugangPruefen(pool, token, ip, anfrage = null) {
   if (!token.startsWith(ak.TOKEN_PRAEFIX) || token.length > 100) return null;
   let r;
   try {
     r = await pool.query(
       `SELECT s.id, s.app, s.art, s.groups_json, s.app_name, s.geraet_name, s.karte_anzeige, s.access_karten_token, s.access_user_id,
-              s.herkunft_karte, s.herkunft_karte_token, s.herkunft_karte_besitzer, u.id AS user_id, u.email, u.name, u.wohnung, u.stweg
+              s.herkunft_karte, s.herkunft_karte_token, s.herkunft_karte_besitzer, s.eltern_id, u.id AS user_id, u.email, u.name, u.wohnung, u.stweg
          FROM app_karten_sitzungen s JOIN users u ON u.id = s.user_id
+         LEFT JOIN app_karten_sitzungen e ON e.id = s.eltern_id
         WHERE s.zugang_hash = $1 AND s.revoked_at IS NULL AND s.zugang_bis > NOW() AND s.expires_at > NOW()
-          AND COALESCE(u.active, true)`, [ak.hash(token)]);
+          AND COALESCE(u.active, true)
+          AND (s.eltern_id IS NULL OR (e.id IS NOT NULL AND e.revoked_at IS NULL AND e.expires_at > NOW()))`, [ak.hash(token)]);
   } catch (e) {
     if (/does not exist/.test(e.message)) return null;   // Tabelle noch nie angelegt
     throw e;
   }
   const z = r.rows[0];
   if (!z) return null;
+  // (Der letzte Teil der Abfrage: ein Kind-Token, art 'abgeleitet', gilt nur, solange seine Haupt-Sitzung gilt —
+  // Kaskade, auch wenn ein Widerruf sie nicht ausdruecklich mitgenommen hat.)
   let groups = [];
   try { groups = JSON.parse(z.groups_json || '[]').map(String); } catch {}
-  const role = ak.istTechnikOderPraesident(groups) ? 'admin' : 'bewohner';
+  const kind = z.art === 'abgeleitet';
+  if (kind) {
+    if (!anfrage || !apppfade.erlaubt(z.app, anfrage.methode, anfrage.pfad)) {
+      return anfrage ? { gesperrt: 'app-pfade' } : null;
+    }
+    groups = groups.filter(g => !['technik', 'präsident', 'praesident'].includes(g.toLowerCase()));
+  }
+  const role = !kind && ak.istTechnikOderPraesident(groups) ? 'admin' : 'bewohner';
   pool.query('UPDATE app_karten_sitzungen SET last_used_at = NOW(), last_used_ip = $2 WHERE id = $1', [z.id, ip]).catch(() => {});
   return {
     user: {
       id: z.user_id, user_id: z.user_id, email: z.email, name: z.name, wohnung: z.wohnung, stweg: z.stweg,
-      role, isAdmin: role === 'admin', groups, auth_source: z.art === 'qr' ? 'app-qr' : z.art === 'handy' ? 'app-handy' : 'karte', auth_client: 'rosenweg-apps',
+      role, isAdmin: role === 'admin', groups, auth_source: z.art === 'qr' ? 'app-qr' : z.art === 'handy' ? 'app-handy' : z.art === 'abgeleitet' ? 'app-abgeleitet' : 'karte', auth_client: 'rosenweg-apps',
     },
-    sitzung: { id: z.id, app: z.app, art: z.art || 'karte', app_name: z.app_name || '', geraet: z.geraet_name || '', karte: z.karte_anzeige || '',
+    sitzung: { id: z.id, app: z.app, art: z.art || 'karte', eltern_id: z.eltern_id || null, app_name: z.app_name || '', geraet: z.geraet_name || '', karte: z.karte_anzeige || '',
       // nur intern (Herkunft eines Anmelde-QR, karteEntzogen); geht nie in eine Antwort
       karte_token: z.access_karten_token || null, karte_besitzer: z.access_user_id || null,
       herkunft_karte: z.herkunft_karte || null, herkunft_karte_token: z.herkunft_karte_token || null,

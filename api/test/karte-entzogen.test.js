@@ -143,7 +143,7 @@ test('Erneuern: Karte entzogen -> alle Sitzungen dieser Karte; QR-Sitzung aus Ka
   // QR-Ausgabe merkt die Karte, Einloesen gibt sie an die Sitzung weiter
   assert.match(r, /const hk = await kartenHerkunft\(req\);/);
   assert.match(r, /herkunftKarte: ausKarte && \(a\.herkunft_karte_token \|\| a\.herkunft_karte\)/);
-  assert.match(r, /return \{ tabellen, karteEntzogen \};/);
+  assert.match(r, /return \{ tabellen, karteEntzogen(, sperrenAufraeumen)? \};/);
 });
 
 test('Anlage-Token traegt die Anzeige-ID der Karte (PBX), geprueft', () => {

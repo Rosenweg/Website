@@ -7,7 +7,13 @@ an einem geteilten Telefon angemeldet ist, und widerruft beim Abmelden.
 
 POST /ausstellen {email, name}  -> {benutzer, app_passwort}
 POST /widerrufen {email, name}  -> {geloescht: n}
+POST /widerrufen-praefix {email, praefix} -> {geloescht: n}
 POST /konto-loeschen {email}    -> {geloescht: [uid, ...]} | 404 kein Konto | 409 Admin-Konto
+
+/widerrufen-praefix: alle App-Passwoerter der Person, deren Name mit praefix beginnt (mindestens 6 Zeichen).
+Rosenweg Anmeldung (Plan docs/plans/rosenweg-anmeldung-sso.md 2.3, Entscheid 6, 01.12.2026): die Anlage
+nennt die App-Passwoerter eines privaten Handys "g<Geraetekennung, 10 Zeichen> <App> auf <Geraet> - <Zufall>";
+beim Abmelden der Begleit-App widerruft sie alle mit dem Praefix "g<Geraetekennung> " auf einmal.
 
 /konto-loeschen: Konto-Loeschung im Portal (Nachlauf der Haupt-API ueber die Anlage,
 Schritt nextcloud_konto; Entscheid Stefan 28.11.2026 "Vor dem Bau beheben"). Loescht alle
@@ -92,6 +98,16 @@ def widerrufen(uid, name):
     return n
 
 
+def widerrufen_praefix(uid, praefix):
+    """Alle App-Passwoerter dieser Person, deren Name mit praefix beginnt. -> Anzahl"""
+    n = 0
+    for t in json.loads(occ("user:auth-tokens:list", uid, "--output=json")):
+        if str(t.get("name") or "").startswith(praefix):
+            occ("user:auth-tokens:delete", uid, str(t["id"]))
+            n += 1
+    return n
+
+
 def ausstellen(uid, name):
     widerrufen(uid, name)   # hoechstens eines pro Geraet und Person
     aus = occ("user:auth-tokens:add", "-n", "--name", name, uid).splitlines()
@@ -123,6 +139,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._antwort(400, {"error": "email/name ungueltig"})
             if self.path == "/konto-loeschen":
                 return self._antwort(*konto_loeschen(email))
+            if self.path == "/widerrufen-praefix":
+                praefix = str(d.get("praefix", ""))
+                if not re.fullmatch(r"[A-Za-z0-9 ._äöüÄÖÜ-]{6,40}", praefix):
+                    return self._antwort(400, {"error": "praefix ungueltig"})
+                uid = benutzer_zu(email)
+                if not uid:
+                    return self._antwort(404, {"error": "kein Nextcloud-Konto mit dieser E-Mail"})
+                return self._antwort(200, {"geloescht": widerrufen_praefix(uid, praefix)})
             if not re.fullmatch(r"[A-Za-z0-9 ._äöüÄÖÜ-]{3,64}", name):
                 return self._antwort(400, {"error": "email/name ungueltig"})
             uid = benutzer_zu(email)
