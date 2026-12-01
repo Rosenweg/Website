@@ -94,6 +94,25 @@ jobs:
           # Nach workflow_run: genau den Stand, den die CI gruen gemeldet hat.
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
+      # Die eigenen Runner bringen kein gh mit (GitHub-Runner schon). Ohne gh schlug der Lauf erst
+      # beim Anlegen des Releases mit Exit 127 fehl, die Tag-Pruefung unten hielt das Fehlen sogar
+      # fuer "Tag nicht vorhanden". Deshalb gh hier bereitstellen: vorhandenes nehmen, sonst die
+      # gepruefte Release-Fassung nach $RUNNER_TEMP laden (ohne sudo) und in den PATH legen.
+      - name: gh bereitstellen
+        run: |
+          set -euo pipefail
+          if command -v gh >/dev/null 2>&1; then gh --version | head -n 1; exit 0; fi
+          [ "$(uname -m)" = "x86_64" ] || { echo "::error::gh fehlt und es gibt nur eine x86_64-Fassung (gefunden: $(uname -m))"; exit 1; }
+          ver=2.106.0
+          sha=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+          dir="$RUNNER_TEMP/gh-cli"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/gh.tar.gz" "https://github.com/cli/cli/releases/download/v${ver}/gh_${ver}_linux_amd64.tar.gz"
+          echo "$sha  $dir/gh.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/gh.tar.gz" -C "$dir" --strip-components=1
+          echo "$dir/bin" >> "$GITHUB_PATH"
+          "$dir/bin/gh" --version | head -n 1
+
       - name: Version und Voraussetzungen
         id: v
         run: |
