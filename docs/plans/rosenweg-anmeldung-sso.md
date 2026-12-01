@@ -2,6 +2,8 @@
 
 Stand 01.12.2026 · Grundlage: `Rosenweg/Website` origin/main (bd998ca), `commons-rosenweg` (Modul `cloud`), `android-sip-rosenweg` (Rosenweg Gerät), `rosenweg-basis`, `rosenweg-agent`, `os-stationen` · nur Plan, nichts geändert
 
+Entschieden: Stefan hat am 01.12.2026 alle 14 Empfehlungen aus Abschnitt 6 übernommen. Die Wellen unten folgen dem, macOS kommt zuletzt.
+
 Auftrag Stefan 01.12.2026: einmal anmelden, dann sind alle Rosenweg-Apps angemeldet; Abmelden und Sperren zentral. (A) Android, private Handys: Begleit-App „Rosenweg Anmeldung“ mit derselben Schnittstelle wie Rosenweg Gerät. (B) Desktop: Kerberos auf Domänen-PCs und Stationen, gemeinsamer Token-Speicher auf privaten Rechnern.
 
 Feste Vorgaben (hier nicht neu diskutiert): Die Begleit-App kommt **nie absichtlich** auf ein geteiltes Telefon (Abschnitt 2.5). Rosenweg Gerät bleibt der Weg dort. Die Rosenweg-Karte meldet weiterhin allein an (Entscheid 26.11.2026). IPv6 wird nirgends umgangen.
@@ -142,7 +144,7 @@ Entscheid der Bauform (Frage 8): Windows in **Go** im Repo `rosenweg-agent` (dor
 ### 3.3 macOS: Access Group und Team-ID
 
 - Einträge in der **Data-Protection-Keychain** mit `kSecAttrAccessGroup = <TeamID>.ch.rosenweg4303.anmeldung`; jede App trägt das Entitlement `keychain-access-groups`. Nur Programme mit **derselben Team-ID** kommen daran; ein fremdes Programm des gleichen Benutzers nicht. Das ist der einzige Weg dieses Plans mit echtem Schutz gegen fremde Programme.
-- Voraussetzung: **Developer-ID-Signatur mit Team-ID** (Apple Developer Program) und Provisioning Profile für das eingeschränkte Entitlement (zu bestätigen). Heute baut die Basis macOS **ad hoc** signiert und nutzt bewusst `usesDataProtectionKeychain: false` (siehe `schluesselbund.dart`). Die Secrets `MACOS_*` und `NOTAR_*` sind vorgesehen, aber der Plan `flutter-apps` nennt das Developer Program als offene Grenze. Ohne Team-ID kein gemeinsamer Speicher auf macOS: dann bleibt es bei der eigenen Anmeldung je App, und der Broker-Weg gilt nur für Windows und Linux.
+- Voraussetzung: **Developer-ID-Signatur mit Team-ID** (Apple Developer Program) und Provisioning Profile für das eingeschränkte Entitlement (zu bestätigen). Heute baut die Basis macOS **ad hoc** signiert und nutzt bewusst `usesDataProtectionKeychain: false` (siehe `schluesselbund.dart`). Die Secrets `MACOS_*` und `NOTAR_*` sind vorgesehen, aber der Plan `flutter-apps` nennt das Developer Program als offene Grenze. **Prüfung der Workflows (01.12.2026):** In den Xcode-Projekten (`rosenweg-salz/ios`, Vorlage und Beispiel der Basis, `wt-wetter`) steht `DEVELOPMENT_TEAM = D9UDWRZ242`, eingetragen von Stefan (Merge 26.11.2026). Der Release-Workflow `macos.yml` kennt `MACOS_ZERTIFIKAT_P12` („Developer ID Application“), `NOTAR_KEY_P8`, `NOTAR_KEY_ID`, `NOTAR_ISSUER`, aber nur **optional**; ob diese Secrets gesetzt sind und die Notarisierung je lief, ließ sich ohne `admin:org` nicht sehen. Die Team-ID ist also bekannt, **die Frage ist nicht als geklärt zu führen**, bis Stefan bestätigt, dass `D9UDWRZ242` ein bezahltes Apple Developer Program mit Developer-ID-Zertifikat ist. Ohne Team-ID kein gemeinsamer Speicher auf macOS: dann bleibt es bei der eigenen Anmeldung je App, und der Broker-Weg gilt nur für Windows und Linux.
 - Mit Team-ID entfällt auf macOS der Broker-Prozess: alle Apps lesen dieselbe Access Group (Haupt-Token) und fragen den Server selbst nach einem Kind-Token. **Abwägung:** dann hält jede App das Haupt-Token; ein Broker (XPC) hielte es nur selbst. Empfehlung: Broker-Prozess auch auf macOS, Access Group nur für dessen Speicher und die Prüfung der Aufrufer.
 - iOS: dieselbe Access Group wäre einfach, aber iOS ist nicht verteilt (kein Developer Program); nicht Teil dieses Plans.
 
@@ -210,7 +212,7 @@ Aufwand: S bis 1 Tag, M bis 1 Woche, L länger. Reihenfolge so, dass jede Welle 
 | **4 Apps nehmen die neue Quelle** | `commons-rosenweg` `cloud`: Quellenwahl Gerät > Begleit-App > eigene (`Konto.kt`, `RosenwegAnmeldung.kt`, `NextcloudZugang.kt`), Broadcasts, Texte, Migration 5.3; Version heben in den 7 Fossify-Forks (nur Abhängigkeit, je S) und in `rosenweg-basis` (Plugin, `AndroidKonto`, Texte, „Abmelden“ ausblenden); Flutter-Apps nur Basis-Version heben (Skript, wie in den bisherigen Wellen) | `commons-rosenweg`, 7 Forks, `rosenweg-basis`, ~40 Apps | M (Kern), dann S je App | 3 |
 | **5 Kerberos aufräumen** | Authentik-Stand prüfen und nachziehen (`authentik-apps-sso.py`), „Abmelden“ an Stationen/Domäne ausblenden, Notebooks ohne Ticket → Rückfall | Website (Skript), `rosenweg-basis`, `os-stationen` | S | 0 |
 | **6 Broker Windows und Linux** | Protokoll und `BrokerKonto` in der Basis; Windows-Programm (Pipe, DPAPI, Tray); Linux-Dienst (D-Bus, Secret Service); Pakete (`.deb`, Installer), Aufnahme in die Stationspakete nicht nötig (Kerberos) | `rosenweg-basis`, `rosenweg-agent` oder neues Repo | L | 1 |
-| **7 macOS** | Team-ID, Developer-ID-Signatur, Entitlement; Broker (XPC) | `rosenweg-basis`, neue Signatur-Secrets | M | Entscheid Apple Developer Program |
+| **7 macOS (zuletzt)** | erst klären, ob die Team-ID ein bezahltes Developer Program mit Developer-ID-Zertifikat ist; dann Signatur, Entitlement, Broker (XPC). Bis dahin bleibt macOS bei der Anmeldung je App | `rosenweg-basis`, Signatur-Secrets | M | Klärung Apple Developer Program |
 
 ### 5.1 Reihenfolge-Empfehlung
 
@@ -237,9 +239,11 @@ Server vor App, Gerät vor der Begleit-App im Umlauf (sonst kann sie auf einem g
 
 ---
 
-## 6. Offene Entscheidungen für Stefan
+## 6. Entscheide (Stefan 01.12.2026)
 
-| # | Frage | Empfehlung |
+Alle 14 Empfehlungen übernommen. Offen bleibt nur die Apple-Team-ID (Zeile 10).
+
+| # | Frage | Entscheid |
 |---|---|---|
 | 1 | Provider (A) oder AccountManager (B) für Android? | **A**, wie Gerät (2.1) |
 | 2 | Kind-Token: kurzes Token je App (Server stellt aus) oder Anfragen über die Begleit-App weiterleiten wie bei Gerät? | **Kind-Token**, 5 Minuten (Uploads gehen nicht durch Binder) |
@@ -250,7 +254,7 @@ Server vor App, Gerät vor der Begleit-App im Umlauf (sonst kann sie auf einem g
 | 7 | Bildschirmsperre als Voraussetzung der Begleit-App? | **ja** (`isDeviceSecure`) |
 | 8 | Desktop-Broker: eigenes kleines Programm (Go für Windows/Linux, nativ für macOS) oder Teil der Flutter-Basis? Wo liegt der Code (`rosenweg-agent` oder neues Repo)? | **eigenes Programm**, neues Repo `rosenweg-anmeldung-desktop` |
 | 9 | Kerberos nur aus dem Hausnetz (`--hausnetz`)? | **ja**; unterwegs Broker oder Browser |
-| 10 | Apple Developer Program und Team-ID für macOS? | **jetzt klären**; ohne sie bleibt macOS bei der Anmeldung je App |
+| 10 | Apple Developer Program und Team-ID für macOS? | **übernommen: macOS kommt zuletzt, bis geklärt.** Stand der Prüfung: siehe 3.3 (Team-ID `D9UDWRZ242` im iOS-Projekt, nicht bestätigt) |
 | 11 | Windows-Zertifikat (`WINDOWS_ZERTIFIKAT_*`) beschaffen, damit der Broker den Aufrufer per Authenticode prüfen kann? | **ja**, sonst nur Pfadprüfung |
 | 12 | SIP-Zugang privater Handys (`sip_person`, `Rosenweg Telefon`) in diese Anmeldung aufnehmen oder wie heute eigener Zugang je Handy lassen? | **vorerst lassen**, zweiter Schritt |
 | 13 | Gerätedaten beim Abmelden in der Begleit-App löschen (Galerie-Cache)? | **nein** (privates Handy), nur Zugänge widerrufen |
