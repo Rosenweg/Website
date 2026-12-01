@@ -20,6 +20,7 @@
       "text": "Salzvorrat der Enthärtungsanlagen: Anlieferung und eingefüllte Säcke mit dem Barcode buchen, Bestand, Reichweite und „Nächster Sack etwa am …“ je Lager.",
       "fuer": "Buchen dürfen die Bewohner von Rosenweg 2, 4 und 9, die Kooperation (Lager im Rosenweg 10) und die Technik. Alle anderen sehen nur einen Hinweis.",
       "logos": {
+        "blau": "/img/apps/rosenweg-salz-blau.png?v=20261201",
         "gruen": "/img/apps/rosenweg-salz-gruen.png?v=20261128"
       }
     },
