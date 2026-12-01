@@ -244,6 +244,17 @@
       "text": "Personen deiner STWEG pflegen: Kontaktdaten ändern, Dubletten mit Vorschau zusammenführen, Konto-Löschungen begleiten sowie Bewohner und Gruppen verwalten.",
       "fuer": "Für Ausschuss und Verwaltung ihrer STWEG sowie Technik und Präsident. „Sofort löschen“ nur Technik und Präsident, mit frischer Anmeldung mit dem Konto. Nicht für Bewohner.",
       "_notiz": "Immer blau, kein Wechsel nach Gruppe. Nicht auf den Stationen, nicht im Katalog der geteilten Telefone (Personendaten, nichts offline)."
+    },
+    "sicherungen": {
+      "name": "Rosenweg Sicherungen",
+      "repo": "Rosenweg/rosenweg-sicherungen",
+      "paket": "ch.rosenweg4303.sicherungen",
+      "logo": "/img/apps/rosenweg-sicherungen.png?v=20261201",
+      "reihenfolge": 140,
+      "text": "Sicherungen der Rosenweg-Anlage im Blick und PCs per Klick sichern: Backup-Server mit Warnungen, PC vormerken, vom Netz starten, Sicherung starten, danach neu starten oder ausschalten.",
+      "fuer": "Für die Technik und den Präsidenten.",
+      "technik": true,
+      "_notiz": "Plan Welle 4; Web-Seite sicherungen.html bleibt. Flutter, alle Plattformen. Immer grün (Technik), kein Farbwechsel. Nicht im Katalog der geteilten Telefone, nicht auf den Stationen."
     }
   },
   "katalog": {
