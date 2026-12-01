@@ -402,6 +402,20 @@ Neue App: Eintrag in `apps-register.json` (`apps` für eigene Repos mit mehreren
 Authentik-Rücksprünge (`<paket>:/anmeldung`) legt `scripts/authentik-apps-ruecksprung.py` an
 (Probelauf ohne `--ausfuehren`).
 
+### Teil-Releases (Stand 01.12.2026)
+
+Die CI der Flutter-Apps (rosenweg-basis `app.yml`) baut bei einem Pull Request und einem Push nur die
+Plattformen, deren Client sich geändert hat; ein Release v1.2.3 kann deshalb nur eine Plattform
+enthalten (z. B. nur Android). Die Anlage nimmt je Plattform eine Datei an (`POST /api/apps/release`,
+`plattform`), `apps_versionen` führt je App und Plattform die neueste Fassung, die anderen Plattformen
+bleiben auf ihrer letzten Fassung stehen. Folgen:
+
+- `/api/apps/index.json`: `downloads` je Plattform mit eigener `version`; `liste[].version` ist die
+  höchste Version der Plattformen. Updater (Flutter-Desktop `RosenwegAktualisierung`, Kotlin
+  `RosenwegUpdater`) und NOC vergleichen je Plattform und sind davon nicht betroffen.
+- Seite /apps: Version steht am Knopf je Plattform; „Neu in Version“ zeigt die höchste Version mit Notiz.
+- Test: `cd pbx/api && python3 -m unittest test_apps_teilplattformen -v`.
+
 ## Versionsstand der Apps im NOC (Stand 27.11.2026)
 
 Die Updater der Apps melden bei jeder Prüfung, welche Rosenweg-Apps in welcher Fassung installiert sind – ohne Personendaten:

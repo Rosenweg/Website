@@ -2643,7 +2643,9 @@ def _apps_liste(rows, apps, karten, nur_anzeige):
         k = karte_nach_paket.get(e["paket"])
         if not k:
             continue
-        haupt = max(k["downloads"], key=lambda d: d["stand"] or "")
+        # Teilplattform-Releases (die CI baut nur geaenderte Plattformen): die Plattformen koennen
+        # verschiedene Versionen haben. Die Karte zeigt die hoechste, bei gleicher Version die juengste Datei.
+        haupt = max(k["downloads"], key=lambda d: (_version_teile(d["version"]), d["stand"] or ""))
         liste.append(eintrag(e["paket"], e["name"], e["text"], e["fuer"], e["logo"], k["downloads"],
                              bool(e.get("technik")), haupt["version"], haupt["stand"], logos=e.get("logos")))
     for a in apps:

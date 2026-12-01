@@ -60,6 +60,23 @@
     }
     const DEINS = besucher();
 
+    // Plattformen können verschiedene Versionen haben (ein Release baut nur, was sich geändert hat):
+    // die höchste zählt, bei gleicher Version die jüngste Datei.
+    function versionTeile(v) {
+        const t = String(v || '').split(/[+-]/)[0].split('.').map(x => parseInt(x, 10) || 0);
+        while (t.length < 4) t.push(0);
+        return t.slice(0, 4);
+    }
+    function vergleiche(a, b) {
+        const x = versionTeile(a.version), y = versionTeile(b.version);
+        for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] - y[i];
+        const sa = String(a.stand || ''), sb = String(b.stand || '');
+        return sa < sb ? -1 : sa > sb ? 1 : 0;
+    }
+    function neuesteFassung(downloads) {
+        return (downloads || []).slice().sort(vergleiche).pop();
+    }
+
     // Ältere API ohne 'liste': aus karten + apps zusammensetzen
     function listeAusAlt(d) {
         const karten = d.karten || [];
@@ -68,7 +85,7 @@
             paket: k.paket, name: k.name, text: k.text, fuer: k.fuer, logo: k.logo, logos: k.logos, downloads: k.downloads,
             gruppen: [k.downloads.some(x => x.plattform === 'android') ? 'handy' : null,
                       k.downloads.some(x => x.plattform !== 'android') ? 'computer' : null].filter(Boolean),
-            version: (k.downloads[0] || {}).version, stand: (k.downloads[0] || {}).stand,
+            version: (neuesteFassung(k.downloads) || {}).version, stand: (neuesteFassung(k.downloads) || {}).stand,
         }));
         for (const a of d.apps || []) {
             if (mitKarte.has(a.paket)) continue;
@@ -159,7 +176,7 @@
         const det = el('details', 'mehr');
         // QR-Code nur am Computer: auf dem Handy lädt der Knopf direkt
         const android = DEINS !== 'android' && DEINS !== 'ios' && downloads.find(d => d.plattform === 'android' && sichereUrl(d.url));
-        const neu = downloads.find(d => d.notiz);
+        const neu = downloads.filter(d => d.notiz).sort(vergleiche).pop();
         det.append(el('summary', '', [neu ? 'Neuigkeiten' : '', android ? 'QR-Code' : '', 'Prüfsumme'].filter(Boolean).join(', ')));
         const innen = el('div', 'innen');
         if (neu) {
