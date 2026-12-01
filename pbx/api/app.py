@@ -1706,17 +1706,24 @@ _NC_PRIVAT = {}   # email -> [Zeitpunkte]
 def telefon_privat_nextcloud():
     """Bearer = Zugang der App (Authentik rosenweg-apps oder Karten-Sitzung rw_app_).
     Body {app, app_name, geraet}. -> {server, benutzer, app_passwort}"""
+    # Fehler als WARNING ins Journal (Stefan 01.12.2026): INFO erscheint dort nicht, und ohne
+    # Eintrag liess sich nicht sehen, warum Galerie/Dateien nach der Anmeldung keinen Zugang bekamen.
+    # Nur App und Grund, keine Personendaten.
+    b = request.get_json(silent=True) or {}
+    app_kennung = re.sub(r"[^A-Za-z0-9._-]", "", str(b.get("app") or ""))[:60] or "?"
     konto = _rosenweg_konto()
     if not konto:
+        app.logger.warning("Nextcloud-Zugang eigenes Handy (%s): Rosenweg-Anmeldung ungueltig", app_kennung)
         return jsonify({"error": "Rosenweg-Anmeldung ungueltig"}), 401
     if not NC_TOKEN_URL:
+        app.logger.warning("Nextcloud-Zugang eigenes Handy (%s): NC_TOKEN_URL fehlt", app_kennung)
         return jsonify({"error": "Nextcloud-Zugang nicht eingerichtet"}), 503
     jetzt = time.time()
     liste = [t for t in _NC_PRIVAT.get(konto["email"], []) if jetzt - t < 3600]
     if len(liste) >= NC_PRIVAT_MAX_STUNDE:
+        app.logger.warning("Nextcloud-Zugang eigenes Handy (%s): mehr als %d pro Stunde", app_kennung, NC_PRIVAT_MAX_STUNDE)
         return jsonify({"error": "Zu viele Anfragen - bitte spaeter nochmals"}), 429
     _NC_PRIVAT[konto["email"]] = liste + [jetzt]
-    b = request.get_json(silent=True) or {}
     sauber = lambda v, n: re.sub(r"[\x00-\x1f\x7f<>]", " ", str(v or ""))[:n].strip()
     app_name = sauber(b.get("app_name") or b.get("app"), 60) or "Rosenweg-App"
     geraet = sauber(b.get("geraet"), 60) or "Handy"
@@ -1728,14 +1735,17 @@ def telefon_privat_nextcloud():
     try:
         a = requests.post(f"{NC_TOKEN_URL}/ausstellen", json={"email": konto["email"], "name": name},
                           headers={"X-NC-Token-Secret": NC_TOKEN_SECRET}, timeout=60)
-    except requests.RequestException:
+    except requests.RequestException as e:
+        app.logger.warning("Nextcloud-Zugang eigenes Handy (%s): nc-token nicht erreichbar (%s)", app_kennung, type(e).__name__)
         return jsonify({"error": "Nextcloud nicht erreichbar"}), 502
     if a.status_code == 404:
+        app.logger.warning("Nextcloud-Zugang eigenes Handy (%s): kein Nextcloud-Konto zur E-Mail", app_kennung)
         return jsonify({"error": "Kein Nextcloud-Konto mit dieser E-Mail"}), 404
     if a.status_code != 200:
+        app.logger.warning("Nextcloud-Zugang eigenes Handy (%s): nc-token antwortet %s", app_kennung, a.status_code)
         return jsonify({"error": "Nextcloud-Zugang fehlgeschlagen"}), 502
     d = a.json()
-    app.logger.info("Nextcloud-Zugang fuer eine App auf dem eigenen Handy ausgestellt")
+    app.logger.warning("Nextcloud-Zugang eigenes Handy (%s): ausgestellt", app_kennung)
     res = jsonify({"server": NEXTCLOUD_SERVER, "benutzer": d["benutzer"], "app_passwort": d["app_passwort"]})
     res.headers["Cache-Control"] = "no-store"
     return res
