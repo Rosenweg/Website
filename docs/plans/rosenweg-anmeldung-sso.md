@@ -148,18 +148,19 @@ Ein kleines Programm je Benutzer, „Rosenweg Anmeldung“ (wie die Begleit-App 
 | Haupt-Token | Authentik-Refresh-Token (Browser) oder Karten-/QR-/Handy-Sitzung wie auf Android; verlässt den Broker nie, Kind-Tokens nur im Speicher der Apps |
 | Apps finden den Broker | fester, nur dem Benutzer zugänglicher Pfad (siehe unten); Datei/Socket nicht da → Rückfall auf die eigene Anmeldung der App, mit Hinweis „Rosenweg Anmeldung installieren“ (Link /apps) |
 | Abmelden | Broker (Menü, Befehl, lokale Seite) widerruft die Haupt-Sitzung am Server (Kaskade auf alle Kinder), löscht das Token, schickt `abgemeldet` an alle Abonnenten; Apps zeigen dann ihren Anmeldeschirm. Der „Abmelden“-Knopf der Apps wird zu „In Rosenweg Anmeldung abmelden“ (startet/öffnet den Broker). Abmeldung am Betriebssystem meldet **nicht** ab (privater Rechner, Wunsch der Person; Option „beim Abmelden vom Rechner auch abmelden“) |
-| Updates | Der Broker prüft täglich `GET /api/apps/index.json` (Eintrag `rosenweg-anmeldung-desktop`, Dateien `windows`, `macos`, `linux-deb`) nach derselben Regel wie `aktualisierung.dart`: Größe und SHA-256 prüfen, Installieren **nur nach Klick**, aus auf verwalteten Installationen (GPO). Der Eintrag kommt wie die anderen Apps über `apps-release` ins Register |
+| Updates | Der Broker prüft täglich `GET /api/apps/index.json` (Eintrag `rosenweg-anmeldung-desktop`, Dateien `windows`, `macos`, `linux-deb`) nach derselben Regel wie `aktualisierung.dart`: Größe und SHA-256 prüfen, Installieren **nur nach Klick**, aus auf verwalteten Installationen (GPO-Schalter); unter Windows mit UAC-Rückfrage (3.2a). Der Eintrag kommt wie die anderen Apps über `apps-release` ins Register |
 | Mehrere Benutzer | je Benutzer und Sitzung ein Broker, nie ein gemeinsamer Zustand |
 
 #### Windows (privat)
 
 | | |
 |---|---|
-| Installation | Installer je Benutzer (ohne Administrator), Ziel `%LOCALAPPDATA%\Programs\Rosenweg\Anmeldung` oder, mit Administrator, `Program Files`; gleicher Installer-Weg wie die Flutter-Apps (SmartScreen fragt einmal, solange kein Zertifikat) |
+| Installation | **`%ProgramFiles%\Rosenweg\Anmeldung`** (Entscheid Stefan 01.12.2026, siehe 3.2a), Installer mit Administratorrechten (UAC). Im Code und im Installer immer `%ProgramFiles%` bzw. Inno `{autopf}`, nie den Anzeigenamen „C:\Programme“. SmartScreen fragt einmal, solange kein Zertifikat da ist |
 | Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; kein SYSTEM-Dienst (der bediente fremde Benutzer) |
 | Token-Speicher | Refresh-Token mit **DPAPI** (`CryptProtectData`, Benutzer) in `%LOCALAPPDATA%\Rosenweg\anmeldung\token.bin`, Datei-Rechte nur der Benutzer; beim Deinstallieren gelöscht |
 | Apps finden ihn | Named Pipe `\\.\pipe\rosenweg-anmeldung-<SID>` (Name aus der SID des Benutzers), DACL nur diese SID, `PIPE_REJECT_REMOTE_CLIENTS` |
-| Aufruferprüfung | `GetNamedPipeClientProcessId` → Pfad der Datei gegen die Rosenweg-Ordner; Authenticode nur mit `WINDOWS_ZERTIFIKAT_*`. **Zu prüfen:** wohin die Flutter-Apps privat installieren; liegen sie im Benutzerordner, kann der Benutzer (und Schadsoftware des Benutzers) das Programm austauschen, die Pfadprüfung ist dann nur ein Anstandsschutz |
+| Aufruferprüfung | `GetNamedPipeClientProcessId` → endgültiger Pfad der .exe (aufgelöst, keine Verknüpfungen) muss unter `%ProgramFiles%\Rosenweg\` liegen (Ordner über `SHGetKnownFolderPath`, nicht aus der Umgebungsvariablen). **Belastbar**, weil normale Benutzer und ihre Programme dort nicht schreiben können; ein Austausch der .exe braucht Administratorrechte. Authenticode zusätzlich nur mit `WINDOWS_ZERTIFIKAT_*` |
+| Updates | Updater der Apps und des Brokers wie unter 3.2a (UAC-Rückfrage, Empfehlung) |
 
 #### macOS (privat), Standard ohne Team-ID
 
@@ -186,6 +187,30 @@ Zum Team: `DEVELOPMENT_TEAM = D9UDWRZ242` steht in den Xcode-Projekten (3.3). Da
 | Apps finden ihn | Unix-Socket `$XDG_RUNTIME_DIR/rosenweg-anmeldung/sock` (Ordner 0700, Datei 0600) |
 | Aufruferprüfung | `SO_PEERCRED` (UID muss die eigene sein), `/proc/<pid>/exe` gegen `/opt/rosenweg-*` und die Paketordner (root-eigen, über `dpkg`). Flatpak/Snap-Fassungen der Apps sind nicht vorgesehen |
 | Updates | wie gemeinsame Vorgabe; Installieren der `.deb` über das, was die Basis heute unter Linux benutzt |
+
+### 3.2a Windows privat: Installation nach `%ProgramFiles%` (Entscheid Stefan 01.12.2026)
+
+**Entscheid:** Die Rosenweg-Apps liegen auf privaten Windows-Rechnern in `%ProgramFiles%\Rosenweg\<App>` (englisch `C:\Program Files`, deutsch angezeigt „C:\Programme“). Im Code, im Installer und in den Tests gilt **nur `%ProgramFiles%`** (Inno `{autopf}` bei 64-Bit; nie den Anzeigenamen).
+
+**Heute (geprüft in `rosenweg-basis/vorlage/windows/installer/rosenweg-vorlage.iss`, `lib/src/aktualisierung.dart`, `lib/src/verwaltet.dart`):**
+- Inno Setup, `PrivilegesRequired=lowest`, `PrivilegesRequiredOverridesAllowed=dialog`, `DefaultDirName={autopf}\Rosenweg <App>`: ohne Administrator landet die App in `%LOCALAPPDATA%\Programs\Rosenweg <App>`, mit `/ALLUSERS` in Program Files (das macht die GPO auf den Domänen-PCs).
+- Der Updater startet den Installer ohne Erhöhung (`Process.start`, Kommentar „PrivilegesRequired=lowest“), ersetzt die App und beendet sie dafür.
+- **Falle:** `RosenwegVerwaltet` hält **jede** Installation unter Program Files für „verwaltet“ (GPO) und schaltet dort den Updater aus. Private Rechner in Program Files wären sonst ohne Updates.
+
+**Folgen:**
+1. **Installer braucht Administratorrechte (UAC):** `PrivilegesRequired=admin`, kein `dialog` mehr, `DefaultDirName={autopf}\Rosenweg\<App>`. Auf einem Rechner ohne Administratorkonto fragt Windows nach dem Passwort eines Administrators.
+2. **Verwaltet-Erkennung ändern:** nicht mehr „liegt unter Program Files“, sondern **nur** der GPO-Schalter `Verwaltet = 1` (`HKLM\Software\Policies\Rosenweg` oder `HKLM\Software\Rosenweg`). **Reihenfolge:** erst die GPO setzt den Schalter auf allen Domänen-PCs (`ad-dc/gpo-…`, heute setzt keine GPO ihn), dann kommt die Basis ohne die Pfadregel. Sonst schalten die Domänen-PCs ihren Updater ein und kollidieren mit der GPO.
+3. **Pfadprüfung des Brokers belastbar** (siehe Tabelle Windows).
+4. **Updates brauchen Administratorrechte.** Wege:
+
+| Weg | Vorteil | Nachteil |
+|---|---|---|
+| **A. UAC-Rückfrage** (Updater startet den Installer erhöht, `ShellExecute` mit `runas`, danach `/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS`) | kein neuer Dienst, wie bisher „nur nach Klick“, eine Person im Raum bestätigt jedes Update | Standardbenutzer brauchen ein Administratorpasswort; Update nicht im Hintergrund |
+| **B. Updater-Dienst** (`LocalSystem`, einmal installiert, hört auf eine Pipe, holt und installiert nur Pakete aus `index.json` mit Prüfsumme) | Updates ohne Rückfrage, auch für Standardbenutzer | ein Dienst mit höchsten Rechten, der aus dem Netz nachlädt: ohne Code-Signatur (heute kein Zertifikat) kann ein manipulierter Index SYSTEM-Code bringen; mehr Angriffsfläche und eigenes Paket |
+
+**Empfehlung: A jetzt, B erst mit Code-Signatur** (Zertifikat, Entscheid 11) und Prüfung der Signatur im Dienst. Begründung: private Rechner haben meist ein Administratorkonto, die Rückfrage ist ehrlich, und es entsteht keine neue SYSTEM-Angriffsfläche.
+5. **Migration:** Alte Installationen unter `%LOCALAPPDATA%\Programs\Rosenweg <App>` bleiben nicht neben der neuen stehen: der neue Installer (gleiche `AppId`) erkennt per `[Code]` den Eintrag unter `HKCU\…\Uninstall\{AppId}_is1`, startet dessen Deinstaller still und räumt die Startmenü-Einträge ab; Token, Logs und Einstellungen liegen außerhalb des Programmordners (`%LOCALAPPDATA%\<Ordner>`) und bleiben. Der **erste Wechsel** läuft über den bisherigen Updater (ohne Erhöhung): er startet den neuen Installer, dieser fragt UAC. Danach gilt Weg A.
+6. **Broker und Apps:** auch der Broker liegt in `%ProgramFiles%\Rosenweg\Anmeldung`; sein Autostart bleibt `HKCU\…\Run` (je Benutzer).
 
 ### 3.3 macOS: Access Group und Team-ID (Option für später)
 
@@ -258,7 +283,7 @@ Aufwand: S bis 1 Tag, M bis 1 Woche, L länger. Reihenfolge so, dass jede Welle 
 | **3 Begleit-App** | neues Repo `rosenweg-anmeldung` (Kotlin, baut auf `commons-rosenweg` anmeldeschirm, `KartenSitzung`, `RosenwegAnmeldung`): Provider, Methoden 2.2, Anmeldeschirm, Liste der Apps, Abmelden, Erkennung und Selbststilllegung 2.5, Release auf /apps (`nur_privat`) | neu, `commons-rosenweg` | M bis L | 1, 2 |
 | **4 Apps nehmen die neue Quelle** | `commons-rosenweg` `cloud`: Quellenwahl Gerät > Begleit-App > eigene (`Konto.kt`, `RosenwegAnmeldung.kt`, `NextcloudZugang.kt`), Broadcasts, Texte, Migration 5.3; Version heben in den 7 Fossify-Forks (nur Abhängigkeit, je S) und in `rosenweg-basis` (Plugin, `AndroidKonto`, Texte, „Abmelden“ ausblenden); Flutter-Apps nur Basis-Version heben (Skript, wie in den bisherigen Wellen) | `commons-rosenweg`, 7 Forks, `rosenweg-basis`, ~40 Apps | M (Kern), dann S je App | 3 |
 | **5 Kerberos aufräumen** | Authentik-Stand prüfen und nachziehen (`authentik-apps-sso.py`), „Abmelden“ an Stationen/Domäne ausblenden, Notebooks ohne Ticket → Rückfall | Website (Skript), `rosenweg-basis`, `os-stationen` | S | 0 |
-| **6 Desktop-Broker (Windows, Debian, macOS gemeinsam)** | ein Go-Broker, drei Pakete. **6a** Spike (Dart↔Broker-Socket, Aufruferprüfung, Schlüsselbund-Rückfrage auf macOS) S. **6b** Kern: Protokoll, PKCE/Browser, lokale Seite mit Handy-QR, Kind-Tokens, Abmelden, Updater-Prüfung M. **6c** Windows (Named Pipe, DPAPI, Run-Key, Installer) M. **6d** Debian (`.deb`, User-Dienst, Secret Service GNOME/KWallet, Rückfall) M. **6e** macOS (LaunchAgent, Schlüsselbund, Unix-Socket, `.pkg`, ad hoc) M. **6f** Basis: `BrokerKonto`, Rangfolge Kerberos > Broker > eigene, Texte, Basis-Bump in den Apps (Skript) M. **6g** `/apps`-Eintrag, `apps-release`, Dauertest M | neues Repo `rosenweg-anmeldung-desktop`, `rosenweg-basis`, Website (Register) | L (zusammen) | 1; 6c bis 6e unabhängig voneinander nach 6b |
+| **6 Desktop-Broker (Windows, Debian, macOS gemeinsam)** | **6h** Windows-Umstellung nach `%ProgramFiles%` (3.2a), vor 6c und für alle Windows-Apps: GPO setzt `Verwaltet=1` (Website `ad-dc/gpo-…`), Basis: Verwaltet-Erkennung nur per Schalter, Vorlage `.iss` (`PrivilegesRequired=admin`, `{autopf}\Rosenweg\<App>`, Aufräumen alter Installation), Updater mit UAC-Rückfrage, CI-Rauchtest (sucht heute unter `%LOCALAPPDATA%\Programs`), Win11-Test, dann Basis-Bump in den Apps (Skript) M.  ein Go-Broker, drei Pakete. **6a** Spike (Dart↔Broker-Socket, Aufruferprüfung, Schlüsselbund-Rückfrage auf macOS) S. **6b** Kern: Protokoll, PKCE/Browser, lokale Seite mit Handy-QR, Kind-Tokens, Abmelden, Updater-Prüfung M. **6c** Windows (Named Pipe, DPAPI, Run-Key, Installer) M. **6d** Debian (`.deb`, User-Dienst, Secret Service GNOME/KWallet, Rückfall) M. **6e** macOS (LaunchAgent, Schlüsselbund, Unix-Socket, `.pkg`, ad hoc) M. **6f** Basis: `BrokerKonto`, Rangfolge Kerberos > Broker > eigene, Texte, Basis-Bump in den Apps (Skript) M. **6g** `/apps`-Eintrag, `apps-release`, Dauertest M | neues Repo `rosenweg-anmeldung-desktop`, `rosenweg-basis`, Website (Register) | L (zusammen) | 1; 6h vor 6c (und vor jedem Windows-Release des Brokers); 6c bis 6e unabhängig voneinander nach 6b |
 | **7 macOS Access Group (Option, später)** | nur falls Team-ID und Developer-ID bestätigt sind: Entitlement `keychain-access-groups`, Aufruferprüfung per Team-ID; ersetzt den Standardweg nicht, macht ihn stärker | `rosenweg-basis`, Broker, Signatur-Secrets | M | Klärung Apple Developer Program |
 
 ### 5.1 Reihenfolge-Empfehlung
@@ -282,13 +307,14 @@ Server vor App, Gerät vor der Begleit-App im Umlauf (sonst kann sie auf einem g
 - **Server:** Kaskade (Haupt widerrufen, Kinder tot), Ablauf 5 min, `app_pfade`, Ratenbegrenzung, Konto inaktiv, Karte entzogen, Nextcloud-Widerruf je Gerät.
 - **Android (Emulator, zwei Testpakete mit Test-Zertifikat):** richtige/falsche Signatur, mit und ohne Begleit-App, Begleit-App nicht angemeldet, Abmelden, Personenwechsel, **Gerät-Attrappe plus Begleit-App** (Stilllegung, Entfernen), Berechtigung doppelt deklariert, Update einer der beiden Apps.
 - **Dauertest CT 149:** `apps.json` bekommt die Begleit-App; neuer Ablauf `anmelden-begleit.yaml` (einmal in der Begleit-App mit dem Konto `apptest` anmelden, dann prüfen, dass Salz/Profil/VM ohne eigenen Schirm angemeldet sind); Abmelden in der Begleit-App muss alle Apps zurück auf den Anmeldeschirm bringen. Der Emulator-Stand `dauer` hält die Anmeldung; die Richtlinie `apptest-nur-ct149` in Authentik gilt auch für die Begleit-App (nur dieselbe Anwendung `rosenweg-apps`). Gerätebindung der Karten-Sitzung lässt sich im Emulator nur mit Software-Keystore prüfen.
+- **Windows 3.2a:** Neuinstallation und Update mit Administrator und mit Standardbenutzer (UAC), alte Installation im Benutzerordner wird entfernt, Domänen-PC (win11-1) bleibt verwaltet und ohne Updater, privater PC in Program Files bekommt Updates, Broker lehnt eine .exe aus `%LOCALAPPDATA%` ab.
 - **Desktop (je Windows 11, Debian 13 mit GNOME und mit KDE, ein Debian ohne Schlüsselbund, macOS 14 und 15):** Socket/Pipe als anderer Benutzer (muss scheitern), als gleicher Benutzer (geht, dokumentiert), Aufruf aus einem Programm außerhalb der Rosenweg-Ordner (muss scheitern), Broker beendet (Rückfall), zwei Benutzer gleichzeitig, Abmelden (Apps wechseln auf den Anmeldeschirm), Update per Klick, Neustart mit und ohne Schlüsselbund, ad hoc Update auf macOS (Rückfrage des Schlüsselbunds), Ticket abgelaufen. Ein Dauertest wie CT 149 fehlt für den Desktop; die Basis hat Bildschirmfoto-Tests, der Broker bekommt Integrationstests in der CI auf den drei Systemen.
 
 ---
 
 ## 6. Entscheide (Stefan 01.12.2026)
 
-Alle 14 Empfehlungen übernommen. Am 01.12.2026 präzisiert: Zeilen 8, 10 und 15.
+Alle 14 Empfehlungen übernommen. Am 01.12.2026 präzisiert: Zeilen 8, 10, 15 und 16.
 
 | # | Frage | Entscheid |
 |---|---|---|
@@ -303,6 +329,7 @@ Alle 14 Empfehlungen übernommen. Am 01.12.2026 präzisiert: Zeilen 8, 10 und 15
 | 9 | Kerberos nur aus dem Hausnetz (`--hausnetz`)? | **ja**; unterwegs Broker oder Browser |
 | 10 | Apple Developer Program und Team-ID für macOS? | **Präzisiert 01.12.2026:** macOS hängt nicht mehr daran. Standard ist der Broker mit eigenem Schlüsselbund-Eintrag und Unix-Socket; die Access Group bleibt Option für später (3.3, Team-ID `D9UDWRZ242` gefunden, Developer-ID nicht bestätigt) |
 | 15 | Private Windows, macOS und Debian sind Pflichtziele des Desktops | **ja** (Stefan 01.12.2026), Abschnitt 3.2 je System |
+| 16 | Installationsort der Rosenweg-Apps auf privaten Windows-Rechnern | **`%ProgramFiles%\Rosenweg\<App>`** (Stefan 01.12.2026), Installer mit UAC, Pfadprüfung des Brokers belastbar; Updates per UAC-Rückfrage, Updater-Dienst erst mit Code-Signatur (3.2a, Schritt 6h) |
 | 11 | Windows-Zertifikat (`WINDOWS_ZERTIFIKAT_*`) beschaffen, damit der Broker den Aufrufer per Authenticode prüfen kann? | **ja**, sonst nur Pfadprüfung |
 | 12 | SIP-Zugang privater Handys (`sip_person`, `Rosenweg Telefon`) in diese Anmeldung aufnehmen oder wie heute eigener Zugang je Handy lassen? | **vorerst lassen**, zweiter Schritt |
 | 13 | Gerätedaten beim Abmelden in der Begleit-App löschen (Galerie-Cache)? | **nein** (privates Handy), nur Zugänge widerrufen |
