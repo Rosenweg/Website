@@ -120,6 +120,7 @@ const ABSCHNITT_PDF = {
   'profil': [['bewohner', 'mein-profil.pdf']],
   'whatsapp': [['bewohner', 'whatsapp-benachrichtigungen.pdf']],
   'telefonbuch': [['bewohner', 'telefonbuch.pdf'], ['bewohner', 'mein-telefon.pdf']],
+  'mein-telefon': [['bewohner', 'mein-telefon.pdf'], ['bewohner', 'geteilte-telefone-benutzen.pdf']],
   'reklamationen': [['bewohner', 'schaden-melden.pdf'], ['ausschuss', 'reklamationen-bearbeiten.pdf']],
   'auslagen': [['ausschuss', 'auslagen.pdf']],
   'vollmachten': [['bewohner', 'vollmacht-erteilen.pdf'], ['ausschuss', 'vollmachten-verwalten.pdf']],
