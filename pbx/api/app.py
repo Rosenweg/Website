@@ -2463,7 +2463,9 @@ def _apps_register_vor_anfrage():
         _apps_register_auffrischen()
 
 
-APPS_BEHALTEN = 3          # Fassungen je App und Plattform (die aktuelle eingeschlossen)
+# Fassungen je App und Plattform (die aktuelle eingeschlossen). 01.12.2026 von 3 auf 2: Mit 36 Apps
+# und bis zu 5 Plattformen lief die 16-GB-Platte von CT 220 voll (sqlite: disk I/O error).
+APPS_BEHALTEN = max(1, int(os.environ.get("PBX_APPS_BEHALTEN", "2")))
 APPS_DATEIEN_DIR = os.path.join(TELEFON_APPS_DIR, "dateien")
 APPS_DATEI_MAX = 600 * 1024 * 1024
 _VERSION = re.compile(r"[0-9]+(\.[0-9]+){1,3}([-+.][0-9A-Za-z.]{1,20})?")

@@ -1,0 +1,7 @@
+[Unit]
+Description=Platz-Waechter der Telefonanlage (meldet ueber die Dienstwacht ab 85 %)
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/pbx-api
+ExecStart=/usr/local/bin/pbx-platz
