@@ -380,6 +380,14 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
                     rel["letzte"] = {"repo": repo, "tag": l["tag"], "ergebnis": "fertig", "seit": l["seit"]}
                     log("Release fertig: %s %s" % (repo, l["tag"]))
                     del rel["laeuft"][repo]
+                elif lauf.get("conclusion") == "success":
+                    # Lauf gruen, aber kein Tag: seit dem letzten Release hat sich keine Plattform geaendert
+                    # (nur Version/Doku, app.yml baut nichts und legt kein Release an). Kein Fehler, kein
+                    # zweiter Versuch, nicht wieder einreihen (Schluessel Repo+Tag; neue Version = neuer Schluessel).
+                    rel.setdefault("leer", {})["%s %s" % (repo, l["tag"])] = {"repo": repo, "tag": l["tag"], "seit": l["seit"], "url": l.get("url")}
+                    rel["letzte"] = {"repo": repo, "tag": l["tag"], "ergebnis": "ohne Aenderung (kein Release)", "seit": l["seit"]}
+                    log("Release %s %s: nichts geaendert seit dem letzten Release, kein Release angelegt" % (repo, l["tag"]))
+                    del rel["laeuft"][repo]
                 elif l.get("versuche", 0) < 1 and not TROCKEN:
                     log("Release %s %s fehlgeschlagen -> ein neuer Versuch" % (repo, l["tag"]))
                     release_starten(tok, repo, l["tag"], rel, versuche=1)
@@ -396,7 +404,8 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
             log("Release-Lauf %s: %s" % (repo, e))
     # 4. Naechstes starten, nach Merge-Zeit
     wartend = sorted(((v["seit"], r, v["tag"]) for r, v in rel["apps"].items()
-                      if r not in rel["laeuft"] and "%s %s" % (r, v["tag"]) not in rel["uebersprungen"]))
+                      if r not in rel["laeuft"] and "%s %s" % (r, v["tag"]) not in rel["uebersprungen"]
+                      and "%s %s" % (r, v["tag"]) not in rel.get("leer", {})))
     # 5 macOS-Plaetze je Organisation, ein Release belegt 2 (macOS + iOS): ein weiteres nur,
     # wenn noch 2 frei sind. Linux, Android und Windows haben keine eigene Grenze.
     parallel = int(E["RELEASE_PARALLEL_MAX"]) if mac_laeuft[0] <= 3 else max(1, len(rel["laeuft"]))

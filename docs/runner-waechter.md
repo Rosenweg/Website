@@ -108,6 +108,11 @@ Ziel: Nie mehr 14 Releases gleichzeitig. Ein Merge auf `main` startet in einer F
   mindestens 2 freien macOS-Plätzen. Linux, Android und Windows haben keine eigene Grenze.
 - **Fehler:** Fehlt nach dem Lauf der Tag, startet er das Release **einmal** neu; scheitert auch das,
   wird es übersprungen (steht im NOC rot, Warnung) und die Reihe geht weiter.
+- **Keine Änderung seit dem letzten Release:** `app.yml` baut bei einem Wächter-Release nur die Plattformen,
+  die sich seit dem letzten `v*`-Tag geändert haben. Hat sich keine geändert (z. B. nur die Version
+  angehoben), endet der Lauf grün ohne Tag und ohne Release. Der Wächter erkennt das (Lauf `success`,
+  Tag fehlt), startet nicht neu, reiht die Version nicht wieder ein (`leer`, Schlüssel Repo + Tag) und
+  zeigt „ohne Änderung (kein Release)“. Eine neue Version in `pubspec.yaml` reiht wieder ein.
 - **Berechtigung:** Der Start braucht für die GitHub-App „Rosenweg Automatik“ die Repository-
   Berechtigung **Actions: Read and write** (bisher nur Read). Ohne sie meldet der Wächter „Start nicht
   möglich“ und startet nichts.
