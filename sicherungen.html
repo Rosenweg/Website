@@ -264,6 +264,7 @@ function zeichnePbs(d) {
 // ── PCs ──────────────────────────────────────────────────────────
 let pcs = [], einr = null, pcNs = 'Rosenweg9/pc', offen = null, pcTimer = null;
 const extraPruefen = new Set();
+const autoWahl = {};   // Häkchen „danach automatisch sichern“ je PC (Standard: an)
 
 function laufAktiv(p) { return p.lauf && !p.lauf.beendet_am; }
 
@@ -321,6 +322,10 @@ function schrittHtml(p, x) {
     return `<div class="text-xs text-slate-700 mt-2 border-l-2 border-blue-300 pl-2"><b>Schritt ${t[0]} von 6: ${esc(t[1])}.</b> ${esc(erkl)}</div>`;
 }
 
+function autoFehlerHtml(p) {
+    return p.auto_fehler ? `<div class="text-xs text-red-800 mt-1">Der automatische Start ging nicht: ${esc(p.auto_fehler)} – bitte „Sicherung starten“ von Hand drücken.</div>` : '';
+}
+
 function standHtml(p, x) {
     return standGrund(p, x) + schrittHtml(p, x) + (x.art === 'vorgemerkt' ? netzstartText(p) : '');
 }
@@ -334,8 +339,13 @@ function standGrund(p, x) {
         case 'keine_mac': return '<span class="marke m-grau">MAC fehlt</span>' + letzte + pbs;
         case 'bereit': return '<span class="text-slate-500">–</span>' + letzte + pbs;
         case 'vorgemerkt': return `<span class="marke m-info">vorgemerkt</span>
+            <div class="text-xs text-slate-600 mt-1">Wartet, bis der PC im Sicherungs-System gestartet ist.${p.auto_sichern && !p.auto_versuch_am ? ' Die Sicherung startet dann von selbst.' : ''}</div>
+            ${autoFehlerHtml(p)}
             ${p.ip ? '' : '<div class="text-xs text-amber-700 mt-1">Adresse des PCs noch unbekannt – bitte unter „Eintrag“ von Hand eintragen.</div>'}` + letzte + pbs;
-        case 'wartet': return `<span class="marke m-info">im Sicherungs-System – wartet auf Start</span>
+        case 'wartet': return `<div class="flex items-center gap-2 flex-wrap"><span class="marke m-gut" style="font-size:.85rem;font-weight:600">Bereit zum Sichern</span>
+            ${einr && !einr.sichern.length ? `<button class="knopf blau" onclick="starten('${esc(p.id)}')">Sicherung starten</button>` : ''}</div>
+            <div class="text-xs text-slate-600 mt-1">Der PC ist im Sicherungs-System und wartet.${p.auto_sichern && !p.auto_versuch_am && p.vorgemerkt ? ' Die Sicherung startet gleich von selbst.' : ''}</div>
+            ${autoFehlerHtml(p)}
             ${s && s.platten && s.platten.length ? `<div class="text-xs text-slate-600 mt-1">Platten: ${s.platten.map(d => esc(d.name) + (d.groesse ? ' ' + groesse(d.groesse) : '') + (d.modell ? ' (' + esc(d.modell) + ')' : '') + (d.nur_gelesen === false ? ' <b class="text-red-700">nicht schreibgeschützt!</b>' : '')).join(', ')}</div>` : ''}` + letzte + pbs;
         case 'laeuft': {
             const pm = s && s.promille != null ? s.promille : null;
@@ -362,7 +372,9 @@ function aktionHtml(p, x) {
     let haupt = '';
     switch (x.art) {
         case 'keine_mac': haupt = `<button class="knopf blau" onclick="einstellen('${id}')">MAC eintragen</button>`; return haupt;
-        case 'bereit': haupt = kannVormerken ? `<button class="knopf blau" onclick="vormerken('${id}')">Sicherung vormerken</button>` : ''; break;
+        case 'bereit': haupt = kannVormerken
+            ? `<label class="text-xs mr-1 inline-flex items-center gap-1" title="Sobald der PC im Sicherungs-System bereit ist, startet die Sicherung von selbst"><input type="checkbox" ${autoWahl[p.id] === false ? '' : 'checked'} onchange="autoWahl['${id}']=this.checked"> danach automatisch sichern</label>`
+              + `<button class="knopf blau" onclick="vormerken('${id}')">Sicherung vormerken</button>` : ''; break;
         case 'vorgemerkt':
             haupt = p.agent && p.agent.kann_netzstart
                 ? (netzstartOffen(p) ? '<button class="knopf" disabled>Befehl ist unterwegs …</button>'
@@ -370,7 +382,7 @@ function aktionHtml(p, x) {
                 : '';
             haupt += ` <button class="knopf" onclick="pruefen('${id}')" title="Nachsehen, ob der PC schon im Sicherungs-System ist">Nachsehen</button>`;
             break;
-        case 'wartet': haupt = kannSichern ? `<button class="knopf blau" onclick="starten('${id}')">Sicherung starten</button>` : ''; break;
+        case 'wartet': haupt = ''; break; // der Knopf steht neben „Bereit zum Sichern“
         case 'laeuft': return '';
         case 'erfolg':
             return kannSichern
@@ -478,8 +490,9 @@ async function speichern(id) {
 }
 
 async function vormerken(id) {
-    if (!confirm(`${pcName(id)} vormerken?\n\nBeim nächsten Netzstart startet der PC das Sicherungs-System statt des Menüs. Am PC wird nichts verändert.`)) return;
-    try { await api(`/pcs/${encodeURIComponent(id)}/vormerkung`, { method: 'POST' }); melde('Vorgemerkt. Jetzt den PC per Netz starten.'); await ladePcs(); }
+    const auto = autoWahl[id] !== false;
+    if (!confirm(`${pcName(id)} vormerken?\n\nBeim nächsten Netzstart startet der PC das Sicherungs-System statt des Menüs. Am PC wird nichts verändert.${auto ? '\n\nSobald der PC im Sicherungs-System bereit ist, startet die Sicherung von selbst (Häkchen „danach automatisch sichern“). Sie dauert Stunden.' : ''}`)) return;
+    try { await api(`/pcs/${encodeURIComponent(id)}/vormerkung`, { method: 'POST', body: { auto } }); melde('Vorgemerkt. Jetzt den PC per Netz starten.'); await ladePcs(); }
     catch (e) { melde(e.message, true); }
 }
 

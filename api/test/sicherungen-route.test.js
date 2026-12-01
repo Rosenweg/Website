@@ -27,6 +27,7 @@ case "$ziel" in
   esac ;;
   root@*) case "$befehl" in
     *rosenweg-status*) cat '${f('status')}' ;;
+    sichern*) cat > /dev/null; if [ -e '${f('fail')}' ]; then echo 'Token abgelehnt' >&2; exit 5; fi ;;
     *) cat > /dev/null ;;
   esac ;;
 esac
@@ -60,7 +61,8 @@ async function query(sql, p = []) {
   if (s.includes('FROM pc_sicherung p LEFT JOIN LATERAL')) {
     return { rows: db.eigene.filter((e) => !p.length || e.station_id === p[0]).map((e) => ({
       id: e.station_id, role: 'eigen', hostname: e.name, haus: null, standort: null, hardware: null, last_seen_ip: null, status: null, eigen: true,
-      p_mac: e.mac, p_adresse: e.adresse, p_vmid: e.vmid, ...laufZeile(letzterLauf(e.station_id)) })) };
+      p_mac: e.mac, p_adresse: e.adresse, p_vmid: e.vmid, p_auto: Boolean(e.auto), p_auto_am: e.auto_am || null, p_auto_fehler: e.auto_fehler || null,
+      ...laufZeile(letzterLauf(e.station_id)) })) };
   }
   if (s.includes('FROM stations s LEFT JOIN LATERAL')) return { rows: [] }; // agentInfos
   if (s.startsWith('SELECT station_id FROM pc_sicherung WHERE vmid')) {
@@ -72,6 +74,18 @@ async function query(sql, p = []) {
     db.eigene.push({ station_id: p[0], name: p[1], mac: p[2], adresse: p[3], vmid: p[4] });
     return { rows: [] };
   }
+  if (s.includes('INSERT INTO pc_sicherung (station_id, auto_sichern')) {
+    const e = db.eigene.find((x) => x.station_id === p[0]);
+    if (e) Object.assign(e, { auto: p[1], auto_am: null, auto_fehler: null });
+    return { rows: [] };
+  }
+  if (s.startsWith('UPDATE pc_sicherung SET auto_versuch_am')) {
+    const e = db.eigene.find((x) => x.station_id === p[0]);
+    if (!e || !e.auto || e.auto_am) return { rows: [] };
+    e.auto_am = new Date(); e.auto_fehler = null;
+    return { rows: [{ station_id: e.station_id }] };
+  }
+  if (s.startsWith('UPDATE pc_sicherung SET auto_fehler')) { db.eigene.find((x) => x.station_id === p[0]).auto_fehler = p[1]; return { rows: [] }; }
   if (s.includes('INSERT INTO pc_sicherung (station_id, vmid')) { // vergebene VM-Nummer einer Station
     return { rows: [] };
   }
@@ -278,4 +292,91 @@ test('Rückfall: der Hintergrundlauf trägt eine liegen gebliebene Vormerkung au
   const vorher = sshLog().filter((z) => z.startsWith('pxe@')).length;
   await alleNachfuehren();
   assert.equal(sshLog().filter((z) => z.startsWith('pxe@')).length, vorher);
+});
+
+// ─── „danach automatisch sichern“ ───────────────────────────────────
+let autoNr = 0;
+async function autoPc(auto, ip) {
+  autoNr++;
+  const mac = `a8-bb-cc-dd-ee-${(0x40 + autoNr).toString(16)}`;
+  const id = `manuell-auto-${autoNr}`;
+  assert.equal((await rufen('POST', '/pcs', { name: `Auto ${autoNr}`, mac, adresse: ip, vmid: String(9100 + autoNr) })).code, 201);
+  assert.equal((await rufen('POST', `/pcs/${id}/vormerkung`, auto === undefined ? {} : { auto })).code, 200);
+  return { id, mac, ip, e: () => db.eigene.find((x) => x.station_id === id) };
+}
+const sichernAufrufe = (ip) => sshLog().filter((z) => z.startsWith(`root@${ip}|sichern `)).length;
+const setzeBereit = () => setzeStatus({ zustand: 'wartet', id: '' });
+
+test('Auto-Start: nur mit Häkchen (Standard an), nur bei „wartet“, nur einmal', async () => {
+  db.laeufe = [];
+  // ohne Häkchen: kein Start
+  const ohne = await autoPc(false, '10.8.1.1');
+  assert.equal(ohne.e().auto, false);
+  setzeBereit();
+  await alleNachfuehren();
+  assert.equal(sichernAufrufe(ohne.ip), 0);
+  assert.deepEqual(vorgemerkt(), [ohne.mac], 'ohne Häkchen bleibt die Vormerkung liegen');
+  assert.equal((await rufen('DELETE', `/pcs/${ohne.id}/vormerkung`)).code, 200);
+
+  // mit Häkchen (Standard): erst wenn „wartet“ gemeldet wird
+  const mit = await autoPc(undefined, '10.8.1.2');
+  assert.equal(mit.e().auto, true, 'Standard ist an');
+  setzeStatus({ zustand: 'laeuft', id: 'auto (VM 1)' }); // z. B. noch eine andere Sicherung dort
+  await alleNachfuehren();
+  setzeStatus({ zustand: 'erfolg', id: 'auto (VM 1)' });
+  await alleNachfuehren();
+  assert.equal(sichernAufrufe(mit.ip), 0, 'nur bei wartet');
+  assert.equal(mit.e().auto_am, null, 'der eine Versuch ist noch nicht verbraucht');
+
+  // PC ist im Sicherungs-System und wartet: die API startet selbst
+  // (neue Adresse, damit der 4-Sekunden-Zwischenspeicher des Stands nicht dazwischenfunkt)
+  mit.ip = '10.8.1.3';
+  assert.equal((await rufen('PUT', `/pcs/${mit.id}`, { mac: mit.mac, adresse: mit.ip })).code, 200);
+  const ereignisse = db.ereignisse.length;
+  setzeBereit();
+  await alleNachfuehren();
+  assert.equal(sichernAufrufe(mit.ip), 1);
+  const l = db.laeufe.find((x) => x.station_id === mit.id);
+  assert.equal(l.von, 'automatisch');
+  assert.ok(l.vormerkung_weg);
+  assert.deepEqual(vorgemerkt(), [], 'danach ausgetragen wie beim Klick');
+  assert.ok(db.ereignisse.slice(ereignisse).some((e) => e.art === 'sicherung-gestartet' && /automatisch/.test(e.text)));
+  // Token nur über stdin: nie auf der Befehlszeile
+  assert.equal(sshLog().filter((z) => z.includes('geheim')).length, 0);
+
+  // nicht doppelt: weiterer Durchgang, auch nach Ende des Laufs und erneutem „wartet“
+  await alleNachfuehren();
+  Object.assign(l, { zustand: 'erfolg', beendet_am: new Date() });
+  await alleNachfuehren();
+  assert.equal(sichernAufrufe(mit.ip), 1);
+  // neu vormerken setzt den Versuch zurück (neuer Anlauf, aber nur dort)
+  assert.equal((await rufen('POST', `/pcs/${mit.id}/vormerkung`, { auto: true })).code, 200);
+  assert.equal(mit.e().auto_am, null);
+});
+
+test('Auto-Start: Fehlschlag steht auf der Seite, kein zweiter Versuch, Knopf geht weiter', async () => {
+  const pc = await autoPc(true, '10.8.2.1');
+  setzeBereit();
+  fs.writeFileSync(f('fail'), '');
+  await alleNachfuehren();
+  assert.equal(sichernAufrufe(pc.ip), 1, 'ein Versuch');
+  assert.match(pc.e().auto_fehler, /nicht gestartet.*Token abgelehnt/);
+  assert.equal(db.laeufe.some((x) => x.station_id === pc.id), false, 'kein Lauf angelegt');
+  assert.ok(db.ereignisse.some((e) => e.art === 'sicherung-auto-fehlgeschlagen' && e.id === pc.id));
+  await alleNachfuehren();
+  assert.equal(sichernAufrufe(pc.ip), 1, 'kein zweiter Versuch');
+  assert.ok(vorgemerkt().includes(pc.mac), 'Vormerkung bleibt, wenn nichts gestartet ist');
+
+  // Die Seite bekommt den Grund
+  const r = await rufen('GET', '/pcs');
+  const p = r.d.pcs.find((x) => x.id === pc.id);
+  assert.equal(p.auto_sichern, true);
+  assert.match(p.auto_fehler, /Token abgelehnt/);
+  assert.ok(p.auto_versuch_am);
+
+  // Der Knopf geht weiter (ohne die Störung)
+  fs.rmSync(f('fail'));
+  const k = await rufen('POST', `/pcs/${pc.id}/start`);
+  assert.equal(k.code, 200, JSON.stringify(k.d));
+  assert.equal(db.laeufe.find((x) => x.station_id === pc.id).von, 'technik@example.org');
 });

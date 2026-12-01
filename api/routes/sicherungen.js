@@ -417,6 +417,12 @@ function ensureSchema() {
     ALTER TABLE pc_sicherung_lauf ADD COLUMN IF NOT EXISTS vormerkung_weg BOOLEAN NOT NULL DEFAULT FALSE;
     -- 'neustart' oder 'ausschalten': was nach dem Ende mit dem PC geschah (vom Knopf auf der Seite).
     ALTER TABLE pc_sicherung_lauf ADD COLUMN IF NOT EXISTS pc_aktion TEXT;
+    -- „danach automatisch sichern“ (beim Vormerken gesetzt). Vorgabe FALSE, damit schon
+    -- vorgemerkte PCs nach dem Ausrollen nicht von selbst losgehen. auto_versuch_am: der
+    -- eine Versuch dieser Vormerkung; auto_fehler: warum er scheiterte.
+    ALTER TABLE pc_sicherung ADD COLUMN IF NOT EXISTS auto_sichern BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE pc_sicherung ADD COLUMN IF NOT EXISTS auto_versuch_am TIMESTAMPTZ;
+    ALTER TABLE pc_sicherung ADD COLUMN IF NOT EXISTS auto_fehler TEXT;
   `).catch((e) => { schemaReady = null; throw e; });
   return schemaReady;
 }
@@ -435,7 +441,8 @@ const wer = (req) => req.user?.email || req.user?.username || req.user?.name || 
 const LAUF_SPALTEN = `l.id AS l_id, l.vmid AS l_vmid, l.sicherungs_id AS l_sid, l.adresse AS l_adresse,
            l.gestartet_von AS l_von, l.gestartet_am AS l_am, l.zustand AS l_zustand,
            l.status AS l_status, l.grund AS l_grund, l.snapshot AS l_snapshot,
-           l.zuletzt_erreicht AS l_erreicht, l.beendet_am AS l_ende, l.pc_aktion AS l_aktion`;
+           l.zuletzt_erreicht AS l_erreicht, l.beendet_am AS l_ende, l.pc_aktion AS l_aktion,
+           p.auto_sichern AS p_auto, p.auto_versuch_am AS p_auto_am, p.auto_fehler AS p_auto_fehler`;
 
 /** Stationen und selbst eingetragene PCs, mit dem letzten Lauf. */
 async function stationenLesen(id = null) {
@@ -543,6 +550,9 @@ function pcGrund(z, clients, vorgemerkt) {
     ip_quelle: ipQuelle,
     unifi_name: client ? (client.hostname || client.name || null) : null,
     vmid: z.p_vmid || null,
+    auto_sichern: Boolean(z.p_auto),
+    auto_versuch_am: z.p_auto_am || null,
+    auto_fehler: z.p_auto_fehler || null,
     sicherungs_id: S.sicherungsId(z.hostname || z.id),
     vorgemerkt: vorgemerkt ? (mac ? vorgemerkt.has(mac) : false) : null,
     lauf,
@@ -609,6 +619,40 @@ async function laufNachfuehren(l) {
   }
 }
 
+/**
+ * „Danach automatisch sichern“: ein vorgemerkter PC, der im Sicherungs-System
+ * erreichbar ist und „wartet“ meldet, wird von der API selbst gestartet — über
+ * denselben Code wie der Knopf (sicherungStarten). Höchstens ein Versuch je
+ * Vormerkung (auto_versuch_am wird vor dem Start gesetzt); scheitert er, steht
+ * der Grund in auto_fehler auf der Seite, und der Knopf bleibt.
+ */
+async function autoStarten() {
+  const einr = einrichtung();
+  if (einr.vormerken.length || einr.sichern.length) return;
+  const vm = await vormerkungen();
+  if (!vm.macs || !vm.macs.size) return;
+  const clients = await unifiClients();
+  for (const z of await stationenLesen()) {
+    if (!z.p_auto || z.p_auto_am) continue;
+    const p = pcGrund(z, clients, vm.macs);
+    if (!p.vorgemerkt || aktiverLauf(p.lauf) || !p.ip) continue;
+    const live = await liveLesen(p.ip);
+    if (!live.erreichbar || live.status.zustand !== 'wartet') continue;
+    // Den einen Versuch beanspruchen, bevor irgendetwas gestartet wird.
+    const k = await pool.query(`UPDATE pc_sicherung SET auto_versuch_am = NOW(), auto_fehler = NULL
+                                 WHERE station_id = $1 AND auto_sichern AND auto_versuch_am IS NULL RETURNING station_id`, [p.id]);
+    if (!k.rows.length) continue;
+    let r;
+    try { r = await sicherungStarten(p, AUTO); } catch (e) { r = { code: 500, body: { error: e.message } }; }
+    if (r.code !== 200) {
+      const grund = String(r.body?.error || `Fehler ${r.code}`).slice(0, 400);
+      await pool.query('UPDATE pc_sicherung SET auto_fehler = $2 WHERE station_id = $1', [p.id, grund]);
+      await ereignis(p.id, 'sicherung-auto-fehlgeschlagen', AUTO, `Automatischer Start ging nicht: ${grund}`);
+      console.warn('[sicherungen] Auto-Start', p.id + ':', grund);
+    }
+  }
+}
+
 let nachfuehrenLaeuft = false;
 async function alleNachfuehren() {
   if (nachfuehrenLaeuft) return;
@@ -619,6 +663,7 @@ async function alleNachfuehren() {
     for (const l of r.rows) {
       try { await laufNachfuehren(l); } catch (e) { console.warn('[sicherungen] Lauf', l.id, e.message); }
     }
+    try { await autoStarten(); } catch (e) { console.warn('[sicherungen] Auto-Start:', e.message); }
   } catch (e) {
     console.warn('[sicherungen] Nachführen:', e.message);
   } finally { nachfuehrenLaeuft = false; }
@@ -628,6 +673,82 @@ function starteNachfuehren(intervalle) {
   const t = setInterval(alleNachfuehren, 20 * 1000);
   if (Array.isArray(intervalle)) intervalle.push(t);
   return t;
+}
+
+const AUTO = 'automatisch';
+
+/**
+ * Die Sicherung eines PCs im Sicherungs-System starten — derselbe Code für den
+ * Knopf (POST …/start) und den automatischen Start (Hintergrundlauf).
+ * wen: Name der Person, oder 'automatisch'. Rückgabe { code, body }.
+ */
+async function sicherungStarten(p, wen) { // wen: Person oder AUTO
+  const fehlt = einrichtung().sichern;
+  if (fehlt.length) return { code: 503, body: { error: `Sichern ist noch nicht eingerichtet: ${fehlt.join(', ')}` } };
+  if (!p) return { code: 404, body: { error: 'Station nicht gefunden' } };
+  if (!p.sicherungs_id) return { code: 400, body: { error: 'Aus dem Rechnernamen lässt sich keine Kennung bilden' } };
+  if (!p.ip) return { code: 400, body: { error: 'Adresse des PCs unbekannt – in UniFi nicht gefunden, bitte von Hand eintragen' } };
+  if (aktiverLauf(p.lauf)) return { code: 409, body: { error: 'Für diesen PC läuft schon eine Sicherung' } };
+
+  // Ist da wirklich das Sicherungs-System, und wartet es?
+  liveCache.delete(p.ip);
+  const live = await liveLesen(p.ip);
+  if (!live.erreichbar) return { code: 409, body: { error: `Das Sicherungs-System antwortet nicht (${live.fehler})` } };
+  if (live.status.zustand === 'laeuft') return { code: 409, body: { error: 'Dort läuft schon eine Sicherung' } };
+
+  // VM-Nummer: die zugeordnete, sonst eine bestehende PC-Sicherung dieses
+  // PCs (Notiz „<id> – PC-Abbild …“), sonst die nächste freie ab 9001.
+  let vmid = p.vmid;
+  if (!vmid) {
+    let cluster;
+    try { cluster = await clusterVms(); } catch (e) {
+      return { code: 502, body: { error: `Proxmox nicht lesbar – ohne Liste der VMs keine sichere Nummer (${e.message})` } };
+    }
+    const belegt = new Set(cluster.keys());
+    for (const r of (await pool.query('SELECT vmid FROM pc_sicherung WHERE vmid IS NOT NULL')).rows) belegt.add(r.vmid);
+    try {
+      const snaps = einrichtung().pbs.length ? [] : await pbsSnapshots(PC_NS);
+      for (const g of S.gruppenAusSnapshots(snaps, { ns: PC_NS })) {
+        if (g.typ !== 'vm') continue;
+        if (!vmid && g.notiz && g.notiz.toLowerCase().startsWith(p.sicherungs_id + ' ') && !belegt.has(Number(g.id))) vmid = Number(g.id);
+        belegt.add(Number(g.id));
+      }
+    } catch (e) {
+      console.warn('[sicherungen] PBS beim Vergeben der VM-Nummer:', e.message);
+    }
+    if (!vmid) vmid = S.naechsteVmid(belegt);
+    if (!vmid) return { code: 409, body: { error: 'Keine freie VM-Nummer zwischen 9001 und 9999' } };
+    await pool.query(`
+      INSERT INTO pc_sicherung (station_id, vmid, geaendert_von) VALUES ($1, $2, $3)
+      ON CONFLICT (station_id) DO UPDATE SET vmid=$2, geaendert_von=$3, geaendert_am=NOW()`,
+    [p.id, vmid, wen]);
+  }
+
+  const befehl = ['sichern', '--repo', S.shQuote(PC_REPO), '--ns', S.shQuote(PC_NS),
+    '--id', S.shQuote(p.sicherungs_id), '--vmid', String(Number(vmid)), '--token-stdin', '--hintergrund'].join(' ');
+  const r = await ssh({
+    ziel: `root@${p.ip}`, schluessel: SSH_SCHLUESSEL, befehl,
+    eingabe: PC_TOKEN + '\n', sendEnv: { PBS_FINGERPRINT }, timeoutMs: 60000,
+  });
+  if (r.code !== 0) {
+    return { code: 502, body: { error: `sichern hat nicht gestartet: ${letzteZeile(r.err || r.out) || 'Exit ' + r.code}` } };
+  }
+  const l = await pool.query(`
+    INSERT INTO pc_sicherung_lauf (station_id, sicherungs_id, vmid, mac, adresse, ns, gestartet_von, zuletzt_erreicht)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,NOW()) RETURNING id`,
+  [p.id, p.sicherungs_id, vmid, p.mac, p.ip, PC_NS, wen]);
+  liveCache.delete(p.ip);
+  await ereignis(p.id, 'sicherung-gestartet', wen, `VM ${vmid}, ${p.ip}, Namespace ${PC_NS}${wen === AUTO ? ', automatisch gestartet (Häkchen „danach automatisch sichern“)' : ''}`);
+  // Das System läuft jetzt im Arbeitsspeicher; die Vormerkung wird nicht mehr
+  // gebraucht. Ein späterer Neustart soll wieder Windows bzw. das Menü starten.
+  let vormerkung = 'offen';
+  try {
+    if (await vormerkungAustragen(p.id, p.mac, wen, 'Sicherung gestartet, Vormerkung automatisch entfernt')) {
+      await pool.query('UPDATE pc_sicherung_lauf SET vormerkung_weg = TRUE WHERE id = $1', [l.rows[0].id]);
+      vormerkung = 'ausgetragen';
+    }
+  } catch (e) { console.warn('[sicherungen] Vormerkung nach dem Start austragen:', e.message); }
+  return { code: 200, body: { ok: true, lauf: Number(l.rows[0].id), vmid, vormerkung } };
 }
 
 // ─── Router ────────────────────────────────────────────────────────
@@ -828,7 +949,13 @@ function sicherungenRouter(deps = {}) {
     if (!p.mac) return res.status(400).json({ error: 'Zuerst die MAC-Adresse eintragen' });
     try { await pxe(`setzen ${p.mac}`); } catch (e) { return res.status(502).json({ error: e.message }); }
     vormerkCache.zeit = 0;
-    await ereignis(p.id, 'sicherung-vorgemerkt', wer(req), `MAC ${p.mac}: nächster Netzstart ins Sicherungs-System`);
+    // Häkchen „danach automatisch sichern“ (Vorgabe: an), je Vormerkung ein einziger Versuch
+    const auto = req.body?.auto !== false;
+    await pool.query(`
+      INSERT INTO pc_sicherung (station_id, auto_sichern, auto_versuch_am, auto_fehler, geaendert_von)
+      VALUES ($1, $2, NULL, NULL, $3)
+      ON CONFLICT (station_id) DO UPDATE SET auto_sichern=$2, auto_versuch_am=NULL, auto_fehler=NULL`, [p.id, auto, wer(req)]);
+    await ereignis(p.id, 'sicherung-vorgemerkt', wer(req), `MAC ${p.mac}: nächster Netzstart ins Sicherungs-System${auto ? '; startet danach von selbst' : ''}`);
     res.json({ ok: true });
   }));
 
@@ -843,73 +970,8 @@ function sicherungenRouter(deps = {}) {
   }));
 
   router.post('/pcs/:id/start', a(async (req, res) => {
-    const fehlt = einrichtung().sichern;
-    if (fehlt.length) return res.status(503).json({ error: `Sichern ist noch nicht eingerichtet: ${fehlt.join(', ')}` });
-    const p = await pcFuer(req);
-    if (!p) return res.status(404).json({ error: 'Station nicht gefunden' });
-    if (!p.sicherungs_id) return res.status(400).json({ error: 'Aus dem Rechnernamen lässt sich keine Kennung bilden' });
-    if (!p.ip) return res.status(400).json({ error: 'Adresse des PCs unbekannt – in UniFi nicht gefunden, bitte von Hand eintragen' });
-    if (aktiverLauf(p.lauf)) return res.status(409).json({ error: 'Für diesen PC läuft schon eine Sicherung' });
-
-    // Ist da wirklich das Sicherungs-System, und wartet es?
-    liveCache.delete(p.ip);
-    const live = await liveLesen(p.ip);
-    if (!live.erreichbar) return res.status(409).json({ error: `Das Sicherungs-System antwortet nicht (${live.fehler})` });
-    if (live.status.zustand === 'laeuft') return res.status(409).json({ error: 'Dort läuft schon eine Sicherung' });
-
-    // VM-Nummer: die zugeordnete, sonst eine bestehende PC-Sicherung dieses
-    // PCs (Notiz „<id> – PC-Abbild …“), sonst die nächste freie ab 9001.
-    let vmid = p.vmid;
-    if (!vmid) {
-      let cluster;
-      try { cluster = await clusterVms(); } catch (e) {
-        return res.status(502).json({ error: `Proxmox nicht lesbar – ohne Liste der VMs keine sichere Nummer (${e.message})` });
-      }
-      const belegt = new Set(cluster.keys());
-      for (const r of (await pool.query('SELECT vmid FROM pc_sicherung WHERE vmid IS NOT NULL')).rows) belegt.add(r.vmid);
-      try {
-        const snaps = einrichtung().pbs.length ? [] : await pbsSnapshots(PC_NS);
-        for (const g of S.gruppenAusSnapshots(snaps, { ns: PC_NS })) {
-          if (g.typ !== 'vm') continue;
-          if (!vmid && g.notiz && g.notiz.toLowerCase().startsWith(p.sicherungs_id + ' ') && !belegt.has(Number(g.id))) vmid = Number(g.id);
-          belegt.add(Number(g.id));
-        }
-      } catch (e) {
-        console.warn('[sicherungen] PBS beim Vergeben der VM-Nummer:', e.message);
-      }
-      if (!vmid) vmid = S.naechsteVmid(belegt);
-      if (!vmid) return res.status(409).json({ error: 'Keine freie VM-Nummer zwischen 9001 und 9999' });
-      await pool.query(`
-        INSERT INTO pc_sicherung (station_id, vmid, geaendert_von) VALUES ($1, $2, $3)
-        ON CONFLICT (station_id) DO UPDATE SET vmid=$2, geaendert_von=$3, geaendert_am=NOW()`,
-      [p.id, vmid, wer(req)]);
-    }
-
-    const befehl = ['sichern', '--repo', S.shQuote(PC_REPO), '--ns', S.shQuote(PC_NS),
-      '--id', S.shQuote(p.sicherungs_id), '--vmid', String(Number(vmid)), '--token-stdin', '--hintergrund'].join(' ');
-    const r = await ssh({
-      ziel: `root@${p.ip}`, schluessel: SSH_SCHLUESSEL, befehl,
-      eingabe: PC_TOKEN + '\n', sendEnv: { PBS_FINGERPRINT }, timeoutMs: 60000,
-    });
-    if (r.code !== 0) {
-      return res.status(502).json({ error: `sichern hat nicht gestartet: ${letzteZeile(r.err || r.out) || 'Exit ' + r.code}` });
-    }
-    const l = await pool.query(`
-      INSERT INTO pc_sicherung_lauf (station_id, sicherungs_id, vmid, mac, adresse, ns, gestartet_von, zuletzt_erreicht)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,NOW()) RETURNING id`,
-    [p.id, p.sicherungs_id, vmid, p.mac, p.ip, PC_NS, wer(req)]);
-    liveCache.delete(p.ip);
-    await ereignis(p.id, 'sicherung-gestartet', wer(req), `VM ${vmid}, ${p.ip}, Namespace ${PC_NS}`);
-    // Das System läuft jetzt im Arbeitsspeicher; die Vormerkung wird nicht mehr
-    // gebraucht. Ein späterer Neustart soll wieder Windows bzw. das Menü starten.
-    let vormerkung = 'offen';
-    try {
-      if (await vormerkungAustragen(p.id, p.mac, wer(req), 'Sicherung gestartet, Vormerkung automatisch entfernt')) {
-        await pool.query('UPDATE pc_sicherung_lauf SET vormerkung_weg = TRUE WHERE id = $1', [l.rows[0].id]);
-        vormerkung = 'ausgetragen';
-      }
-    } catch (e) { console.warn('[sicherungen] Vormerkung nach dem Start austragen:', e.message); }
-    res.json({ ok: true, lauf: Number(l.rows[0].id), vmid, vormerkung });
+    const r = await sicherungStarten(await pcFuer(req), wer(req));
+    res.status(r.code).json(r.body);
   }));
 
   // Neu starten / Ausschalten nach ERFOLG: die Skripte im Live-System prüfen selbst,
