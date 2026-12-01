@@ -65,7 +65,7 @@ export RELEASE_QUEUE="${RELEASE_QUEUE:-0}" RELEASE_PARALLEL_MAX="${RELEASE_PARAL
 export RELEASE_WORKFLOW="${RELEASE_WORKFLOW:-app.yml}" RELEASE_BRANCH="${RELEASE_BRANCH:-main}" STAU_S="${STAU_S:-1200}"
 export LOKAL_IP="${LOKAL_IP:-100.64.2.21}"
 export TOT_MIN="${TOT_MIN:-5}" AUFRAEUMEN_AB="${AUFRAEUMEN_AB:-70}" AUFRAEUMEN_TAGE="${AUFRAEUMEN_TAGE:-7}"
-export IO_MAX="${IO_MAX:-15}" NOT_AB="${NOT_AB:-88}" POOL_MAX="${POOL_MAX:-85}" POOL_VG="${POOL_VG:-pve}" POOL_LV="${POOL_LV:-data}"
+export FSTRIM_MIN="${FSTRIM_MIN:-60}" IO_MAX="${IO_MAX:-15}" NOT_AB="${NOT_AB:-88}" POOL_MAX="${POOL_MAX:-85}" POOL_VG="${POOL_VG:-pve}" POOL_LV="${POOL_LV:-data}"
 [ -r "$APP_KEY" ] || { echo "rw-runner-waechter: App-Schluessel $APP_KEY fehlt" >&2; exit 1; }
 mkdir -p "$(dirname "$STATE")"
 
@@ -587,6 +587,16 @@ try:
             if aus and not TROCKEN:
                 n, nachher, trim = aufraeumen(ip, ct, aus, caches=False)
                 log("Notaufraeumen CT %s (Platte %d%%, Jobs laufen): %d Arbeitsordner gestoppter Runner geleert, jetzt %s%%" % (ct, platte, n, nachher), err=True)
+    # fstrim je Runner-CT hoechstens alle FSTRIM_MIN Minuten (01.12.2026): laeuft im Betrieb,
+    # loescht nichts, gibt geloeschte Bloecke an den Thin-Pool zurueck (am 01.12. 17 GB auf pve2).
+    for ip, ct in dict.fromkeys((r["ip"], r["ct"]) for r in runner):
+        k = "%s/%s" % (ip, ct)
+        tz = zustand.setdefault("_fstrim", {})
+        if now - tz.get(k, 0) >= int(E["FSTRIM_MIN"]) * 60:
+            tz[k] = now
+            if not TROCKEN:
+                t = subprocess.run(ct_befehl(ip, ["pct", "fstrim", ct]), capture_output=True, text=True, timeout=900)
+                log("fstrim CT %s: %s" % (ct, (t.stdout.strip() or t.stderr.strip())[-80:]))
     for ip in dict.fromkeys(r["ip"] for r in runner):
         pz = pool_prozent(ip)
         if pz is not None and pz >= float(E["POOL_MAX"]):
