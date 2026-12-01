@@ -268,6 +268,106 @@ function ohneSicherung(cluster, gruppen) {
   return raus.sort((a, b) => a.vmid - b.vmid);
 }
 
+
+// ─── PCs, die keine Station sind ───────────────────────────────────
+
+const IPV4_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+
+/**
+ * Eingabe des Formulars „PC eintragen/ändern“ prüfen (ohne Datenbank).
+ * Rückgabe: { fehler } oder { wert: { name, sicherungs_id, mac, adresse, vmid } }.
+ * MAC und Adresse dürfen leer sein (die Adresse holt die API sonst aus UniFi,
+ * die MAC lässt sich nachtragen); der Name nicht, aus ihm entsteht die
+ * Kennung der Sicherung.
+ */
+function eigenerPcPruefen(roh) {
+  const name = String(roh?.name ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+  if (!name) return { fehler: 'Bitte einen Namen eintragen (z. B. „Büro-PC 3“)' };
+  if (name.length > 60) return { fehler: 'Der Name ist zu lang (höchstens 60 Zeichen)' };
+  const sicherungs_id = sicherungsId(name);
+  if (!sicherungs_id) return { fehler: 'Aus dem Namen lässt sich keine Kennung bilden – bitte Buchstaben oder Ziffern verwenden' };
+  const rohMac = String(roh?.mac ?? '').trim();
+  const mac = rohMac ? macNorm(rohMac) : null;
+  if (rohMac && !mac) return { fehler: 'Das ist keine MAC-Adresse (z. B. aa:bb:cc:dd:ee:ff)' };
+  const adresse = String(roh?.adresse ?? '').trim();
+  if (adresse && !IPV4_RE.test(adresse)) return { fehler: 'Adresse: bitte eine IPv4-Adresse wie 10.1.2.3' };
+  let vmid = null;
+  const rohVm = roh?.vmid == null ? '' : String(roh.vmid).trim();
+  if (rohVm) {
+    vmid = Number(rohVm);
+    if (!Number.isInteger(vmid) || vmid < VMID_AB || vmid > VMID_BIS) {
+      return { fehler: `VM-Nummer: eine ganze Zahl von ${VMID_AB} bis ${VMID_BIS} (oder leer lassen, dann wird eine freie vergeben)` };
+    }
+  }
+  return { wert: { name, sicherungs_id, mac, adresse: adresse || null, vmid } };
+}
+
+/** Kennung der Datenbankzeile eines selbst eingetragenen PCs. */
+const eigeneStationId = (sicherungs_id) => `manuell-${sicherungs_id}`;
+
+// ─── PC neu starten / ausschalten ──────────────────────────────────
+
+/**
+ * Darf die Seite dem Sicherungs-System sagen „neu starten“ oder „ausschalten“?
+ * Nur bei ERFOLG, und nur wenn dort die Sicherung dieses PCs steht. Die
+ * Skripte im Live-System prüfen es ein zweites Mal selbst (massgeblich).
+ * Rückgabe: null (ja) oder der Grund auf Deutsch.
+ */
+function fernbedienungVerweigert(live, sicherungs_id) {
+  if (!live || !live.erreichbar) return 'Das Sicherungs-System antwortet nicht';
+  const st = live.status;
+  if (!st || st.zustand !== 'erfolg') return 'Das geht erst, wenn die Sicherung erfolgreich abgeschlossen ist';
+  if (sicherungs_id && st.id && !st.id.startsWith(sicherungs_id)) return 'Dort steht die Sicherung eines anderen PCs';
+  return null;
+}
+
+// ─── Was fehlt an der Einrichtung — für Menschen ───────────────────
+
+/**
+ * einrichtung() liefert Namen von Einstellungen. Hier wird daraus, was die
+ * Seite jemandem ohne Technikwissen sagt: was geht nicht, was fehlt, wer
+ * richtet es ein. Keine Werte, nie ein Geheimnis — nur, dass etwas fehlt.
+ */
+function einrichtungErklaeren(e, { vormerkFehler = null } = {}) {
+  const raus = [];
+  const wer = 'Der Administrator des Servers richtet das einmal ein; das lässt sich hier nicht anklicken.';
+  if (e.vormerken?.length) {
+    raus.push({
+      id: 'vormerken', titel: 'Vormerken ist noch nicht eingerichtet',
+      folge: 'Die Knöpfe „Sicherung vormerken“ und „Vormerkung entfernen“ gehen nicht, und nach der Sicherung wird nichts automatisch ausgetragen.',
+      fehlt: e.vormerken, wer,
+    });
+  } else if (vormerkFehler) {
+    raus.push({
+      id: 'vormerken-ct135', titel: 'Der Netzstart-Server (CT 135) antwortet nicht',
+      folge: 'Vormerkungen lassen sich im Moment weder sehen noch setzen oder entfernen.',
+      fehlt: [vormerkFehler], wer: 'Die Technik prüft, ob der Container 135 auf Proxmox läuft.',
+    });
+  }
+  if (e.sichern?.length) {
+    raus.push({
+      id: 'sichern', titel: 'Das Starten der Sicherung ist noch nicht eingerichtet',
+      folge: 'Der Knopf „Sicherung starten“ geht nicht, ebenso „PC neu starten“ und „PC ausschalten“ nach der Sicherung.',
+      fehlt: e.sichern, wer,
+    });
+  }
+  if (e.pbs?.length) {
+    raus.push({
+      id: 'pbs', titel: 'Der Backup-Server (PBS) ist noch nicht angebunden',
+      folge: 'Die Übersicht zeigt nicht, was auf dem Backup-Server liegt.',
+      fehlt: e.pbs, wer,
+    });
+  }
+  if (e.adressen?.length) {
+    raus.push({
+      id: 'adressen', titel: 'Adressen der PCs werden nicht automatisch gefunden',
+      folge: 'Die IP-Adresse jedes PCs muss von Hand eingetragen werden (Zahnrad-Knopf beim PC).',
+      fehlt: e.adressen, wer,
+    });
+  }
+  return raus;
+}
+
 // ─── Shell ─────────────────────────────────────────────────────────
 
 /** Ein Wort für die Gegenseite einer SSH-Verbindung (POSIX-sh). */
@@ -279,5 +379,5 @@ module.exports = {
   macNorm, macDoppelpunkt, sicherungsId, naechsteVmid, VMID_AB, VMID_BIS,
   ZUSTAENDE, ENDZUSTAENDE, statusKvParsen, liveStatus,
   erwartungenParsen, erwartungFuer, upidZeit, gruppenAusSnapshots, ohneSicherung,
-  shQuote,
+  shQuote, eigenerPcPruefen, eigeneStationId, fernbedienungVerweigert, einrichtungErklaeren,
 };

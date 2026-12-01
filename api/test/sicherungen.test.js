@@ -105,3 +105,51 @@ test('shQuote', () => {
   assert.equal(S.shQuote("sicherung@pbs!pc@1.2.3.4:storage"), "'sicherung@pbs!pc@1.2.3.4:storage'");
   assert.equal(S.shQuote("a'b"), "'a'\\''b'");
 });
+
+// ─── PCs, die keine Station sind ───────────────────────────────────
+
+test('PC eintragen: Eingaben prüfen und bereinigen', () => {
+  const ok = S.eigenerPcPruefen({ name: '  Büro-PC 3 ', mac: 'A8:BB:CC:DD:EE:FF', adresse: '10.1.2.3', vmid: '9010' });
+  assert.deepEqual(ok.wert, {
+    name: 'Büro-PC 3', sicherungs_id: 'buero-pc-3', mac: 'a8-bb-cc-dd-ee-ff', adresse: '10.1.2.3', vmid: 9010,
+  });
+  // MAC, Adresse und VM-Nummer dürfen fehlen
+  const knapp = S.eigenerPcPruefen({ name: 'Altgerät' });
+  assert.deepEqual(knapp.wert, { name: 'Altgerät', sicherungs_id: 'altgeraet', mac: null, adresse: null, vmid: null });
+  assert.match(S.eigenerPcPruefen({ name: '' }).fehler, /Namen/);
+  assert.match(S.eigenerPcPruefen({ name: '---' }).fehler, /Kennung/);
+  assert.match(S.eigenerPcPruefen({ name: 'x'.repeat(61) }).fehler, /zu lang/);
+  assert.match(S.eigenerPcPruefen({ name: 'a', mac: 'nein' }).fehler, /MAC/);
+  assert.match(S.eigenerPcPruefen({ name: 'a', adresse: '10.1.2.300' }).fehler, /IPv4/);
+  assert.match(S.eigenerPcPruefen({ name: 'a', adresse: '10.1.2.3; ls' }).fehler, /IPv4/);
+  assert.match(S.eigenerPcPruefen({ name: 'a', vmid: '100' }).fehler, /9001/);
+  assert.match(S.eigenerPcPruefen({ name: 'a', vmid: '9001.5' }).fehler, /9001/);
+  assert.equal(S.eigenerPcPruefen({ name: 'a', vmid: '' }).wert.vmid, null);
+  assert.equal(S.eigeneStationId('buero-pc-3'), 'manuell-buero-pc-3');
+});
+
+test('Neu starten / Ausschalten nur bei ERFOLG des richtigen PCs', () => {
+  const erreichbar = (zustand, id = 'r9-pc1 (VM 9001)') => ({ erreichbar: true, status: { zustand, id } });
+  assert.equal(S.fernbedienungVerweigert(erreichbar('erfolg'), 'r9-pc1'), null);
+  assert.match(S.fernbedienungVerweigert(erreichbar('laeuft'), 'r9-pc1'), /erfolgreich/);
+  assert.match(S.fernbedienungVerweigert(erreichbar('fehler'), 'r9-pc1'), /erfolgreich/);
+  assert.match(S.fernbedienungVerweigert(erreichbar('wartet'), 'r9-pc1'), /erfolgreich/);
+  assert.match(S.fernbedienungVerweigert(erreichbar('erfolg', 'anderer (VM 9002)'), 'r9-pc1'), /anderen PC/);
+  assert.match(S.fernbedienungVerweigert({ erreichbar: false, fehler: 'x' }, 'r9-pc1'), /antwortet nicht/);
+  assert.match(S.fernbedienungVerweigert(null, 'r9-pc1'), /antwortet nicht/);
+});
+
+test('Einrichtung: verständliche Texte, nie ein Wert', () => {
+  assert.deepEqual(S.einrichtungErklaeren({ pbs: [], vormerken: [], sichern: [], adressen: [] }), []);
+  const h = S.einrichtungErklaeren({
+    pbs: ['PBS_AUDIT_TOKEN'], vormerken: ['PXE_VORMERK_ZIEL'], sichern: ['PBS_PC_TOKEN'], adressen: ['UNIFI_API_KEY (sonst Adresse von Hand eintragen)'],
+  });
+  assert.deepEqual(h.map((x) => x.id), ['vormerken', 'sichern', 'pbs', 'adressen']);
+  for (const x of h) {
+    assert.ok(x.titel && x.folge && x.wer && x.fehlt.length, x.id);
+  }
+  // Ist Vormerken eingerichtet, aber CT 135 antwortet nicht, steht das da
+  const k = S.einrichtungErklaeren({ pbs: [], vormerken: [], sichern: [], adressen: [] }, { vormerkFehler: 'CT 135: Connection refused' });
+  assert.equal(k.length, 1);
+  assert.equal(k[0].id, 'vormerken-ct135');
+});

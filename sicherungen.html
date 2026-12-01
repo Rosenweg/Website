@@ -78,14 +78,17 @@
         <!-- ── PC sichern ────────────────────────────────────────── -->
         <section id="sek-pc" class="hidden space-y-4">
             <div class="bg-white rounded-xl shadow p-5 text-sm space-y-2">
-                <div class="font-medium">So geht es</div>
+                <div class="font-medium">So geht es – alles hier zum Klicken</div>
+                <p class="text-slate-600">Ein PC wird als Ganzes (alle Platten) auf den Backup-Server kopiert, zum Beispiel bevor er umgebaut wird. Die Platten werden dabei nur gelesen, nie verändert. In der Liste unten steht bei jedem PC, welcher Schritt gerade dran ist.</p>
                 <ol class="list-decimal ml-5 space-y-1 text-slate-700">
-                    <li><b>Vormerken</b> – beim nächsten Netzstart startet der PC das Sicherungs-System statt des Menüs.</li>
-                    <li><b>PC per Netz starten</b> – unter Windows als Administrator <code>netzstart-einmal.ps1 -Setzen -Neustart</code>, sonst im Startmenü des PCs „Netzwerk / PXE“ wählen.</li>
-                    <li><b>Sicherung starten</b>, sobald hier „wartet auf Start“ steht. Die Platten werden nur gelesen; es dauert Stunden.</li>
-                    <li>Bei <b>Erfolg</b> die Vormerkung entfernen. Danach darf der PC aus.</li>
+                    <li><b>MAC-Adresse eintragen</b> – die „Hausnummer“ der Netzwerkkarte. Damit erkennt der Server den PC, wenn er vom Netz startet. Die Seite schlägt eine vor, wenn sie eine kennt.</li>
+                    <li><b>Sicherung vormerken</b> – beim nächsten Start vom Netz landet der PC im Sicherungs-System statt im normalen Menü.</li>
+                    <li><b>PC vom Netz starten</b> – bei Windows-PCs mit Rosenweg-Agent per Knopf (der PC startet nach etwa 2 Minuten einmal neu), sonst am PC beim Einschalten im Startmenü „Netzwerk / PXE“ wählen.</li>
+                    <li><b>Sicherung starten</b>, sobald „wartet auf Start“ dasteht. Das dauert Stunden. Die Vormerkung wird jetzt von selbst wieder entfernt.</li>
+                    <li><b>Erfolg</b> heisst: vollständig kopiert und geprüft.</li>
+                    <li><b>PC neu starten</b> (er startet wieder normal, z. B. mit Windows) <b>oder ausschalten</b> – ebenfalls hier per Knopf.</li>
                 </ol>
-                <div id="pcFehlt" class="hidden rounded-lg bg-amber-50 text-amber-900 px-3 py-2"></div>
+                <div id="pcFehlt" class="hidden rounded-lg bg-amber-50 text-amber-900 px-3 py-2 space-y-2"></div>
             </div>
 
             <div class="bg-white rounded-xl shadow p-5 space-y-3">
@@ -94,6 +97,27 @@
                     <label class="text-sm flex items-center gap-1"><input id="nurAktive" type="checkbox"> nur vorgemerkte / laufende</label>
                     <span class="flex-1"></span>
                     <span id="pcStand" class="text-xs text-slate-500"></span>
+                    <button class="knopf blau" onclick="neuPc()" title="Einen PC eintragen, der nicht in der Stationen-Verwaltung steht">+ PC hinzufügen</button>
+                </div>
+                <div id="neuBox" class="hidden bg-slate-50 rounded-lg p-4 text-sm space-y-3">
+                    <div class="font-medium">PC hinzufügen</div>
+                    <p class="text-slate-600">Für PCs, die nicht in der Stationen-Verwaltung stehen (zum Beispiel ein alter Büro-PC). PCs aus der Stationen-Verwaltung erscheinen von selbst in der Liste.</p>
+                    <div class="grid sm:grid-cols-2 gap-3">
+                        <label>Name
+                            <input id="nName" class="feld" maxlength="60" placeholder="z. B. Büro-PC 3">
+                            <span class="text-xs text-slate-500">So heisst der PC in der Liste und auf dem Backup-Server.</span></label>
+                        <label>MAC-Adresse der Netzwerkkarte
+                            <input id="nMac" class="feld font-mono" placeholder="aa:bb:cc:dd:ee:ff">
+                            <span class="text-xs text-slate-500">Steht am PC (Aufkleber) oder unter Windows in <code>ipconfig /all</code> als „Physische Adresse“. Es ist die Karte, über die der PC vom Netz startet. Kann auch später nachgetragen werden.</span></label>
+                        <label>Adresse (IP) – nur falls die Seite sie nicht selbst findet
+                            <input id="nIp" class="feld font-mono" placeholder="leer lassen = aus UniFi">
+                            <span class="text-xs text-slate-500">Die Adresse, die der PC im Hausnetz hat.</span></label>
+                        <label>VM-Nummer – meistens leer lassen
+                            <input id="nVm" class="feld font-mono" inputmode="numeric" placeholder="leer = nächste freie ab 9001">
+                            <span class="text-xs text-slate-500">Unter dieser Nummer liegt die Sicherung im Backup-Server (9001 bis 9999). Leer lassen, dann vergibt die Seite eine freie.</span></label>
+                    </div>
+                    <div class="flex gap-2"><button class="knopf blau" onclick="neuSpeichern()">PC eintragen</button>
+                        <button class="knopf" onclick="neuPc(false)">Abbrechen</button></div>
                 </div>
                 <div class="overflow-x-auto">
                 <table class="w-full text-sm">
@@ -149,9 +173,12 @@ function melde(text, fehler) {
     if (!fehler) setTimeout(() => m.classList.add('hidden'), 5000);
 }
 async function api(pfad, opts) {
-    const r = await AuthentikAuth.apiFetch('/api/sicherungen' + pfad, opts);
+    // Pfade mit /api/ gehen unverändert hin (Befehle an Stationen, wie auf /stationen).
+    const r = await AuthentikAuth.apiFetch(pfad.startsWith('/api/') ? pfad : '/api/sicherungen' + pfad, opts);
     const d = await r.json().catch(() => ({ error: 'Server gerade nicht erreichbar' }));
     if (!r.ok) throw new Error(d.error || ('Fehler ' + r.status));
+    // 202 { bestaetigung }: Karten-Anmeldung, die Aktion wartet auf den Link in der E-Mail.
+    if (r.status === 202 && d && d.bestaetigung) d._wartet = true;
     return d;
 }
 
@@ -237,6 +264,7 @@ function zeichnePbs(d) {
 // ── PCs ──────────────────────────────────────────────────────────
 let pcs = [], einr = null, pcNs = 'Rosenweg9/pc', offen = null, pcTimer = null;
 const extraPruefen = new Set();
+const autoWahl = {};   // Häkchen „danach automatisch sichern“ je PC (Standard: an)
 
 function laufAktiv(p) { return p.lauf && !p.lauf.beendet_am; }
 
@@ -255,7 +283,54 @@ function stand(p) {
     return { art: 'bereit' };
 }
 
+const SCHRITT = {
+    keine_mac: [1, 'MAC-Adresse eintragen', 'Damit der Server den PC beim Start vom Netz erkennt. Zahnrad-Knopf drücken; oft ist schon ein Vorschlag da.'],
+    bereit: [2, 'Sicherung vormerken', 'Beim nächsten Start vom Netz landet der PC im Sicherungs-System statt im normalen Menü. Am PC wird noch nichts verändert.'],
+    vorgemerkt: [3, 'PC vom Netz starten', ''],
+    wartet: [4, 'Sicherung starten', 'Die Platten werden nur gelesen. Es dauert Stunden, der PC muss so lange an bleiben. Die Vormerkung wird nach dem Start von selbst entfernt.'],
+    laeuft: [5, 'Sicherung läuft', 'Bitte am PC nichts anfassen und ihn nicht ausschalten. Diese Seite aktualisiert sich selbst.'],
+    erfolg: [6, 'Fertig: PC neu starten oder ausschalten', 'Alles ist vollständig kopiert und geprüft. „Neu starten“ bringt den PC zurück in sein normales Programm (z. B. Windows), „Ausschalten“ schaltet ihn ganz aus.'],
+    nicht_in_ordnung: [6, 'Prüfung hat Abweichungen gefunden', 'Der PC bleibt an. Die Platten auf keinen Fall löschen und die Technik informieren. „Erneut starten“ versucht es noch einmal.'],
+    fehler: [6, 'Die Sicherung wurde abgebrochen', 'Der PC bleibt an. Die Platten auf keinen Fall löschen und die Technik informieren. „Erneut starten“ versucht es noch einmal.'],
+};
+
+/** Der Befehl „Einmal vom Netz starten“ in Worten (Stand aus station_befehle). */
+function netzstartText(p) {
+    const n = p.agent && p.agent.netzstart;
+    if (!n) return '';
+    const vor = (Date.now() - new Date(n.angelegt_am)) / 60000;
+    if (vor > 60) return '';
+    const um = esc(datum(n.angelegt_am));
+    if (n.ergebnis === 'ok') return `<div class="text-xs text-green-800">Netzstart gesetzt (${um}). Der PC startet neu und meldet sich gleich im Sicherungs-System.</div>`;
+    if (n.ergebnis === 'fehler' || n.ergebnis === 'abgelehnt') return `<div class="text-xs text-red-800">Netzstart ${n.ergebnis === 'fehler' ? 'ist fehlgeschlagen' : 'wurde vom PC abgelehnt'}: ${esc(n.text || 'ohne Angabe')}</div>`;
+    if (n.ergebnis === 'zurueckgezogen') return '';
+    if (n.ergebnis === 'verfallen' || (!n.abgeholt_am && new Date(n.gueltig_bis) < new Date())) return `<div class="text-xs text-amber-700">Der PC hat den Netzstart-Befehl nicht abgeholt (${um}) – ist er an und mit dem Netz verbunden?</div>`;
+    if (n.abgeholt_am) return `<div class="text-xs text-slate-600">Der PC hat den Befehl (${um}) und startet gleich neu …</div>`;
+    return `<div class="text-xs text-slate-600">Befehl gesendet (${um}). Der PC holt ihn beim nächsten Lebenszeichen ab, meistens innert ein bis zwei Minuten.</div>`;
+}
+const netzstartOffen = p => { const n = p.agent && p.agent.netzstart; return Boolean(n && !n.erledigt_am && new Date(n.gueltig_bis) > new Date()); };
+
+function schrittHtml(p, x) {
+    const t = SCHRITT[x.art];
+    if (!t) return '';
+    let erkl = t[2];
+    if (x.art === 'vorgemerkt') {
+        erkl = p.agent && p.agent.kann_netzstart
+            ? 'Der Knopf „PC vom Netz starten“ sagt dem Rosenweg-Agenten am PC, dass er einmal vom Netz starten soll. Der PC startet dann nach etwa 2 Minuten neu (wer davorsitzt, sieht eine Warnung).'
+            : 'Den PC jetzt einmal vom Netz starten: beim Einschalten das Startmenü öffnen (meist F12 oder Esc) und „Netzwerk“ / „PXE“ wählen. Auf diesem PC läuft kein Rosenweg-Agent, deshalb geht es nicht per Knopf.';
+    }
+    return `<div class="text-xs text-slate-700 mt-2 border-l-2 border-blue-300 pl-2"><b>Schritt ${t[0]} von 6: ${esc(t[1])}.</b> ${esc(erkl)}</div>`;
+}
+
+function autoFehlerHtml(p) {
+    return p.auto_fehler ? `<div class="text-xs text-red-800 mt-1">Der automatische Start ging nicht: ${esc(p.auto_fehler)} – bitte „Sicherung starten“ von Hand drücken.</div>` : '';
+}
+
 function standHtml(p, x) {
+    return standGrund(p, x) + schrittHtml(p, x) + (x.art === 'vorgemerkt' ? netzstartText(p) : '');
+}
+
+function standGrund(p, x) {
     const letzte = p.lauf && p.lauf.beendet_am
         ? `<div class="text-xs text-slate-500">Zuletzt ${esc(datum(p.lauf.beendet_am))}: ${esc({ erfolg: 'erfolgreich', nicht_in_ordnung: 'nicht in Ordnung', fehler: 'Fehler', verloren: 'Verbindung verloren' }[p.lauf.zustand] || p.lauf.zustand)}, VM ${Number(p.lauf.vmid)}</div>` : '';
     const pbs = p.letzte_pbs ? `<div class="text-xs text-slate-500">Im PBS: ${esc(datum(p.letzte_pbs.zeit))}, ${groesse(p.letzte_pbs.groesse)}, ${p.letzte_pbs.pruefung === 'ok' ? 'geprüft' : 'nicht geprüft'}</div>` : '';
@@ -264,8 +339,13 @@ function standHtml(p, x) {
         case 'keine_mac': return '<span class="marke m-grau">MAC fehlt</span>' + letzte + pbs;
         case 'bereit': return '<span class="text-slate-500">–</span>' + letzte + pbs;
         case 'vorgemerkt': return `<span class="marke m-info">vorgemerkt</span>
-            <div class="text-xs text-slate-600 mt-1">Jetzt den PC per Netz starten. ${p.ip ? '' : 'Adresse noch unbekannt.'}</div>` + letzte + pbs;
-        case 'wartet': return `<span class="marke m-info">im Sicherungs-System – wartet auf Start</span>
+            <div class="text-xs text-slate-600 mt-1">Wartet, bis der PC im Sicherungs-System gestartet ist.${p.auto_sichern && !p.auto_versuch_am ? ' Die Sicherung startet dann von selbst.' : ''}</div>
+            ${autoFehlerHtml(p)}
+            ${p.ip ? '' : '<div class="text-xs text-amber-700 mt-1">Adresse des PCs noch unbekannt – bitte unter „Eintrag“ von Hand eintragen.</div>'}` + letzte + pbs;
+        case 'wartet': return `<div class="flex items-center gap-2 flex-wrap"><span class="marke m-gut" style="font-size:.85rem;font-weight:600">Bereit zum Sichern</span>
+            ${einr && !einr.sichern.length ? `<button class="knopf blau" onclick="starten('${esc(p.id)}')">Sicherung starten</button>` : ''}</div>
+            <div class="text-xs text-slate-600 mt-1">Der PC ist im Sicherungs-System und wartet.${p.auto_sichern && !p.auto_versuch_am && p.vorgemerkt ? ' Die Sicherung startet gleich von selbst.' : ''}</div>
+            ${autoFehlerHtml(p)}
             ${s && s.platten && s.platten.length ? `<div class="text-xs text-slate-600 mt-1">Platten: ${s.platten.map(d => esc(d.name) + (d.groesse ? ' ' + groesse(d.groesse) : '') + (d.modell ? ' (' + esc(d.modell) + ')' : '') + (d.nur_gelesen === false ? ' <b class="text-red-700">nicht schreibgeschützt!</b>' : '')).join(', ')}</div>` : ''}` + letzte + pbs;
         case 'laeuft': {
             const pm = s && s.promille != null ? s.promille : null;
@@ -277,7 +357,7 @@ function standHtml(p, x) {
         }
         case 'erfolg': return `<span class="marke m-gut">Erfolg – vollständig und geprüft</span>
             ${s && s.snapshot ? `<div class="text-xs text-slate-600 mt-1 font-mono">${esc(s.snapshot)}</div>` : ''}
-            <div class="text-xs text-slate-600">Vormerkung entfernen, dann darf der PC aus.</div>` + pbs;
+            ${p.vorgemerkt ? '<div class="text-xs text-amber-700">Der PC ist noch vorgemerkt – vor dem Neustart wird das automatisch bereinigt.</div>' : ''}` + pbs;
         default: return `<span class="marke m-schlecht">${x.art === 'fehler' ? 'Fehler' : 'Nicht in Ordnung'}</span>
             ${s && s.grund ? `<div class="text-xs text-red-800 mt-1">${esc(s.grund)}</div>` : ''}` + pbs;
     }
@@ -287,16 +367,28 @@ function aktionHtml(p, x) {
     const id = esc(p.id);
     const kannVormerken = einr && !einr.vormerken.length;
     const kannSichern = einr && !einr.sichern.length;
-    const weg = p.vorgemerkt && kannVormerken ? `<button class="knopf" onclick="vormerkungWeg('${id}')">Vormerkung entfernen</button>` : '';
-    const einst = `<button class="knopf" onclick="einstellen('${id}')" title="MAC und Adresse">⚙</button>`;
+    const weg = p.vorgemerkt && kannVormerken ? `<button class="knopf" onclick="vormerkungWeg('${id}')" title="Der PC startet dann wieder normal statt im Sicherungs-System">Vormerkung entfernen</button>` : '';
+    const einst = `<button class="knopf" onclick="einstellen('${id}')" title="Eintrag bearbeiten (MAC, Adresse${p.eigen ? ', Name, VM-Nummer' : ''})">⚙ Eintrag</button>`;
     let haupt = '';
     switch (x.art) {
         case 'keine_mac': haupt = `<button class="knopf blau" onclick="einstellen('${id}')">MAC eintragen</button>`; return haupt;
-        case 'bereit': haupt = kannVormerken ? `<button class="knopf blau" onclick="vormerken('${id}')">Sicherung vormerken</button>` : ''; break;
-        case 'vorgemerkt': haupt = `<button class="knopf" onclick="pruefen('${id}')">Nachsehen</button>`; break;
-        case 'wartet': haupt = kannSichern ? `<button class="knopf blau" onclick="starten('${id}')">Sicherung starten</button>` : ''; break;
+        case 'bereit': haupt = kannVormerken
+            ? `<label class="text-xs mr-1 inline-flex items-center gap-1" title="Sobald der PC im Sicherungs-System bereit ist, startet die Sicherung von selbst"><input type="checkbox" ${autoWahl[p.id] === false ? '' : 'checked'} onchange="autoWahl['${id}']=this.checked"> danach automatisch sichern</label>`
+              + `<button class="knopf blau" onclick="vormerken('${id}')">Sicherung vormerken</button>` : ''; break;
+        case 'vorgemerkt':
+            haupt = p.agent && p.agent.kann_netzstart
+                ? (netzstartOffen(p) ? '<button class="knopf" disabled>Befehl ist unterwegs …</button>'
+                    : `<button class="knopf blau" onclick="netzstart('${id}')">PC vom Netz starten</button>`)
+                : '';
+            haupt += ` <button class="knopf" onclick="pruefen('${id}')" title="Nachsehen, ob der PC schon im Sicherungs-System ist">Nachsehen</button>`;
+            break;
+        case 'wartet': haupt = ''; break; // der Knopf steht neben „Bereit zum Sichern“
         case 'laeuft': return '';
-        case 'erfolg': return weg || einst;
+        case 'erfolg':
+            return kannSichern
+                ? `<button class="knopf blau" onclick="fernbedienen('${id}','neustart')" title="Der PC startet neu und kommt in sein normales Programm zurück">PC neu starten</button> `
+                  + `<button class="knopf" onclick="fernbedienen('${id}','ausschalten')" title="Der PC schaltet sich ganz aus">PC ausschalten</button> ` + weg
+                : (weg || einst);
         default: haupt = kannSichern ? `<button class="knopf blau" onclick="starten('${id}')">Erneut starten</button>` : '';
     }
     return [haupt, weg, einst].filter(Boolean).join(' ');
@@ -312,8 +404,8 @@ function zeichnePcs() {
         .sort((a, b) => (['bereit', 'keine_mac'].includes(a.x.art) - ['bereit', 'keine_mac'].includes(b.x.art)) || a.p.hostname.localeCompare(b.p.hostname));
     $('pcListe').innerHTML = liste.map(({ p, x }) => `
         <tr class="align-top">
-            <td class="py-2 pr-3"><div class="font-medium">${esc(p.hostname)}</div>
-                <div class="text-xs text-slate-500">${esc(p.role === 'windows' ? 'Windows' : p.role)}${p.haus ? ' · Haus ' + esc(p.haus) : ''}${p.standort ? ' · ' + esc(p.standort) : ''}${p.vmid ? ' · VM ' + Number(p.vmid) : ''}</div></td>
+            <td class="py-2 pr-3"><div class="font-medium">${esc(p.hostname)}${p.eigen ? ' <span class="marke m-grau" title="Von Hand eingetragen, keine Station">eigener Eintrag</span>' : ''}</div>
+                <div class="text-xs text-slate-500">${esc(p.role === 'windows' ? 'Windows' : p.role === 'eigen' ? 'ohne Station' : p.role)}${p.haus ? ' · Haus ' + esc(p.haus) : ''}${p.standort ? ' · ' + esc(p.standort) : ''}${p.vmid ? ' · VM ' + Number(p.vmid) : ''}</div></td>
             <td class="py-2 pr-3 text-xs font-mono">${p.mac ? esc(p.mac.replace(/-/g, ':')) : '<span class="text-slate-400">–</span>'}
                 <div>${p.ip ? esc(p.ip) + (p.ip_quelle === 'eingetragen' ? ' (von Hand)' : '') : '<span class="text-slate-400">keine Adresse</span>'}</div></td>
             <td class="py-2 pr-3">${standHtml(p, x)}</td>
@@ -325,16 +417,35 @@ function zeichnePcs() {
 
 function editorHtml(p) {
     const vor = (p.mac_vorschlaege || []).filter(m => m !== p.mac);
-    return `<tr><td colspan="4" class="pb-3">
-        <div class="bg-slate-50 rounded-lg p-3 grid sm:grid-cols-3 gap-3 text-sm items-end">
-            <label>MAC-Adresse der Netzkarte, über die der PC startet
+    const feldMac = `<label>MAC-Adresse der Netzkarte, über die der PC startet
                 <input id="eMac" class="feld font-mono" value="${esc(p.mac ? p.mac.replace(/-/g, ':') : '')}" placeholder="aa:bb:cc:dd:ee:ff">
                 ${vor.length ? `<span class="text-xs text-slate-500">Bekannt: ${vor.map(m => `<a href="#" class="underline" onclick="$('eMac').value='${m.replace(/-/g, ':')}';return false">${m.replace(/-/g, ':')}</a>`).join(', ')}</span>` : ''}
-                ${p.mac_quelle && p.mac_quelle !== 'eingetragen' ? `<span class="text-xs text-slate-500">(aus ${p.mac_quelle === 'unifi' ? 'UniFi' : 'der Station'})</span>` : ''}</label>
-            <label>Adresse – nur falls UniFi sie nicht kennt
-                <input id="eIp" class="feld font-mono" value="${esc(p.adresse_eingetragen || '')}" placeholder="leer = aus UniFi"></label>
-            <div class="flex gap-2"><button class="knopf blau" onclick="speichern('${esc(p.id)}')">Speichern</button>
-                <button class="knopf" onclick="offen=null;zeichnePcs()">Abbrechen</button></div>
+                ${p.mac_quelle && p.mac_quelle !== 'eingetragen' ? `<span class="text-xs text-slate-500">(aus ${p.mac_quelle === 'unifi' ? 'UniFi' : 'der Station'})</span>` : ''}</label>`;
+    const feldIp = `<label>Adresse – nur falls UniFi sie nicht kennt
+                <input id="eIp" class="feld font-mono" value="${esc(p.adresse_eingetragen || '')}" placeholder="leer = aus UniFi"></label>`;
+    const knoepfe = `<div class="flex gap-2 flex-wrap"><button class="knopf blau" onclick="speichern('${esc(p.id)}')">Speichern</button>
+                <button class="knopf" onclick="offen=null;zeichnePcs()">Abbrechen</button>
+                ${p.eigen ? `<button class="knopf" style="color:#991b1b" onclick="loeschen('${esc(p.id)}')" title="Entfernt nur den Eintrag hier; die Sicherungen auf dem Backup-Server bleiben">PC-Eintrag löschen</button>` : ''}</div>`;
+    if (p.eigen) {
+        return `<tr><td colspan="4" class="pb-3">
+        <div class="bg-slate-50 rounded-lg p-3 grid sm:grid-cols-2 gap-3 text-sm items-end">
+            <label>Name
+                <input id="eName" class="feld" maxlength="60" value="${esc(p.hostname)}">
+                <span class="text-xs text-slate-500">${p.lauf ? 'Dieser PC wurde schon gesichert – der Name lässt sich nicht mehr ändern.' : 'So heisst der PC in der Liste und auf dem Backup-Server.'}</span></label>
+            ${feldMac}
+            ${feldIp}
+            <label>VM-Nummer (9001 bis 9999)
+                <input id="eVm" class="feld font-mono" inputmode="numeric" value="${p.vmid ? Number(p.vmid) : ''}" placeholder="leer = nächste freie">
+                <span class="text-xs text-slate-500">Unter dieser Nummer liegt die Sicherung im Backup-Server.</span></label>
+            ${knoepfe}
+            <span class="text-xs text-slate-500 sm:col-span-2">Löschen geht nur, wenn keine Sicherung läuft und der PC nicht vorgemerkt ist.</span>
+        </div></td></tr>`;
+    }
+    return `<tr><td colspan="4" class="pb-3">
+        <div class="bg-slate-50 rounded-lg p-3 grid sm:grid-cols-3 gap-3 text-sm items-end">
+            ${feldMac}
+            ${feldIp}
+            ${knoepfe}
         </div></td></tr>`;
 }
 
@@ -343,13 +454,7 @@ async function ladePcs() {
     try {
         const d = await api('/pcs' + (extraPruefen.size ? '?pruefen=' + encodeURIComponent([...extraPruefen].join(',')) : ''));
         pcs = d.pcs || []; einr = d.einrichtung; pcNs = d.ns || pcNs;
-        const fehlt = [];
-        if (einr.vormerken.length) fehlt.push('Vormerken: ' + einr.vormerken.join(', '));
-        if (einr.sichern.length) fehlt.push('Sichern: ' + einr.sichern.join(', '));
-        if (einr.adressen.length) fehlt.push('Adressen: ' + einr.adressen.join(', '));
-        if (d.vormerk_fehler) fehlt.push('CT 135 nicht erreichbar: ' + d.vormerk_fehler);
-        $('pcFehlt').classList.toggle('hidden', !fehlt.length);
-        $('pcFehlt').innerHTML = 'Auf dem Server noch nicht eingerichtet:<br>' + fehlt.map(esc).join('<br>');
+        zeigeHilfe(d.hilfe || []);
         $('pcStand').textContent = 'Stand ' + new Date().toLocaleTimeString('de-CH');
         if (offen === null) zeichnePcs();
     } catch (e) { melde(e.message, true); }
@@ -358,20 +463,36 @@ async function ladePcs() {
     if (!$('sek-pc').classList.contains('hidden')) pcTimer = setTimeout(ladePcs, aktiv ? 5000 : 60000);
 }
 
+// Was an der Einrichtung fehlt, verständlich: was geht nicht, was fehlt, wer richtet es ein.
+function zeigeHilfe(liste) {
+    const box = $('pcFehlt');
+    box.classList.toggle('hidden', !liste.length);
+    box.innerHTML = liste.map(h => `
+        <div>
+            <div class="font-medium">${esc(h.titel)}</div>
+            <div>Was deshalb nicht geht: ${esc(h.folge)}</div>
+            <div class="text-xs mt-1">Was fehlt: ${h.fehlt.map(esc).join('; ')}</div>
+            <div class="text-xs">Wer es einrichtet: ${esc(h.wer)}</div>
+        </div>`).join('<hr class="border-amber-200">');
+}
+
 function pcName(id) { const p = pcs.find(x => x.id === id); return p ? p.hostname : id; }
 
 function einstellen(id) { offen = id; zeichnePcs(); }
 
 async function speichern(id) {
     try {
-        await api('/pcs/' + encodeURIComponent(id), { method: 'PUT', body: { mac: $('eMac').value, adresse: $('eIp').value } });
+        const body = { mac: $('eMac').value, adresse: $('eIp').value };
+        if ($('eName')) { body.name = $('eName').value; body.vmid = $('eVm').value; }
+        await api('/pcs/' + encodeURIComponent(id), { method: 'PUT', body });
         offen = null; melde('Gespeichert.'); await ladePcs();
     } catch (e) { melde(e.message, true); }
 }
 
 async function vormerken(id) {
-    if (!confirm(`${pcName(id)} vormerken?\n\nBeim nächsten Netzstart startet der PC das Sicherungs-System statt des Menüs. Am PC wird nichts verändert.`)) return;
-    try { await api(`/pcs/${encodeURIComponent(id)}/vormerkung`, { method: 'POST' }); melde('Vorgemerkt. Jetzt den PC per Netz starten.'); await ladePcs(); }
+    const auto = autoWahl[id] !== false;
+    if (!confirm(`${pcName(id)} vormerken?\n\nBeim nächsten Netzstart startet der PC das Sicherungs-System statt des Menüs. Am PC wird nichts verändert.${auto ? '\n\nSobald der PC im Sicherungs-System bereit ist, startet die Sicherung von selbst (Häkchen „danach automatisch sichern“). Sie dauert Stunden.' : ''}`)) return;
+    try { await api(`/pcs/${encodeURIComponent(id)}/vormerkung`, { method: 'POST', body: { auto } }); melde('Vorgemerkt. Jetzt den PC per Netz starten.'); await ladePcs(); }
     catch (e) { melde(e.message, true); }
 }
 
@@ -387,7 +508,60 @@ async function starten(id) {
     if (!confirm(`${p.hostname} jetzt sichern?\n\nGesichert wird jede interne Platte als VM-Sicherung ${p.vmid ? 'VM ' + p.vmid : '(nächste freie Nummer ab 9001)'} in ${pcNs}. Die Platten werden nur gelesen. Es dauert mehrere Stunden; der PC muss so lange an bleiben.`)) return;
     try {
         const r = await api(`/pcs/${encodeURIComponent(id)}/start`, { method: 'POST' });
-        melde(`Gestartet (VM ${r.vmid}).`); await ladePcs();
+        melde(`Gestartet (VM ${r.vmid}). ` + (r.vormerkung === 'ausgetragen'
+            ? 'Die Vormerkung ist entfernt; ein späterer Neustart startet den PC wieder normal.'
+            : 'Die Vormerkung konnte noch nicht entfernt werden; die Seite versucht es von selbst weiter.'));
+        await ladePcs();
+    } catch (e) { melde(e.message, true); }
+}
+
+// ── PC eintragen / löschen ───────────────────────────────────────
+function neuPc(an) {
+    const auf = an !== false;
+    $('neuBox').classList.toggle('hidden', !auf);
+    if (auf) { for (const f of ['nName', 'nMac', 'nIp', 'nVm']) $(f).value = ''; $('nName').focus(); }
+}
+
+async function neuSpeichern() {
+    try {
+        await api('/pcs', { method: 'POST', body: { name: $('nName').value, mac: $('nMac').value, adresse: $('nIp').value, vmid: $('nVm').value } });
+        neuPc(false); melde('PC eingetragen. Als Nächstes: Sicherung vormerken.'); await ladePcs();
+    } catch (e) { melde(e.message, true); }
+}
+
+async function loeschen(id) {
+    if (!confirm(`Den Eintrag „${pcName(id)}“ löschen?\n\nDer PC selbst und seine Sicherungen auf dem Backup-Server bleiben unberührt. Nur der Eintrag und der Verlauf hier verschwinden.`)) return;
+    try {
+        const d = await api('/pcs/' + encodeURIComponent(id), { method: 'DELETE' });
+        if (d._wartet) { melde(AuthentikAuth.bestaetigungsText(d)); return; }
+        offen = null; melde('Eintrag gelöscht.'); await ladePcs();
+    } catch (e) { melde(e.message, true); }
+}
+
+// ── Netzstart und Fernbedienung nach ERFOLG ──────────────────────
+// Gleicher Weg wie auf /stationen: ein Befehl für den Rosenweg-Agenten.
+async function netzstart(id) {
+    const p = pcs.find(x => x.id === id);
+    if (!confirm(`${p.hostname} jetzt einmal vom Netz starten?\n\nDer PC startet in etwa 2 Minuten neu und landet im Sicherungs-System. Wer gerade am PC arbeitet, sieht eine Warnung. Bitte vorher speichern lassen.`)) return;
+    try {
+        const d = await api(`/api/stations/v2/admin/${encodeURIComponent(id)}/befehle`, {
+            method: 'POST', body: { art: 'netzstart_einmal', parameter: { verzoegerung_sekunden: 120, text: 'Sicherung des PCs' } } });
+        if (d._wartet) { melde(AuthentikAuth.bestaetigungsText(d)); return; }
+        melde('Befehl gesendet. Der PC holt ihn gleich ab und startet nach etwa 2 Minuten neu.'); await ladePcs();
+    } catch (e) { melde(e.message, true); }
+}
+
+async function fernbedienen(id, art) {
+    const p = pcs.find(x => x.id === id);
+    const text = art === 'neustart'
+        ? `${p.hostname} jetzt neu starten?\n\nDie Sicherung ist abgeschlossen. Der PC startet neu und kommt in sein normales Programm zurück (zum Beispiel Windows).`
+        : `${p.hostname} jetzt ausschalten?\n\nDie Sicherung ist abgeschlossen. Der PC schaltet sich ganz aus; zum Einschalten muss jemand den Ein/Aus-Knopf am PC drücken.`;
+    if (!confirm(text)) return;
+    try {
+        const d = await api(`/pcs/${encodeURIComponent(id)}/${art}`, { method: 'POST' });
+        if (d._wartet) { melde(AuthentikAuth.bestaetigungsText(d)); return; }
+        melde(art === 'neustart' ? 'Der PC startet in wenigen Sekunden neu.' : 'Der PC schaltet sich in wenigen Sekunden aus.');
+        extraPruefen.delete(id); await ladePcs();
     } catch (e) { melde(e.message, true); }
 }
 
