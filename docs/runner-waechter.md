@@ -31,7 +31,17 @@ viele Runner tragen, wie Arbeit da ist.
 | Protokoll | Journal (`journalctl -u rw-runner-waechter`), jeder Schaltvorgang eine Zeile |
 | Fehler | Exit 1 → Unit `failed` → fällt der Dienstwacht auf (WhatsApp-Gruppe Technik) |
 
-Schwellen in der Konfiguration: `IDLE_MIN`, `LAST_MAX`, `LABEL`, `TROCKEN=1`.
+| Tot-Erkennung (01.12.2026) | Dienst aktiv, aber bei GitHub länger als `TOT_MIN` (5) Minuten offline → Neustart (höchstens alle `TOT_MIN`), zählt in der Kaskade wie busy (die nächsten werden zugeschaltet), Exit 1 |
+| Aufräumen (01.12.2026) | je Runner-CT, wenn die Platte ≥ `AUFRAEUMEN_AB` (70) % ist oder das letzte Aufräumen `AUFRAEUMEN_TAGE` (7) her ist, nur ohne wartende Jobs und ohne busy Runner im CT: laufende Runner-Dienste des CT kurz stoppen (busy direkt vorher nochmals geprüft), `_work` aller Runner des CT und `~/.cache/rosenweg-*`, `go-build` löschen, Dienste wieder starten, `pct fstrim` |
+| Notaufräumen | Platte ≥ `NOT_AB` (88) % und Jobs laufen: nur `_work` der gestoppten Runner des CT, Exit 1 |
+| Thin-Pool | `lvs pve/data` je Knoten ≥ `POOL_MAX` (85) % → Exit 1 |
+
+Schwellen in der Konfiguration: `IDLE_MIN`, `LAST_MAX`, `LABEL`, `TROCKEN=1`, `TOT_MIN`,
+`AUFRAEUMEN_AB`, `AUFRAEUMEN_TAGE`, `NOT_AB`, `POOL_MAX`.
+
+Anlass: Am 30.11.2026 lief der Thin-Pool auf pve2 voll (überbucht), CT 140 und CT 149 wurden
+read-only, der Listener von Runner 1 stürzte bei jedem Start ab, der Dienst blieb aber „active“.
+Der Wächter zählte ihn als idle und schaltete 1,5 Tage lang nichts zu.
 
 ## Einrichten
 
