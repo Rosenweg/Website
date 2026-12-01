@@ -65,7 +65,7 @@ export RELEASE_QUEUE="${RELEASE_QUEUE:-0}" RELEASE_PARALLEL_MAX="${RELEASE_PARAL
 export RELEASE_WORKFLOW="${RELEASE_WORKFLOW:-app.yml}" RELEASE_BRANCH="${RELEASE_BRANCH:-main}" STAU_S="${STAU_S:-1200}"
 export LOKAL_IP="${LOKAL_IP:-100.64.2.21}"
 export TOT_MIN="${TOT_MIN:-5}" AUFRAEUMEN_AB="${AUFRAEUMEN_AB:-70}" AUFRAEUMEN_TAGE="${AUFRAEUMEN_TAGE:-7}"
-export NOT_AB="${NOT_AB:-88}" POOL_MAX="${POOL_MAX:-85}" POOL_VG="${POOL_VG:-pve}" POOL_LV="${POOL_LV:-data}"
+export IO_MAX="${IO_MAX:-15}" NOT_AB="${NOT_AB:-88}" POOL_MAX="${POOL_MAX:-85}" POOL_VG="${POOL_VG:-pve}" POOL_LV="${POOL_LV:-data}"
 [ -r "$APP_KEY" ] || { echo "rw-runner-waechter: App-Schluessel $APP_KEY fehlt" >&2; exit 1; }
 mkdir -p "$(dirname "$STATE")"
 
@@ -181,6 +181,15 @@ def knoten_last(ip):
     cmd = ["cat", "/proc/loadavg"]
     if ip != E["LOKAL_IP"]: cmd = ssh(ip, cmd)
     return float(run(cmd).stdout.split()[0])
+
+def knoten_io_druck(ip):
+    """Anteil der Zeit (avg60, %), in der Prozesse auf die Platte warten (/proc/pressure/io, "some").
+    01.12.2026: pve3 lag bei Load 169 / 55 % IO-Wartezeit lahm, waehrend die Last beim Zuschalten
+    noch klein war; der IO-Druck zeigt das frueher. None = nicht lesbar (dann nur die Last)."""
+    cmd = ["cat", "/proc/pressure/io"]
+    if ip != E["LOKAL_IP"]: cmd = ssh(ip, cmd)
+    m = re.search(r"^some .*avg60=([0-9.]+)", run(cmd).stdout, re.M)
+    return float(m.group(1)) if m else None
 
 # ── Auslastung: CT-Last/RAM und Anteil je Runner-Dienst (cgroup), Windows-VM ──
 MESS_SH = r"""
@@ -380,6 +389,14 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
                     rel["letzte"] = {"repo": repo, "tag": l["tag"], "ergebnis": "fertig", "seit": l["seit"]}
                     log("Release fertig: %s %s" % (repo, l["tag"]))
                     del rel["laeuft"][repo]
+                elif lauf.get("conclusion") == "success":
+                    # Lauf gruen, aber kein Tag: seit dem letzten Release hat sich keine Plattform geaendert
+                    # (nur Version/Doku, app.yml baut nichts und legt kein Release an). Kein Fehler, kein
+                    # zweiter Versuch, nicht wieder einreihen (Schluessel Repo+Tag; neue Version = neuer Schluessel).
+                    rel.setdefault("leer", {})["%s %s" % (repo, l["tag"])] = {"repo": repo, "tag": l["tag"], "seit": l["seit"], "url": l.get("url")}
+                    rel["letzte"] = {"repo": repo, "tag": l["tag"], "ergebnis": "ohne Aenderung (kein Release)", "seit": l["seit"]}
+                    log("Release %s %s: nichts geaendert seit dem letzten Release, kein Release angelegt" % (repo, l["tag"]))
+                    del rel["laeuft"][repo]
                 elif l.get("versuche", 0) < 1 and not TROCKEN:
                     log("Release %s %s fehlgeschlagen -> ein neuer Versuch" % (repo, l["tag"]))
                     release_starten(tok, repo, l["tag"], rel, versuche=1)
@@ -396,7 +413,8 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
             log("Release-Lauf %s: %s" % (repo, e))
     # 4. Naechstes starten, nach Merge-Zeit
     wartend = sorted(((v["seit"], r, v["tag"]) for r, v in rel["apps"].items()
-                      if r not in rel["laeuft"] and "%s %s" % (r, v["tag"]) not in rel["uebersprungen"]))
+                      if r not in rel["laeuft"] and "%s %s" % (r, v["tag"]) not in rel["uebersprungen"]
+                      and "%s %s" % (r, v["tag"]) not in rel.get("leer", {})))
     # 5 macOS-Plaetze je Organisation, ein Release belegt 2 (macOS + iOS): ein weiteres nur,
     # wenn noch 2 frei sind. Linux, Android und Windows haben keine eigene Grenze.
     parallel = int(E["RELEASE_PARALLEL_MAX"]) if mac_laeuft[0] <= 3 else max(1, len(rel["laeuft"]))
@@ -503,8 +521,11 @@ try:
         if ziel is not None and wartend > 0 and all(r["aktiv"] and (r["busy"] or r["tot"]) for r in runner[:ziel]):
             r = runner[ziel]
             last = knoten_last(r["ip"])
+            io = knoten_io_druck(r["ip"])
             if last >= LAST_MAX:
                 log("Zuschalten %s verzichtet: Last %s %.1f >= %.1f" % (r["name"], r["ip"], last, LAST_MAX))
+            elif io is not None and io >= float(E["IO_MAX"]):
+                log("Zuschalten %s verzichtet: IO-Druck %s %.1f %% >= %s %%" % (r["name"], r["ip"], io, E["IO_MAX"]))
             else:
                 schalten("Zuschalten %s (Vorgaenger busy%s, %d Job(s) warten, Last %.1f)" % (
                     r["name"], " oder tot" if any(x["tot"] for x in runner[:ziel]) else "", wartend, last))
