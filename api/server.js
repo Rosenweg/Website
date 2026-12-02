@@ -19341,6 +19341,11 @@ async function ankuendigungenVeroeffentlichen() {
     haeuser: z.haeuser || [], by: z.von || '', ts: new Date(z.erstellt).getTime(),
   }));
   c.publish('display/announcements', JSON.stringify(liste), { qos: 1, retain: true });
+  // Nicht auf das eigene Echo vom Broker warten: am 2. Dezember kam es nach
+  // einer Neuverbindung nicht mehr an, und /api/display/stand (Kiosk-Seiten,
+  // Chromecasts) zeigte stundenlang die alte Liste, obwohl der Broker die neue
+  // hatte. Der Stand, den wir gerade senden, ist per Definition der richtige.
+  displayCache.announcements = liste;
 
   // Der alte Kanal: die erste aktive, sonst leer.
   const erste = liste[0];
@@ -19370,6 +19375,7 @@ app.post('/api/display/ankuendigungen', authMiddleware, requireMqttTechnik, asyn
     // Beide Achsen der Bedienung zu einer Hausliste. Leer heisst: alle.
     const haeuser = haeuserAusAuswahl({ stwegs: req.body?.stwegs, haeuser: req.body?.haeuser });
     const bis = req.body?.bis ? new Date(req.body.bis) : null;
+    if (bis && !isNaN(bis) && bis <= new Date()) return res.status(400).json({ error: '„Anzeigen bis“ liegt in der Vergangenheit' });
     const r = await pool.query(
       `INSERT INTO display_ankuendigungen (text, pdf, scroll, haeuser, von, bis)
        VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
@@ -19378,6 +19384,43 @@ app.post('/api/display/ankuendigungen', authMiddleware, requireMqttTechnik, asyn
        bis && !isNaN(bis) ? bis : null]);
     const liste = await ankuendigungenVeroeffentlichen();
     res.json({ ok: true, id: Number(r.rows[0].id), aktiv: liste.length });
+  } catch (e) { res.status(500).json({ error: fehlerFuerClient(e) }); }
+});
+
+// PATCH /api/display/ankuendigungen/:id  { aktiv?, bis? }
+//
+// Ausblenden statt löschen: Zeile und Aushang bleiben, und sie lässt sich
+// später wieder einblenden. 'bis' setzt das Ende neu oder löscht es (null).
+app.patch('/api/display/ankuendigungen/:id', authMiddleware, requireMqttTechnik, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Ungültige ID' });
+    const setzen = [];
+    const werte = [];
+    const body = req.body || {};
+    if ('aktiv' in body) {
+      if (typeof body.aktiv !== 'boolean') return res.status(400).json({ error: 'aktiv muss true oder false sein' });
+      werte.push(body.aktiv);
+      setzen.push('aktiv = $' + werte.length);
+    }
+    if ('bis' in body) {
+      let bis = null;
+      if (body.bis !== null && body.bis !== '') {
+        bis = new Date(body.bis);
+        if (isNaN(bis)) return res.status(400).json({ error: 'Ungültiges Datum' });
+        if (bis <= new Date()) return res.status(400).json({ error: '„Anzeigen bis“ liegt in der Vergangenheit' });
+      }
+      werte.push(bis);
+      setzen.push('bis = $' + werte.length);
+    }
+    if (!setzen.length) return res.status(400).json({ error: 'Nichts zu ändern' });
+    werte.push(id);
+    const r = await pool.query(
+      'UPDATE display_ankuendigungen SET ' + setzen.join(', ') + ' WHERE id = $' + werte.length + ' RETURNING id, aktiv, bis',
+      werte);
+    if (!r.rows.length) return res.status(404).json({ error: 'Nicht gefunden' });
+    const liste = await ankuendigungenVeroeffentlichen();
+    res.json({ ok: true, ankuendigung: r.rows[0], laufend: (liste || []).length });
   } catch (e) { res.status(500).json({ error: fehlerFuerClient(e) }); }
 });
 
