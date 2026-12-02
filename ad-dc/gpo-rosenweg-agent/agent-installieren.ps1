@@ -14,6 +14,12 @@
       2. Sonst: rosenweg-agent.exe gegen die Pruefsumme daneben pruefen (eine
          halb abgeglichene Datei im SYSVOL wird nicht installiert), bei
          Abweichung zur installierten Fassung Dienst anhalten und ersetzen.
+      2b. Liegt daneben rosenweg-agent-tray.exe (+ .sha256): das Symbol im
+         Infobereich, ebenso geprueft und ersetzt. Es laeuft in der Sitzung der
+         Person und haelt seine exe fest; darum wird die alte nur umbenannt
+         (das geht bei laufenden Programmen) und beim naechsten Lauf geloescht.
+         Das neue Symbol erscheint bei der naechsten Anmeldung. "rosenweg-agent
+         installieren" traegt es in den Run-Schluessel (HKLM) ein.
       3. netzstart-einmal.ps1 (os-stationen/sicherung/windows) und agent.json
          daneben legen.
       4. "rosenweg-agent.exe installieren": Dienst anlegen bzw. anpassen, starten.
@@ -35,6 +41,7 @@ $Quelle = $PSScriptRoot
 $Ziel = Join-Path $env:ProgramFiles 'Rosenweg\Agent'
 $Daten = Join-Path $env:ProgramData 'Rosenweg\Agent'
 $Exe = Join-Path $Ziel 'rosenweg-agent.exe'
+$TrayExe = Join-Path $Ziel 'rosenweg-agent-tray.exe'
 $AufgabeName = 'Rosenweg-Agent aktualisieren'
 $Protokoll = Join-Path $Daten 'installieren.log'
 
@@ -70,6 +77,8 @@ function Entfernen {
         Schreibe ("rosenweg-agent entfernen: {0}" -f ($aus -join ' '))
         if ($LASTEXITCODE -ne 0) { throw 'rosenweg-agent entfernen ist gescheitert - Dateien bleiben, naechster Lauf versucht es erneut.' }
     }
+    # Das Symbol laeuft in den Sitzungen der Personen und haelt seine exe fest.
+    Get-Process -Name 'rosenweg-agent-tray' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $AufgabeName -Confirm:$false -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $Ziel -ErrorAction SilentlyContinue
     # Das Protokoll bleibt, damit man sieht, dass und wann entfernt wurde.
@@ -113,6 +122,27 @@ try {
         Copy-Item -Force $neu "$Exe.neu"
         if ((Hash "$Exe.neu") -ne $soll) { throw 'Kopie stimmt nicht mit der Pruefsumme ueberein.' }
         Move-Item -Force "$Exe.neu" $Exe
+    }
+
+    # Das Tray-Programm ist freiwillig: fehlt es im SYSVOL (aeltere Fassung),
+    # bleibt alles wie es war. Eine laufende exe laesst sich nicht ueberschreiben,
+    # aber umbenennen.
+    $trayNeu = Join-Path $Quelle 'rosenweg-agent-tray.exe'
+    $traySoll = Join-Path $Quelle 'rosenweg-agent-tray.exe.sha256'
+    if ((Test-Path $trayNeu) -and (Test-Path $traySoll)) {
+        $ts = ((Get-Content -Raw $traySoll).Trim() -split '\s+')[0].ToLowerInvariant()
+        if ((Hash $trayNeu) -ne $ts) {
+            Schreibe 'Tray: Pruefsumme im SYSVOL stimmt nicht - uebersprungen, naechster Lauf.'
+        } elseif ((Hash $TrayExe) -ne $ts) {
+            Schreibe "Tray: neue Fassung $ts - ersetze."
+            Copy-Item -Force $trayNeu "$TrayExe.neu"
+            if ((Hash "$TrayExe.neu") -ne $ts) { throw 'Tray-Kopie stimmt nicht mit der Pruefsumme ueberein.' }
+            if (Test-Path $TrayExe) { Move-Item -Force $TrayExe ("$TrayExe." + (Get-Date -Format 'yyyyMMddHHmmss') + '.alt') }
+            Move-Item -Force "$TrayExe.neu" $TrayExe
+        }
+    }
+    Get-ChildItem $Ziel -Filter 'rosenweg-agent-tray.exe.*.alt' -ErrorAction SilentlyContinue | ForEach-Object {
+        Remove-Item -Force $_.FullName -ErrorAction SilentlyContinue   # solange es noch laeuft, bleibt es bis zum naechsten Lauf
     }
 
     foreach ($datei in 'netzstart-einmal.ps1') {
