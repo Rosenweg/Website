@@ -2412,6 +2412,7 @@ APPS_REGISTER_ALTER = int(os.environ.get("PBX_APPS_REGISTER_ALTER", "300"))
 APPS_REGISTER = {}
 APPS_KATALOG_REPOS = {}
 APPS_KATALOG_INFO = {}
+APPS_KATALOG_WEITERE = {}      # aus katalog.<paket>.weitere_repos: Repo -> (Paketname, erlaubte Plattformen)
 APPS_OEFFENTLICH_OHNE = set()
 APPS_NUR_PRIVAT = set()        # aus apps-register.json "nur_privat": gehoert nie auf ein geteiltes Telefon
 APPS_AUFGEGEBEN = set()        # aus apps-register.json "aufgegeben": nicht mehr auf /apps
@@ -2435,6 +2436,7 @@ def _apps_logos(logos):
 def _apps_register_uebernehmen(d, quelle):
     """Register pruefen und die vier Namen neu binden (atomar je Name). True = uebernommen."""
     global APPS_REGISTER, APPS_KATALOG_REPOS, APPS_KATALOG_INFO, APPS_OEFFENTLICH_OHNE, APPS_AUFGEGEBEN, APPS_NUR_PRIVAT
+    global APPS_KATALOG_WEITERE
     try:
         if d.get("version") != 1:
             raise ValueError("version")
@@ -2447,12 +2449,20 @@ def _apps_register_uebernehmen(d, quelle):
             register[k].setdefault("text", "")
             register[k].setdefault("fuer", "")
             register[k].setdefault("logo", "")
-        repos, info, ohne = {}, {}, set()
+        repos, info, ohne, weitere = {}, {}, set(), {}
         privat = {e["paket"] for e in register.values() if e.get("nur_privat") is True}
         for paket, e in d["katalog"].items():
             if not _APP_PAKET.fullmatch(paket) or not _APP_REPO.fullmatch(e["repo"]):
                 raise ValueError(f"katalog.{paket}")
             repos[e["repo"]] = paket
+            # Weitere Repos derselben Karte (z.B. Messenger-Desktop): nur die genannten Desktop-Plattformen,
+            # nie Android (das bleibt allein beim Hauptrepo und im Katalog der Telefone).
+            for wrepo, pfs in (e.get("weitere_repos") or {}).items():
+                if not _APP_REPO.fullmatch(wrepo) or wrepo in repos or wrepo in weitere \
+                        or not isinstance(pfs, list) or not pfs \
+                        or any(x not in ("linux-deb", "macos", "windows") for x in pfs):
+                    raise ValueError(f"katalog.{paket}.weitere_repos")
+                weitere[wrepo] = (paket, tuple(pfs))
             i = {f: v for f, v in e.items() if f in ("logo", "logos", "name", "text", "fuer", "technik")}
             if i:
                 info[paket] = i
@@ -2472,6 +2482,7 @@ def _apps_register_uebernehmen(d, quelle):
         return False
     APPS_REGISTER, APPS_KATALOG_REPOS, APPS_KATALOG_INFO, APPS_OEFFENTLICH_OHNE = register, repos, info, ohne
     APPS_AUFGEGEBEN = aus
+    APPS_KATALOG_WEITERE = weitere
     APPS_NUR_PRIVAT = privat
     _APPS_REGISTER_STAND.update(quelle=quelle, fehler="")
     return True
@@ -2673,6 +2684,30 @@ def apps_index():
         if downloads:
             karten.append({"app": app_id, "name": e["name"], "text": e["text"], "fuer": e["fuer"],
                            "logo": e["logo"], "paket": e["paket"], "downloads": downloads})
+    # Katalog-Apps mit weiteren Repos (z.B. Messenger: Android aus messages-rosenweg, Desktop aus
+    # rosenweg-messenger): eine Karte mit Android plus den Desktop-Dateien; ohne Desktop-Datei bleibt es
+    # bei der Katalog-Zeile.
+    for paket in sorted({p for p, _ in APPS_KATALOG_WEITERE.values()}):
+        if paket in APPS_AUFGEGEBEN:
+            continue
+        dl = []
+        a = im_katalog.get(paket)
+        if a:
+            dl.append({"plattform": "android", "titel": "Android", "version": a["version_name"],
+                       "groesse": a["groesse"], "sha256": a["sha256"], "stand": a["stand"],
+                       "url": a["url"], "notiz": a["notiz"]})
+        erlaubt = {pf for p, pfs in APPS_KATALOG_WEITERE.values() if p == paket for pf in pfs}
+        for pf_id, pf in APPS_PLATTFORMEN.items():
+            v = neu.get((paket, pf_id))
+            if pf_id in erlaubt and v:
+                dl.append({"plattform": pf_id, "titel": pf["titel"], "version": v["version"],
+                           "groesse": v["groesse"], "sha256": v["sha256"], "stand": v["zeit"],
+                           "url": f"/api/apps/datei/{paket}/{pf_id}", "notiz": v["notiz"]})
+        if any(d["plattform"] != "android" for d in dl):
+            info = APPS_KATALOG_INFO.get(paket, {})
+            karten.append({"app": paket, "name": info.get("name") or (a["name"] if a else paket),
+                           "text": info.get("text") or "", "fuer": info.get("fuer") or "",
+                           "logo": info.get("logo") or "", "paket": paket, "downloads": dl})
     liste = _apps_liste(rows, apps, karten, nur_anzeige)
     return _oeffentlich(jsonify({"apps": apps, "karten": karten, "liste": liste,
                                  "signatur_sha256": APPS_SIGNATUR_SHA256}))
@@ -2684,7 +2719,9 @@ def _apps_liste(rows, apps, karten, nur_anzeige):
     'telefone' (im Katalog der geteilten Telefone, kommt dort automatisch), 'technik'.
     nur_anzeige: ohne Download (APPS_OEFFENTLICH_OHNE, z.B. Rosenweg Geraet); dann fehlen url/sha256."""
     im_katalog = {r["paket"] for r in rows}
-    karte_nach_paket = {k["paket"]: k for k in karten}
+    register_pakete = {e["paket"] for e in APPS_REGISTER.values()}
+    karte_nach_paket = {k["paket"]: k for k in karten if k["paket"] in register_pakete}
+    katalog_karten = {k["paket"]: k for k in karten if k["paket"] not in register_pakete}
     reihe = {r["paket"]: i for i, r in enumerate(rows)}
     liste = []
 
@@ -2717,8 +2754,11 @@ def _apps_liste(rows, apps, karten, nur_anzeige):
         info = APPS_KATALOG_INFO.get(a["paket"], {})
         dl = {"plattform": "android", "titel": "Android", "version": a["version_name"], "groesse": a["groesse"],
               "sha256": a["sha256"], "stand": a["stand"], "url": a["url"], "notiz": a["notiz"]}
+        kk = katalog_karten.get(a["paket"])
+        downloads = [dl] + [d for d in (kk["downloads"] if kk else []) if d["plattform"] != "android"]
+        haupt = max(downloads, key=lambda d: (_version_teile(d["version"]), d["stand"] or ""))
         liste.append(eintrag(a["paket"], info.get("name") or a["name"], info.get("text"), info.get("fuer"),
-                             info.get("logo"), [dl], bool(info.get("technik")), a["version_name"], a["stand"],
+                             info.get("logo"), downloads, bool(info.get("technik")), haupt["version"], haupt["stand"],
                              logos=info.get("logos")))
     for r in nur_anzeige:
         info = APPS_KATALOG_INFO.get(r["paket"], {})
@@ -2759,7 +2799,8 @@ def apps_download(paket):
 
 @app.get("/api/apps/datei/<app_id>/<plattform>")
 def apps_datei(app_id, plattform):
-    if app_id not in APPS_REGISTER or plattform not in APPS_PLATTFORMEN or plattform == "android":
+    weitere = any(p == app_id and plattform in pfs for p, pfs in APPS_KATALOG_WEITERE.values())
+    if (app_id not in APPS_REGISTER and not weitere) or plattform not in APPS_PLATTFORMEN or plattform == "android":
         return jsonify({"error": "unbekannt"}), 404
     conn = db.connect()
     try:
@@ -2769,7 +2810,8 @@ def apps_datei(app_id, plattform):
     if not v:
         return jsonify({"error": "unbekannt"}), 404
     endung = os.path.splitext(v["datei"])[1]
-    name = re.sub(r"[^A-Za-z0-9]+", "-", f"{APPS_REGISTER[app_id]['name']}-{v['version']}").strip("-").lower()
+    anzeige = APPS_REGISTER[app_id]["name"] if app_id in APPS_REGISTER else APPS_KATALOG_INFO.get(app_id, {}).get("name") or app_id
+    name = re.sub(r"[^A-Za-z0-9]+", "-", f"{anzeige}-{v['version']}").strip("-").lower()
     return _oeffentlich(send_from_directory(APPS_DATEIEN_DIR, v["datei"], as_attachment=True,
                                             download_name=f"{name}{endung}",
                                             mimetype=APPS_PLATTFORMEN[plattform]["mime"]))
@@ -2782,7 +2824,8 @@ def _apps_einspielen(schluessel, plattform, quelle, version_soll=None):
     register = APPS_REGISTER.get(schluessel)
     paket_soll = register["paket"] if register else schluessel
     pf = APPS_PLATTFORMEN[plattform]
-    if not register and plattform != "android":
+    if not register and plattform != "android" and not any(
+            p == schluessel and plattform in pfs for p, pfs in APPS_KATALOG_WEITERE.values()):
         return jsonify({"error": "Katalog-Apps gibt es nur fuer Android"}), 400
     f = request.files.get("datei")
     if not f or not f.filename:
@@ -2927,6 +2970,9 @@ def apps_release():
     repo = str(claims.get("repository", ""))
     ref = str(claims.get("ref", ""))
     schluessel = next((k for k, e in APPS_REGISTER.items() if e["repo"] == repo), None) or APPS_KATALOG_REPOS.get(repo)
+    weitere = APPS_KATALOG_WEITERE.get(repo)
+    if not schluessel and weitere:
+        schluessel = weitere[0]
     tag = ref[len("refs/tags/"):] if ref.startswith("refs/tags/") else ""
     tag_version = tag[1:] if tag[:1] == "v" else tag
     if (not schluessel or claims.get("repository_owner") != "Rosenweg" or claims.get("ref_type") != "tag"
@@ -2937,6 +2983,11 @@ def apps_release():
     plattform = str(request.form.get("plattform") or "android")
     if plattform not in APPS_PLATTFORMEN:
         return jsonify({"error": "plattform: " + ", ".join(APPS_PLATTFORMEN)}), 400
+    if repo in APPS_KATALOG_REPOS and repo not in {e["repo"] for e in APPS_REGISTER.values()} and plattform != "android":
+        return jsonify({"error": "Katalog-Apps gibt es nur fuer Android"}), 400
+    if weitere and plattform not in weitere[1]:
+        # Teil-Repo einer Karte (z.B. Messenger-Desktop): nie Android, das wuerde die Katalog-APK verdraengen
+        return jsonify({"error": f"dieses Repo darf nur {', '.join(weitere[1])} liefern"}), 403
     return _apps_einspielen(schluessel, plattform, f"{repo}@{tag}", version_soll=tag_version)
 
 

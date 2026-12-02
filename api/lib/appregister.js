@@ -17,6 +17,11 @@
 //   katalog: Android-Apps aus dem Katalog der geteilten Telefone, Schlüssel =
 //            Paketname. Felder: repo, logo?, name?, text?, fuer?, technik?, logos?,
 //            nicht_oeffentlich? (kein Download auf /apps)
+//            weitere_repos? { "Rosenweg/<repo>": ["linux-deb","macos","windows"] }: weitere Repos
+//            derselben Karte, die nur die genannten Desktop-Plattformen ausliefern (nie Android: das
+//            bleibt beim Hauptrepo). Beispiel: Rosenweg Messenger, Android aus messages-rosenweg,
+//            Desktop aus rosenweg-messenger. Die Teil-Releases verdraengen sich nicht (je Plattform
+//            die neueste Datei, siehe pbx/api/test_apps_teilplattformen.py).
 //   nur_privat (apps und katalog, Ja/Nein): die App gehoert nur auf private Handys und nie auf geteilte
 //            Telefone (Rosenweg Anmeldung, Plan docs/plans/rosenweg-anmeldung-sso.md 2.5): die Anlage
 //            nimmt sie beim ersten Android-Release nicht in den Katalog der Telefone auf, liefert sie
@@ -30,6 +35,7 @@
 //            darf nicht zugleich unter apps oder katalog stehen. Beispiel: Rosenweg
 //            Karten, in Rosenweg Zutritt aufgegangen (Stefan 27.11.2026).
 //   Felder mit "_" am Anfang sind Notizen und werden nicht ausgewertet.
+const DESKTOP_PLATTFORMEN = ['linux-deb', 'macos', 'windows'];   // wie APPS_PLATTFORMEN in pbx/api/app.py, ohne android
 const fs = require('fs');
 const path = require('path');
 
@@ -90,6 +96,17 @@ function pruefen(d) {
     if (!REPO_RE.test(String(e.repo || ''))) fehler.push(`${wo}: repo ungültig`); else merken('repo', e.repo, wo);
     for (const f of ['logo', 'name', 'text', 'fuer']) if (!text(e[f])) fehler.push(`${wo}: ${f} ist kein Text`);
     logos(e.logos, wo);
+    if (e.weitere_repos !== undefined) {
+      const w = e.weitere_repos;
+      if (!w || typeof w !== 'object' || Array.isArray(w)) fehler.push(`${wo}: weitere_repos ist kein Objekt`);
+      else for (const [r, pfs] of Object.entries(w)) {
+        if (!REPO_RE.test(r)) { fehler.push(`${wo}: weitere_repos ${r} ungültig`); continue; }
+        merken('repo', r, `${wo}.weitere_repos`);
+        if (!Array.isArray(pfs) || !pfs.length || pfs.some((x) => !DESKTOP_PLATTFORMEN.includes(x))) {
+          fehler.push(`${wo}: weitere_repos ${r}: Plattformen nur aus ${DESKTOP_PLATTFORMEN.join(', ')}`);
+        }
+      }
+    }
     for (const f of ['technik', 'nicht_oeffentlich', 'nur_privat']) {
       if (e[f] !== undefined && typeof e[f] !== 'boolean') fehler.push(`${wo}: ${f} ist kein Ja/Nein`);
     }
