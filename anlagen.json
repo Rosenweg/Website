@@ -1,5 +1,5 @@
 {
-  "_hinweis": "Register der Anlagen-Ansicht (api/lib/anlagen.js). Felder mit _ sind Notizen. gruppen: null = für alle (auch ohne Anmeldung); Liste = Authentik-Gruppen; \"salz\" = wer im Salzvorrat buchen darf (routes/salz.js). Es werden nur hier eingetragene Werte abgefragt; schaltbar nur bei Schaltern am ioBroker.",
+  "_hinweis": "Register der Anlagen-Ansicht (api/lib/anlagen.js). Felder mit _ sind Notizen. gruppen: null = für alle (auch ohne Anmeldung); Liste = Authentik-Gruppen; \"salz\" = wer im Salzvorrat buchen darf (routes/salz.js). Es werden nur hier eingetragene Werte abgefragt; schaltbar nur bei Schaltern am ioBroker. nur_angemeldet: Wert nur für Angemeldete (bei offenen Anlagen Pflicht für Überschuss je Wohnung).",
   "anlagen": [
     {
       "id": "heizung-r9",
@@ -314,6 +314,16 @@
           "gruppe": "Haus"
         },
         {
+          "key": "u_summe",
+          "label": "Summe Überschuss-Verbraucher",
+          "topic": "solar/ueberschuss_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        },
+        {
           "key": "u_eg1",
           "label": "EG Wohnung 1",
           "topic": "ueberschuss/eg1/total_w",
@@ -321,7 +331,8 @@
           "faktor": 0.001,
           "dez": 2,
           "typ": "zahl",
-          "gruppe": "Überschuss-Verbraucher"
+          "gruppe": "Überschuss-Verbraucher",
+          "nur_angemeldet": true
         },
         {
           "key": "u_eg2",
@@ -331,7 +342,8 @@
           "faktor": 0.001,
           "dez": 2,
           "typ": "zahl",
-          "gruppe": "Überschuss-Verbraucher"
+          "gruppe": "Überschuss-Verbraucher",
+          "nur_angemeldet": true
         },
         {
           "key": "u_eg3",
@@ -341,7 +353,8 @@
           "faktor": 0.001,
           "dez": 2,
           "typ": "zahl",
-          "gruppe": "Überschuss-Verbraucher"
+          "gruppe": "Überschuss-Verbraucher",
+          "nur_angemeldet": true
         },
         {
           "key": "u_1og1",
@@ -351,7 +364,8 @@
           "faktor": 0.001,
           "dez": 2,
           "typ": "zahl",
-          "gruppe": "Überschuss-Verbraucher"
+          "gruppe": "Überschuss-Verbraucher",
+          "nur_angemeldet": true
         },
         {
           "key": "u_1og2",
@@ -361,7 +375,8 @@
           "faktor": 0.001,
           "dez": 2,
           "typ": "zahl",
-          "gruppe": "Überschuss-Verbraucher"
+          "gruppe": "Überschuss-Verbraucher",
+          "nur_angemeldet": true
         },
         {
           "key": "u_1og3",
@@ -371,7 +386,8 @@
           "faktor": 0.001,
           "dez": 2,
           "typ": "zahl",
-          "gruppe": "Überschuss-Verbraucher"
+          "gruppe": "Überschuss-Verbraucher",
+          "nur_angemeldet": true
         },
         {
           "key": "u_2og1",
@@ -381,7 +397,8 @@
           "faktor": 0.001,
           "dez": 2,
           "typ": "zahl",
-          "gruppe": "Überschuss-Verbraucher"
+          "gruppe": "Überschuss-Verbraucher",
+          "nur_angemeldet": true
         },
         {
           "key": "u_2og2",
@@ -391,7 +408,8 @@
           "faktor": 0.001,
           "dez": 2,
           "typ": "zahl",
-          "gruppe": "Überschuss-Verbraucher"
+          "gruppe": "Überschuss-Verbraucher",
+          "nur_angemeldet": true
         },
         {
           "key": "u_2og3",
@@ -401,7 +419,8 @@
           "faktor": 0.001,
           "dez": 2,
           "typ": "zahl",
-          "gruppe": "Überschuss-Verbraucher"
+          "gruppe": "Überschuss-Verbraucher",
+          "nur_angemeldet": true
         },
         {
           "key": "u_hobby",
@@ -411,7 +430,8 @@
           "faktor": 0.001,
           "dez": 2,
           "typ": "zahl",
-          "gruppe": "Überschuss-Verbraucher"
+          "gruppe": "Überschuss-Verbraucher",
+          "nur_angemeldet": true
         }
       ],
       "kurz": [

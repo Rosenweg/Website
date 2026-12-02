@@ -30,7 +30,7 @@ function authAttrappe(req, res, next) {
 }
 
 // ─── Quellen-Attrappe (zählt die Abfragen) ──────────────────────────
-function neueApp({ holerFehler = false, salzErlaubt = (u) => u.groups.includes('salz-hauswart') } = {}) {
+function neueApp({ holerFehler = false, salzErlaubt = (u) => u.groups.includes('salz-hauswart'), auth = authAttrappe } = {}) {
   const z = { holer: 0, geschaltet: [], protokoll: [], schalterFehler: false };
   const holer = {
     iobroker: async (a) => {
@@ -52,7 +52,7 @@ function neueApp({ holerFehler = false, salzErlaubt = (u) => u.groups.includes('
   const live = anlagen.neuesLive({ register, holer, taktMs: 30 });
   const app = express();
   app.use('/api/anlagen', anlagenRouter({
-    register, live, authMiddleware: authAttrappe, salzDarf: async (u) => salzErlaubt(u),
+    register, live, authMiddleware: auth, salzDarf: async (u) => salzErlaubt(u),
     protokoll: async (req, e) => { z.protokoll.push({ wer: req.user.email, ...e }); },
     schalten: async (a, key, wert) => { if (z.schalterFehler) throw new Error('aus'); z.geschaltet.push([a.id, key, wert]); },
     kartenVermerk: (req, res, next) => next(),
@@ -289,7 +289,7 @@ test('Solar: nur erlaubte Collector-Abfragen, keine Wohnungs-/Hobbyraumzähler, 
   const urls = [];
   const kwh = { energy_import_kwh: 123456.7, energy_export_kwh: 98765.4, energy_import_t1_kwh: 1, energy_export_t1_kwh: 2 };
   const antworten = {
-    '/api/energy/solar-live': { production_w: 4700, grid_w: -1500, consumption_w: 3200, self_pct: 68, today: { production_wh: 31200, feed_in_wh: 12000 }, wohnungen: { power_w: 900, power_raw_w: 1200 }, ...kwh },
+    '/api/energy/solar-live': { production_w: 4700, grid_w: -1500, consumption_w: 3200, self_pct: 68, ueberschuss: { power_w: 240, online: true }, today: { production_wh: 31200, feed_in_wh: 12000 }, wohnungen: { power_w: 900, power_raw_w: 1200 }, ...kwh },
     '/api/energy/live/r9-allgemein': { power_w: 420, ...kwh },
     '/api/energy/live/r9-heizstab': { power_w: 2100, ...kwh },
     '/api/energy/today/r9-allgemein': { consumption_kwh: 5.5, ...kwh },
@@ -309,6 +309,7 @@ test('Solar: nur erlaubte Collector-Abfragen, keine Wohnungs-/Hobbyraumzähler, 
   assert.ok(!urls.some(u => /r9-(eg|1og|2og|keller)|\/meters|history|daily|rollup|consumption/.test(u)), 'kein Wohnungs-/Hobbyraumzähler');
   assert.equal(roh.prod, 4700); assert.equal(roh.netz, -1500); assert.equal(roh.allg, 420); assert.equal(roh.heizstab, 2100);
   assert.equal(roh.prod_heute, 31.2); assert.equal(roh.einsp_heute, 12); assert.equal(roh.allg_heute, 5.5); assert.equal(roh.heizstab_heute, 9.25);
+  assert.equal(roh.u_summe, 240);
   assert.equal(roh.u_eg1, 150); assert.equal(roh.u_2og3, 90);
   assert.equal(roh.u_hobby, null, 'offline = leer');
   assert.equal(roh.wr1, null, 'Wechselrichter-Leistung gibt es in den Daten nicht -> leer, nicht erfunden');
@@ -424,4 +425,91 @@ test('SSE: /live liefert event-stream mit Stand; Quelle weg -> Stand "keine-verb
     await new Promise(r => setTimeout(r, 60));
     assert.equal(c.live.anzahlHoerer(), 0, 'Zuschauer nach Abbruch abgemeldet');
   } finally { ctl.abort(); s.close(); }
+});
+
+// ─── Überschuss je Wohnung nur für Angemeldete ──────────────────────
+
+const WOHNUNGS_KEYS = solar.werte.filter(v => /^u_(eg|1og|2og|hobby)/.test(v.key)).map(v => v.key);
+
+test('Register: jeder Überschuss-Wert je Wohnung ist nur_angemeldet, die Summe offen', () => {
+  assert.equal(WOHNUNGS_KEYS.length, 10);
+  for (const k of WOHNUNGS_KEYS) assert.equal(solar.werte.find(v => v.key === k).nur_angemeldet, true, k);
+  assert.ok(!solar.werte.find(v => v.key === 'u_summe').nur_angemeldet);
+  const r = JSON.parse(JSON.stringify(register));
+  delete r.anlagen.find(a => a.id === 'solar-r9').werte.find(v => v.key === 'u_eg1').nur_angemeldet;
+  assert.match(anlagen.validiere(r).join('|'), /u_eg1: Überschuss je Wohnung in einer offenen Anlage braucht nur_angemeldet/);
+});
+
+test('Anonym: nur Summe, keine Werte je Wohnung (Anlage, Stand, Liste)', async () => {
+  const j = await (await GET('/solar-r9')).json();
+  assert.equal(j.anlage.mehr_nach_anmeldung, true);
+  const keys = j.anlage.werte.map(v => v.key);
+  assert.ok(keys.includes('u_summe'));
+  for (const k of WOHNUNGS_KEYS) { assert.ok(!keys.includes(k), k); assert.ok(!(k in j.stand.werte), k); }
+  assert.ok(j.stand.werte.u_summe);
+  assert.doesNotMatch(JSON.stringify(j), /u_(eg|1og|2og|hobby)|"label":"Hobbyraum"|ueberschuss\//);
+  const l = await (await GET('/', null)).json();
+  assert.doesNotMatch(JSON.stringify(l), /u_(eg|1og|2og|hobby)/);
+});
+
+test('Angemeldet: Werte je Wohnung sind da', async () => {
+  const j = await (await GET('/solar-r9', 'bewohner')).json();
+  assert.equal(j.anlage.mehr_nach_anmeldung, false);
+  for (const k of WOHNUNGS_KEYS) { assert.ok(j.anlage.werte.some(v => v.key === k), k); assert.ok(k in j.stand.werte, k); }
+});
+
+test('SSE: anonyme Hörer bekommen keine Werte je Wohnung, angemeldete schon (gemeinsamer Takt)', async () => {
+  const c = neueApp(); const s = c.app.listen(0, '127.0.0.1'); await new Promise(r => s.once('listening', r));
+  const url = `http://127.0.0.1:${s.address().port}/api/anlagen/solar-r9/live`;
+  const lies = async (wer) => {
+    const ctl = new AbortController();
+    const r = await fetch(url, { headers: wer ? { Authorization: `Bearer ${wer}` } : {}, signal: ctl.signal });
+    const rd = r.body.getReader(); const dec = new TextDecoder(); let p = '';
+    while (!/event: stand\ndata: .*\n\n/.test(p)) { const x = await rd.read(); if (x.done) break; p += dec.decode(x.value); }
+    ctl.abort();
+    return p;
+  };
+  try {
+    const [anon, mit] = await Promise.all([lies(null), lies('bewohner')]);
+    assert.doesNotMatch(anon, /u_eg1|u_hobby|u_2og3/);
+    assert.match(anon, /u_summe/);
+    assert.match(mit, /u_eg1/); assert.match(mit, /u_hobby/);
+  } finally { s.close(); }
+});
+
+// ─── freiwillige Anmeldung: fail-closed ─────────────────────────────
+
+async function mitAuth(auth, fn) {
+  const c = neueApp({ auth }); const s = c.app.listen(0, '127.0.0.1'); await new Promise(r => s.once('listening', r));
+  const get = (pfad) => fetch(`http://127.0.0.1:${s.address().port}/api/anlagen${pfad}`, { headers: { Authorization: 'Bearer technik' } });
+  try { await fn(get); } finally { s.close(); }
+}
+
+test('freiwillig: Middleware setzt user und lehnt dann mit 403 ab -> anonym', async () => {
+  await mitAuth((req, res) => { req.user = PERSONEN.technik; req.auth = { art: 'konto' }; res.status(403).json({ error: 'gesperrt' }); }, async (get) => {
+    const l = await get('/'); assert.equal(l.status, 200);
+    assert.deepEqual((await l.json()).anlagen.map(a => a.id), ['solar-r9']);
+    assert.equal((await get('/heizung-r9')).status, 401);
+    const j = await (await get('/solar-r9')).json();
+    assert.equal(j.anlage.mehr_nach_anmeldung, true);
+  });
+});
+
+test('freiwillig: Middleware wirft (sync oder async) -> anonym', async () => {
+  for (const auth of [(req) => { req.user = PERSONEN.technik; throw new Error('kaputt'); }, async (req) => { req.user = PERSONEN.technik; throw new Error('kaputt'); }]) {
+    await mitAuth(auth, async (get) => {
+      assert.deepEqual((await (await get('/')).json()).anlagen.map(a => a.id), ['solar-r9']);
+      assert.equal((await get('/heizung-r9')).status, 401);
+    });
+  }
+});
+
+test('freiwillig: doppeltes next() läuft nur einmal weiter; next() zuerst = angemeldet', async () => {
+  let aufrufe = 0;
+  await mitAuth((req, res, next) => { req.user = PERSONEN.technik; next(); next(); res.status(500).json({}); }, async (get) => {
+    const l = await get('/'); assert.equal(l.status, 200);
+    assert.deepEqual((await l.json()).anlagen.map(a => a.id).sort(), ['enthaertung-r9', 'heizung-r9', 'solar-r9']);
+    aufrufe++;
+  });
+  assert.equal(aufrufe, 1);
 });

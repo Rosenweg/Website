@@ -49,34 +49,56 @@
 
     <rect x="20" y="640" width="360" height="252" rx="8" fill="none" stroke="#21385c" stroke-width="1.5" stroke-dasharray="5 4"/>
     <text x="32" y="660" class="cardttl">Überschuss-Verbraucher</text>
+    <g data-nur-angemeldet="1">
     <rect x="28" y="672" width="108" height="46" rx="6" class="card"/>
     <text x="34" y="688" class="lbl" font-size="10">EG Whg 1</text>
     <text x="34" y="709" class="val" font-size="14"><tspan data-wert="u_eg1">–</tspan><tspan class="unit" font-size="9" dx="2">kW</tspan></text>
+    </g>
+    <g data-nur-angemeldet="1">
     <rect x="144" y="672" width="108" height="46" rx="6" class="card"/>
     <text x="150" y="688" class="lbl" font-size="10">1.OG Whg 1</text>
     <text x="150" y="709" class="val" font-size="14"><tspan data-wert="u_1og1">–</tspan><tspan class="unit" font-size="9" dx="2">kW</tspan></text>
+    </g>
+    <g data-nur-angemeldet="1">
     <rect x="260" y="672" width="108" height="46" rx="6" class="card"/>
     <text x="266" y="688" class="lbl" font-size="10">2.OG Whg 1</text>
     <text x="266" y="709" class="val" font-size="14"><tspan data-wert="u_2og1">–</tspan><tspan class="unit" font-size="9" dx="2">kW</tspan></text>
+    </g>
+    <g data-nur-angemeldet="1">
     <rect x="28" y="726" width="108" height="46" rx="6" class="card"/>
     <text x="34" y="742" class="lbl" font-size="10">EG Whg 2</text>
     <text x="34" y="763" class="val" font-size="14"><tspan data-wert="u_eg2">–</tspan><tspan class="unit" font-size="9" dx="2">kW</tspan></text>
+    </g>
+    <g data-nur-angemeldet="1">
     <rect x="144" y="726" width="108" height="46" rx="6" class="card"/>
     <text x="150" y="742" class="lbl" font-size="10">1.OG Whg 2</text>
     <text x="150" y="763" class="val" font-size="14"><tspan data-wert="u_1og2">–</tspan><tspan class="unit" font-size="9" dx="2">kW</tspan></text>
+    </g>
+    <g data-nur-angemeldet="1">
     <rect x="260" y="726" width="108" height="46" rx="6" class="card"/>
     <text x="266" y="742" class="lbl" font-size="10">2.OG Whg 2</text>
     <text x="266" y="763" class="val" font-size="14"><tspan data-wert="u_2og2">–</tspan><tspan class="unit" font-size="9" dx="2">kW</tspan></text>
+    </g>
+    <g data-nur-angemeldet="1">
     <rect x="28" y="780" width="108" height="46" rx="6" class="card"/>
     <text x="34" y="796" class="lbl" font-size="10">EG Whg 3</text>
     <text x="34" y="817" class="val" font-size="14"><tspan data-wert="u_eg3">–</tspan><tspan class="unit" font-size="9" dx="2">kW</tspan></text>
+    </g>
+    <g data-nur-angemeldet="1">
     <rect x="144" y="780" width="108" height="46" rx="6" class="card"/>
     <text x="150" y="796" class="lbl" font-size="10">1.OG Whg 3</text>
     <text x="150" y="817" class="val" font-size="14"><tspan data-wert="u_1og3">–</tspan><tspan class="unit" font-size="9" dx="2">kW</tspan></text>
+    </g>
+    <g data-nur-angemeldet="1">
     <rect x="260" y="780" width="108" height="46" rx="6" class="card"/>
     <text x="266" y="796" class="lbl" font-size="10">2.OG Whg 3</text>
     <text x="266" y="817" class="val" font-size="14"><tspan data-wert="u_2og3">–</tspan><tspan class="unit" font-size="9" dx="2">kW</tspan></text>
+    </g>
+    <g data-nur-angemeldet="1">
     <rect x="28" y="834" width="340" height="46" rx="6" class="card"/>
     <text x="34" y="850" class="lbl" font-size="10">Hobbyraum</text>
     <text x="34" y="871" class="val" font-size="16"><tspan data-wert="u_hobby">–</tspan><tspan class="unit" font-size="9" dx="2">kW</tspan></text>
+    </g>
+    <text x="368" y="660" text-anchor="end" class="lbl" font-size="11">Summe <tspan class="val" font-size="12" data-wert="u_summe">–</tspan> kW</text>
+    <text x="32" y="700" class="lbl" font-size="12" data-nur-anonym="1" style="display:none">Werte pro Wohnung nach Anmeldung</text>
 </svg>

@@ -37,7 +37,7 @@ const REGISTER_PFADE = [
 ];
 
 // Erlaubte Themen der Quelle 'energie'. Nie Verbrauch (kWh), nie Wohnungszähler.
-const THEMA_SOLAR = /^solar\/(production_w|grid_w|consumption_w|self_pct|feed_in_w|draw_w|wr[1-9]_w|today_production_kwh|today_feed_in_kwh)$/;
+const THEMA_SOLAR = /^solar\/(production_w|grid_w|consumption_w|self_pct|feed_in_w|draw_w|wr[1-9]_w|today_production_kwh|today_feed_in_kwh|ueberschuss_w)$/;
 const THEMA_ZAEHLER = /^meter\/(r\d+-(haupt|allgemein|heizstab|produktion))\/power_w$/;
 // Tageswert in kWh: nur für Produktion/Netz/Allgemein/Heizstab (Entscheid Stefan 02.12.2026), nie für Wohnungs-/Hobbyraumzähler
 const THEMA_TAG = /^meter\/(r\d+-(allgemein|heizstab))\/today_kwh$/;
@@ -74,6 +74,10 @@ function validiere(reg) {
       if (a.quelle === 'energie') {
         const t = String(v.topic || '');
         if (!(THEMA_SOLAR.test(t) || THEMA_ZAEHLER.test(t) || THEMA_TAG.test(t) || THEMA_UEBERSCHUSS.test(t))) f.push(`${wv}: topic nicht erlaubt (keine Wohnungs-/Hobbyraumzähler, keine kWh je Wohnung)`);
+      }
+      // Überschuss je Wohnung/Hobbyraum nur für Angemeldete (Entscheid Stefan 02.12.2026): bei offenen Anlagen Pflichtfeld
+      if (a.quelle === 'energie' && THEMA_UEBERSCHUSS.test(String(v.topic || '')) && a.gruppen === null && v.nur_angemeldet !== true) {
+        f.push(`${wv}: Überschuss je Wohnung in einer offenen Anlage braucht nur_angemeldet: true`);
       }
       if (a.quelle === 'salz' && !SALZ_FELDER.includes(v.feld)) f.push(`${wv}: feld ungültig`);
       if (v.schaltbar && !(a.quelle === 'iobroker' && v.typ === 'bool')) f.push(`${wv}: schaltbar nur bei iobroker-Schaltern (typ bool)`);
@@ -227,6 +231,8 @@ async function holeEnergie(anlage, { fetchFn = fetch } = {}) {
         if (typeof s.today.production_wh === 'number') flach['solar/today_production_kwh'] = s.today.production_wh / 1000;
         if (typeof s.today.feed_in_wh === 'number') flach['solar/today_feed_in_kwh'] = s.today.feed_in_wh / 1000;
       }
+      // Summe aller Überschuss-Verbraucher (ohne Aufteilung auf Wohnungen)
+      if (s && s.ueberschuss && s.ueberschuss.online !== false && typeof s.ueberschuss.power_w === 'number') flach['solar/ueberschuss_w'] = s.ueberschuss.power_w;
     } catch (e) { console.warn('[anlagen] solar-live:', e.message); }
   }
   for (const t of themen.filter(x => THEMA_ZAEHLER.test(x))) {
@@ -339,6 +345,17 @@ function neuesLive({ register, holer, taktMs = TAKT_MS, jetzt = () => Date.now()
 
 // ─── Sicht für die Seite ────────────────────────────────────────────
 
+/** Dürfen Werte mit nur_angemeldet gezeigt werden? (user = null ohne Anmeldung) */
+const sichtbarFuer = (v, user) => !v.nur_angemeldet || Boolean(user);
+
+/** Stand ohne die Werte, die diese Person nicht sehen darf (gemeinsamer Takt, Filter je Zuschauer). */
+function standFuer(anlage, daten, user) {
+  if (user || !anlage.werte.some(v => v.nur_angemeldet)) return daten;
+  const werte = {};
+  for (const v of anlage.werte) if (sichtbarFuer(v, user) && v.key in daten.werte) werte[v.key] = daten.werte[v.key];
+  return { ...daten, werte };
+}
+
 /** Register-Eintrag für die Seite: ohne State-IDs/Themen/Felder der Quelle. */
 function oeffentlich(anlage, user) {
   const schalten = darfSchalten(user);
@@ -346,21 +363,22 @@ function oeffentlich(anlage, user) {
     id: anlage.id, name: anlage.name, haus: anlage.haus, haus_name: anlage.haus_name || anlage.haus,
     beschreibung: anlage.beschreibung || '', schema: anlage.schema,
     technik_link: user && istTechnikGruppe(user.groups) ? anlage.technik_link || null : null,
-    werte: anlage.werte.map(v => ({
+    mehr_nach_anmeldung: !user && anlage.werte.some(v => v.nur_angemeldet),
+    werte: anlage.werte.filter(v => sichtbarFuer(v, user)).map(v => ({
       key: v.key, label: v.label, einheit: v.einheit || '', typ: v.typ || 'zahl', gruppe: v.gruppe || null,
       dez: v.dez == null ? 1 : v.dez, an_ab: v.an_ab == null ? null : v.an_ab, hinweis: v.hinweis || null,
       schaltbar: Boolean(v.schaltbar && schalten),
     })),
-    kurz: anlage.kurz || [],
+    kurz: (anlage.kurz || []).filter(k => sichtbarFuer(anlage.werte.find(v => v.key === k), user)),
   };
 }
 
 /** Eine Zeile der Übersicht: Status und Kurzwerte. */
-function listenZeile(anlage, daten) {
+function listenZeile(anlage, daten, user) {
   return {
     id: anlage.id, name: anlage.name, haus: anlage.haus, haus_name: anlage.haus_name || anlage.haus,
     status: daten.status, status_text: daten.status_text, verbunden: daten.verbunden,
-    kurz: (anlage.kurz || []).map(k => {
+    kurz: (anlage.kurz || []).filter(k => sichtbarFuer(anlage.werte.find(v => v.key === k), user)).map(k => {
       const v = anlage.werte.find(x => x.key === k);
       const w = daten.werte[k];
       return { key: k, label: v.label, t: w.t, einheit: v.einheit || '', r: w.r || null };
@@ -369,6 +387,6 @@ function listenZeile(anlage, daten) {
 }
 
 module.exports = {
-  validiere, ladeRegister, darfSehen, darfSchalten, wandle, werteBauen, neuesLive, oeffentlich, listenZeile,
+  validiere, ladeRegister, darfSehen, darfSchalten, wandle, werteBauen, neuesLive, oeffentlich, listenZeile, standFuer,
   holeIobroker, holeEnergie, holeSalz, schalteIobroker, istTechnikGruppe, TAKT_MS, STATUS_TEXT,
 };

@@ -178,6 +178,10 @@
       var W = s.werte || {};
       var q = function (a, f) { Array.prototype.forEach.call(root.querySelectorAll('[' + a + ']'), function (e) { f(e, W[e.getAttribute(a)]); }); };
       q('data-wert', function (e, v) { e.textContent = v ? v.t : '–'; });
+      // Werte pro Wohnung nur für Angemeldete: ohne Anmeldung ausblenden, Hinweis zeigen
+      var mehr = !!(meta[aktiv] && meta[aktiv].mehr_nach_anmeldung);
+      Array.prototype.forEach.call(root.querySelectorAll('[data-nur-angemeldet]'), function (e) { e.style.display = mehr ? 'none' : ''; });
+      Array.prototype.forEach.call(root.querySelectorAll('[data-nur-anonym]'), function (e) { e.style.display = mehr ? '' : 'none'; });
       q('data-an-wert', function (e, v) {
         var ab = parseFloat(e.getAttribute('data-an-ab') || '0');
         var an = !!v && (typeof v.w === 'boolean' ? v.w : (typeof v.w === 'number' && v.w > ab));
@@ -227,7 +231,7 @@
           }).join('');
         }
         return '<div class="pcard">' + kopf + koerper + (hint ? '<div class="hint">' + esc(hint) + '</div>' : '') + '</div>';
-      }).join('') + '</div>';
+      }).join('') + '</div>' + (m.mehr_nach_anmeldung ? '<p class="text-xs mt-2" style="color:var(--lbl)">Werte pro Wohnung nach Anmeldung.</p>' : '');
     }
 
     function schaltFeld(m, s) {

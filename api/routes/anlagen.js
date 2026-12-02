@@ -51,14 +51,29 @@ function anlagenRouter(deps = {}) {
     return res.status(429).json({ error: 'Zu viele Anfragen — bitte später erneut.' });
   };
 
-  // Anmeldung freiwillig: mit gültigem Token wie authMiddleware, sonst anonym.
-  // Ein ungültiges Token gilt als nicht angemeldet (kein 401), damit die
-  // offenen Anlagen (Solar) auch mit abgelaufener Sitzung sichtbar bleiben.
+  // Anmeldung freiwillig, fail-closed: angemeldet gilt nur, wenn authMiddleware
+  // selbst next() aufruft. Lehnt sie ab (status/json/end/send) oder wirft sie,
+  // wird die Anfrage anonym behandelt und alles, was die Middleware gesetzt hat, geleert.
+  // Ein ungültiges Token ist damit kein 401 (die offene Solaranlage bleibt sichtbar).
   function freiwillig(req, res, next) {
     req.user = null;
     if (!req.headers.authorization) return next();
-    const ersatz = { status() { return ersatz; }, json() { next(); return ersatz; }, end() { next(); return ersatz; }, set() { return ersatz; }, setHeader() {}, once() {}, on() {} };
-    Promise.resolve(auth(req, ersatz, () => next())).catch(() => next());
+    let fertig = false;
+    const weiter = (angemeldet) => {
+      if (fertig) return;
+      fertig = true;
+      if (!angemeldet) { req.user = null; for (const k of ['auth', 'pat', 'appKarte', 'anlage']) delete req[k]; }
+      next();
+    };
+    const ersatz = {
+      statusCode: 200,
+      status() { weiter(false); return ersatz; }, json() { weiter(false); return ersatz; }, end() { weiter(false); return ersatz; },
+      send() { weiter(false); return ersatz; }, sendStatus() { weiter(false); return ersatz; }, redirect() { weiter(false); return ersatz; },
+      set() { return ersatz; }, setHeader() { return ersatz; }, header() { return ersatz; }, once() { return ersatz; }, on() { return ersatz; },
+    };
+    try {
+      Promise.resolve(auth(req, ersatz, () => weiter(true))).catch(() => weiter(false));
+    } catch { weiter(false); }
   }
 
   const fehler = (res, e, wo) => {
@@ -76,7 +91,7 @@ function anlagenRouter(deps = {}) {
         return res.status(req.user ? 403 : 401).json({ error: req.user ? 'Für diese Anlage bist du nicht freigeschaltet.' : 'Bitte anmelden.' });
       }
     } catch (e) { return fehler(res, e, 'rechte'); }
-    req.anlage = a;
+    req.anlagenEintrag = a;
     next();
   }
 
@@ -84,14 +99,14 @@ function anlagenRouter(deps = {}) {
     try {
       const sichtbar = [];
       for (const a of register.anlagen) if (await anlagen.darfSehen(a, req.user, salzDarf)) sichtbar.push(a);
-      const zeilen = await Promise.all(sichtbar.map(async a => anlagen.listenZeile(a, await live.snapshot(a.id))));
+      const zeilen = await Promise.all(sichtbar.map(async a => anlagen.listenZeile(a, anlagen.standFuer(a, await live.snapshot(a.id), req.user), req.user)));
       res.json({ anlagen: zeilen, angemeldet: Boolean(req.user) });
     } catch (e) { fehler(res, e, 'liste'); }
   });
 
   router.get('/:id', freiwillig, anlageZugriff, grenze('lesen', 1200), async (req, res) => {
     try {
-      res.json({ anlage: anlagen.oeffentlich(req.anlage, req.user), stand: await live.snapshot(req.anlage.id) });
+      res.json({ anlage: anlagen.oeffentlich(req.anlagenEintrag, req.user), stand: anlagen.standFuer(req.anlagenEintrag, await live.snapshot(req.anlagenEintrag.id), req.user) });
     } catch (e) { fehler(res, e, 'anlage'); }
   });
 
@@ -104,15 +119,15 @@ function anlagenRouter(deps = {}) {
       'X-Accel-Buffering': 'no',
     });
     res.write('retry: 5000\n\n');
-    const senden = (daten) => { if (!res.writableEnded) res.write(`event: stand\ndata: ${JSON.stringify(daten)}\n\n`); };
-    const ab = live.abonnieren(req.anlage.id, senden);
+    const senden = (daten) => { if (!res.writableEnded) res.write(`event: stand\ndata: ${JSON.stringify(anlagen.standFuer(req.anlagenEintrag, daten, req.user))}\n\n`); };
+    const ab = live.abonnieren(req.anlagenEintrag.id, senden);
     const ende = () => ab();
     req.on('close', ende);
     res.on('error', ende);
   });
 
   router.post('/:id/schalten', auth, express.json({ limit: '2kb' }), kartenVermerk, anlageZugriff, grenze('schalten', 60), async (req, res) => {
-    const a = req.anlage;
+    const a = req.anlagenEintrag;
     if (!anlagen.darfSchalten(req.user)) return res.status(403).json({ error: 'Schalten ist der Technik vorbehalten.' });
     const key = String(req.body?.key || '');
     const wert = req.body?.wert;
