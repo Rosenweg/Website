@@ -1,6 +1,7 @@
 # Wiederverwendbar: Release einer Rosenweg-Android-App automatisch nach einem Merge auf main.
 #
-# Ablauf: Version aus gradle.properties (VERSION_NAME/VERSION_CODE) lesen. Gibt es den Tag
+# Ablauf: Version aus gradle.properties (VERSION_NAME/VERSION_CODE, oder Eingabe version_datei,
+# z.B. app/build.gradle mit versionName/versionCode) lesen. Gibt es den Tag
 # v<VERSION_NAME> schon, passiert nichts (Version unveraendert = kein Release). Sonst wird die
 # Release-APK gebaut, mit dem Rosenweg-Schluessel signiert (Org-Secrets, siehe unten), die
 # Signatur gegen den erwarteten SHA-256 geprueft, das GitHub-Release v<VERSION_NAME> mit der APK
@@ -53,6 +54,12 @@ on:
         description: Erwarteter SHA-256 des Signaturzertifikats (Rosenweg-Schluessel)
         type: string
         default: 7b3bac26e82b6103546b96861dcf1bb89b3239424ff11fdf684975cf78c5a5ae
+      version_datei:
+        description: >-
+          Datei mit der Version: gradle.properties (VERSION_NAME=/VERSION_CODE=) oder eine
+          build.gradle (versionName "..."/versionCode ...)
+        type: string
+        default: gradle.properties
       apps_workflow:
         description: Workflow, der ein Release an /apps schickt (leer = keiner)
         type: string
@@ -115,11 +122,17 @@ jobs:
 
       - name: Version und Voraussetzungen
         id: v
+        env:
+          VERSION_DATEI: ${{ inputs.version_datei }}
         run: |
           set -euo pipefail
-          name=$(sed -n 's/^VERSION_NAME=//p' gradle.properties | tr -d '[:space:]')
-          code=$(sed -n 's/^VERSION_CODE=//p' gradle.properties | tr -d '[:space:]')
-          [ -n "$name" ] || { echo "::error::VERSION_NAME fehlt in gradle.properties"; exit 1; }
+          datei="$VERSION_DATEI"
+          name=$(sed -n 's/^VERSION_NAME=//p' "$datei" | tr -d '[:space:]')
+          code=$(sed -n 's/^VERSION_CODE=//p' "$datei" | tr -d '[:space:]')
+          # build.gradle-Schreibweise: versionName "1.4-x.86" / versionCode 252
+          [ -n "$name" ] || name=$(sed -nE "s/^[[:space:]]*versionName[[:space:]=]+[\"']([^\"']+)[\"'].*/\1/p" "$datei" | head -n 1)
+          [ -n "$code" ] || code=$(sed -nE 's/^[[:space:]]*versionCode[[:space:]=]+([0-9]+).*/\1/p' "$datei" | head -n 1)
+          [ -n "$name" ] || { echo "::error::Version (VERSION_NAME bzw. versionName) fehlt in $datei"; exit 1; }
           tag="v$name"
           echo "Version $name (Code $code), Tag $tag"
           echo "name=$name" >> "$GITHUB_OUTPUT"; echo "code=$code" >> "$GITHUB_OUTPUT"; echo "tag=$tag" >> "$GITHUB_OUTPUT"
