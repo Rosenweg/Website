@@ -34,7 +34,7 @@ const { authMiddleware } = require('../middleware/auth');
 const kartenAdmin = require('../lib/kartenadmin'); // Admin-Aktionen mit der Karte
 const { isTechnik } = require('../lib/groups');
 const P = require('../lib/stationprotokoll');
-const { befehlAnlegen, darfBefehle } = require('../lib/stationbefehle'); // Prüfungen + Anlegen: derselbe Weg wie beim Ablauf „Sicherung starten“
+const { befehlAnlegen } = require('../lib/stationbefehle'); // Prüfungen + Anlegen: derselbe Weg wie beim Ablauf „Sicherung starten“
 const kerberos = require('../lib/kerberos');
 
 const STATION_PREFIX = 'rw_station_';
@@ -281,7 +281,7 @@ module.exports = function stationenV2(intern) {
   // auch Präsident und Admin zulässt: ein Neustart oder Abmelden trifft
   // jemanden, der gerade davorsitzt (Stefan, 27.11.2026: „nur Technik").
   function nurTechnikGruppe(req, res, next) {
-    if (!darfBefehle(req.user)) return res.status(403).json({ error: 'Befehle an Geräte nur für die Gruppe technik' });
+    if (!isTechnik(req.user?.groups || [])) return res.status(403).json({ error: 'Befehle an Geräte nur für die Gruppe technik' });
     kartenAdmin.vermerken(req, res); // mit der Karte: Protokoll + Quittung
     next();
   }
