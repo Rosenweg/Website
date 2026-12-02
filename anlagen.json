@@ -1,0 +1,493 @@
+{
+  "_hinweis": "Register der Anlagen-Ansicht (api/lib/anlagen.js). Felder mit _ sind Notizen. gruppen: null = für alle (auch ohne Anmeldung); Liste = Authentik-Gruppen; \"salz\" = wer im Salzvorrat buchen darf (routes/salz.js). Es werden nur hier eingetragene Werte abgefragt; schaltbar nur bei Schaltern am ioBroker.",
+  "anlagen": [
+    {
+      "id": "heizung-r9",
+      "name": "Heizung Rosenweg 9",
+      "haus": "r9",
+      "haus_name": "Rosenweg 9",
+      "beschreibung": "Kombispeicher, Heizstab (PV), Warmwasserpumpe, Lüfter, Gaswarner und Raumklima im Heizungsraum",
+      "gruppen": [
+        "technik",
+        "präsident",
+        "praesident",
+        "r9-bewohner",
+        "r9-eigentuemer",
+        "stweg3-eigentuemer",
+        "stweg3-ausschuss"
+      ],
+      "quelle": "iobroker",
+      "schema": {
+        "datei": "/img/anlagen/heizung-r9.svg",
+        "breit": 1000,
+        "hoch": 600,
+        "hochformat": {
+          "datei": "/img/anlagen/heizung-r9-hoch.svg",
+          "breit": 400,
+          "hoch": 640
+        }
+      },
+      "technik_link": "https://heizung.rosenweg9.ch/web.0/heizung/index.html?v=3",
+      "werte": [
+        {
+          "key": "toben",
+          "label": "Speicher oben",
+          "state": "shelly.0.shellyplus1pm#80646fe14b60#1.Ext.temperature100C",
+          "einheit": "°C",
+          "gruppe": "Speicher",
+          "typ": "zahl",
+          "dez": 1
+        },
+        {
+          "key": "tunten",
+          "label": "Speicher unten",
+          "state": "shelly.0.shellyplus1pm#80646fe14b60#1.Ext.temperature101C",
+          "einheit": "°C",
+          "gruppe": "Speicher",
+          "typ": "zahl",
+          "dez": 1
+        },
+        {
+          "key": "heiz",
+          "label": "Heizstab (PV-Überschuss)",
+          "state": "mqtt.0.energy.r9.heizstab.power_w",
+          "einheit": "kW",
+          "gruppe": "Heizstab",
+          "typ": "zahl",
+          "faktor": 0.001,
+          "dez": 2,
+          "an_ab": 0.05,
+          "hinweis": "Nur Anzeige: SmartFox regelt per PV-Überschuss"
+        },
+        {
+          "key": "heiz_modus",
+          "label": "Heizstab Modus",
+          "state": "0_userdata.0.heizstab.mode",
+          "gruppe": "Heizstab",
+          "typ": "text",
+          "texte": {
+            "auto": "Auto",
+            "manuell": "Manuell"
+          }
+        },
+        {
+          "key": "heiz_hand",
+          "label": "Heizstab Hand",
+          "state": "0_userdata.0.heizstab.manual_on",
+          "gruppe": "Heizstab",
+          "typ": "bool",
+          "texte": {
+            "true": "EIN",
+            "false": "AUS"
+          }
+        },
+        {
+          "key": "ww",
+          "label": "Warmwasserpumpe",
+          "state": "shelly.0.shellyplus1pm#cc7b5c822810#1.Relay0.Switch",
+          "gruppe": "Warmwasserpumpe",
+          "typ": "bool",
+          "texte": {
+            "true": "EIN",
+            "false": "AUS"
+          },
+          "schaltbar": true
+        },
+        {
+          "key": "ww_w",
+          "label": "Warmwasserpumpe Leistung",
+          "state": "shelly.0.shellyplus1pm#cc7b5c822810#1.Relay0.Power",
+          "einheit": "W",
+          "gruppe": "Warmwasserpumpe",
+          "typ": "zahl",
+          "dez": 1
+        },
+        {
+          "key": "luf",
+          "label": "Lüfter Heizraum",
+          "state": "shelly.0.shellyplus1pm#cc7b5c82c974#1.Relay0.Switch",
+          "gruppe": "Lüfter Heizraum",
+          "typ": "bool",
+          "texte": {
+            "true": "EIN",
+            "false": "AUS"
+          },
+          "schaltbar": true
+        },
+        {
+          "key": "luf_w",
+          "label": "Lüfter Leistung",
+          "state": "shelly.0.shellyplus1pm#cc7b5c82c974#1.Relay0.Power",
+          "einheit": "W",
+          "gruppe": "Lüfter Heizraum",
+          "typ": "zahl",
+          "dez": 1
+        },
+        {
+          "key": "gas",
+          "label": "Gaswarner",
+          "state": "shelly.0.SHGS-1#3C6105F68C94#1.Gas.AlarmState",
+          "gruppe": "Gaswarner",
+          "typ": "gas"
+        },
+        {
+          "key": "gas_ppm",
+          "label": "Gaskonzentration",
+          "state": "shelly.0.SHGS-1#3C6105F68C94#1.Gas.Concentration",
+          "einheit": "ppm",
+          "gruppe": "Gaswarner",
+          "typ": "zahl",
+          "dez": 0
+        },
+        {
+          "key": "kl_t",
+          "label": "Raumtemperatur",
+          "state": "shelly.0.shellyplus1pm#08b61fccf7a0#1.Temperature0.Celsius",
+          "einheit": "°C",
+          "gruppe": "Raumklima",
+          "typ": "zahl",
+          "dez": 1,
+          "warn": {
+            "gelb": 40,
+            "rot": 45
+          }
+        },
+        {
+          "key": "kl_h",
+          "label": "Luftfeuchte",
+          "state": "shelly.0.shellyplus1pm#08b61fccf7a0#1.Humidity0.Relative",
+          "einheit": "% rH",
+          "gruppe": "Raumklima",
+          "typ": "zahl",
+          "dez": 0
+        }
+      ],
+      "kurz": [
+        "toben",
+        "tunten",
+        "heiz"
+      ]
+    },
+    {
+      "id": "solar-r9",
+      "name": "Solaranlage Rosenweg 9",
+      "haus": "r9",
+      "haus_name": "Rosenweg 9",
+      "beschreibung": "Module, Wechselrichter, Hauptverteilung, Netz, Allgemein, Heizstab und Überschuss-Verbraucher. Leistung und Tageswerte; Wohnungs- und Hobbyraumzähler nie.",
+      "gruppen": null,
+      "quelle": "energie",
+      "energie_anlage": "r9",
+      "schema": {
+        "datei": "/img/anlagen/solar-r9.svg",
+        "breit": 1000,
+        "hoch": 640,
+        "hochformat": {
+          "datei": "/img/anlagen/solar-r9-hoch.svg",
+          "breit": 400,
+          "hoch": 900
+        }
+      },
+      "werte": [
+        {
+          "key": "prod",
+          "label": "Module (Produktion)",
+          "topic": "solar/production_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Erzeugung"
+        },
+        {
+          "key": "wr1",
+          "label": "Wechselrichter 1",
+          "topic": "solar/wr1_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Erzeugung"
+        },
+        {
+          "key": "wr2",
+          "label": "Wechselrichter 2",
+          "topic": "solar/wr2_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Erzeugung"
+        },
+        {
+          "key": "haus",
+          "label": "Leistung Haus",
+          "topic": "solar/consumption_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Haus"
+        },
+        {
+          "key": "netz",
+          "label": "Netz",
+          "topic": "solar/grid_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Haus",
+          "richtung": {
+            "neg": "Einspeisung",
+            "pos": "Bezug"
+          },
+          "abs": true
+        },
+        {
+          "key": "eigen",
+          "label": "Eigenverbrauch",
+          "topic": "solar/self_pct",
+          "einheit": "%",
+          "faktor": 1,
+          "dez": 0,
+          "typ": "zahl",
+          "gruppe": "Haus"
+        },
+        {
+          "key": "allg",
+          "label": "Zähler Allgemein",
+          "topic": "meter/r9-allgemein/power_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Haus"
+        },
+        {
+          "key": "heizstab",
+          "label": "Unterzähler Heizstab",
+          "topic": "meter/r9-heizstab/power_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Haus"
+        },
+        {
+          "key": "prod_heute",
+          "label": "Produktion heute",
+          "topic": "solar/today_production_kwh",
+          "einheit": "kWh",
+          "faktor": 1,
+          "dez": 1,
+          "typ": "zahl",
+          "gruppe": "Erzeugung"
+        },
+        {
+          "key": "einsp_heute",
+          "label": "Einspeisung heute",
+          "topic": "solar/today_feed_in_kwh",
+          "einheit": "kWh",
+          "faktor": 1,
+          "dez": 1,
+          "typ": "zahl",
+          "gruppe": "Haus"
+        },
+        {
+          "key": "allg_heute",
+          "label": "Allgemein heute",
+          "topic": "meter/r9-allgemein/today_kwh",
+          "einheit": "kWh",
+          "faktor": 1,
+          "dez": 1,
+          "typ": "zahl",
+          "gruppe": "Haus"
+        },
+        {
+          "key": "heizstab_heute",
+          "label": "Heizstab heute",
+          "topic": "meter/r9-heizstab/today_kwh",
+          "einheit": "kWh",
+          "faktor": 1,
+          "dez": 1,
+          "typ": "zahl",
+          "gruppe": "Haus"
+        },
+        {
+          "key": "u_eg1",
+          "label": "EG Wohnung 1",
+          "topic": "ueberschuss/eg1/total_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        },
+        {
+          "key": "u_eg2",
+          "label": "EG Wohnung 2",
+          "topic": "ueberschuss/eg2/total_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        },
+        {
+          "key": "u_eg3",
+          "label": "EG Wohnung 3",
+          "topic": "ueberschuss/eg3/total_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        },
+        {
+          "key": "u_1og1",
+          "label": "1.OG Wohnung 1",
+          "topic": "ueberschuss/1og1/total_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        },
+        {
+          "key": "u_1og2",
+          "label": "1.OG Wohnung 2",
+          "topic": "ueberschuss/1og2/total_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        },
+        {
+          "key": "u_1og3",
+          "label": "1.OG Wohnung 3",
+          "topic": "ueberschuss/1og3/total_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        },
+        {
+          "key": "u_2og1",
+          "label": "2.OG Wohnung 1",
+          "topic": "ueberschuss/2og1/total_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        },
+        {
+          "key": "u_2og2",
+          "label": "2.OG Wohnung 2",
+          "topic": "ueberschuss/2og2/total_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        },
+        {
+          "key": "u_2og3",
+          "label": "2.OG Wohnung 3",
+          "topic": "ueberschuss/2og3/total_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        },
+        {
+          "key": "u_hobby",
+          "label": "Hobbyraum",
+          "topic": "ueberschuss/hobbyraum/total_w",
+          "einheit": "kW",
+          "faktor": 0.001,
+          "dez": 2,
+          "typ": "zahl",
+          "gruppe": "Überschuss-Verbraucher"
+        }
+      ],
+      "kurz": [
+        "prod",
+        "netz",
+        "haus"
+      ]
+    },
+    {
+      "id": "enthaertung-r9",
+      "name": "Enthärtung Rosenweg 9",
+      "haus": "r9",
+      "haus_name": "Rosenweg 9",
+      "beschreibung": "Salzvorrat der Enthärtungsanlage: Bestand, Verbrauch, Reichweite. Gebucht wird mit der App Rosenweg Salz.",
+      "gruppen": "salz",
+      "quelle": "salz",
+      "lager": "haus9",
+      "schema": {
+        "datei": "/img/anlagen/enthaertung-r9.svg",
+        "breit": 1000,
+        "hoch": 500,
+        "hochformat": {
+          "datei": "/img/anlagen/enthaertung-r9-hoch.svg",
+          "breit": 400,
+          "hoch": 560
+        }
+      },
+      "werte": [
+        {
+          "key": "bestand",
+          "label": "Bestand",
+          "feld": "bestand_saecke",
+          "einheit": "Säcke",
+          "typ": "zahl",
+          "dez": 0,
+          "gruppe": "Salzlager"
+        },
+        {
+          "key": "bestand_kg",
+          "label": "Bestand",
+          "feld": "bestand_kg",
+          "einheit": "kg",
+          "typ": "zahl",
+          "dez": 0,
+          "gruppe": "Salzlager"
+        },
+        {
+          "key": "reichweite",
+          "label": "Reichweite",
+          "feld": "reichweite_wochen",
+          "einheit": "Wochen",
+          "typ": "zahl",
+          "dez": 1,
+          "gruppe": "Verbrauch"
+        },
+        {
+          "key": "verbrauch",
+          "label": "Verbrauch",
+          "feld": "verbrauch_kg_woche",
+          "einheit": "kg/Woche",
+          "typ": "zahl",
+          "dez": 1,
+          "gruppe": "Verbrauch"
+        },
+        {
+          "key": "naechster",
+          "label": "Nächster Sack etwa",
+          "feld": "naechster_sack",
+          "typ": "datum",
+          "gruppe": "Verbrauch"
+        }
+      ],
+      "kurz": [
+        "bestand",
+        "reichweite"
+      ]
+    }
+  ]
+}

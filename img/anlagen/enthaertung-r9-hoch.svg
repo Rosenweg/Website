@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 560" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Anlagenschema Enthärtung Rosenweg 9 (Hochformat)">
+    <text x="20" y="34" class="lbl" font-size="13">Hartwasser ›</text>
+    <path class="pipe" d="M 20 48 H 80"/>
+    <rect x="80" y="20" width="240" height="120" rx="12" fill="#14284a" stroke="#33507e" stroke-width="2.5"/>
+    <text x="200" y="76" class="cardttl" text-anchor="middle" fill="#eaf2ff">Enthärter</text>
+    <text x="200" y="100" class="lbl" font-size="12" text-anchor="middle">Harzbehälter</text>
+    <path class="pipe" d="M 320 48 H 380"/>
+    <text x="380" y="34" class="lbl" font-size="13" text-anchor="end">› Weichwasser</text>
+    <path class="pipe" d="M 200 140 V 170"/>
+    <rect x="80" y="170" width="240" height="130" rx="12" fill="#101c33" stroke="#33507e" stroke-width="2.5"/>
+    <text x="200" y="198" class="cardttl" text-anchor="middle">🧂 Salzbehälter</text>
+    <rect x="100" y="214" width="200" height="72" rx="6" fill="#e5e7eb" opacity=".85"/>
+    <text x="200" y="258" class="val" font-size="22" text-anchor="middle" style="fill:#0b1220"><tspan data-wert="bestand">–</tspan><tspan font-size="12" dx="3">Säcke</tspan></text>
+
+    <rect x="20" y="324" width="170" height="92" rx="8" class="card"/>
+    <text x="32" y="346" class="cardttl">Bestand</text>
+    <text x="32" y="382" class="val" font-size="26"><tspan data-wert="bestand">–</tspan><tspan class="unit" dx="3">Säcke</tspan></text>
+    <text x="32" y="404" class="lbl" font-size="12"><tspan data-wert="bestand_kg">–</tspan><tspan class="unit" dx="3">kg</tspan></text>
+    <rect x="210" y="324" width="170" height="92" rx="8" class="card"/>
+    <text x="222" y="346" class="cardttl">Reichweite</text>
+    <text x="222" y="382" class="val" font-size="26"><tspan data-wert="reichweite">–</tspan><tspan class="unit" dx="3">Wo.</tspan></text>
+    <text x="222" y="404" class="lbl" font-size="12"><tspan data-wert="verbrauch">–</tspan><tspan class="unit" dx="3">kg/Woche</tspan></text>
+    <rect x="20" y="432" width="360" height="82" rx="8" class="card"/>
+    <text x="32" y="454" class="cardttl">Nächster Sack einfüllen</text>
+    <text x="32" y="492" class="val" font-size="24" data-wert="naechster">–</text>
+    <text x="20" y="540" class="unit">Gebucht wird mit der App Rosenweg Salz</text>
+</svg>

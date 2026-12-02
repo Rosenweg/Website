@@ -48,6 +48,8 @@ COPY api/scripts/ ./scripts/
 COPY site-config.json ./
 # Register der Rosenweg-Apps (lib/appregister.js, GET /api/apps/register; die PBX holt es dort)
 COPY apps-register.json ./
+# Register der Anlagen-Ansicht (lib/anlagen.js, GET /api/anlagen)
+COPY anlagen.json ./
 # nav.js ist die einzige Quelle der Seitenliste; die Stationen leiten
 # daraus ihre Programme ab (lib/stationapps.js).
 COPY js/nav.js ./nav.js
