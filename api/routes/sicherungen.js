@@ -332,6 +332,9 @@ async function ssh({ ziel, schluessel, knownHosts, befehl, eingabe = null, sendE
       kind.stderr.on('data', (c) => { if (err.length < 16 * 1024) err += c; });
       kind.on('error', (e) => { clearTimeout(t); resolve({ code: -1, out, err: e.message }); });
       kind.on('close', (code) => { clearTimeout(t); resolve({ code, out, err }); });
+      // Beendet sich ssh, bevor es die Eingabe gelesen hat (Verbindung abgelehnt), meldet stdin EPIPE:
+      // das ist kein Absturz, der Exit-Code von ssh sagt es schon.
+      kind.stdin.on('error', () => {});
       if (eingabe != null) kind.stdin.end(eingabe); else kind.stdin.end();
     });
   } finally { frei(); }
