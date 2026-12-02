@@ -399,28 +399,38 @@ def fstrim_ct(ip, ct):
         return "nach %d s abgebrochen (timeout), Sperre geloest" % t
     return (p.stdout.strip() or p.stderr.strip())[-80:]
 
-GRADLE_SH = r"""
-id runner >/dev/null 2>&1 || exit 0
+# Sicherheit: /home/runner gehoert dem Benutzer runner, dessen Jobs Dateien/Verzeichnisse durch Symlinks
+# ersetzen koennen. Darum liest und schreibt der ganze Schritt als runner (nie als root), lehnt Symlinks
+# ab und ersetzt die Datei atomar per mktemp im selben Verzeichnis + mv (ersetzt einen Symlink selbst).
+GRADLE_INNEN_SH = r"""
 for n in "$@"; do
   case "$n" in rosenweg-runner-[0-9]*) ;; *) continue;; esac
   d=/home/runner/.gradle-$n; f=$d/gradle.properties
-  [ -d "$d" ] || install -d -o runner -g runner -m 755 "$d" || continue
-  neu=$(mktemp)
-  { [ -f "$f" ] && grep -v -E '^(org\.gradle\.jvmargs|kotlin\.daemon\.jvmargs|org\.gradle\.workers\.max)[=:]' "$f"
+  if [ -L "$d" ] || [ -L "$f" ]; then echo "SYMLINK $d uebersprungen"; continue; fi
+  [ -d "$d" ] || mkdir -m 755 "$d" || continue
+  if [ -e "$f" ] && [ ! -f "$f" ]; then echo "SYMLINK $f keine normale Datei, uebersprungen"; continue; fi
+  neu=$(mktemp "$d/.gradle.properties.XXXXXX") || continue
+  { [ -f "$f" ] && grep -v -E "^(org\.gradle\.jvmargs|kotlin\.daemon\.jvmargs|org\.gradle\.workers\.max)[=:]" "$f"
     printf '%s\n' "org.gradle.jvmargs=$GRADLE_JVMARGS" "kotlin.daemon.jvmargs=$KOTLIN_JVMARGS" "org.gradle.workers.max=$GRADLE_WORKERS"; } > "$neu"
-  cmp -s "$neu" "$f" 2>/dev/null || { install -o runner -g runner -m 644 "$neu" "$f" && echo "GESETZT $f"; }
-  rm -f "$neu"
+  chmod 644 "$neu"
+  if cmp -s "$neu" "$f" 2>/dev/null; then rm -f "$neu"; else mv -f "$neu" "$f" && echo "GESETZT $f" || rm -f "$neu"; fi
 done
+"""
+# aeusserer Teil (root): nur Benutzerwechsel, kein Pfadzugriff
+GRADLE_SH = r"""
+id runner >/dev/null 2>&1 || exit 0
+innen=$1; shift
+exec runuser -u runner -- sh -c "$innen" x "$@"
 """
 
 def gradle_grenzen(ip, ct, rs):
     """Heap-/Worker-Grenzen in ~/.gradle-<runner>/gradle.properties sicherstellen (idempotent; Flutter-Projekte setzen -Xmx8G)."""
     if TROCKEN: return []
     cmd = ["pct", "exec", ct, "--", "env", "GRADLE_JVMARGS=" + E["GRADLE_JVMARGS"], "KOTLIN_JVMARGS=" + E["KOTLIN_JVMARGS"],
-           "GRADLE_WORKERS=" + E["GRADLE_WORKERS"], "sh", "-c", GRADLE_SH, "x"] + [r["name"] for r in rs]
+           "GRADLE_WORKERS=" + E["GRADLE_WORKERS"], "sh", "-c", GRADLE_SH, "x", GRADLE_INNEN_SH] + [r["name"] for r in rs]
     p = subprocess.run(ct_befehl(ip, cmd), capture_output=True, text=True, timeout=60)
-    zeilen = [z for z in p.stdout.splitlines() if z.startswith("GESETZT")]
-    for z in zeilen: log("Gradle-Grenzen: " + z)
+    zeilen = [z for z in p.stdout.splitlines() if z.startswith(("GESETZT", "SYMLINK"))]
+    for z in zeilen: log("Gradle-Grenzen: " + z, err=z.startswith("SYMLINK"))
     return zeilen
 
 def messen_vm(vmid):
