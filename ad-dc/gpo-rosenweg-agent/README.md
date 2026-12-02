@@ -13,7 +13,7 @@ Testplan für win11-1: rosenweg-agent `docs/windows.md`.
 |---|---|---|
 | `kerberos-dienstkonto.sh` | dc1, root, einmal | Konto `stationen-api`, SPN `HTTP/www.rosenweg4303.ch`, nur AES, Keytab |
 | `einrichten.sh` | dc1, root, je neue Fassung | GPO anlegen, an OU=Windows hängen, Dateien ins SYSVOL, Version hoch |
-| `agent-installieren.ps1` | jeder PC, SYSTEM, beim Start und zweimal täglich | prüfen, installieren, aktualisieren, bei `AUS` entfernen |
+| `agent-installieren.ps1` | jeder PC, SYSTEM, beim Start und zweimal täglich | prüfen, installieren, aktualisieren (Dienst und Tray-Programm), bei `AUS` entfernen |
 
 ## Einrichten
 
