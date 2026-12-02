@@ -80,6 +80,7 @@ const { createSemaphore } = require('../lib/utils');
 const S = require('../lib/sicherungen');
 const V = require('../lib/sicherungen-vm');
 const A = require('../lib/sicherungen-ablauf');
+const B = require('../lib/stationbefehle');
 const P = require('../lib/stationprotokoll');
 
 const a = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -980,15 +981,17 @@ async function befehlLesen(id) {
   return r.rows[0] || null;
 }
 
-/** Einen Befehl an den Rosenweg-Agenten anlegen (wie POST /api/stations/v2/admin/:id/befehle). */
-async function agentBefehl(stationId, art, parameter, wen) {
-  const e = P.befehlPruefen(art, parameter, 'windows');
-  if (e.fehler) throw new Error(e.fehler);
-  const r = await pool.query(`INSERT INTO station_befehle (station_id, art, parameter, angelegt_von, gueltig_bis)
-                              VALUES ($1, $2, $3::jsonb, $4, NOW() + make_interval(mins => $5)) RETURNING id`,
-  [stationId, e.wert.art, JSON.stringify(e.wert.parameter), wen || AUTO, e.wert.minuten]);
-  await ereignis(stationId, 'befehl-angelegt', wen, `${P.BEFEHLE[art].titel} (Ablauf „Sicherung starten“)`);
-  return Number(r.rows[0].id);
+/**
+ * Einen Befehl an den Rosenweg-Agenten anlegen — über denselben Helfer wie POST
+ * /api/stations/v2/admin/:id/befehle (lib/stationbefehle.js: Station, Probebetrieb, Plattform,
+ * Begrenzung offener Befehle, Ereignisprotokoll). Wer Agent-Befehle schicken darf (nur Gruppe
+ * technik), wurde beim Start des Ablaufs geprüft: nur dann ist mit_agent gesetzt.
+ */
+async function agentBefehl(row, art, parameter) {
+  if (!row.mit_agent) throw new Error('Dieser Ablauf darf keine Agent-Befehle schicken');
+  const r = await B.befehlAnlegen({ pool, ereignis }, row.station_id, art, parameter, row.gestartet_von || AUTO);
+  if (r.code !== 201) throw new Error(r.body.error);
+  return Number(r.body.id);
 }
 
 /** Noch nicht abgeholte Befehle dieses Ablaufs zurückziehen (der PC soll sie später nicht mehr ausführen). */
@@ -1056,7 +1059,8 @@ async function ablaufSchritt(row) {
       if (!row.vorb_befehl_id) {
         const off = A.agentOffline((await agentStand())?.gesehen_am);
         if (off.offline) return aus('fehler', M.agentOffline(off.minuten), false);
-        const id = await agentBefehl(z.id, 'sicherung_vorbereiten', {}, wen);
+        const id = await agentBefehl(row, 'sicherung_vorbereiten', {}).catch((e) => e);
+        if (id instanceof Error) return aus('fehler', `Der Befehl an den PC ging nicht: ${id.message}`, false);
         await ablaufAendern(row, { vorb_befehl_id: id, meldung: M.vorbereitenWarten });
         return false;
       }
@@ -1112,7 +1116,8 @@ async function ablaufSchritt(row) {
       if (!row.netz_befehl_id) {
         const off = A.agentOffline((await agentStand())?.gesehen_am);
         if (off.offline) return aus('fehler', M.agentOffline(off.minuten));
-        const id = await agentBefehl(z.id, 'netzstart_einmal', { verzoegerung_sekunden: 120, text: 'Sicherung des PCs' }, wen);
+        const id = await agentBefehl(row, 'netzstart_einmal', { verzoegerung_sekunden: 120, text: 'Sicherung des PCs' }).catch((e) => e);
+        if (id instanceof Error) return aus('fehler', `Der Netzstart-Befehl an den PC ging nicht: ${id.message}`);
         await ablaufAendern(row, { netz_befehl_id: id, meldung: M.netzstartWarten });
         return false;
       }
@@ -1677,7 +1682,10 @@ function sicherungenRouter(deps = {}) {
     if (aktiverLauf(p.lauf)) return res.status(409).json({ error: 'Für diesen PC läuft schon eine Sicherung' });
     if (await jobLaeuft(p.id)) return res.status(409).json({ error: 'Für diesen PC läuft gerade eine Wiederherstellung oder Umstellung – bitte erst danach' });
     const ag = z.eigen ? null : (await agentInfos()).get(z.id);
-    const mitAgent = Boolean(ag && ag.kann_netzstart);
+    // Agent-Befehle (vorbereiten, Netzstart) darf nur die Gruppe technik schicken — wie auf /stationen.
+    // Präsident und Admin dürfen vormerken und sichern, also läuft der Ablauf für sie mit Netzstart von Hand.
+    const agentMoeglich = Boolean(ag && ag.kann_netzstart);
+    const mitAgent = agentMoeglich && B.darfBefehle(req.user);
     let row;
     try {
       const r = await pool.query(`
@@ -1690,6 +1698,10 @@ function sicherungenRouter(deps = {}) {
       throw err;
     }
     await ereignis(p.id, 'sicherung-ablauf-gestartet', wer(req), `Ablauf „Sicherung starten“ (${mitAgent ? 'mit Rosenweg-Agent' : 'Netzstart von Hand'})`);
+    if (agentMoeglich && !mitAgent) {
+      await pool.query(`UPDATE pc_sicherung_ablauf SET hinweise = $2 WHERE id = $1`, [row.id, JSON.stringify([A.MELDUNG.nurTechnikAgent])]);
+      row.hinweise = [A.MELDUNG.nurTechnikAgent];
+    }
     await ablaufVoran(row, 1); // der erste Schritt gleich; der Rest im Takt
     res.status(201).json({ ok: true, ablauf: A.ablaufZeile(row) });
   }));

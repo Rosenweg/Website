@@ -34,6 +34,7 @@ const { authMiddleware } = require('../middleware/auth');
 const kartenAdmin = require('../lib/kartenadmin'); // Admin-Aktionen mit der Karte
 const { isTechnik } = require('../lib/groups');
 const P = require('../lib/stationprotokoll');
+const { befehlAnlegen, darfBefehle } = require('../lib/stationbefehle'); // Prüfungen + Anlegen: derselbe Weg wie beim Ablauf „Sicherung starten“
 const kerberos = require('../lib/kerberos');
 
 const STATION_PREFIX = 'rw_station_';
@@ -280,12 +281,11 @@ module.exports = function stationenV2(intern) {
   // auch Präsident und Admin zulässt: ein Neustart oder Abmelden trifft
   // jemanden, der gerade davorsitzt (Stefan, 27.11.2026: „nur Technik").
   function nurTechnikGruppe(req, res, next) {
-    if (!isTechnik(req.user?.groups || [])) return res.status(403).json({ error: 'Befehle an Geräte nur für die Gruppe technik' });
+    if (!darfBefehle(req.user)) return res.status(403).json({ error: 'Befehle an Geräte nur für die Gruppe technik' });
     kartenAdmin.vermerken(req, res); // mit der Karte: Protokoll + Quittung
     next();
   }
   const wer = (req) => req.user?.email || req.user?.name || 'unbekannt';
-  const OFFEN_MAX = 10;
 
   router.get('/admin/:id/befehle', authMiddleware, nurTechnikGruppe, a(async (req, res) => {
     await ensureSchema();
@@ -298,26 +298,8 @@ module.exports = function stationenV2(intern) {
 
   router.post('/admin/:id/befehle', authMiddleware, nurTechnikGruppe, a(async (req, res) => {
     await ensureSchema();
-    const { rows: [st] } = await pool.query(
-      'SELECT id, agent_protokoll, agent_plattform, agent_modus FROM stations WHERE id = $1 AND revoked_at IS NULL', [req.params.id]);
-    if (!st) return res.status(404).json({ error: 'Station nicht gefunden' });
-    if (st.agent_modus === 'parallel') return res.status(409).json({ error: 'Der neue Agent läuft hier nur zur Probe neben dem alten — Befehle gibt es erst nach der Umstellung' });
-    const plattform = Number(st.agent_protokoll) === P.PROTOKOLL ? st.agent_plattform : null;
-    const e = P.befehlPruefen(String(req.body?.art || ''), req.body?.parameter, plattform);
-    if (e.fehler) return res.status(400).json({ error: e.fehler });
-    const offen = await pool.query(
-      'SELECT COUNT(*)::int AS n FROM station_befehle WHERE station_id = $1 AND abgeholt_am IS NULL AND erledigt_am IS NULL', [st.id]);
-    if (offen.rows[0].n >= OFFEN_MAX) return res.status(429).json({ error: 'Schon zu viele offene Befehle für diese Station' });
-    const { rows: [b] } = await pool.query(
-      `INSERT INTO station_befehle (station_id, art, parameter, angelegt_von, gueltig_bis)
-       VALUES ($1, $2, $3::jsonb, $4, NOW() + make_interval(mins => $5))
-       RETURNING id, art, parameter, angelegt_von, angelegt_am, gueltig_bis`,
-      [st.id, e.wert.art, JSON.stringify(e.wert.parameter), wer(req), e.wert.minuten]);
-    const titel = P.BEFEHLE[e.wert.art].titel;
-    const zusatz = e.wert.parameter.text ? `: ${e.wert.parameter.text}` : '';
-    await ereignis(st.id, 'befehl-angelegt', wer(req), `${titel}${zusatz}`);
-    console.log(`[stationen-v2] Befehl ${e.wert.art} an '${st.id}' von ${wer(req)}`);
-    res.status(201).json(b);
+    const r = await befehlAnlegen({ pool, ereignis }, req.params.id, String(req.body?.art || ''), req.body?.parameter, wer(req));
+    res.status(r.code).json(r.body);
   }));
 
   router.delete('/admin/:id/befehle/:bid', authMiddleware, nurTechnikGruppe, a(async (req, res) => {

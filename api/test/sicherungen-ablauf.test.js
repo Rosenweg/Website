@@ -50,7 +50,7 @@ const leer = { l_id: null, l_vmid: null, l_sid: null, l_adresse: null, l_von: nu
 const db = {};
 function zuruecksetzen() {
   Object.assign(db, {
-    rows: [], befehle: [], ereignisse: [], nextAblauf: 1, nextBefehl: 100, lauf: null, inventar: null, laeufe: 0,
+    gruppen: ['technik'], rows: [], befehle: [], ereignisse: [], nextAblauf: 1, nextBefehl: 100, lauf: null, inventar: null, laeufe: 0,
     stationen: [
       { id: 'win-1', role: 'windows', hostname: 'R9-PC1', haus: '9', standort: null, hardware: { macs: { eth0: 'a8:bb:cc:dd:ee:01' } }, last_seen_ip: null, status: 'aktiv', eigen: false, p_mac: null, p_adresse: '10.9.9.1', p_vmid: 9001 },
       { id: 'eigen-1', role: 'eigen', hostname: 'Büro-PC', haus: null, standort: null, hardware: null, last_seen_ip: null, status: null, eigen: true, p_mac: 'a8:bb:cc:dd:ee:02', p_adresse: '10.9.9.2', p_vmid: 9002 },
@@ -74,6 +74,9 @@ async function query(sql, p = []) {
   }
   if (s.includes('FROM stations s LEFT JOIN LATERAL')) return { rows: [{ id: 'win-1', ...db.agent }] };
   if (s.startsWith('SELECT agent_inventar')) return { rows: [{ v: db.inventar }] };
+  if (s.startsWith('SELECT id, agent_protokoll, agent_plattform, agent_modus FROM stations WHERE id = $1')) return { rows: [{ id: p[0], ...db.agent }] };
+  if (s.startsWith('SELECT COUNT(*)::int AS n FROM station_befehle')) return { rows: [{ n: db.befehle.filter((b) => b.station_id === p[0] && !b.abgeholt_am && !b.erledigt_am).length }] };
+  if (s === 'UPDATE pc_sicherung_ablauf SET hinweise = $2 WHERE id = $1') { db.rows.find((r) => r.id === Number(p[0])).hinweise = JSON.parse(p[1]); return { rows: [] }; }
   if (s.startsWith('INSERT INTO station_befehle')) {
     const b = { id: db.nextBefehl++, station_id: p[0], art: p[1], parameter: JSON.parse(p[2]), angelegt_von: p[3], gueltig_bis: new Date(Date.now() + p[4] * 60000), abgeholt_am: null, erledigt_am: null, ergebnis: null, ergebnis_text: null };
     db.befehle.push(b); return { rows: [{ id: b.id }] };
@@ -121,7 +124,7 @@ async function query(sql, p = []) {
 }
 const reg = (modul, exports) => { const pfad = require.resolve(modul); require.cache[pfad] = { id: pfad, filename: pfad, loaded: true, exports }; };
 reg('../lib/db', { pool: { query, connect: async () => ({ query, release() {} }) }, auditCtx: () => ({}) });
-reg('../middleware/auth', { authMiddleware: (req, res, next) => { req.user = { email: 'technik@example.org', groups: ['technik'] }; next(); } });
+reg('../middleware/auth', { authMiddleware: (req, res, next) => { req.user = { email: 'technik@example.org', groups: db.gruppen }; next(); } });
 const { sicherungenRouter, alleNachfuehren } = require('../routes/sicherungen');
 const A = require('../lib/sicherungen-ablauf');
 
@@ -543,6 +546,45 @@ test('Abbrechen beim Warten auf den Netzstart von Hand: erlaubt, Vormerkung zur�
   assert.ok(sshLog().some((z) => /^pxe@ct135\|entfernen /.test(z)));
 });
 
+// ─── Rechte: Agent-Befehle nur für die Gruppe technik ───────────────
+
+test('Präsident (nicht technik): Ablauf läuft mit Netzstart von Hand, es entsteht kein Agent-Befehl', async () => {
+  db.gruppen = ['präsident'];
+  const r = await rufen('POST', '/pcs/win-1/ablauf');
+  assert.equal(r.code, 201, JSON.stringify(r.d));
+  assert.equal(r.d.ablauf.mit_agent, false);
+  assert.equal(r.d.ablauf.manuell, true);
+  assert.equal(r.d.ablauf.schritt, 'warten');
+  assert.match(r.d.ablauf.hinweise.join(' '), /nur die Gruppe technik/);
+  await takt();
+  await takt();
+  assert.equal(db.befehle.length, 0, 'kein Befehl an den Agenten');
+  assert.ok(sshLog().some((z) => z.startsWith('pxe@ct135|setzen')), 'vormerken geht weiterhin');
+});
+
+test('Der Helfer selbst: zu viele offene Befehle (429), Probebetrieb (409), Ereignis im Protokoll', async () => {
+  const B = require('../lib/stationbefehle');
+  const deps = { pool: { query }, ereignis: async (id, art, wer, text) => { db.ereignisse.push({ art, text }); } };
+  assert.equal(B.darfBefehle({ groups: ['präsident'] }), false);
+  assert.equal(B.darfBefehle({ groups: ['technik'] }), true);
+  let r = await B.befehlAnlegen(deps, 'win-1', 'inventar', {}, 'x');
+  assert.equal(r.code, 201);
+  assert.ok(db.ereignisse.some((e) => e.art === 'befehl-angelegt'));
+  for (let i = 0; i < B.OFFEN_MAX; i++) await B.befehlAnlegen(deps, 'win-1', 'inventar', {}, 'x');
+  r = await B.befehlAnlegen(deps, 'win-1', 'inventar', {}, 'x');
+  assert.equal(r.code, 429);
+  db.befehle.length = 0; db.agent.agent_modus = 'parallel';
+  assert.equal((await B.befehlAnlegen(deps, 'win-1', 'inventar', {}, 'x')).code, 409);
+});
+
+test('Ablauf mit Agent: zu viele offene Befehle -> Abbruch mit Meldung', async () => {
+  const B = require('../lib/stationbefehle');
+  for (let i = 0; i < B.OFFEN_MAX; i++) db.befehle.push({ id: 900 + i, station_id: 'win-1', art: 'inventar', abgeholt_am: null, erledigt_am: null });
+  const r = await rufen('POST', '/pcs/win-1/ablauf');
+  assert.equal(r.d.ablauf.zustand, 'fehler');
+  assert.match(r.d.ablauf.meldung, /zu viele offene Befehle/);
+});
+
 test('Abbrechen: lässt sich CT 135 nicht erreichen, steht es in der Meldung', async () => {
   await rufen('POST', '/pcs/eigen-1/ablauf');
   await takt();
@@ -554,3 +596,4 @@ test('Abbrechen: lässt sich CT 135 nicht erreichen, steht es in der Meldung', a
   assert.equal(r.d.ablauf.zustand, 'abgebrochen');
   assert.match(r.d.ablauf.meldung, /Vormerkung liess sich nicht entfernen/);
 });
+

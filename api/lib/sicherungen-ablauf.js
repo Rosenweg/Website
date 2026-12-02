@@ -58,6 +58,7 @@ const MELDUNG = {
   vorbereitenZeit: `Der PC hat nicht innert ${VORBEREITEN_MIN} Minuten auf die Vorbereitung geantwortet – bitte prüfen, ob er an ist, dann nochmal.`,
   warteZeit: (manuell) => `Der PC hat sich nicht im Sicherungs-System gemeldet (${manuell ? WARTEN_MANUELL_MIN + ' Minuten' : WARTEN_AGENT_MIN + ' Minuten'} gewartet). Die Vormerkung wurde zurückgenommen – bitte nochmal von vorn.`,
   gesamtZeit: `Der Ablauf hat länger als ${GESAMT_STUNDEN} Stunden gedauert und wurde beendet.`,
+  nurTechnikAgent: 'Befehle an den Rosenweg-Agenten (Vorbereiten, Netzstart) darf nur die Gruppe technik schicken. Dieser Ablauf merkt den PC vor und wartet auf den Netzstart von Hand; Secure Boot und BitLocker bitte selbst prüfen.',
   stationWeg: 'Der PC ist nicht mehr in der Liste.',
   keinNetzstartMehr: 'Der PC wurde schon zum Netzstart aufgefordert – abbrechen geht jetzt nicht mehr. Bitte warten, bis er im Sicherungs-System ist.',
   vormerkungOffen: ' Die Vormerkung liess sich nicht entfernen – bitte unter „Technik“ → „Vormerkung entfernen“ nachholen.',
