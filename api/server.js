@@ -12567,6 +12567,10 @@ app.use('/api/raum-qr', require('./routes/raum-qr'));
 const salz = require('./routes/salz');
 app.use('/api/salz', salz.salzRouter({ rateLimitGuard }));
 
+// ANLAGEN-ANSICHT (Steuerung & Anlagen: Heizung, Solar, Enthärtung) -> routes/anlagen.js, Register anlagen.json
+const anlagenRoute = require('./routes/anlagen');
+app.use('/api/anlagen', anlagenRoute.anlagenRouter({ rateLimitGuard }));
+
 // SICHERUNGEN: PBS-Übersicht und PC-Sicherungen per Netzstart -> routes/sicherungen.js (sicherungen.html)
 const sicherungen = require('./routes/sicherungen');
 app.use('/api/sicherungen', sicherungen.sicherungenRouter({ pveAPI }));
