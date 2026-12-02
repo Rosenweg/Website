@@ -104,6 +104,7 @@ async function query(sql, p = []) {
   if (s.startsWith('UPDATE pc_sicherung_job SET zustand=')) { const j = db.jobs.find((x) => x.id === p[0]); Object.assign(j, { zustand: p[1], text: p[2], hinweise: p[3] ? JSON.parse(p[3]) : j.hinweise, beendet_am: new Date() }); return { rows: [] }; }
   if (s.startsWith('UPDATE pc_sicherung_job SET schritt=')) { const j = db.jobs.find((x) => x.id === p[0]); if (j.schritt !== p[1]) j.schritt_seit = new Date(); Object.assign(j, { schritt: p[1], text: p[2] }); return { rows: [] }; }
   if (s.startsWith('UPDATE pc_sicherung_job SET hinweise')) { db.jobs.find((x) => x.id === p[0]).hinweise = JSON.parse(p[1]); return { rows: [] }; }
+  if (s.includes('pc_sicherung_ablauf')) return { rows: [] };
   if (s.startsWith('UPDATE pc_sicherung_lauf SET vormerkung_weg')) return { rows: [] };
   if (s.startsWith('SELECT * FROM pc_sicherung_lauf WHERE beendet_am IS NULL')) return { rows: [] };
   if (s.includes('INSERT INTO pc_sicherung_lauf')) return { rows: [{ id: 1 }] };
