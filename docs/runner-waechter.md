@@ -36,10 +36,15 @@ viele Runner tragen, wie Arbeit da ist.
 | Notaufräumen | Platte ≥ `NOT_AB` (88) % und Jobs laufen: nur `_work` der gestoppten Runner des CT, Exit 1 |
 | IO-Druck (01.12.2026) | Zuschalten nur, wenn `/proc/pressure/io` (some, avg60) des Zielknotens < `IO_MAX` (15) % ist. Anlass: pve3 lag bei Load 169 lahm, weil CT 145 am Speicherlimit (16 GB) die Datei-Puffer ständig neu las (6 TB gelesen); CT 145 hat seither 24 GB |
 | fstrim (01.12.2026) | je Runner-CT alle `FSTRIM_MIN` (60) Minuten `pct fstrim`, im Betrieb, löscht nichts |
+| Waisen-Daemons (02.12.2026) | je Lauf und Runner-CT: java-Prozesse von Gradle/Kotlin (Zuordnung über `rosenweg-runner-N` im Pfad bzw. `GRADLE_USER_HOME`) beenden (SIGTERM, nach 15 s SIGKILL), wenn der Runner keinen `Runner.Worker` hat; außerdem Daemons älter als `DAEMON_MAX_MIN` (60) im Leerlauf (≤ 6 CPU-Ticks in 3 s), solange kein Job dieses Runners so lange läuft. Anlass: Daemons mit 4–6 GB liefen 90 Min, CT 140 am Limit, Load 189 |
+| Speicherwache (02.12.2026) | je Runner-CT `(memory.current − inactive_file) / memory.max` ≥ `MEM_MAX` (90) % nach der Waisen-Bereinigung → Störung, Exit 1 |
+| fstrim-Sperre (02.12.2026) | `lock: fstrim` in `pct config`, kein fstrim-Prozess für den CT, seit `FSTRIM_SPERRE_MIN` (5) Min gesehen → `pct unlock`. Eigenes fstrim mit `timeout` (`FSTRIM_TIMEOUT_S`, 600), nach Abbruch Sperre lösen |
+| Gradle-Grenzen (02.12.2026) | `~/.gradle-<runner>/gradle.properties`: `org.gradle.jvmargs` (`GRADLE_JVMARGS`, Standard `-Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC`), `kotlin.daemon.jvmargs` (`KOTLIN_JVMARGS`, `-Xmx1536m`), `org.gradle.workers.max` (`GRADLE_WORKERS`, 4); stündlich (`GRADLE_PRUEF_MIN`) und nach jedem Aufräumen für alle Runner der Tabelle sichergestellt, fremde Zeilen bleiben. Neue Runner bekommen sie so ohne Handarbeit |
 | Thin-Pool | `lvs pve/data` je Knoten ≥ `POOL_MAX` (85) % → Exit 1 |
 
 Schwellen in der Konfiguration: `IDLE_MIN`, `LAST_MAX`, `LABEL`, `TROCKEN=1`, `TOT_MIN`,
-`AUFRAEUMEN_AB`, `AUFRAEUMEN_TAGE`, `NOT_AB`, `POOL_MAX`.
+`AUFRAEUMEN_AB`, `AUFRAEUMEN_TAGE`, `NOT_AB`, `POOL_MAX`, `DAEMON_MAX_MIN`, `MEM_MAX`,
+`FSTRIM_SPERRE_MIN`, `FSTRIM_TIMEOUT_S`, `GRADLE_JVMARGS`, `KOTLIN_JVMARGS`, `GRADLE_WORKERS`, `GRADLE_PRUEF_MIN`.
 
 Anlass: Am 30.11.2026 lief der Thin-Pool auf pve2 voll (überbucht), CT 140 und CT 149 wurden
 read-only, der Listener von Runner 1 stürzte bei jedem Start ab, der Dienst blieb aber „active“.

@@ -36,6 +36,20 @@
 #     Ab NOT_AB % auch waehrend Jobs: _work der gestoppten Runner des CT.
 #   * Thin-Pool je Knoten (lvs data_percent): ab POOL_MAX % Fehler -> Exit 1 -> Dienstwacht.
 #
+# Seit 02.12.2026 zusaetzlich (Vorfall 02.12.: Gradle-/Kotlin-Daemons mit je 4-6 GB liefen 90 Min,
+# CT 140 am Speicherlimit, Auslagern, IO-Druck 90 %, Load 189, alle Runner hingen; dazu blieb
+# `lock: fstrim` stehen und blockierte `pct set`):
+#   * Waisen-Daemons: java-Prozesse von Gradle/Kotlin eines Runners (Zuordnung ueber den Pfad
+#     rosenweg-runner-N im Kommando bzw. GRADLE_USER_HOME) werden beendet (SIGTERM, nach 15 s
+#     SIGKILL), wenn der Runner keinen Runner.Worker hat; ausserdem Daemons aelter als
+#     DAEMON_MAX_MIN (60) und im Leerlauf, solange kein Job dieses Runners so lange laeuft.
+#   * Speicherwache je Runner-CT: (memory.current - inactive_file) / memory.max >= MEM_MAX (90) %
+#     nach der Waisen-Bereinigung -> Stoerung (Exit 1 -> Dienstwacht).
+#   * Veraltete fstrim-Sperre (`lock: fstrim`, kein fstrim-Prozess fuer den CT, seit FSTRIM_SPERRE_MIN
+#     Minuten): `pct unlock`. Eigenes fstrim mit timeout.
+#   * gradle.properties je Runner (Heap-/Worker-Grenzen) werden stuendlich und nach jedem Aufraeumen
+#     sichergestellt (GRADLE_JVMARGS, KOTLIN_JVMARGS, GRADLE_WORKERS).
+#
 # Aufruf: rw-runner-waechter [--trocken]   (Trockenlauf: nur ausgeben)
 # Fehler -> Exit 1 + Journal; das failed-Unit faellt der Dienstwacht auf.
 set -euo pipefail
@@ -66,6 +80,9 @@ export RELEASE_WORKFLOW="${RELEASE_WORKFLOW:-app.yml}" RELEASE_BRANCH="${RELEASE
 export LOKAL_IP="${LOKAL_IP:-100.64.2.21}"
 export TOT_MIN="${TOT_MIN:-5}" AUFRAEUMEN_AB="${AUFRAEUMEN_AB:-70}" AUFRAEUMEN_TAGE="${AUFRAEUMEN_TAGE:-7}"
 export FSTRIM_MIN="${FSTRIM_MIN:-60}" IO_MAX="${IO_MAX:-15}" NOT_AB="${NOT_AB:-88}" POOL_MAX="${POOL_MAX:-85}" POOL_VG="${POOL_VG:-pve}" POOL_LV="${POOL_LV:-data}"
+export DAEMON_MAX_MIN="${DAEMON_MAX_MIN:-60}" MEM_MAX="${MEM_MAX:-90}" FSTRIM_SPERRE_MIN="${FSTRIM_SPERRE_MIN:-5}" FSTRIM_TIMEOUT_S="${FSTRIM_TIMEOUT_S:-600}"
+export GRADLE_JVMARGS="${GRADLE_JVMARGS:--Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC}" KOTLIN_JVMARGS="${KOTLIN_JVMARGS:--Xmx1536m}" GRADLE_WORKERS="${GRADLE_WORKERS:-4}"
+export GRADLE_PRUEF_MIN="${GRADLE_PRUEF_MIN:-60}"
 [ -r "$APP_KEY" ] || { echo "rw-runner-waechter: App-Schluessel $APP_KEY fehlt" >&2; exit 1; }
 mkdir -p "$(dirname "$STATE")"
 
@@ -258,8 +275,153 @@ def aufraeumen(ip, ct, rs, caches):
     p = subprocess.run(ct_befehl(ip, cmd), capture_output=True, text=True, timeout=900)
     zeilen = [z for z in p.stdout.splitlines() if z.strip()]
     nachher = zeilen[-1] if zeilen and zeilen[-1].isdigit() else "?"
-    t = run(ct_befehl(ip, ["pct", "fstrim", ct]))
-    return len([z for z in zeilen if z.startswith(("GELEERT", "GELOESCHT"))]), nachher, (t.stdout.strip() or t.stderr.strip())[-80:]
+    gradle_grenzen(ip, ct, rs)   # die Caches (inkl. ~/.gradle-<runner>) sind weg, die Grenzen sofort wieder setzen
+    return len([z for z in zeilen if z.startswith(("GELEERT", "GELOESCHT"))]), nachher, fstrim_ct(ip, ct)
+
+# ── Waisen-Daemons, Speicherwache, fstrim-Sperre, Gradle-Grenzen (02.12.2026) ──
+# Laeuft im CT als root. Ein Runner = rosenweg-runner-N; Zuordnung eines Prozesses ueber den Pfad im
+# Kommando (~/.cache/rosenweg-flutter-ci-rosenweg-runner-N/jdk-*/bin/java) oder GRADLE_USER_HOME.
+WACHE_SH = r"""
+set -u
+alter_max=$((DAEMON_MAX_MIN * 60))
+schluessel() {
+  k=$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -o 'rosenweg-runner-[0-9][0-9]*' | head -1)
+  [ -n "$k" ] || k=$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | grep '^GRADLE_USER_HOME=' | grep -o 'rosenweg-runner-[0-9][0-9]*' | head -1)
+  echo "$k"
+}
+# scan <worker-datei> <daemon-datei>: "key etimes" je Runner.Worker; "pid etimes key rss_kb cpu_ticks muster" je Daemon
+scan() {
+  : > "$1"; : > "$2"
+  ps -eo pid=,etimes=,comm=,rss= | while read -r pid et comm rss; do
+    case "$comm" in
+      Runner.Worker)
+        k=$(schluessel "$pid"); echo "${k:-UNBEKANNT} $et" >> "$1";;
+      java)
+        cl=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+        case "$cl" in
+          *GradleDaemon*|*KotlinCompileDaemon*|*kotlin-daemon*) art=daemon;;
+          *GradleWorkerMain*|*gradle-launcher*|*GradleWrapperMain*) art=client;;
+          *) continue;;
+        esac
+        k=$(schluessel "$pid"); [ -n "$k" ] || continue
+              tk=$(awk '{print $14+$15}' "/proc/$pid/stat" 2>/dev/null)
+        echo "$pid $et $k $rss ${tk:-0} $art" >> "$2";;
+    esac
+  done
+}
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+scan "$t/w1" "$t/d1"; sleep 3; scan "$t/w2" "$t/d2"
+if grep -q '^UNBEKANNT ' "$t/w2" "$t/w1"; then echo "HINWEIS Runner.Worker ohne erkennbaren Runner, Waisenpruefung uebersprungen"; exit 0; fi
+: > "$t/kill"
+while read -r pid et k rss tick art; do
+  w_alt=$(grep -c "^$k " "$t/w1"); w_neu=$(grep -c "^$k " "$t/w2")
+  if [ "$w_alt" = 0 ] && [ "$w_neu" = 0 ]; then
+    echo "$pid $k $et $rss Waise(kein Job dieses Runners)" >> "$t/kill"; continue
+  fi
+  [ "$art" = daemon ] && [ "$et" -gt "$alter_max" ] || continue
+  # laeuft ein Job dieses Runners schon so lange, gehoert der Daemon vermutlich dazu
+  [ "$(awk -v k="$k" '$1==k && $2+0>m {m=$2+0} END{print m+0}' "$t/w2")" -lt "$alter_max" ] || continue
+  # nur im Leerlauf (hoechstens 6 CPU-Ticks in 3 s), sonst arbeitet ein laufender Job damit
+  t1=$(awk -v p="$pid" '$1==p {print $5}' "$t/d1")
+  [ -n "$t1" ] && [ $((tick - t1)) -le 6 ] || continue
+  echo "$pid $k $et $rss zu alt(${et}s, im Leerlauf)" >> "$t/kill"
+done < "$t/d2"
+[ -s "$t/kill" ] || { echo "KEINE"; exit 0; }
+while read -r pid k et rss grund; do
+  echo "BEENDEN $pid $k $((rss / 1024))MB $grund"
+  [ "${TROCKEN:-0}" = 1 ] || kill -TERM "$pid" 2>/dev/null
+done < "$t/kill"
+[ "${TROCKEN:-0}" = 1 ] && exit 0
+i=0; while [ $i -lt 15 ]; do
+  alle=1; while read -r pid _; do kill -0 "$pid" 2>/dev/null && alle=0; done < "$t/kill"
+  [ $alle = 1 ] && break; sleep 1; i=$((i + 1))
+done
+while read -r pid k _; do
+  [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = java ] && kill -KILL "$pid" 2>/dev/null && echo "KILL $pid $k (SIGTERM reichte nicht)"
+done < "$t/kill"
+exit 0
+"""
+
+def daemons_aufraeumen(ip, ct):
+    """Waisen- und Alt-Daemons im CT beenden. Gibt (Anzahl, Zeilen) zurueck."""
+    cmd = ["pct", "exec", ct, "--", "env", "TROCKEN=%d" % int(TROCKEN), "DAEMON_MAX_MIN=" + E["DAEMON_MAX_MIN"], "sh", "-c", WACHE_SH, "x"]
+    p = subprocess.run(ct_befehl(ip, cmd), capture_output=True, text=True, timeout=120)
+    zeilen = [z for z in p.stdout.splitlines() if z.strip()]
+    if p.returncode: zeilen.append("Fehler: " + p.stderr.strip()[-120:])
+    return sum(1 for z in zeilen if z.startswith("BEENDEN")), zeilen
+
+SPEICHER_SH = r"""
+d=/sys/fs/cgroup/lxc/$1
+[ -r "$d/memory.max" ] || exit 0
+echo "$(cat "$d/memory.current") $(cat "$d/memory.max") $(awk '$1=="inactive_file"{print $2}' "$d/memory.stat")"
+"""
+
+def ct_speicher(ip, ct):
+    """(genutzt_b, max_b) des CT-cgroups; genutzt = memory.current ohne inactive_file (Datei-Puffer sind kein Mangel).
+    None, wenn nicht lesbar oder ohne Limit."""
+    t = run(ct_befehl(ip, ["sh", "-c", SPEICHER_SH, "x", ct])).stdout.split()
+    try: return int(t[0]) - int(t[2]), int(t[1])
+    except (IndexError, ValueError): return None
+
+def fstrim_laeuft(ip, ct):
+    ps = run(ct_befehl(ip, ["ps", "-eo", "pid=,args="])).stdout
+    return any(re.search(r"\bpct fstrim %s\b|\bfstrim\b.*lxc/%s/" % (ct, ct), z) for z in ps.splitlines())
+
+def fstrim_sperre(ip, ct, zustand):
+    """Stehengebliebene Proxmox-Sperre `lock: fstrim` loesen (blockiert pct set). Nur wenn die Sperre schon
+    FSTRIM_SPERRE_MIN Minuten gesehen wird und kein fstrim fuer den CT laeuft. True = geloest."""
+    sp = zustand.setdefault("_sperre", {})
+    k = "%s/%s" % (ip, ct)
+    if not re.search(r"^lock:\s*fstrim\s*$", run(ct_befehl(ip, ["pct", "config", ct])).stdout, re.M):
+        sp.pop(k, None); return False
+    seit = sp.setdefault(k, now)
+    if fstrim_laeuft(ip, ct):
+        sp[k] = now; return False
+    if now - seit < int(E["FSTRIM_SPERRE_MIN"]) * 60:
+        return False
+    log("CT %s: veraltete Sperre `lock: fstrim` (kein fstrim-Prozess, seit %d Min) -> pct unlock" % (ct, (now - seit) // 60), err=True)
+    if not TROCKEN:
+        u = run(ct_befehl(ip, ["pct", "unlock", ct]))
+        if u.returncode: raise RuntimeError("pct unlock %s: %s" % (ct, u.stderr.strip()))
+    sp.pop(k, None)
+    return True
+
+def fstrim_ct(ip, ct):
+    """pct fstrim mit timeout (der haengende fstrim hinterliess am 02.12. die Sperre); nach einem Abbruch Sperre loesen."""
+    t = int(E["FSTRIM_TIMEOUT_S"])
+    try:
+        p = subprocess.run(ct_befehl(ip, ["timeout", "-k", "20", str(t), "pct", "fstrim", ct]), capture_output=True, text=True, timeout=t + 60)
+    except subprocess.TimeoutExpired:
+        run(ct_befehl(ip, ["pct", "unlock", ct]))
+        return "Zeitueberschreitung, Sperre geloest"
+    if p.returncode in (124, 137):
+        run(ct_befehl(ip, ["pct", "unlock", ct]))
+        return "nach %d s abgebrochen (timeout), Sperre geloest" % t
+    return (p.stdout.strip() or p.stderr.strip())[-80:]
+
+GRADLE_SH = r"""
+id runner >/dev/null 2>&1 || exit 0
+for n in "$@"; do
+  case "$n" in rosenweg-runner-[0-9]*) ;; *) continue;; esac
+  d=/home/runner/.gradle-$n; f=$d/gradle.properties
+  [ -d "$d" ] || install -d -o runner -g runner -m 755 "$d" || continue
+  neu=$(mktemp)
+  { [ -f "$f" ] && grep -v -E '^(org\.gradle\.jvmargs|kotlin\.daemon\.jvmargs|org\.gradle\.workers\.max)[=:]' "$f"
+    printf '%s\n' "org.gradle.jvmargs=$GRADLE_JVMARGS" "kotlin.daemon.jvmargs=$KOTLIN_JVMARGS" "org.gradle.workers.max=$GRADLE_WORKERS"; } > "$neu"
+  cmp -s "$neu" "$f" 2>/dev/null || { install -o runner -g runner -m 644 "$neu" "$f" && echo "GESETZT $f"; }
+  rm -f "$neu"
+done
+"""
+
+def gradle_grenzen(ip, ct, rs):
+    """Heap-/Worker-Grenzen in ~/.gradle-<runner>/gradle.properties sicherstellen (idempotent; Flutter-Projekte setzen -Xmx8G)."""
+    if TROCKEN: return []
+    cmd = ["pct", "exec", ct, "--", "env", "GRADLE_JVMARGS=" + E["GRADLE_JVMARGS"], "KOTLIN_JVMARGS=" + E["KOTLIN_JVMARGS"],
+           "GRADLE_WORKERS=" + E["GRADLE_WORKERS"], "sh", "-c", GRADLE_SH, "x"] + [r["name"] for r in rs]
+    p = subprocess.run(ct_befehl(ip, cmd), capture_output=True, text=True, timeout=60)
+    zeilen = [z for z in p.stdout.splitlines() if z.startswith("GESETZT")]
+    for z in zeilen: log("Gradle-Grenzen: " + z)
+    return zeilen
 
 def messen_vm(vmid):
     p = run(["qm", "status", vmid, "--verbose"])
@@ -587,6 +749,25 @@ try:
             if aus and not TROCKEN:
                 n, nachher, trim = aufraeumen(ip, ct, aus, caches=False)
                 log("Notaufraeumen CT %s (Platte %d%%, Jobs laufen): %d Arbeitsordner gestoppter Runner geleert, jetzt %s%%" % (ct, platte, n, nachher), err=True)
+    # ── Waisen-Daemons, Speicherwache, fstrim-Sperre, Gradle-Grenzen (02.12.2026); Fehler hier stoppen den Lauf nicht ──
+    for ck in dict.fromkeys((r["ip"], r["ct"]) for r in runner):
+        ip, ct = ck
+        im_ct = [r for r in runner if (r["ip"], r["ct"]) == ck]
+        try:
+            n, zeilen = daemons_aufraeumen(ip, ct)
+            for z in zeilen:
+                if not z.startswith("KEINE"): log("Daemons CT %s: %s" % (ct, z), err=z.startswith(("BEENDEN", "KILL")))
+            sp = ct_speicher(ip, ct)
+            if sp and sp[1] < 1 << 50 and 100.0 * sp[0] / sp[1] >= float(E["MEM_MAX"]):
+                stoerungen.append("CT %s Speicher %.0f%% (%.1f von %.1f GB) trotz Waisen-Bereinigung (%d beendet)" % (
+                    ct, 100.0 * sp[0] / sp[1], sp[0] / 2**30, sp[1] / 2**30, n))
+            fstrim_sperre(ip, ct, zustand)
+            gz = zustand.setdefault("_gradle", {})
+            if now - gz.get("%s/%s" % ck, 0) >= int(E["GRADLE_PRUEF_MIN"]) * 60:
+                gz["%s/%s" % ck] = now
+                gradle_grenzen(ip, ct, im_ct)
+        except Exception as e:
+            log("Wache CT %s: %s" % (ct, e), err=True)
     # fstrim je Runner-CT hoechstens alle FSTRIM_MIN Minuten (01.12.2026): laeuft im Betrieb,
     # loescht nichts, gibt geloeschte Bloecke an den Thin-Pool zurueck (am 01.12. 17 GB auf pve2).
     for ip, ct in dict.fromkeys((r["ip"], r["ct"]) for r in runner):
@@ -595,8 +776,7 @@ try:
         if now - tz.get(k, 0) >= int(E["FSTRIM_MIN"]) * 60:
             tz[k] = now
             if not TROCKEN:
-                t = subprocess.run(ct_befehl(ip, ["pct", "fstrim", ct]), capture_output=True, text=True, timeout=900)
-                log("fstrim CT %s: %s" % (ct, (t.stdout.strip() or t.stderr.strip())[-80:]))
+                log("fstrim CT %s: %s" % (ct, fstrim_ct(ip, ct)))
     for ip in dict.fromkeys(r["ip"] for r in runner):
         pz = pool_prozent(ip)
         if pz is not None and pz >= float(E["POOL_MAX"]):
