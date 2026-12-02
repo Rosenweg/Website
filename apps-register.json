@@ -2,6 +2,17 @@
   "_hinweis": "Register der Rosenweg-Apps – eine Quelle fuer /apps und die Release-Annahme der PBX (pbx/api/app.py holt es alle 5 Minuten ueber GET /api/apps/register), die Karten-Sitzungen der Haupt-API (Anzeigename) und die App-Kennung X-Rosenweg-App. Neue App: Eintrag hier, Logo nach img/apps/, Haupt-API ausrollen – kein PBX-Deploy. Felder: api/lib/appregister.js. Authentik-Ruecksprung je App: scripts/authentik-apps-ruecksprung.py.",
   "version": 1,
   "apps": {
+    "anmeldung": {
+      "name": "Rosenweg Anmeldung",
+      "repo": "Rosenweg/rosenweg-anmeldung",
+      "paket": "ch.rosenweg4303.anmeldung",
+      "logo": "/img/apps/rosenweg-anmeldung.png?v=20261201",
+      "reihenfolge": 5,
+      "text": "Einmal anmelden, dann sind alle Rosenweg-Apps auf deinem Handy angemeldet: mit der Rosenweg-Karte, dem Rosenweg-Konto oder dem QR-Code vom Portal. Hier siehst du, welche Apps Zugang haben, kannst ihn einer App entziehen und dich für alle Apps zugleich abmelden.",
+      "fuer": "Für alle mit einem eigenen Android-Handy (mit Bildschirmsperre). Nicht für die geteilten Telefone: dort meldet Rosenweg Gerät an.",
+      "nur_privat": true,
+      "_notiz": "Rosenweg Anmeldung, Welle 3 (Plan docs/plans/rosenweg-anmeldung-sso.md): Begleit-App nur für private Android-Handys (nur_privat), nicht im Katalog der geteilten Telefone; Rosenweg Gerät entfernt sie dort still. Gruppenfarbe Bewohner (rot), Zeichen Schlüssel. Authentik-Rücksprung ch.rosenweg4303.anmeldung:/anmeldung legt scripts/authentik-apps-ruecksprung.py an."
+    },
     "vm": {
       "name": "Rosenweg Virtuelle Computer",
       "repo": "Rosenweg/rosenweg-vm",
