@@ -425,7 +425,7 @@
         {
           "key": "u_hobby",
           "label": "Hobbyraum",
-          "topic": "ueberschuss/hobbyraum/total_w",
+          "topic": "ueberschuss/keller-neziri/total_w",
           "einheit": "kW",
           "faktor": 0.001,
           "dez": 2,

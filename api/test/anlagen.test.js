@@ -104,7 +104,7 @@ test('Solar-Register: keine Wohnungs-/Hobbyraumzähler, keine kWh je Wohnung', (
     assert.doesNotMatch(v.topic, /energy_|import|export/i, v.key);
     assert.doesNotMatch(v.topic, /^meter\/r\d+-(eg|\d?og|keller)/, v.key);
     if (/kwh/i.test(v.topic)) assert.match(v.topic, /^(solar\/today_(production|feed_in)_kwh|meter\/r9-(allgemein|heizstab)\/today_kwh)$/, v.key);
-    if (v.topic.startsWith('ueberschuss/')) assert.match(v.topic, /^ueberschuss\/[a-z0-9]+\/total_w$/, v.key);
+    if (v.topic.startsWith('ueberschuss/')) assert.match(v.topic, /^ueberschuss\/[a-z0-9]+(?:-[a-z0-9]+)*\/total_w$/, v.key);
   }
 });
 
@@ -294,7 +294,7 @@ test('Solar: nur erlaubte Collector-Abfragen, keine Wohnungs-/Hobbyraumzähler, 
     '/api/energy/live/r9-heizstab': { power_w: 2100, ...kwh },
     '/api/energy/today/r9-allgemein': { consumption_kwh: 5.5, ...kwh },
     '/api/energy/today/r9-heizstab': { consumption_kwh: 9.25, ...kwh },
-    '/api/energy/ueberschuss-live': { eg1: { w: 150, online: true }, '2og3': { w: 90, online: true }, hobbyraum: { w: 0, online: false }, keller: { w: 5, online: true } },
+    '/api/energy/ueberschuss-live': { eg1: { w: 150, online: true }, '2og3': { w: 90, online: true }, 'keller-neziri': { w: 0, online: false }, keller: { w: 5, online: true } },
   };
   const fetchFn = async (url) => {
     const p = new URL(url).pathname; urls.push(p);

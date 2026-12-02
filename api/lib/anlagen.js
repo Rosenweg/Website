@@ -41,7 +41,7 @@ const THEMA_SOLAR = /^solar\/(production_w|grid_w|consumption_w|self_pct|feed_in
 const THEMA_ZAEHLER = /^meter\/(r\d+-(haupt|allgemein|heizstab|produktion))\/power_w$/;
 // Tageswert in kWh: nur für Produktion/Netz/Allgemein/Heizstab (Entscheid Stefan 02.12.2026), nie für Wohnungs-/Hobbyraumzähler
 const THEMA_TAG = /^meter\/(r\d+-(allgemein|heizstab))\/today_kwh$/;
-const THEMA_UEBERSCHUSS = /^ueberschuss\/[a-z0-9]{2,16}\/total_w$/;
+const THEMA_UEBERSCHUSS = /^ueberschuss\/[a-z0-9]+(?:-[a-z0-9]+)*\/total_w$/;
 
 /** Fehlerliste (leer = in Ordnung). */
 function validiere(reg) {
