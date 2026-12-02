@@ -8,6 +8,11 @@
 //   POST   /api/sicherungen/pcs                  PC eintragen, der keine Station ist  {name, mac, adresse, vmid?}
 //   PUT    /api/sicherungen/pcs/:id              MAC und Adresse von Hand  {mac, adresse}; bei eigenen PCs auch {name, vmid}
 //   DELETE /api/sicherungen/pcs/:id              eigenen PC löschen (nicht bei Lauf oder Vormerkung; mit Bestätigung bei der Karte)
+//   POST   /api/sicherungen/pcs/:id/ablauf       DER EINE KNOPF „Sicherung starten“ (mit Karte nach Bestätigung):
+//                                                macht alles der Reihe nach (vorbereiten, prüfen, vormerken, vom Netz
+//                                                starten, warten, sichern starten) — siehe unten „Der eine Knopf“
+//   DELETE /api/sicherungen/pcs/:id/ablauf       Ablauf abbrechen (Vormerkung zurück), solange der PC noch nicht
+//                                                zum Netzstart aufgefordert ist
 //   POST   /api/sicherungen/pcs/:id/vormerkung   beim nächsten Netzstart ins Sicherungs-System
 //   DELETE /api/sicherungen/pcs/:id/vormerkung   Vormerkung entfernen
 //   POST   /api/sicherungen/pcs/:id/start        `sichern … --hintergrund` im Sicherungs-System;
@@ -20,6 +25,14 @@
 //                                                Wunsch gleich „Auf virtio umstellen“ (Proxmox-API, kein SSH)
 //   POST   /api/sicherungen/pcs/:id/umstellen    „Auf virtio umstellen“ (vm-auf-virtio.sh auf dem Knoten,
 //                                                über einen SSH-Schlüssel mit erzwungenem Befehl)
+//
+// DER EINE KNOPF (seit 02.12.2026): POST …/ablauf legt eine Zeile in pc_sicherung_ablauf an; der
+// Hintergrund-Takt (alleNachfuehren, alle 20 s) führt sie Schritt für Schritt weiter und überlebt so einen
+// Neustart der API. GET /pcs liefert je PC `ablauf` {id, schritt, zustand, meldung, hinweise, schritte[],
+// gestartet_am, aktualisiert_am, …}. Schritte, Zeitlimits und Meldungen: lib/sicherungen-ablauf.js. Die
+// Einzelknöpfe (Vorbereiten, Vormerken, Vom Netz starten, Sicherung starten) bleiben unverändert, auf der
+// Seite nur noch eingeklappt unter „Technik“. Der Ablauf nutzt dieselben Bausteine: Agent-Befehle über
+// station_befehle, vormerkungSetzen/vormerkungAustragen, liveLesen und sicherungStarten.
 //
 // „Für Sicherung vorbereiten“ (Treiber, Gast-Agent, Secure Boot, BitLocker) ist der Agent-Befehl
 // sicherung_vorbereiten (POST /api/stations/v2/admin/:id/befehle); GET /pcs zeigt sein Ergebnis als
@@ -66,6 +79,8 @@ const { isTechnik, isPraesident } = require('../lib/groups');
 const { createSemaphore } = require('../lib/utils');
 const S = require('../lib/sicherungen');
 const V = require('../lib/sicherungen-vm');
+const A = require('../lib/sicherungen-ablauf');
+const B = require('../lib/stationbefehle');
 const P = require('../lib/stationprotokoll');
 
 const a = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -317,6 +332,9 @@ async function ssh({ ziel, schluessel, knownHosts, befehl, eingabe = null, sendE
       kind.stderr.on('data', (c) => { if (err.length < 16 * 1024) err += c; });
       kind.on('error', (e) => { clearTimeout(t); resolve({ code: -1, out, err: e.message }); });
       kind.on('close', (code) => { clearTimeout(t); resolve({ code, out, err }); });
+      // Beendet sich ssh, bevor es die Eingabe gelesen hat (Verbindung abgelehnt), meldet stdin EPIPE:
+      // das ist kein Absturz, der Exit-Code von ssh sagt es schon.
+      kind.stdin.on('error', () => {});
       if (eingabe != null) kind.stdin.end(eingabe); else kind.stdin.end();
     });
   } finally { frei(); }
@@ -346,6 +364,22 @@ async function vormerkungen(frisch = false) {
     vormerkCache = { zeit: Date.now(), macs: null, fehler: e.message };
   }
   return vormerkCache;
+}
+
+/**
+ * Den PC vormerken (CT 135) und das Häkchen „danach automatisch sichern“ speichern —
+ * für POST …/vormerkung und den Ablauf. auto: Häkchen (Vorgabe der Einzelknöpfe: an;
+ * der Ablauf startet selbst und setzt es auf false). Wirft bei Fehlern von CT 135.
+ */
+async function vormerkungSetzen(p, auto, wen) {
+  await pxe(`setzen ${p.mac}`);
+  vormerkCache.zeit = 0;
+  // Je Vormerkung ein einziger Versuch (auto_versuch_am zurücksetzen)
+  await pool.query(`
+    INSERT INTO pc_sicherung (station_id, auto_sichern, auto_versuch_am, auto_fehler, geaendert_von)
+    VALUES ($1, $2, NULL, NULL, $3)
+    ON CONFLICT (station_id) DO UPDATE SET auto_sichern=$2, auto_versuch_am=NULL, auto_fehler=NULL`, [p.id, Boolean(auto), wen]);
+  await ereignis(p.id, 'sicherung-vorgemerkt', wen, `MAC ${p.mac}: nächster Netzstart ins Sicherungs-System${auto ? '; startet danach von selbst' : ''}`);
 }
 
 /**
@@ -532,6 +566,30 @@ function ensureSchema() {
       beendet_am    TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS pc_sicherung_job_station_idx ON pc_sicherung_job (station_id, gestartet_am DESC);
+    -- Der eine Knopf „Sicherung starten“: ein Ablauf je Knopfdruck, von ablaeufeNachfuehren Schritt für
+    -- Schritt weitergeführt (überlebt einen Neustart der API). Höchstens einer je PC mit zustand 'laeuft'.
+    CREATE TABLE IF NOT EXISTS pc_sicherung_ablauf (
+      id              BIGSERIAL PRIMARY KEY,
+      station_id      TEXT NOT NULL,
+      zustand         TEXT NOT NULL DEFAULT 'laeuft',      -- laeuft | fertig | fehler | abgebrochen
+      schritt         TEXT NOT NULL DEFAULT 'vorbereiten', -- vorbereiten | pruefen | vormerken | netzstart | warten | starten
+      meldung         TEXT,
+      hinweise        JSONB,
+      mit_agent       BOOLEAN NOT NULL DEFAULT FALSE,      -- Vorbereiten und Netzstart über den Rosenweg-Agenten
+      manuell         BOOLEAN NOT NULL DEFAULT FALSE,      -- Netzstart von Hand (kein Agent, eigener PC, BIOS-Modus)
+      mac             TEXT,
+      vorb_befehl_id  BIGINT,                              -- station_befehle.id von sicherung_vorbereiten
+      netz_befehl_id  BIGINT,                              -- station_befehle.id von netzstart_einmal
+      vorgemerkt      BOOLEAN NOT NULL DEFAULT FALSE,      -- dieser Ablauf hat die Vormerkung gesetzt
+      lauf_id         BIGINT,                              -- pc_sicherung_lauf.id nach dem Start
+      gestartet_von   TEXT,
+      gestartet_am    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      aktualisiert_am TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      schritt_seit    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      beendet_am      TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS pc_sicherung_ablauf_station_idx ON pc_sicherung_ablauf (station_id, gestartet_am DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS pc_sicherung_ablauf_einer_idx ON pc_sicherung_ablauf (station_id) WHERE zustand = 'laeuft';
   `).catch((e) => { schemaReady = null; throw e; });
   return schemaReady;
 }
@@ -785,6 +843,7 @@ async function alleNachfuehren() {
     }
     try { await autoStarten(); } catch (e) { console.warn('[sicherungen] Auto-Start:', e.message); }
     try { await jobsNachfuehren(); } catch (e) { console.warn('[sicherungen] Aufträge:', e.message); }
+    try { await ablaeufeNachfuehren(); } catch (e) { console.warn('[sicherungen] Abläufe:', e.message); }
   } catch (e) {
     console.warn('[sicherungen] Nachführen:', e.message);
   } finally { nachfuehrenLaeuft = false; }
@@ -885,6 +944,257 @@ async function sicherungStarten(p, wen) { // wen: Person oder AUTO
     }
   } catch (e) { console.warn('[sicherungen] Vormerkung nach dem Start austragen:', e.message); }
   return { code: 200, body: { ok: true, lauf: Number(l.rows[0].id), vmid, vormerkung } };
+}
+
+// ─── Der eine Knopf: „Sicherung starten“ macht alles der Reihe nach ─
+//
+// POST …/ablauf legt eine Zeile in pc_sicherung_ablauf an; ablaeufeNachfuehren (im Takt
+// von alleNachfuehren, alle 20 s) bringt jeden laufenden Ablauf so weit wie möglich voran
+// und merkt sich den Stand in der Datenbank — ein Neustart der API verliert nichts.
+// Schritte und Meldungen: lib/sicherungen-ablauf.js. Ein Schritt, der wartet (Befehl an den
+// Agenten, PC startet neu), gibt `false` zurück; einer, der weiterschaltet, `true`.
+// Fehler beenden den Ablauf mit einer Meldung, die ein Mensch ohne Prozesswissen versteht;
+// es gibt keine stillen Wiederholungen (einen Versuch, dann Meldung).
+
+const ablaufBusy = new Set(); // Abläufe, an denen dieser Prozess gerade arbeitet (Takt und POST nie doppelt)
+const ABLAUF_FELDER = new Set(['zustand', 'schritt', 'meldung', 'hinweise', 'manuell', 'mac', 'vorb_befehl_id', 'netz_befehl_id', 'vorgemerkt', 'lauf_id']);
+
+/** Felder eines laufenden Ablaufs ändern; false, wenn er inzwischen beendet (z. B. abgebrochen) wurde. */
+async function ablaufAendern(row, felder) {
+  const namen = Object.keys(felder);
+  for (const n of namen) if (!ABLAUF_FELDER.has(n)) throw new Error('Ablauf: Feld ' + n);
+  const sets = namen.map((n, i) => `${n} = $${i + 2}`);
+  const werte = namen.map((n) => (n === 'hinweise' ? JSON.stringify(felder[n]) : felder[n]));
+  sets.push('aktualisiert_am = NOW()');
+  if ('schritt' in felder) sets.push('schritt_seit = NOW()');
+  if (felder.zustand && felder.zustand !== 'laeuft') sets.push('beendet_am = NOW()');
+  const r = await pool.query(`UPDATE pc_sicherung_ablauf SET ${sets.join(', ')} WHERE id = $1 AND zustand = 'laeuft' RETURNING *`, [row.id, ...werte]);
+  if (r.rows[0]) Object.assign(row, r.rows[0]);
+  return Boolean(r.rows[0]);
+}
+
+/** Nur die Meldung (und nur, wenn sie sich ändert). */
+async function ablaufMeldung(row, text) {
+  if (row.meldung !== text) await ablaufAendern(row, { meldung: text });
+  return false; // ein wartender Schritt
+}
+
+async function befehlLesen(id) {
+  const r = await pool.query('SELECT id, art, abgeholt_am, erledigt_am, gueltig_bis, ergebnis, ergebnis_text FROM station_befehle WHERE id = $1', [id]);
+  return r.rows[0] || null;
+}
+
+/**
+ * Einen Befehl an den Rosenweg-Agenten anlegen — über denselben Helfer wie POST
+ * /api/stations/v2/admin/:id/befehle (lib/stationbefehle.js: Station, Probebetrieb, Plattform,
+ * Begrenzung offener Befehle, Ereignisprotokoll). Wer Agent-Befehle schicken darf (nur Gruppe
+ * technik), wurde beim Start des Ablaufs geprüft: nur dann ist mit_agent gesetzt.
+ */
+async function agentBefehl(row, art, parameter) {
+  if (!row.mit_agent) throw new Error('Dieser Ablauf darf keine Agent-Befehle schicken');
+  const r = await B.befehlAnlegen({ pool, ereignis }, row.station_id, art, parameter, row.gestartet_von || AUTO);
+  if (r.code !== 201) throw new Error(r.body.error);
+  return Number(r.body.id);
+}
+
+/** Noch nicht abgeholte Befehle dieses Ablaufs zurückziehen (der PC soll sie später nicht mehr ausführen). */
+async function ablaufBefehleZurueckziehen(row, wen) {
+  for (const id of [row.vorb_befehl_id, row.netz_befehl_id].filter(Boolean)) {
+    await pool.query(`UPDATE station_befehle SET erledigt_am = NOW(), ergebnis = 'zurueckgezogen', zurueckgezogen_von = $2
+                       WHERE id = $1 AND abgeholt_am IS NULL AND erledigt_am IS NULL`, [id, wen || AUTO])
+      .catch((e) => console.warn('[sicherungen] Befehl zurückziehen:', e.message));
+  }
+}
+
+/**
+ * Den Ablauf beenden (fehler | abgebrochen | fertig). Vorher noch nicht abgeholte Befehle
+ * zurückziehen; mit vormerkungZurueck die Vormerkung austragen, die dieser Ablauf gesetzt hat.
+ * Rückgabe immer false (der Schritt wartet nicht mehr, nichts geht weiter).
+ */
+async function ablaufBeenden(row, zustand, text, { vormerkungZurueck = false } = {}) {
+  let zusatz = '';
+  if (zustand !== 'fertig') await ablaufBefehleZurueckziehen(row, row.gestartet_von);
+  if (vormerkungZurueck && row.vorgemerkt) {
+    let weg = false;
+    try { weg = await vormerkungAustragen(row.station_id, row.mac, row.gestartet_von, 'Ablauf beendet, Vormerkung zurückgenommen'); } catch (e) { console.warn('[sicherungen] Ablauf, Vormerkung austragen:', e.message); }
+    if (!weg) zusatz = A.MELDUNG.vormerkungOffen;
+  }
+  const schritt = row.schritt;
+  if (await ablaufAendern(row, { zustand, meldung: text + zusatz })) {
+    await ereignis(row.station_id, `sicherung-ablauf-${zustand}`, row.gestartet_von, `Schritt „${schritt}“: ${text}`);
+  }
+  return false;
+}
+
+/** MAC des PCs: die bekannte, sonst bei mehreren Vorschlägen die, die UniFi unter der letzten Adresse der Station sieht. */
+function macWaehlen(z, p, clients) {
+  if (p.mac) return p.mac;
+  const v = p.mac_vorschlaege || [];
+  if (v.length > 1 && z.last_seen_ip) {
+    const treffer = v.filter((m) => clients.some((c) => S.macNorm(c.mac) === m && c.ip === z.last_seen_ip));
+    if (treffer.length === 1) return treffer[0];
+  }
+  return null;
+}
+
+/** Ein Schritt des Ablaufs. true = weitergeschaltet (gleich den nächsten versuchen), false = wartet oder beendet. */
+async function ablaufSchritt(row) {
+  const M = A.MELDUNG;
+  const aus = (zustand, text, zurueck = true) => ablaufBeenden(row, zustand, text, { vormerkungZurueck: zurueck });
+  const naechster = (schritt, meldung, mehr = {}) => ablaufAendern(row, { schritt, meldung, ...mehr });
+
+  const [z] = await stationenLesen(row.station_id);
+  if (!z) return aus('fehler', M.stationWeg);
+  if (A.minutenSeit(row.gestartet_am) > A.GESAMT_STUNDEN * 60) return aus('fehler', M.gesamtZeit, row.schritt !== 'starten');
+  const clients = await unifiClients();
+  const p = pcGrund(z, clients, null);
+  const wen = row.gestartet_von;
+  const agentStand = async () => (await agentInfos()).get(z.id) || null;
+
+  // Läuft die Sicherung (nach diesem Start) schon — zum Beispiel weil die API mitten im Start neu gestartet wurde?
+  if (['warten', 'starten'].includes(row.schritt) && aktiverLauf(p.lauf) && new Date(p.lauf.am) >= new Date(row.gestartet_am)) {
+    await ablaufAendern(row, { zustand: 'fertig', lauf_id: p.lauf.id, meldung: `Die Sicherung läuft (VM ${p.lauf.vmid}). Das dauert Stunden; der PC muss so lange an bleiben.` });
+    return false;
+  }
+
+  switch (row.schritt) {
+    case 'vorbereiten': {
+      if (!row.vorb_befehl_id) {
+        const off = A.agentOffline((await agentStand())?.gesehen_am);
+        if (off.offline) return aus('fehler', M.agentOffline(off.minuten), false);
+        const id = await agentBefehl(row, 'sicherung_vorbereiten', {}).catch((e) => e);
+        if (id instanceof Error) return aus('fehler', `Der Befehl an den PC ging nicht: ${id.message}`, false);
+        await ablaufAendern(row, { vorb_befehl_id: id, meldung: M.vorbereitenWarten });
+        return false;
+      }
+      const b = await befehlLesen(row.vorb_befehl_id);
+      if (!b) return aus('fehler', M.befehlNichtAbgeholt, false);
+      if (!b.erledigt_am) {
+        if (A.minutenSeit(row.schritt_seit) > A.VORBEREITEN_MIN) return aus('fehler', M.vorbereitenZeit, false);
+        if (!b.abgeholt_am) {
+          const off = A.agentOffline((await agentStand())?.gesehen_am);
+          if (off.offline) return aus('fehler', M.agentOffline(off.minuten), false);
+          return ablaufMeldung(row, M.vorbereitenWarten);
+        }
+        return ablaufMeldung(row, M.vorbereitenLaeuft);
+      }
+      if (['verfallen', 'zurueckgezogen'].includes(b.ergebnis)) return aus('fehler', M.befehlNichtAbgeholt, false);
+      if (b.ergebnis !== 'ok') {
+        const v = V.vorbereitungParsen(b.ergebnis_text);
+        const grund = (v && v.treiber_fehler) || String(b.ergebnis_text || '').trim().slice(0, 300) || `Ergebnis: ${b.ergebnis}`;
+        return aus('fehler', `Die Vorbereitung ist fehlgeschlagen: ${grund} – bitte nochmal; wenn es wieder so ist, die Technik fragen.`, false);
+      }
+      return naechster('pruefen', M.pruefen);
+    }
+
+    case 'pruefen': {
+      const off = A.agentOffline((await agentStand())?.gesehen_am);
+      if (off.offline) return aus('fehler', M.agentOffline(off.minuten), false);
+      const b = await befehlLesen(row.vorb_befehl_id);
+      let inventar = null;
+      try {
+        inventar = (await pool.query(`SELECT agent_inventar->'verschluesselung' AS v FROM stations WHERE id = $1`, [z.id])).rows[0]?.v || null;
+      } catch (e) { console.warn('[sicherungen] Inventar (BitLocker) nicht lesbar:', e.message); }
+      const r = A.pruefenBewerten(V.vorbereitungParsen(b && b.ergebnis_text), inventar);
+      if (r.fehler) return aus('fehler', r.fehler, false);
+      return naechster('vormerken', M.vormerken, { manuell: row.manuell || r.manuell, hinweise: r.hinweise });
+    }
+
+    case 'vormerken': {
+      const fehlt = einrichtung().vormerken;
+      if (fehlt.length) return aus('fehler', M.vormerkenFehlt(fehlt.join(', ')), false);
+      const mac = macWaehlen(z, p, clients);
+      if (!mac) return aus('fehler', M.keineMac, false);
+      if (mac !== p.mac) {
+        await pool.query(`INSERT INTO pc_sicherung (station_id, mac, geaendert_von) VALUES ($1, $2, $3)
+                          ON CONFLICT (station_id) DO UPDATE SET mac=$2, geaendert_von=$3, geaendert_am=NOW()`, [z.id, mac, wen]);
+      }
+      try { await vormerkungSetzen({ ...p, mac }, false, wen); } catch (e) {
+        return aus('fehler', `Vormerken beim Netzstart-Server ging nicht (${e.message}) – bitte später nochmal.`, false);
+      }
+      return naechster(row.manuell ? 'warten' : 'netzstart', row.manuell ? M.wartenManuell : M.netzstartWarten, { vorgemerkt: true, mac });
+    }
+
+    case 'netzstart': {
+      if (!row.netz_befehl_id) {
+        const off = A.agentOffline((await agentStand())?.gesehen_am);
+        if (off.offline) return aus('fehler', M.agentOffline(off.minuten));
+        const id = await agentBefehl(row, 'netzstart_einmal', { verzoegerung_sekunden: 120, text: 'Sicherung des PCs' }).catch((e) => e);
+        if (id instanceof Error) return aus('fehler', `Der Netzstart-Befehl an den PC ging nicht: ${id.message}`);
+        await ablaufAendern(row, { netz_befehl_id: id, meldung: M.netzstartWarten });
+        return false;
+      }
+      const b = await befehlLesen(row.netz_befehl_id);
+      if (!b) return aus('fehler', M.befehlNichtAbgeholt);
+      if (b.erledigt_am) {
+        if (b.ergebnis === 'ok') return naechster('warten', M.wartenAgent);
+        if (['verfallen', 'zurueckgezogen'].includes(b.ergebnis)) return aus('fehler', M.befehlNichtAbgeholt);
+        return aus('fehler', `Der Netzstart ${b.ergebnis === 'abgelehnt' ? 'wurde vom PC abgelehnt' : 'ist fehlgeschlagen'}: ${String(b.ergebnis_text || 'ohne Angabe').slice(0, 300)}`);
+      }
+      // Abgeholt: der PC startet in etwa zwei Minuten neu und kann die Quittung vielleicht nicht mehr schicken.
+      if (b.abgeholt_am) return naechster('warten', M.netzstartLaeuft);
+      const off = A.agentOffline((await agentStand())?.gesehen_am);
+      if (off.offline) return aus('fehler', M.agentOffline(off.minuten));
+      if (new Date(b.gueltig_bis) < new Date()) return aus('fehler', M.befehlNichtAbgeholt);
+      return ablaufMeldung(row, M.netzstartWarten);
+    }
+
+    case 'warten': {
+      // Meldet der Agent nachträglich, dass der Netzstart nicht ging, hat das Warten keinen Sinn.
+      if (row.netz_befehl_id) {
+        const b = await befehlLesen(row.netz_befehl_id);
+        if (b && b.erledigt_am && ['fehler', 'abgelehnt'].includes(b.ergebnis)) {
+          return aus('fehler', `Der Netzstart ${b.ergebnis === 'abgelehnt' ? 'wurde vom PC abgelehnt' : 'ist fehlgeschlagen'}: ${String(b.ergebnis_text || 'ohne Angabe').slice(0, 300)}`);
+        }
+      }
+      const limit = row.manuell ? A.WARTEN_MANUELL_MIN : A.WARTEN_AGENT_MIN;
+      if (A.minutenSeit(row.schritt_seit) > limit) return aus('fehler', M.warteZeit(row.manuell));
+      const stehend = row.manuell ? M.wartenManuell : M.wartenAgent;
+      if (!p.ip) return ablaufMeldung(row, row.manuell ? M.wartenManuell : M.wartenOhneAdresse);
+      const live = await liveLesen(p.ip);
+      if (!live.erreichbar || (live.status.id && !live.status.id.startsWith(p.sicherungs_id))) return ablaufMeldung(row, stehend);
+      if (live.status.zustand === 'wartet') return naechster('starten', M.starten);
+      if (live.status.zustand === 'laeuft' && live.status.id && live.status.id.startsWith(p.sicherungs_id)) {
+        await ablaufAendern(row, { zustand: 'fertig', meldung: 'Die Sicherung läuft schon (von Hand gestartet).' });
+        return false;
+      }
+      return ablaufMeldung(row, stehend);
+    }
+
+    case 'starten': {
+      // Ein Versuch, über denselben Code wie der Knopf und der automatische Start.
+      let r;
+      try { r = await sicherungStarten(p, wen); } catch (e) { r = { code: 500, body: { error: e.message } }; }
+      if (r.code !== 200) {
+        return aus('fehler', `Die Sicherung ging nicht los: ${String(r.body?.error || 'Fehler ' + r.code).slice(0, 400)} – die Vormerkung bleibt; „Sicherung starten“ unter „Technik“ versucht es von Hand.`, false);
+      }
+      await ablaufAendern(row, { zustand: 'fertig', lauf_id: r.body.lauf, meldung: `Die Sicherung läuft (VM ${r.body.vmid}). Das dauert Stunden; der PC muss so lange an bleiben.` });
+      await ereignis(z.id, 'sicherung-ablauf-fertig', wen, `Ablauf „Sicherung starten“ bis zum Start der Sicherung durchgelaufen (VM ${r.body.vmid})`);
+      return false;
+    }
+
+    default:
+      return aus('fehler', `Unbekannter Schritt „${row.schritt}“`);
+  }
+}
+
+/** Einen Ablauf so weit bringen, wie es sofort geht (höchstens `max` Schritte). */
+async function ablaufVoran(row, max = 8) {
+  if (ablaufBusy.has(String(row.id))) return;
+  ablaufBusy.add(String(row.id));
+  try {
+    for (let i = 0; i < max; i++) {
+      if (row.zustand !== 'laeuft') break;
+      if (!(await ablaufSchritt(row))) break;
+    }
+  } catch (e) {
+    console.warn('[sicherungen] Ablauf', row.id, e.message); // beim nächsten Takt noch einmal; das Gesamt-Zeitlimit beendet ihn notfalls
+  } finally { ablaufBusy.delete(String(row.id)); }
+}
+
+async function ablaeufeNachfuehren() {
+  const r = await pool.query(`SELECT * FROM pc_sicherung_ablauf WHERE zustand = 'laeuft' ORDER BY id`);
+  for (const row of r.rows) await ablaufVoran(row);
 }
 
 // ─── Wiederherstellen und Umstellen auf virtio ─────────────────────
@@ -1181,7 +1491,14 @@ function sicherungenRouter(deps = {}) {
       const r = await pool.query(`SELECT DISTINCT ON (station_id) * FROM pc_sicherung_job ORDER BY station_id, gestartet_am DESC`);
       jobs = new Map(r.rows.map((x) => [x.station_id, x]));
     } catch (e) { console.warn('[sicherungen] Aufträge nicht lesbar:', e.message); }
+    // Der eine Knopf: der letzte Ablauf je PC (laufend, oder beendet innert 24 Stunden)
+    let ablaeufe = new Map();
+    try {
+      const r = await pool.query(`SELECT DISTINCT ON (station_id) * FROM pc_sicherung_ablauf ORDER BY station_id, gestartet_am DESC`);
+      ablaeufe = new Map(r.rows.filter((x) => A.ablaufSichtbar(x)).map((x) => [x.station_id, x]));
+    } catch (e) { console.warn('[sicherungen] Abläufe nicht lesbar:', e.message); }
     await Promise.all(pcs.map(async (p) => {
+      p.ablauf = A.ablaufZeile(ablaeufe.get(p.id));
       const job = jobs.get(p.id);
       p.job = jobZeile(job);
       // Die VM: die zuletzt wiederhergestellte dieses PCs, sonst die Nummer der Sicherung
@@ -1338,15 +1655,7 @@ function sicherungenRouter(deps = {}) {
     const p = await pcFuer(req);
     if (!p) return res.status(404).json({ error: 'Station nicht gefunden' });
     if (!p.mac) return res.status(400).json({ error: 'Zuerst die MAC-Adresse eintragen' });
-    try { await pxe(`setzen ${p.mac}`); } catch (e) { return res.status(502).json({ error: e.message }); }
-    vormerkCache.zeit = 0;
-    // Häkchen „danach automatisch sichern“ (Vorgabe: an), je Vormerkung ein einziger Versuch
-    const auto = req.body?.auto !== false;
-    await pool.query(`
-      INSERT INTO pc_sicherung (station_id, auto_sichern, auto_versuch_am, auto_fehler, geaendert_von)
-      VALUES ($1, $2, NULL, NULL, $3)
-      ON CONFLICT (station_id) DO UPDATE SET auto_sichern=$2, auto_versuch_am=NULL, auto_fehler=NULL`, [p.id, auto, wer(req)]);
-    await ereignis(p.id, 'sicherung-vorgemerkt', wer(req), `MAC ${p.mac}: nächster Netzstart ins Sicherungs-System${auto ? '; startet danach von selbst' : ''}`);
+    try { await vormerkungSetzen(p, req.body?.auto !== false, wer(req)); } catch (e) { return res.status(502).json({ error: e.message }); }
     res.json({ ok: true });
   }));
 
@@ -1358,6 +1667,64 @@ function sicherungenRouter(deps = {}) {
     vormerkCache.zeit = 0;
     await ereignis(p.id, 'sicherung-vormerkung-weg', wer(req), `MAC ${p.mac}`);
     res.json({ ok: true });
+  }));
+
+  // DER EINE KNOPF: alles der Reihe nach (vorbereiten, prüfen, vormerken, vom Netz starten,
+  // warten, Sicherung starten). Heikel wie PC neu starten: mit der Karte erst nach Bestätigung.
+  // Antwort 201 { ok, ablauf } mit dem Stand nach dem ersten Schritt; weiter geht es im Takt.
+  router.post('/pcs/:id/ablauf', kartenAdmin.bestaetigungVerlangen, a(async (req, res) => {
+    const [z] = await stationenLesen(req.params.id);
+    if (!z) return res.status(404).json({ error: 'PC nicht gefunden' });
+    const clients = await unifiClients();
+    const p = pcGrund(z, clients, null);
+    const einr = einrichtung();
+    if (einr.vormerken.length) return res.status(503).json({ error: A.MELDUNG.vormerkenFehlt(einr.vormerken.join(', ')) });
+    if (einr.sichern.length) return res.status(503).json({ error: A.MELDUNG.sichernFehlt(einr.sichern.join(', ')) });
+    if (!p.sicherungs_id) return res.status(400).json({ error: 'Aus dem Rechnernamen lässt sich keine Kennung bilden' });
+    if (!macWaehlen(z, p, clients)) return res.status(400).json({ error: A.MELDUNG.keineMac });
+    if (aktiverLauf(p.lauf)) return res.status(409).json({ error: 'Für diesen PC läuft schon eine Sicherung' });
+    if (await jobLaeuft(p.id)) return res.status(409).json({ error: 'Für diesen PC läuft gerade eine Wiederherstellung oder Umstellung – bitte erst danach' });
+    const ag = z.eigen ? null : (await agentInfos()).get(z.id);
+    // Agent-Befehle (vorbereiten, Netzstart) darf nur die Gruppe technik schicken — wie auf /stationen.
+    // Präsident und Admin dürfen vormerken und sichern, also läuft der Ablauf für sie mit Netzstart von Hand.
+    const agentMoeglich = Boolean(ag && ag.kann_netzstart);
+    const mitAgent = agentMoeglich && B.darfBefehle(req.user);
+    let row;
+    try {
+      const r = await pool.query(`
+        INSERT INTO pc_sicherung_ablauf (station_id, schritt, mit_agent, manuell, meldung, gestartet_von)
+        VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [p.id, mitAgent ? 'vorbereiten' : 'vormerken', mitAgent, !mitAgent, A.MELDUNG.start, wer(req)]);
+      row = r.rows[0];
+    } catch (err) {
+      if (err.code === '23505') return res.status(409).json({ error: 'Für diesen PC läuft schon ein Ablauf – bitte zuerst abbrechen oder warten, bis er fertig ist' });
+      throw err;
+    }
+    await ereignis(p.id, 'sicherung-ablauf-gestartet', wer(req), `Ablauf „Sicherung starten“ (${mitAgent ? 'mit Rosenweg-Agent' : 'Netzstart von Hand'})`);
+    if (agentMoeglich && !mitAgent) {
+      await pool.query(`UPDATE pc_sicherung_ablauf SET hinweise = $2 WHERE id = $1`, [row.id, JSON.stringify([A.MELDUNG.nurTechnikAgent])]);
+      row.hinweise = [A.MELDUNG.nurTechnikAgent];
+    }
+    await ablaufVoran(row, 1); // der erste Schritt gleich; der Rest im Takt
+    res.status(201).json({ ok: true, ablauf: A.ablaufZeile(row) });
+  }));
+
+  // Ablauf abbrechen: solange der PC noch nicht zum Netzstart aufgefordert ist. Die Vormerkung
+  // wird zurückgenommen, noch nicht abgeholte Befehle werden zurückgezogen.
+  router.delete('/pcs/:id/ablauf', a(async (req, res) => {
+    const r = await pool.query(`SELECT * FROM pc_sicherung_ablauf WHERE station_id = $1 AND zustand = 'laeuft' LIMIT 1`, [req.params.id]);
+    const row = r.rows[0];
+    if (!row) return res.status(404).json({ error: 'Für diesen PC läuft kein Ablauf' });
+    let zuSpaet = row.schritt === 'starten' || (row.schritt === 'warten' && !row.manuell);
+    if (!zuSpaet && row.schritt === 'netzstart' && row.netz_befehl_id) {
+      const b = await befehlLesen(row.netz_befehl_id);
+      zuSpaet = Boolean(b && (b.abgeholt_am || (b.erledigt_am && b.ergebnis === 'ok')));
+    }
+    if (zuSpaet) return res.status(409).json({ error: A.MELDUNG.keinNetzstartMehr });
+    if (ablaufBusy.has(String(row.id))) return res.status(409).json({ error: 'Der Ablauf ist gerade in einem Schritt – bitte in ein paar Sekunden nochmal' });
+    ablaufBusy.add(String(row.id));
+    try { await ablaufBeenden(row, 'abgebrochen', `Abgebrochen von ${wer(req) || 'unbekannt'}.`, { vormerkungZurueck: true }); } finally { ablaufBusy.delete(String(row.id)); }
+    res.json({ ok: true, ablauf: A.ablaufZeile(row) });
   }));
 
   router.post('/pcs/:id/start', a(async (req, res) => {

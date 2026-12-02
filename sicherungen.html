@@ -14,6 +14,8 @@
         .knopf.blau { background:#1e3a8a; color:#fff; }
         .knopf.blau:hover { background:#1e40af; }
         .knopf:disabled { opacity:.5; cursor:not-allowed; }
+        .knopf.gross { padding:.75rem 1.4rem; font-size:1.05rem; font-weight:600; border-radius:.6rem; }
+        .technik > summary { cursor:pointer; color:#475569; font-size:.8rem; }
         .feld { display:block; width:100%; margin-top:.2rem; padding:.4rem .5rem; border:1px solid #cbd5e1; border-radius:.5rem; background:#fff; }
         .marke { display:inline-block; padding:.05rem .5rem; border-radius:999px; font-size:.75rem; white-space:nowrap; }
         .m-gut { background:#dcfce7; color:#166534; }
@@ -78,17 +80,15 @@
         <!-- ── PC sichern ────────────────────────────────────────── -->
         <section id="sek-pc" class="hidden space-y-4">
             <div class="bg-white rounded-xl shadow p-5 text-sm space-y-2">
-                <div class="font-medium">So geht es – alles hier zum Klicken</div>
-                <p class="text-slate-600">Ein PC wird als Ganzes (alle Platten) auf den Backup-Server kopiert, zum Beispiel bevor er umgebaut wird. Die Platten werden dabei nur gelesen, nie verändert. In der Liste unten steht bei jedem PC, welcher Schritt gerade dran ist.</p>
+                <div class="font-medium">So geht es – ein Klick genügt</div>
+                <p class="text-slate-600">Ein PC wird als Ganzes (alle Platten) auf den Backup-Server kopiert, zum Beispiel bevor er umgebaut wird. Die Platten werden dabei nur gelesen, nie verändert.</p>
                 <ol class="list-decimal ml-5 space-y-1 text-slate-700">
-                    <li><b>MAC-Adresse eintragen</b> – die „Hausnummer“ der Netzwerkkarte. Damit erkennt der Server den PC, wenn er vom Netz startet. Die Seite schlägt eine vor, wenn sie eine kennt.</li>
-                    <li><b>Sicherung vormerken</b> – beim nächsten Start vom Netz landet der PC im Sicherungs-System statt im normalen Menü.</li>
-                    <li><b>Für Sicherung vorbereiten</b> (Windows-PCs mit Rosenweg-Agent): der PC spielt die virtio-Treiber und den Gast-Agenten ein und meldet Secure Boot und BitLocker. Das gehört vor „vom Netz starten“; ist Secure Boot an, wird der Netzstart abgewiesen.</li>
-                    <li><b>PC vom Netz starten</b> – bei Windows-PCs mit Rosenweg-Agent per Knopf (der PC startet nach etwa 2 Minuten einmal neu), sonst am PC beim Einschalten im Startmenü „Netzwerk / PXE“ wählen.</li>
-                    <li><b>Sicherung starten</b>, sobald „wartet auf Start“ dasteht. Das dauert Stunden. Die Vormerkung wird jetzt von selbst wieder entfernt.</li>
-                    <li><b>Erfolg</b> heisst: vollständig kopiert und geprüft.</li>
-                    <li><b>PC neu starten</b> (er startet wieder normal, z. B. mit Windows) <b>oder ausschalten</b> – ebenfalls hier per Knopf.</li>
+                    <li>Beim PC auf <b>„Sicherung starten“</b> klicken und bestätigen. Die Seite macht alles der Reihe nach und zeigt unter dem PC, wo sie gerade ist: PC vorbereiten, Secure Boot und BitLocker prüfen, vormerken, vom Netz starten, Sicherung starten.</li>
+                    <li>Der PC startet dabei <b>einmal neu</b> (nach etwa 2 Minuten; wer davorsitzt, sieht eine Warnung) und meldet sich im Sicherungs-System. Bei PCs ohne Rosenweg-Agent erscheint ein Hinweis: dann den PC von Hand vom Netz starten (beim Einschalten F12 oder Esc, „Netzwerk“ bzw. „PXE“ wählen).</li>
+                    <li>Geht etwas nicht, bricht die Seite ab und sagt in einem Satz, was zu tun ist (zum Beispiel „Secure Boot ist an – im BIOS ausschalten“). Danach einfach nochmal auf „Sicherung starten“ klicken.</li>
+                    <li>Die Sicherung dauert Stunden, der PC muss so lange an bleiben. <b>Erfolg</b> heisst: vollständig kopiert und geprüft. Danach den PC hier neu starten (er startet wieder normal, z. B. mit Windows) oder ausschalten.</li>
                 </ol>
+                <p class="text-xs text-slate-500">Die einzelnen Schritte (vorbereiten, vormerken, vom Netz starten) gibt es auch einzeln, eingeklappt unter „Technik“ beim PC. Normalerweise wird das nicht gebraucht.</p>
                 <div id="abbildBox" class="hidden rounded-lg px-3 py-2 text-sm"></div>
                 <div id="pcFehlt" class="hidden rounded-lg bg-amber-50 text-amber-900 px-3 py-2 space-y-2"></div>
             </div>
@@ -289,7 +289,7 @@ function stand(p) {
 
 const SCHRITT = {
     keine_mac: [1, 'MAC-Adresse eintragen', 'Damit der Server den PC beim Start vom Netz erkennt. Zahnrad-Knopf drücken; oft ist schon ein Vorschlag da.'],
-    bereit: [2, 'Sicherung vormerken', 'Beim nächsten Start vom Netz landet der PC im Sicherungs-System statt im normalen Menü. Am PC wird noch nichts verändert.'],
+    bereit: [2, 'Bereit zum Sichern', 'Ein Klick auf „Sicherung starten“ erledigt alles der Reihe nach. Der PC startet dabei einmal neu (bitte vorher speichern); danach dauert die Sicherung mehrere Stunden.'],
     vorgemerkt: [3, 'PC vom Netz starten', ''],
     wartet: [4, 'Sicherung starten', 'Die Platten werden nur gelesen. Es dauert Stunden, der PC muss so lange an bleiben. Die Vormerkung wird nach dem Start von selbst entfernt.'],
     laeuft: [5, 'Sicherung läuft', 'Bitte am PC nichts anfassen und ihn nicht ausschalten. Diese Seite aktualisiert sich selbst.'],
@@ -320,10 +320,10 @@ function schrittHtml(p, x) {
     let erkl = t[2];
     if (x.art === 'vorgemerkt') {
         erkl = p.agent && p.agent.kann_netzstart
-            ? 'Der Knopf „PC vom Netz starten“ sagt dem Rosenweg-Agenten am PC, dass er einmal vom Netz starten soll. Der PC startet dann nach etwa 2 Minuten neu (wer davorsitzt, sieht eine Warnung).'
+            ? 'Unter „Technik“ sagt der Knopf „PC vom Netz starten“ dem Rosenweg-Agenten am PC, dass er einmal vom Netz starten soll. Der PC startet dann nach etwa 2 Minuten neu (wer davorsitzt, sieht eine Warnung).'
             : 'Den PC jetzt einmal vom Netz starten: beim Einschalten das Startmenü öffnen (meist F12 oder Esc) und „Netzwerk“ / „PXE“ wählen. Auf diesem PC läuft kein Rosenweg-Agent, deshalb geht es nicht per Knopf.';
     }
-    return `<div class="text-xs text-slate-700 mt-2 border-l-2 border-blue-300 pl-2"><b>Schritt ${t[0]} von 6: ${esc(t[1])}.</b> ${esc(erkl)}</div>`;
+    return `<div class="text-xs text-slate-700 mt-2 border-l-2 border-blue-300 pl-2"><b>${esc(t[1])}.</b> ${esc(erkl)}</div>`;
 }
 
 function autoFehlerHtml(p) {
@@ -331,8 +331,72 @@ function autoFehlerHtml(p) {
 }
 
 function standHtml(p, x) {
-    return standGrund(p, x) + schrittHtml(p, x) + (x.art === 'vorgemerkt' ? netzstartText(p) : '')
-        + (['bereit', 'vorgemerkt'].includes(x.art) ? vorbereitungHtml(p) : '') + abbildPcHtml(p, x) + vmHtml(p);
+    const laeuftAblauf = p.ablauf && p.ablauf.zustand === 'laeuft';
+    return ablaufHtml(p) + standGrund(p, x) + (laeuftAblauf ? '' : schrittHtml(p, x)) + (x.art === 'vorgemerkt' && !laeuftAblauf ? netzstartText(p) : '')
+        + abbildPcHtml(p, x) + vmHtml(p) + technikHtml(p, x);
+}
+
+// ── Der eine Knopf: Ablauf „Sicherung starten“ ───────────────────
+const ABLAUF_ICON = {
+    fertig: '<span class="text-green-700 font-bold">✓</span>', laeuft: '<span class="text-blue-800 font-bold">●</span>',
+    fehler: '<span class="text-red-700 font-bold">✕</span>', abgebrochen: '<span class="text-slate-500 font-bold">✕</span>',
+    uebersprungen: '<span class="text-slate-400">–</span>', offen: '<span class="text-slate-400">○</span>',
+};
+function ablaufHtml(p) {
+    const a = p.ablauf;
+    if (!a) return '';
+    if (a.zustand === 'fertig' && !laufAktiv(p)) return '';   // danach zeigt die Seite den Stand der Sicherung selbst
+    const rahmen = { laeuft: 'bg-blue-50 border-blue-200', fehler: 'bg-red-50 border-red-200', abgebrochen: 'bg-slate-50 border-slate-200', fertig: 'bg-green-50 border-green-200' }[a.zustand];
+    const titel = { laeuft: 'Sicherung wird vorbereitet und gestartet', fehler: 'Das hat nicht geklappt', abgebrochen: 'Abgebrochen', fertig: 'Sicherung gestartet' }[a.zustand];
+    const liste = (a.schritte || []).map(st => `
+        <li class="flex gap-2 items-baseline ${['offen', 'uebersprungen'].includes(st.zustand) ? 'text-slate-400' : st.zustand === 'fehler' ? 'text-red-800 font-medium' : ''}">
+            <span class="w-4 text-center">${ABLAUF_ICON[st.zustand] || ''}</span>
+            <span>${esc(st.titel)}${st.zustand === 'uebersprungen' ? ' <span class="text-xs">(entfällt)</span>' : ''}${st.zustand === 'laeuft' ? ' <span class="text-xs text-blue-800">läuft …</span>' : ''}</span>
+        </li>`).join('');
+    const abbrechen = a.zustand === 'laeuft' && a.schritt !== 'starten'
+        ? `<button class="knopf mt-2" onclick="ablaufAbbrechen('${esc(p.id)}')" title="Bricht ab und nimmt die Vormerkung zurück. Geht nur, solange der PC noch nicht zum Neustart aufgefordert ist.">Abbrechen</button>` : '';
+    return `<div class="rounded-lg border ${rahmen} px-3 py-2 mb-2 text-sm">
+        <div class="font-medium">${esc(titel)}</div>
+        <ul class="mt-1 space-y-0.5">${liste}</ul>
+        ${a.meldung ? `<div class="mt-1 ${a.zustand === 'fehler' ? 'text-red-800 font-medium' : 'text-slate-700'}">${esc(a.meldung)}</div>` : ''}
+        ${(a.hinweise || []).map(h => `<div class="text-xs text-amber-800 mt-1">⚠ ${esc(h)}</div>`).join('')}
+        <div class="text-xs text-slate-500 mt-1">${a.von ? 'Gestartet von ' + esc(a.von) + ', ' : 'Gestartet '}${esc(datum(a.gestartet_am))}${a.zustand === 'laeuft' ? ' · die Seite aktualisiert sich selbst' : ''}</div>
+        ${abbrechen}
+    </div>`;
+}
+
+// ── Technik: die Einzelknöpfe (eingeklappt) ──────────────────────
+const technikOffen = new Set();
+function technikHtml(p, x) {
+    if (x.art === 'laeuft' || (p.ablauf && p.ablauf.zustand === 'laeuft')) return '';
+    const id = esc(p.id);
+    const kannVormerken = einr && !einr.vormerken.length;
+    const kannSichern = einr && !einr.sichern.length;
+    const knoepfe = [];
+    if (['bereit', 'keine_mac'].includes(x.art) && kannVormerken && p.mac) {
+        knoepfe.push(`<label class="text-xs mr-1 inline-flex items-center gap-1" title="Sobald der PC im Sicherungs-System bereit ist, startet die Sicherung von selbst"><input type="checkbox" ${autoWahl[p.id] === false ? '' : 'checked'} onchange="autoWahl['${id}']=this.checked"> danach automatisch sichern</label>`
+            + `<button class="knopf" onclick="vormerken('${id}')">Sicherung vormerken</button>`);
+    }
+    if (x.art === 'vorgemerkt') {
+        if (p.agent && p.agent.kann_netzstart) {
+            knoepfe.push(netzstartOffen(p) ? '<button class="knopf" disabled>Befehl ist unterwegs …</button>'
+                : `<button class="knopf" onclick="netzstart('${id}')">PC vom Netz starten</button>`);
+        }
+        knoepfe.push(`<button class="knopf" onclick="pruefen('${id}')" title="Nachsehen, ob der PC schon im Sicherungs-System ist">Nachsehen</button>`);
+    }
+    if (['bereit', 'vorgemerkt', 'keine_mac'].includes(x.art) && kannSichern && p.ip) {
+        knoepfe.push(`<button class="knopf" onclick="starten('${id}')" title="Nur der letzte Schritt: startet die Sicherung im Sicherungs-System, in dem der PC schon läuft">Nur „Sicherung starten“ (PC ist schon im Sicherungs-System)</button>`);
+    }
+    if (p.vorgemerkt && kannVormerken) {
+        knoepfe.push(`<button class="knopf" onclick="vormerkungWeg('${id}')" title="Der PC startet dann wieder normal statt im Sicherungs-System">Vormerkung entfernen</button>`);
+    }
+    const vorb = ['bereit', 'vorgemerkt'].includes(x.art) ? vorbereitungHtml(p) : '';
+    if (!knoepfe.length && !vorb) return '';
+    return `<details class="technik mt-2" ${technikOffen.has(p.id) ? 'open' : ''} ontoggle="if(this.open){technikOffen.add('${id}')}else{technikOffen.delete('${id}')}">
+        <summary>Technik</summary>
+        <div class="text-xs text-slate-500 mt-1">Die Einzelschritte, die „Sicherung starten“ sonst selbst der Reihe nach erledigt. Normalerweise nicht nötig.</div>
+        ${knoepfe.length ? `<div class="mt-1 flex items-center gap-2 flex-wrap">${knoepfe.join(' ')}</div>` : ''}${vorb}
+    </details>`;
 }
 
 // ── Stand des Abbilds ────────────────────────────────────────────
@@ -419,7 +483,7 @@ function standGrund(p, x) {
             ${autoFehlerHtml(p)}
             ${p.ip ? '' : '<div class="text-xs text-amber-700 mt-1">Adresse des PCs noch unbekannt – bitte unter „Eintrag“ von Hand eintragen.</div>'}` + letzte + pbs;
         case 'wartet': return `<div class="flex items-center gap-2 flex-wrap"><span class="marke m-gut" style="font-size:.85rem;font-weight:600">Bereit zum Sichern</span>
-            ${einr && !einr.sichern.length ? `<button class="knopf blau" onclick="starten('${esc(p.id)}')">Sicherung starten</button>` : ''}</div>
+</div>
             <div class="text-xs text-slate-600 mt-1">Der PC ist im Sicherungs-System und wartet.${p.auto_sichern && !p.auto_versuch_am && p.vorgemerkt ? ' Die Sicherung startet gleich von selbst.' : ''}</div>
             ${autoFehlerHtml(p)}
             ${s && s.platten && s.platten.length ? `<div class="text-xs text-slate-600 mt-1">Platten: ${s.platten.map(d => esc(d.name) + (d.groesse ? ' ' + groesse(d.groesse) : '') + (d.modell ? ' (' + esc(d.modell) + ')' : '') + (d.nur_gelesen === false ? ' <b class="text-red-700">nicht schreibgeschützt!</b>' : '')).join(', ')}</div>` : ''}` + letzte + pbs;
@@ -443,31 +507,24 @@ function aktionHtml(p, x) {
     const id = esc(p.id);
     const kannVormerken = einr && !einr.vormerken.length;
     const kannSichern = einr && !einr.sichern.length;
+    const kannAblauf = kannVormerken && kannSichern;
     const weg = p.vorgemerkt && kannVormerken ? `<button class="knopf" onclick="vormerkungWeg('${id}')" title="Der PC startet dann wieder normal statt im Sicherungs-System">Vormerkung entfernen</button>` : '';
     const einst = `<button class="knopf" onclick="einstellen('${id}')" title="Eintrag bearbeiten (MAC, Adresse${p.eigen ? ', Name, VM-Nummer' : ''})">⚙ Eintrag</button>`;
-    let haupt = '';
-    switch (x.art) {
-        case 'keine_mac': haupt = `<button class="knopf blau" onclick="einstellen('${id}')">MAC eintragen</button>`; return haupt;
-        case 'bereit': haupt = kannVormerken
-            ? `<label class="text-xs mr-1 inline-flex items-center gap-1" title="Sobald der PC im Sicherungs-System bereit ist, startet die Sicherung von selbst"><input type="checkbox" ${autoWahl[p.id] === false ? '' : 'checked'} onchange="autoWahl['${id}']=this.checked"> danach automatisch sichern</label>`
-              + `<button class="knopf blau" onclick="vormerken('${id}')">Sicherung vormerken</button>` : ''; break;
-        case 'vorgemerkt':
-            haupt = p.agent && p.agent.kann_netzstart
-                ? (netzstartOffen(p) ? '<button class="knopf" disabled>Befehl ist unterwegs …</button>'
-                    : `<button class="knopf blau" onclick="netzstart('${id}')">PC vom Netz starten</button>`)
-                : '';
-            haupt += ` <button class="knopf" onclick="pruefen('${id}')" title="Nachsehen, ob der PC schon im Sicherungs-System ist">Nachsehen</button>`;
-            break;
-        case 'wartet': haupt = ''; break; // der Knopf steht neben „Bereit zum Sichern“
-        case 'laeuft': return '';
-        case 'erfolg':
-            return kannSichern
-                ? `<button class="knopf blau" onclick="fernbedienen('${id}','neustart')" title="Der PC startet neu und kommt in sein normales Programm zurück">PC neu starten</button> `
-                  + `<button class="knopf" onclick="fernbedienen('${id}','ausschalten')" title="Der PC schaltet sich ganz aus">PC ausschalten</button> ` + weg
-                : (weg || einst);
-        default: haupt = kannSichern ? `<button class="knopf blau" onclick="starten('${id}')">Erneut starten</button>` : '';
+    const spalte = (...t) => `<div class="flex flex-col items-end gap-2">${t.filter(Boolean).join(' ')}</div>`;
+    if (x.art === 'laeuft') return '';
+    if (x.art === 'erfolg') {
+        return kannSichern
+            ? spalte(`<button class="knopf blau" onclick="fernbedienen('${id}','neustart')" title="Der PC startet neu und kommt in sein normales Programm zurück">PC neu starten</button> `
+                + `<button class="knopf" onclick="fernbedienen('${id}','ausschalten')" title="Der PC schaltet sich ganz aus">PC ausschalten</button>`, weg)
+            : spalte(weg || einst);
     }
-    return [haupt, weg, einst].filter(Boolean).join(' ');
+    if (p.ablauf && p.ablauf.zustand === 'laeuft') return spalte(einst); // „Abbrechen“ steht im Kasten beim Stand
+    // Der eine Knopf. Ist der PC schon im Sicherungs-System, ist nur noch der letzte Schritt offen.
+    let gross = '';
+    if (x.art === 'wartet') gross = kannSichern ? `<button class="knopf blau gross" onclick="starten('${id}')">Sicherung starten</button>` : '';
+    else if (['nicht_in_ordnung', 'fehler'].includes(x.art)) gross = kannSichern ? `<button class="knopf blau gross" onclick="starten('${id}')">Erneut starten</button>` : '';
+    else gross = kannAblauf ? `<button class="knopf blau gross" onclick="ablaufStarten('${id}')">Sicherung starten</button>` : '';
+    return spalte(gross, x.art === 'keine_mac' ? `<button class="knopf" onclick="einstellen('${id}')">MAC eintragen</button>` : '', einst);
 }
 
 function zeichnePcs() {
@@ -536,7 +593,7 @@ async function ladePcs() {
         if (offen === null) zeichnePcs();
     } catch (e) { melde(e.message, true); }
     // Solange etwas geschieht, alle 5 s; sonst jede Minute.
-    const aktiv = pcs.some(p => !['bereit', 'keine_mac'].includes(stand(p).art) || (p.job && p.job.zustand === 'laeuft')
+    const aktiv = pcs.some(p => !['bereit', 'keine_mac'].includes(stand(p).art) || (p.job && p.job.zustand === 'laeuft') || (p.ablauf && p.ablauf.zustand === 'laeuft')
         || (p.agent && p.agent.vorbereitung && p.agent.vorbereitung.zustand === 'wartet'));
     if (!$('sek-pc').classList.contains('hidden')) pcTimer = setTimeout(ladePcs, aktiv ? 5000 : 60000);
 }
@@ -591,6 +648,30 @@ async function starten(id) {
             ? 'Die Vormerkung ist entfernt; ein späterer Neustart startet den PC wieder normal.'
             : 'Die Vormerkung konnte noch nicht entfernt werden; die Seite versucht es von selbst weiter.'));
         await ladePcs();
+    } catch (e) { melde(e.message, true); }
+}
+
+// ── Der eine Knopf ───────────────────────────────────────────────
+async function ablaufStarten(id) {
+    const p = pcs.find(x => x.id === id);
+    const agent = p.agent && p.agent.kann_netzstart && !p.eigen;
+    if (abbildVeraltet() && !confirm('Achtung: Das Abbild auf dem Netzstart-Server ist älter als der letzte Stand von sicherung/ auf main (' + ((abbild.bewertung || {}).text || '') + ')\n\nMit einem alten Abbild kann die Sicherung ein anderes VM-Format schreiben. Trotzdem sichern?')) return;
+    const text = agent
+        ? `${p.hostname} jetzt sichern?\n\nDie Seite macht alles der Reihe nach: PC vorbereiten (Treiber), Secure Boot und BitLocker prüfen, vormerken, vom Netz starten und die Sicherung starten.\n\nDer PC startet dabei in etwa 2 Minuten einmal neu. Wer davorsitzt, sieht eine Warnung – bitte vorher speichern lassen. Danach dauert die Sicherung mehrere Stunden; der PC muss so lange an bleiben. Die Platten werden nur gelesen.`
+        : `${p.hostname} jetzt sichern?\n\nDie Seite merkt den PC vor und wartet dann, bis er vom Netz gestartet wurde. Dieser PC hat keinen Rosenweg-Agenten: den Netzstart bitte von Hand machen (beim Einschalten F12 oder Esc, „Netzwerk“ bzw. „PXE“ wählen) – die Seite sagt dann Bescheid. Danach dauert die Sicherung mehrere Stunden; der PC muss so lange an bleiben. Die Platten werden nur gelesen.`;
+    if (!confirm(text)) return;
+    try {
+        const d = await api(`/pcs/${encodeURIComponent(id)}/ablauf`, { method: 'POST' });
+        if (d._wartet) { melde(AuthentikAuth.bestaetigungsText(d)); return; }
+        melde('Gestartet. Unter dem PC steht, wo die Seite gerade ist.'); await ladePcs();
+    } catch (e) { melde(e.message, true); await ladePcs(); }
+}
+
+async function ablaufAbbrechen(id) {
+    if (!confirm(`Den Ablauf für ${pcName(id)} abbrechen?\n\nDie Vormerkung wird zurückgenommen, der PC startet danach wieder normal.`)) return;
+    try {
+        await api(`/pcs/${encodeURIComponent(id)}/ablauf`, { method: 'DELETE' });
+        melde('Abgebrochen.'); await ladePcs();
     } catch (e) { melde(e.message, true); }
 }
 
