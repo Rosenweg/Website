@@ -66,6 +66,13 @@ test('apps-register.json ist gueltig und kennt die bisherigen Apps', () => {
   assert.ok(!daten.apps.energie.technik);
   assert.equal(daten.apps.energie.logo, '/img/apps/rosenweg-energie.png?v=20261128');
   assert.ok(fs.existsSync(path.join(WURZEL, daten.apps.energie.logo.split('?')[0])));
+  // Rosenweg Anlagen (Flutter, 03.12.2026): Kern-API /api/anlagen, Kind-Token mit dem Standard von app_pfade
+  assert.equal(daten.apps.anlagen.paket, 'ch.rosenweg4303.anlagen');
+  assert.equal(daten.apps.anlagen.repo, 'Rosenweg/rosenweg-anlagen');
+  assert.ok(!daten.apps.anlagen.technik);
+  assert.ok(fs.existsSync(path.join(WURZEL, daten.apps.anlagen.logo.split('?')[0])));
+  assert.ok(require('../lib/apppfade').erlaubt('ch.rosenweg4303.anlagen', 'GET', 'anlagen/solar-r9/live'));
+  assert.ok(require('../lib/apppfade').erlaubt('ch.rosenweg4303.anlagen', 'POST', 'anlagen/heizung-r9/schalten'));
   // Rosenweg Unterlagen (Flutter, 28.11.2026)
   assert.equal(daten.apps.unterlagen.paket, 'ch.rosenweg4303.unterlagen');
   assert.equal(daten.apps.unterlagen.repo, 'Rosenweg/rosenweg-unterlagen');
