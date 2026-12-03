@@ -56,6 +56,17 @@ uninteressant() {
   return 1
 }
 
+# Eigenes Zeitlimit einer Unit (TimeoutStartSec) in Sekunden, 0 ohne Limit.
+# Ein langer Lauf wie der Android-Dauertest (45 min) haengt nicht, solange sein
+# Limit nicht erreicht ist; danach bricht systemd ihn ab und er ist "failed".
+startlimit_s() {
+  local unit="$1" txt us; shift
+  txt=$("$@" systemctl show "$unit" -p TimeoutStartUSec --value 2>/dev/null || true)
+  case "$txt" in ''|infinity) echo 0; return ;; esac
+  us=$(systemd-analyze timespan "$txt" 2>/dev/null | awk '/s:/ && $NF ~ /^[0-9]+$/ {print $NF; exit}' || true)
+  echo $(( ${us:-0} / 1000000 ))
+}
+
 # Sammelt Befunde eines Systems. $1 = Anzeigename, $2 = Praefix fuer den
 # Aufruf (leer = hier, sonst "pct exec <id> --").
 sammeln() {
@@ -84,7 +95,8 @@ sammeln() {
     # Leer/"n/a" abfangen: GNU date -d "" liefert sonst Mitternacht heute.
     case "$seit_txt" in ''|n/a) seit=0 ;; *) seit=$(date -d "$seit_txt" +%s 2>/dev/null || echo 0) ;; esac
     alter=$(( $(date +%s) - ${seit:-0} ))
-    if [ "${seit:-0}" -gt 0 ] && [ "$alter" -ge "$ACTIVATING_GRENZE_S" ]; then
+    if [ "${seit:-0}" -gt 0 ] && [ "$alter" -ge "$ACTIVATING_GRENZE_S" ] \
+       && [ "$alter" -ge "$(startlimit_s "$unit" "$@")" ]; then
       printf '%s\t%s\t%s\n' "$name" "$unit" "activating" >> "$BERICHT"
     fi
   done <<< "$ausgabe"
