@@ -83,6 +83,7 @@ export FSTRIM_MIN="${FSTRIM_MIN:-60}" IO_MAX="${IO_MAX:-15}" NOT_AB="${NOT_AB:-8
 export DAEMON_MAX_MIN="${DAEMON_MAX_MIN:-60}" MEM_MAX="${MEM_MAX:-90}" FSTRIM_SPERRE_MIN="${FSTRIM_SPERRE_MIN:-5}" FSTRIM_TIMEOUT_S="${FSTRIM_TIMEOUT_S:-600}"
 export GRADLE_JVMARGS="${GRADLE_JVMARGS:--Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC}" KOTLIN_JVMARGS="${KOTLIN_JVMARGS:--Xmx1536m}" GRADLE_WORKERS="${GRADLE_WORKERS:-4}"
 export GRADLE_PRUEF_MIN="${GRADLE_PRUEF_MIN:-60}"
+export WIN_AUFR_MIN="${WIN_AUFR_MIN:-5}"
 [ -r "$APP_KEY" ] || { echo "rw-runner-waechter: App-Schluessel $APP_KEY fehlt" >&2; exit 1; }
 mkdir -p "$(dirname "$STATE")"
 
@@ -442,6 +443,37 @@ def messen_vm(vmid):
     except ValueError:
         return None
 
+# ── Windows-Runner aufraeumen (03.12.2026) ──
+# Anlass: abgebrochene Jobs liessen gpg-agent/gpg/bash aus MSYS2 laufen (C:\msys64 und
+# _work\_temp\msys64). Der naechste setup-msys2 hing dann 1 h 30 bei der gpg-Migration bzw.
+# brach ab ("msys64 already exists"). Stefan: immer komplett aufraeumen. Nur ohne Runner.Worker
+# in der VM: alle Prozesse aus dem Arbeitsordner, MSYS2 und Git-Bash beenden, _work\_temp leeren.
+# Runner.Worker wird direkt vor dem Beenden und vor dem Loeschen nochmals geprueft.
+WIN_PS = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+if (Get-Process -Name Runner.Worker) { 'BUSY'; exit }
+$wurzeln = @('C:\actions-runner\_work\*', 'C:\msys64\*', 'C:\Program Files\Git\usr\bin\*', 'C:\Program Files\Git\bin\*')
+$alle = @(Get-Process | Where-Object { $pfad = $_.Path; $pfad -and @($wurzeln | Where-Object { $pfad -like $_ }).Count -gt 0 })
+foreach ($x in $alle) { 'BEENDET ' + $x.Name + ' (' + $x.Id + ', seit ' + $x.StartTime.ToString('dd.MM. HH:mm') + ') ' + $x.Path }
+if ($alle.Count -gt 0) { $alle | Stop-Process -Force; Start-Sleep -Seconds 3 }
+if (Get-Process -Name Runner.Worker) { 'BUSY'; exit }
+$temp = 'C:\actions-runner\_work\_temp'
+foreach ($e in @(Get-ChildItem -LiteralPath $temp -Force)) {
+  Remove-Item -LiteralPath $e.FullName -Recurse -Force
+  if (Test-Path -LiteralPath $e.FullName) { 'NICHT_GELOESCHT ' + $e.Name } else { 'GELOESCHT _temp\' + $e.Name }
+}
+"""
+
+def win_aufraeumen(vmid):
+    """Gibt Zeilen der VM zurueck (BUSY, BEENDET ..., GELOESCHT ..., NICHT_GELOESCHT ...)."""
+    enc = base64.b64encode(WIN_PS.encode("utf-16-le")).decode()
+    p = subprocess.run(["qm", "guest", "exec", vmid, "--timeout", "240", "--", "powershell", "-NoProfile",
+                        "-NonInteractive", "-EncodedCommand", enc], capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        raise RuntimeError("qm guest exec: %s" % (p.stderr.strip()[:200] or p.returncode))
+    d = json.loads(p.stdout or "{}")
+    return [z.strip() for z in d.get("out-data", "").splitlines() if z.strip()]
+
 # ── Jobs: laufende und wartende, mit Fortschritt ──
 def iso(t):
     return calendar.timegm(time.strptime(t, "%Y-%m-%dT%H:%M:%SZ")) if t else None
@@ -778,6 +810,17 @@ try:
                 gradle_grenzen(ip, ct, im_ct)
         except Exception as e:
             log("Wache CT %s: %s" % (ct, e), err=True)
+    # Windows-Runner: alle WIN_AUFR_MIN Minuten, nur wenn die API ihn nicht busy meldet (03.12.2026)
+    try:
+        wz = zustand.setdefault("_win", {})
+        win_busy = any(inf.get("busy") for inf in api_runner.values()
+                       if "rosenweg-windows" in [l["name"] for l in inf.get("labels", [])])
+        if not TROCKEN and not win_busy and now - wz.get("zuletzt", 0) >= int(E["WIN_AUFR_MIN"]) * 60:
+            wz["zuletzt"] = now
+            for z in win_aufraeumen(E["WIN_VM"]):
+                if z != "BUSY": log("win-runner aufgeraeumt: %s" % z, err=z.startswith("NICHT_GELOESCHT"))
+    except Exception as e:
+        log("win-runner aufraeumen: %s" % e, err=True)
     # fstrim je Runner-CT hoechstens alle FSTRIM_MIN Minuten (01.12.2026): laeuft im Betrieb,
     # loescht nichts, gibt geloeschte Bloecke an den Thin-Pool zurueck (am 01.12. 17 GB auf pve2).
     for ip, ct in dict.fromkeys((r["ip"], r["ct"]) for r in runner):
