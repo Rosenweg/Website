@@ -458,8 +458,22 @@ foreach ($x in $alle) { 'BEENDET ' + $x.Name + ' (' + $x.Id + ', seit ' + $x.Sta
 if ($alle.Count -gt 0) { $alle | Stop-Process -Force; Start-Sleep -Seconds 3 }
 if (Get-Process -Name Runner.Worker) { 'BUSY'; exit }
 $temp = 'C:\actions-runner\_work\_temp'
+# Laeuft als SYSTEM: nie einer Verknuepfung (Junction/Symlink) folgen. Ist ein Ordner auf dem Weg
+# selbst eine, abbrechen. Verknuepfungen in _temp nur als Link entfernen; echte Ordner mit
+# "rd /s /q", das Junctions darin als Link loescht statt in das Ziel zu laufen (Remove-Item -Recurse
+# in Windows PowerShell 5.1 folgt ihnen).
+foreach ($o in @('C:\actions-runner', 'C:\actions-runner\_work', $temp)) {
+  $i = Get-Item -LiteralPath $o -Force
+  if (-not $i -or ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) { 'NICHT_GELOESCHT Pfad ist Verknuepfung oder fehlt: ' + $o; exit }
+}
 foreach ($e in @(Get-ChildItem -LiteralPath $temp -Force)) {
-  Remove-Item -LiteralPath $e.FullName -Recurse -Force
+  if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    if ($e.PSIsContainer) { [IO.Directory]::Delete($e.FullName, $false) } else { [IO.File]::Delete($e.FullName) }
+  } elseif ($e.PSIsContainer) {
+    cmd.exe /d /c rd /s /q ('"' + $e.FullName + '"') | Out-Null
+  } else {
+    Remove-Item -LiteralPath $e.FullName -Force
+  }
   if (Test-Path -LiteralPath $e.FullName) { 'NICHT_GELOESCHT ' + $e.Name } else { 'GELOESCHT _temp\' + $e.Name }
 }
 """
