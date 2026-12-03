@@ -418,6 +418,9 @@ Aufraeumen und deckeln: [`rw-platz-machen.sh`](../scripts/rw-platz-machen.sh).
 Es loescht nichts — es komprimiert, deckelt das Journal und legt Regeln
 fuer Logdateien an, die von keiner erfasst werden.
 
+Lange Laeufe (z. B. der Android-Dauertest) melden sich erst nach ihrem
+eigenen `TimeoutStartSec`, nicht schon nach fuenf Minuten.
+
 ### `226/NAMESPACE` — logrotate lief gar nicht
 
 Auf CT 111 (cups-server) scheiterten `logrotate` und `man-db` nicht an
