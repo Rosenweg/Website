@@ -246,9 +246,11 @@
       }).join('') + '</div>';
     }
 
+    // Schema-Bilder werden 7 Tage (immutable) zwischengespeichert: bei jeder Änderung an img/anlagen/*.svg hochzählen.
+    var SCHEMA_V = 2;
     function svgLaden(datei) {
       if (svgCache[datei]) return Promise.resolve(svgCache[datei]);
-      return fetch(datei).then(function (r) { if (!r.ok) throw new Error('Schema ' + r.status); return r.text(); }).then(function (t) { svgCache[datei] = t; return t; });
+      return fetch(datei + (datei.indexOf('?') < 0 ? '?' : '&') + 'v=' + SCHEMA_V).then(function (r) { if (!r.ok) throw new Error('Schema ' + r.status); return r.text(); }).then(function (t) { svgCache[datei] = t; return t; });
     }
 
     function stempel(s) {
