@@ -444,49 +444,32 @@ def messen_vm(vmid):
         return None
 
 # ── Windows-Runner aufraeumen (03.12.2026) ──
-# Anlass: abgebrochene Jobs liessen gpg-agent/gpg/bash aus MSYS2 laufen (C:\msys64 und
-# _work\_temp\msys64). Der naechste setup-msys2 hing dann 1 h 30 bei der gpg-Migration bzw.
-# brach ab ("msys64 already exists"). Stefan: immer komplett aufraeumen. Nur ohne Runner.Worker
-# in der VM: alle Prozesse aus dem Arbeitsordner, MSYS2 und Git-Bash beenden, _work\_temp leeren.
-# Runner.Worker wird direkt vor dem Beenden und vor dem Loeschen nochmals geprueft.
+# Abgebrochene Jobs lassen Prozesse zurueck, die _work\_temp sperren; der naechste setup-msys2 bricht
+# dann ab ("msys64 already exists"). Ohne laufenden Job werden deshalb Reste beendet, aber NUR:
+# Besitzer gh-runner UND Programm unter C:\actions-runner\_work UND aelter als 10 Minuten.
+# gh-runner ist auf der VM am Desktop angemeldet: nie pauschal nach Konto beenden. C:\msys64 (feste
+# Installation) und Git bleiben unberuehrt. Geloescht wird hier nichts (liefe als SYSTEM, Gefahr durch
+# Verknuepfungen); _temp leert der Runner beim naechsten Job selbst.
 WIN_PS = r"""
 $ErrorActionPreference = 'SilentlyContinue'
 if (Get-Process -Name Runner.Worker) { 'BUSY'; exit }
-$wurzeln = @('C:\actions-runner\_work\*', 'C:\msys64\*', 'C:\Program Files\Git\usr\bin\*', 'C:\Program Files\Git\bin\*')
-$alle = @(Get-Process | Where-Object { $pfad = $_.Path; $pfad -and @($wurzeln | Where-Object { $pfad -like $_ }).Count -gt 0 })
-foreach ($x in $alle) { 'BEENDET ' + $x.Name + ' (' + $x.Id + ', seit ' + $x.StartTime.ToString('dd.MM. HH:mm') + ') ' + $x.Path }
-if ($alle.Count -gt 0) { $alle | Stop-Process -Force; Start-Sleep -Seconds 3 }
-if (Get-Process -Name Runner.Worker) { 'BUSY'; exit }
-$temp = 'C:\actions-runner\_work\_temp'
-# Laeuft als SYSTEM: nie einer Verknuepfung (Junction/Symlink) folgen. Ist ein Ordner auf dem Weg
-# selbst eine, abbrechen. Verknuepfungen in _temp nur als Link entfernen; echte Ordner mit
-# "rd /s /q", das Junctions darin als Link loescht statt in das Ziel zu laufen (Remove-Item -Recurse
-# in Windows PowerShell 5.1 folgt ihnen).
-foreach ($o in @('C:\actions-runner', 'C:\actions-runner\_work', $temp)) {
-  $i = Get-Item -LiteralPath $o -Force
-  if (-not $i -or ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) { 'NICHT_GELOESCHT Pfad ist Verknuepfung oder fehlt: ' + $o; exit }
-}
-foreach ($e in @(Get-ChildItem -LiteralPath $temp -Force)) {
-  if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-    if ($e.PSIsContainer) { [IO.Directory]::Delete($e.FullName, $false) } else { [IO.File]::Delete($e.FullName) }
-  } elseif ($e.PSIsContainer) {
-    cmd.exe /d /c rd /s /q ('"' + $e.FullName + '"') | Out-Null
-  } else {
-    Remove-Item -LiteralPath $e.FullName -Force
-  }
-  if (Test-Path -LiteralPath $e.FullName) { 'NICHT_GELOESCHT ' + $e.Name } else { 'GELOESCHT _temp\' + $e.Name }
+$grenze = (Get-Date).AddMinutes(-10)
+foreach ($p in @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like 'C:\actions-runner\_work\*' -and $_.CreationDate -lt $grenze })) {
+  if ((Invoke-CimMethod -InputObject $p -MethodName GetOwner).User -ne 'gh-runner') { continue }
+  if (Get-Process -Name Runner.Worker) { 'BUSY'; exit }
+  Stop-Process -Id $p.ProcessId -Force
+  'BEENDET ' + $p.Name + ' (' + $p.ProcessId + ') ' + $p.ExecutablePath
 }
 """
 
 def win_aufraeumen(vmid):
-    """Gibt Zeilen der VM zurueck (BUSY, BEENDET ..., GELOESCHT ..., NICHT_GELOESCHT ...)."""
+    """Gibt Zeilen der VM zurueck (BUSY oder BEENDET ...)."""
     enc = base64.b64encode(WIN_PS.encode("utf-16-le")).decode()
-    p = subprocess.run(["qm", "guest", "exec", vmid, "--timeout", "240", "--", "powershell", "-NoProfile",
-                        "-NonInteractive", "-EncodedCommand", enc], capture_output=True, text=True, timeout=300)
+    p = subprocess.run(["qm", "guest", "exec", vmid, "--timeout", "40", "--", "powershell", "-NoProfile",
+                        "-NonInteractive", "-EncodedCommand", enc], capture_output=True, text=True, timeout=55)
     if p.returncode != 0:
         raise RuntimeError("qm guest exec: %s" % (p.stderr.strip()[:200] or p.returncode))
-    d = json.loads(p.stdout or "{}")
-    return [z.strip() for z in d.get("out-data", "").splitlines() if z.strip()]
+    return [z.strip() for z in json.loads(p.stdout or "{}").get("out-data", "").splitlines() if z.strip()]
 
 # ── Jobs: laufende und wartende, mit Fortschritt ──
 def iso(t):
@@ -832,7 +815,7 @@ try:
         if not TROCKEN and not win_busy and now - wz.get("zuletzt", 0) >= int(E["WIN_AUFR_MIN"]) * 60:
             wz["zuletzt"] = now
             for z in win_aufraeumen(E["WIN_VM"]):
-                if z != "BUSY": log("win-runner aufgeraeumt: %s" % z, err=z.startswith("NICHT_GELOESCHT"))
+                if z != "BUSY": log("win-runner aufgeraeumt: %s" % z)
     except Exception as e:
         log("win-runner aufraeumen: %s" % e, err=True)
     # fstrim je Runner-CT hoechstens alle FSTRIM_MIN Minuten (01.12.2026): laeuft im Betrieb,
