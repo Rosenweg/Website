@@ -267,7 +267,7 @@
     <div data-el="fw-liste" class="noc-stationen"><div class="text-xs text-slate-500 font-mono">lade…</div></div>`;
 
   // Android-Dauertest der Rosenweg-Apps (CT 149, api/routes/android-dauertest.js): eine Karte
-  // je App, rot zuerst; grau = letzter Lauf älter als 2 h (dann klemmt der Prüfer selbst).
+  // je App, rot zuerst; grau = letzter Lauf älter als 26 h (läuft einmal pro Nacht auf dem Test-Telefon).
   // Schirmbild per Klick (nur mit Token bzw. angemeldet).
   const APPS = `
     <div class="flex items-center justify-between mt-5 mb-2">
@@ -1052,7 +1052,7 @@
     const t5 = setInterval(server, Math.max(intervallMs, 30000));
     // Fernwartung: die API merkt sich die Antwort der Anlage 20 s.
     const t6 = setInterval(fernwartung, Math.max(intervallMs, 30000));
-    // Apps-Test: läuft stündlich - jede Minute nachsehen genügt.
+    // Apps-Test: läuft einmal pro Nacht - jede Minute nachsehen genügt.
     const t7 = setInterval(appsTest, Math.max(intervallMs, 60000));
     const t8 = setInterval(runnerTest, Math.max(intervallMs, 20000));
     const t9 = setInterval(wetterTest, Math.max(intervallMs, 30000));

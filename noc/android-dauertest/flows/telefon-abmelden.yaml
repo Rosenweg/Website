@@ -1,0 +1,11 @@
+# Rückfall für lauf.sh, falls das Abmelden per Dienst-Aufruf nicht geht: am geteilten Telefon
+# über die Benachrichtigung "Angemeldet: …" von Rosenweg Gerät abmelden.
+appId: ch.rosenweg4303.telefon
+---
+- swipe:
+    start: "50%,1%"
+    end: "50%,60%"
+- extendedWaitUntil:
+    visible: "Abmelden"
+    timeout: 15000
+- tapOn: "Abmelden"

@@ -1,0 +1,11 @@
+# Virtueller Schirm fuer das Emulator-Fenster (CT 149, geteiltes Test-Telefon).
+[Unit]
+Description=Test-Telefon: virtueller Schirm (Xvfb :1)
+
+[Service]
+User=android
+ExecStart=/usr/bin/Xvfb :1 -screen 0 1000x1700x24 -nolisten tcp
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

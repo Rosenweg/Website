@@ -14,5 +14,9 @@ name: Rosenweg Bausteine
 - tapOn: "Formular.*Tab 3 von 6"
 - tapOn: "PDF.*Tab 6 von 6"
 - tapOn: "Rechte.*Tab 1 von 6"
-- assertVisible: "Keine Berechtigung"
+# liegt auf dem Test-Telefon (720x1600) unter dem Rand
+- scrollUntilVisible:
+    element: "Keine Berechtigung"
+    direction: DOWN
+    timeout: 20000
 # Schirmbild macht lauf.sh danach per adb (ein Ort fuer alle Apps).

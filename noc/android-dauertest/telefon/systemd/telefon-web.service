@@ -1,0 +1,13 @@
+# noVNC + websockify. Erreichbar nur vom Edge-Traefik (nftables), der die Rosenweg-Anmeldung davorsetzt.
+[Unit]
+Description=Test-Telefon: noVNC (nur fuer den Edge-Traefik)
+After=telefon-vnc.service
+
+[Service]
+User=android
+ExecStart=/usr/bin/websockify --web /home/android/telefon/web 100.64.2.69:6080 127.0.0.1:5900
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

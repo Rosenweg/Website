@@ -31,39 +31,19 @@ test('Eingang: rot ohne Grund bekommt einen, Steuerzeichen raus', () => {
   assert.equal(ad.eingabePruefen({ apps: [app({ ok: false })] }).apps[0].grund, 'ohne Grund');
 });
 
-test('Meldung: erstes Rot bei gleicher Version noch nicht, zweites schon, drittes nicht nochmal', () => {
-  let v = { version: '1.0.4', rot_in_folge: 0, alarmiert: false };
-  let b = ad.bewerten(v, app({ ok: false }));
-  assert.equal(b.meldung, null);
+test('Stand: rot in Folge zählt hoch, grün setzt zurück, keine Meldung mehr', () => {
+  let b = ad.bewerten({ version: '1.0.4', rot_in_folge: 0 }, app({ ok: false }));
   assert.equal(b.rot_in_folge, 1);
-  v = { version: b.version, rot_in_folge: b.rot_in_folge, alarmiert: b.alarmiert };
-  b = ad.bewerten(v, app({ ok: false }));
-  assert.equal(b.meldung, 'rot');
-  v = { version: b.version, rot_in_folge: b.rot_in_folge, alarmiert: b.alarmiert };
-  b = ad.bewerten(v, app({ ok: false }));
-  assert.equal(b.meldung, null);
-  assert.equal(b.alarmiert, true);
-  v = { version: b.version, rot_in_folge: b.rot_in_folge, alarmiert: b.alarmiert };
-  b = ad.bewerten(v, app({ ok: true }));
-  assert.equal(b.meldung, 'gruen');
+  b = ad.bewerten({ version: b.version, rot_in_folge: b.rot_in_folge }, app({ ok: false }));
+  assert.equal(b.rot_in_folge, 2);
+  assert.equal(b.meldung, undefined);
+  b = ad.bewerten({ version: b.version, rot_in_folge: b.rot_in_folge }, app({ ok: true }));
   assert.equal(b.rot_in_folge, 0);
+  assert.equal(ad.bewerten(null, app({ ok: false })).rot_in_folge, 1);
 });
 
-test('Meldung: erstes Rot gleich nach neuem Release sofort', () => {
-  const b = ad.bewerten({ version: '1.0.3', rot_in_folge: 0, alarmiert: false }, app({ ok: false, version: '1.0.4' }));
-  assert.equal(b.meldung, 'rot');
-  assert.equal(b.neues_release, true);
-  assert.match(ad.meldungText(app({ ok: false, grund: 'Ablauf: x' }), 'rot', { rot_in_folge: 1, neuesRelease: true }), /neuen Release/);
-});
-
-test('Meldung: neue App im Test meldet beim ersten Rot nicht, grün ohne vorherige Meldung still', () => {
-  assert.equal(ad.bewerten(null, app({ ok: false })).meldung, null);
-  assert.equal(ad.bewerten({ version: '1.0.4', rot_in_folge: 1, alarmiert: false }, app()).meldung, null);
-});
-
-test('Meldung: Download kaputt (Version leer) zählt nicht als neues Release', () => {
-  const b = ad.bewerten({ version: '1.0.4', rot_in_folge: 0, alarmiert: false }, app({ ok: false, version: '' }));
-  assert.equal(b.meldung, null);
+test('Stand: Download kaputt (Version leer) behält die letzte Version', () => {
+  const b = ad.bewerten({ version: '1.0.4', rot_in_folge: 0 }, app({ ok: false, version: '' }));
   assert.equal(b.version, '1.0.4');
 });
 
@@ -75,7 +55,8 @@ test('NOC: Ampel grün/rot/grau, rot zuerst, öffentlich ohne Grund', () => {
   const r = ad.zusammenfassung([z(), z({ kennung: 'b', name: 'B', ok: false, grund: 'kaputt' })], jetzt);
   assert.equal(r.ampel, 'rot');
   assert.equal(r.apps[0].kennung, 'b');
-  assert.equal(ad.zusammenfassung([z({ zeit: '2026-11-27T18:00:00Z' })], jetzt).ampel, 'grau', 'Prüfer still');
+  assert.equal(ad.zusammenfassung([z({ zeit: '2026-11-27T02:00:00Z' })], jetzt).ampel, 'gruen', 'Lauf der letzten Nacht gilt den ganzen Tag');
+  assert.equal(ad.zusammenfassung([z({ zeit: '2026-11-26T18:00:00Z' })], jetzt).ampel, 'grau', 'eine Nacht ohne Lauf');
   const o = ad.oeffentlich(r);
   assert.equal(o.apps[0].grund, 'rot');
   assert.equal(o.apps[0].schirmbild, false);
@@ -87,4 +68,5 @@ test('server.js: POST mit eigenem Token, Lesen mit NOC-Token oder Technik', () =
   assert.match(s, /app\.get\('\/api\/isp\/noc\/android-dauertest', authMiddleware, requireTechnikOrPraesident/);
   const r = fs.readFileSync(path.join(__dirname, '..', 'routes', 'android-dauertest.js'), 'utf8');
   assert.match(r, /geheimnisGleich\(req\.headers\['x-dauertest-token'\], TOKEN\)/);
+  assert.doesNotMatch(r, /whatsapp|loggedSendMail/i, 'der Dauertest meldet nichts mehr');
 });
