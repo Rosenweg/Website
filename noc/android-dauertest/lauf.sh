@@ -19,9 +19,8 @@
 #   lauf.sh bausteine    nur diese App
 #   OHNE_MELDEN=1 lauf.sh …   Ergebnis nur in ~/ergebnis, nichts ans NOC
 #
-# adb während der Sitzung: Rosenweg Gerät sperrt Debugging für Sitzungen ohne Technik. Bis
-# Gerät .87 (Sperre entfällt bei bestätigtem Fernwartungs-Tunnel) gilt apptest in der Anlage
-# darum als Technik (pbx/api/app.py, telefon_status).
+# adb während der Sitzung: Rosenweg Gerät (ab .87) lässt adb in Sitzungen ohne Technik an,
+# wenn der Fernwartungs-Tunnel des Telefons bestätigt ist (/smartphones, für 2103 ist er es).
 #
 # Melden: in /etc/android-dauertest.env (640 root:android) - direkt an die Haupt-API, nicht
 # ueber den Proxy (die API prueft die Absender-Adresse 100.64.2.69):

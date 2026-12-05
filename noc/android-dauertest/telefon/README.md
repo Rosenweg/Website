@@ -61,6 +61,6 @@ Einmal pro Nacht (03:00) meldet sich `../lauf.sh` als `apptest` an, prüft die A
 sich wieder ab – nur wenn niemand angemeldet ist. Wer nachts testet, wird also nicht gestört;
 wer das Telefon angemeldet stehen lässt, verhindert den Lauf. Einzelheiten: [../README.md](../README.md).
 
-Bekannt (Rosenweg Gerät bis .86): Bricht adb mitten in einer Abfrage von Gerät ab, bleibt ein
-Faden hängen und Android meldet alle paar Minuten „Rosenweg Gerät reagiert nicht“. Abhilfe bis
-.87: `adb shell su 0 kill $(adb shell pidof ch.rosenweg4303.telefon)`, dann Home-Taste.
+Der Tunnel muss bestätigt bleiben: Rosenweg Gerät (ab .87) lässt adb in der Sitzung von `apptest`
+nur dann an. Nach einem Zurücksetzen des Emulators meldet er einen neuen Schlüssel, der auf
+/smartphones neu zu bestätigen ist.

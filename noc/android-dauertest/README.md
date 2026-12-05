@@ -58,10 +58,9 @@ am Telefon geht:
 - Anlage, Einstellung `telefon_gruppen`: enthält `apptest`.
 - Katalog (`telefon_apps`): Bei Apps mit Gruppenbeschränkung, die getestet werden, steht
   `apptest` in den Gruppen (Stand 5.12.2026: Salz, Virtuelle Computer).
-- **adb während der Sitzung:** Rosenweg Gerät bis .86 sperrt Debugging für jede Sitzung ohne
-  Technik; Maestro verlöre das Gerät. Darum gilt `apptest` in der Anlage vorübergehend als
-  Technik (`pbx/api/app.py`, `telefon_status`). Ab Gerät .87 bleibt adb an, wenn der
-  Fernwartungs-Tunnel bestätigt ist (für 2103 ist er es) – dann kommt die Ausnahme wieder weg.
+- **adb während der Sitzung:** Rosenweg Gerät sperrt Debugging für Sitzungen ohne Technik –
+  ausser der Fernwartungs-Tunnel des Telefons ist bestätigt (ab Gerät .87; für 2103 ist er es,
+  /smartphones). Ohne bestätigten Tunnel verliert Maestro nach der Anmeldung das Gerät.
 
 Die Apps kennen das Konto vom Telefon; `flows/anmelden.yaml` greift nur, wenn eine App trotzdem
 ihren Anmeldeschirm zeigt.
