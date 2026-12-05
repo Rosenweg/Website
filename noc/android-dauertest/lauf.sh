@@ -19,9 +19,8 @@
 #   lauf.sh bausteine    nur diese App
 #   OHNE_MELDEN=1 lauf.sh …   Ergebnis nur in ~/ergebnis, nichts ans NOC
 #
-# adb während der Sitzung: Rosenweg Gerät sperrt Debugging für Sitzungen ohne Technik. Bis
-# Gerät .87 (Sperre entfällt bei bestätigtem Fernwartungs-Tunnel) gilt apptest in der Anlage
-# darum als Technik (pbx/api/app.py, telefon_status).
+# adb während der Sitzung: Rosenweg Gerät (ab .87) lässt adb in Sitzungen ohne Technik an,
+# wenn der Fernwartungs-Tunnel des Telefons bestätigt ist (/smartphones, für 2103 ist er es).
 #
 # Melden: in /etc/android-dauertest.env (640 root:android) - direkt an die Haupt-API, nicht
 # ueber den Proxy (die API prueft die Absender-Adresse 100.64.2.69):
@@ -290,19 +289,25 @@ pruefe_app() {   # $1 = JSON-Eintrag aus apps.json; schreibt $ERG/<kennung>.json
 
   if [ -z "$grund" ]; then
     adb logcat -b crash -c >/dev/null 2>&1 </dev/null
-    # Einmal wiederholen, bevor rot gilt: Maestro meldet beim ersten Kontakt mit dem
-    # Treiber gelegentlich "Unknown error" nach 1 s (27.11.2026). Echte Fehler kommen zweimal.
+    # Einmal wiederholen, bevor rot gilt: echte Fehler kommen zweimal. Stirbt dagegen Maestros
+    # Treiber gleich beim Start ("Device server died", "Unknown error" - unter Last auf pve2, wenn
+    # die GitHub-Runner bauen), ist das kein Befund über die App: bis zu vier Versuche mit Pause.
     local versuch
-    for versuch in 1 2; do
+    for versuch in 1 2 3 4; do
       if maestro_lauf "$flow" "$ERG/$k.maestro.log" --format junit --output "$ERG/$k.junit.xml"; then
         grund=""
-        [ "$versuch" = 2 ] && echo "(im 2. Versuch gruen)" >>"$ERG/$k.maestro.log"
+        [ "$versuch" != 1 ] && echo "(im $versuch. Versuch gruen)" >>"$ERG/$k.maestro.log"
         break
       fi
       grund="Ablauf: $(grep -m1 -E 'FAILED|Assertion is false|Element not found' "$ERG/$k.maestro.log" | cut -c1-200)"
       [ "$grund" = "Ablauf: " ] && grund="Ablauf: $(grep -m1 -oE '<failure>[^<]*' "$ERG/$k.junit.xml" 2>/dev/null | sed 's/<failure>//' | cut -c1-200)"
       [ "$grund" = "Ablauf: " ] && grund="Ablauf fehlgeschlagen (Log $ERG/$k.maestro.log)"
       warte_adb 15 || true
+      if grep -q -E 'DeviceServerDied|Device server died|Unknown error|UNAVAILABLE' "$ERG/$k.maestro.log" "$ERG/$k.junit.xml" 2>/dev/null; then
+        sleep 20
+      elif [ "$versuch" -ge 2 ]; then
+        break
+      fi
     done
     local _
     for _ in 1 2 3; do

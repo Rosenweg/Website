@@ -1463,12 +1463,6 @@ def telefon_status():
             try:
                 gr = [str(g).lower() for g in json.loads(row["gruppen"] or "[]")]
                 technik = any(g in gr for g in ("technik", "präsident", "praesident"))
-                # Vorübergehend (Stefan 5.12.2026): das Testkonto apptest (nur von CT 149, Test-Telefon
-                # 2103) gilt am Telefon als Technik, damit adb während seiner Sitzung an bleibt
-                # (Maestro im Android-Dauertest). Rosenweg Gerät <= v252 sperrt Debugging sonst für
-                # jede Nicht-Technik-Sitzung, auch mit bestätigtem Tunnel. Wieder entfernen, sobald
-                # die korrigierte Fassung von Rosenweg Gerät auf 2103 läuft.
-                technik = technik or "apptest" in gr
             except ValueError:
                 pass
         w = conn.execute("SELECT wlan_debug_bis FROM telefon_wartung WHERE ext = ?", (ext,)).fetchone()
