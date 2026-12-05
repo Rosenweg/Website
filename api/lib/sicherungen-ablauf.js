@@ -126,7 +126,7 @@ function schrittListe(a) {
 }
 
 /** Zeile der Tabelle -> Objekt für GET /pcs. */
-function ablaufZeile(r) {
+function ablaufZeile(r, agentGesehen = null) {
   if (!r) return null;
   const a = {
     id: Number(r.id),
@@ -143,6 +143,7 @@ function ablaufZeile(r) {
     lauf: r.lauf_id ? Number(r.lauf_id) : null,
   };
   a.schritte = schrittListe(a);
+  a.fortschritt = ablaufFortschritt(r, agentGesehen);
   return a;
 }
 
@@ -153,10 +154,67 @@ function ablaufSichtbar(r, jetzt = new Date()) {
   return Boolean(r.beendet_am) && jetzt - new Date(r.beendet_am) < ENDE_ANZEIGE_STUNDEN * 3600 * 1000;
 }
 
+// Ab so vielen Minuten in einem Schritt sagt die Anzeige „dauert länger als üblich“ (von Hand: null = nie).
+const UEBLICH_MIN = { vorbereiten: 8, pruefen: 2, vormerken: 2, netzstart: 4, warten: 8, starten: 3 };
+const LEBENSZEICHEN_MIN = 5;      // der Agent meldet sich alle 2 Minuten (ausser während er einen Befehl ausführt)
+const LAUF_STILL_MIN = 20;        // Sicherung läuft, aber die Anzeige steht so lange
+const LAUF_FUNK_MIN = 5;          // so lange keine Verbindung zum Sicherungs-System
+
+/** „unter 1 Min.“, „4 Min.“, „2 h 5 Min.“ */
+function dauer(min) {
+  const m = Math.floor(min);
+  if (m < 1) return 'unter 1 Min.';
+  return m < 60 ? `${m} Min.` : `${Math.floor(m / 60)} h ${m % 60} Min.`;
+}
+
+/**
+ * Fortschritt eines laufenden Ablaufs: { anteil 0..1, text, warnung }. `anteil` zählt nur
+ * erledigte Schritte (ehrlich, keine erfundenen Prozente); ob es vorangeht, sagen Dauer und
+ * `warnung` (null = alles im Rahmen). null, wenn der Ablauf nicht läuft.
+ */
+function ablaufFortschritt(r, agentGesehen = null, jetzt = new Date()) {
+  if (!r || r.zustand !== 'laeuft') return null;
+  const liste = schrittListe(r).filter((s) => s.zustand !== 'uebersprungen');
+  const i = Math.max(0, liste.findIndex((s) => s.zustand === 'laeuft'));
+  const min = Math.max(0, minutenSeit(r.schritt_seit, jetzt));
+  const teile = [`Schritt ${i + 1} von ${liste.length}`, `seit ${dauer(min)}`];
+  let warnung = null;
+  // Solange der PC einen Befehl erst abholen muss, zählt sein Lebenszeichen; beim Ausführen schweigt er.
+  if ([MELDUNG.vorbereitenWarten, MELDUNG.netzstartWarten].includes(r.meldung) && agentGesehen) {
+    const still = Math.max(0, minutenSeit(agentGesehen, jetzt));
+    teile.push(`PC zuletzt gemeldet vor ${dauer(still)}`);
+    if (still >= LEBENSZEICHEN_MIN) warnung = `Der PC meldet sich seit ${dauer(still)} nicht – ist er an und mit dem Netz verbunden?`;
+  }
+  const vonHand = r.schritt === 'warten' && r.manuell;
+  if (!warnung && !vonHand && min >= (UEBLICH_MIN[r.schritt] ?? Infinity)) {
+    const limit = { vorbereiten: VORBEREITEN_MIN, warten: WARTEN_AGENT_MIN }[r.schritt];
+    warnung = `Dauert länger als üblich und steckt vielleicht fest.${limit ? ` Nach ${limit} Min. bricht es von selbst ab.` : ''}`;
+  }
+  return { anteil: i / liste.length, text: teile.join(' · '), warnung };
+}
+
+/**
+ * Geht eine laufende Sicherung voran? { text, warnung } oder null, wenn sie beendet ist.
+ * l = { am, beendet_am, zuletzt_erreicht, fortschritt_am, status }.
+ */
+function laufFortschritt(l, jetzt = new Date()) {
+  if (!l || l.beendet_am) return null;
+  const funk = Math.max(0, minutenSeit(l.zuletzt_erreicht || l.am, jetzt));
+  if (funk >= LAUF_FUNK_MIN) return { text: `läuft seit ${dauer(minutenSeit(l.am, jetzt))}`, warnung: `Seit ${dauer(funk)} keine Verbindung zum PC – ist er noch an?` };
+  const still = Math.max(0, minutenSeit(l.fortschritt_am || l.am, jetzt));
+  // Ein altes Abbild (ohne Rechnername im Status) meldet nur ganze Schritte; die dauern Stunden.
+  const genau = Boolean(l.status?.rechner);
+  return {
+    text: `läuft seit ${dauer(minutenSeit(l.am, jetzt))}${genau ? ` · letzter Fortschritt vor ${dauer(still)}` : ''}`,
+    warnung: genau && still >= LAUF_STILL_MIN ? `Seit ${dauer(still)} kein Fortschritt – steckt vielleicht fest.` : null,
+  };
+}
+
 const minutenSeit = (t, jetzt = new Date()) => (t ? (jetzt - new Date(t)) / 60000 : Infinity);
 
 module.exports = {
   SCHRITTE, SCHRITT_NAMEN, ZUSTAENDE, MELDUNG,
   VORBEREITEN_MIN, WARTEN_AGENT_MIN, WARTEN_MANUELL_MIN, GESAMT_STUNDEN, AGENT_OFFLINE_MIN,
   agentOffline, pruefenBewerten, schrittListe, ablaufZeile, ablaufSichtbar, minutenSeit,
+  ablaufFortschritt, laufFortschritt,
 };

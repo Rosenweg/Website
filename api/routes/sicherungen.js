@@ -537,6 +537,8 @@ function ensureSchema() {
     ALTER TABLE pc_sicherung_lauf ADD COLUMN IF NOT EXISTS vormerkung_weg BOOLEAN NOT NULL DEFAULT FALSE;
     -- 'neustart' oder 'ausschalten': was nach dem Ende mit dem PC geschah (vom Knopf auf der Seite).
     ALTER TABLE pc_sicherung_lauf ADD COLUMN IF NOT EXISTS pc_aktion TEXT;
+    -- Wann sich der Stand der Sicherung zuletzt bewegt hat (Anzeige „steckt vielleicht fest“).
+    ALTER TABLE pc_sicherung_lauf ADD COLUMN IF NOT EXISTS fortschritt_am TIMESTAMPTZ;
     -- „danach automatisch sichern“ (beim Vormerken gesetzt). Vorgabe FALSE, damit schon
     -- vorgemerkte PCs nach dem Ausrollen nicht von selbst losgehen. auto_versuch_am: der
     -- eine Versuch dieser Vormerkung; auto_fehler: warum er scheiterte.
@@ -608,7 +610,7 @@ const wer = (req) => req.user?.email || req.user?.username || req.user?.name || 
 const LAUF_SPALTEN = `l.id AS l_id, l.vmid AS l_vmid, l.sicherungs_id AS l_sid, l.adresse AS l_adresse,
            l.gestartet_von AS l_von, l.gestartet_am AS l_am, l.zustand AS l_zustand,
            l.status AS l_status, l.grund AS l_grund, l.snapshot AS l_snapshot,
-           l.zuletzt_erreicht AS l_erreicht, l.beendet_am AS l_ende, l.pc_aktion AS l_aktion,
+           l.zuletzt_erreicht AS l_erreicht, l.beendet_am AS l_ende, l.fortschritt_am AS l_fortschritt, l.pc_aktion AS l_aktion,
            p.auto_sichern AS p_auto, p.auto_versuch_am AS p_auto_am, p.auto_fehler AS p_auto_fehler`;
 
 /** Stationen und selbst eingetragene PCs, mit dem letzten Lauf. */
@@ -710,7 +712,9 @@ function pcGrund(z, clients, vorgemerkt) {
     id: Number(z.l_id), vmid: z.l_vmid, sicherungs_id: z.l_sid, adresse: z.l_adresse,
     von: z.l_von, am: z.l_am, zustand: z.l_zustand, status: z.l_status, grund: z.l_grund,
     snapshot: z.l_snapshot, zuletzt_erreicht: z.l_erreicht, beendet_am: z.l_ende, aktion: z.l_aktion || null,
+    fortschritt_am: z.l_fortschritt || null,
   } : null;
+  if (lauf) lauf.fortschritt = A.laufFortschritt(lauf);
 
   return {
     id: z.id,
@@ -720,6 +724,7 @@ function pcGrund(z, clients, vorgemerkt) {
     haus: z.haus ?? null,
     standort: z.standort || null,
     gesperrt: z.status === 'gesperrt',
+    nicht_sicherbar: S.nichtSicherbar(z),
     mac,
     mac_quelle: macQuelle,
     mac_vorschlaege: [...new Set([...eigene, ...ausUnifi])],
@@ -785,10 +790,13 @@ async function laufNachfuehren(l) {
   if (st.zustand === 'laeuft') zustand = 'laeuft';
   else if (S.ENDZUSTAENDE.includes(st.zustand) && (l.zustand === 'laeuft' || altGenug)) zustand = st.zustand;
   const ende = S.ENDZUSTAENDE.includes(zustand);
+  const marke = (x) => `${x?.zustand}|${x?.schritt?.nr}|${x?.promille}`;
+  const bewegt = marke(st) !== marke(l.status);
   await pool.query(`
     UPDATE pc_sicherung_lauf SET zustand=$2, status=$3, grund=NULLIF($4,''), snapshot=NULLIF($5,''),
-           zuletzt_erreicht=NOW(), beendet_am=CASE WHEN $6 THEN NOW() ELSE NULL END
-     WHERE id=$1`, [l.id, zustand, JSON.stringify(st), st.grund, st.snapshot, ende]);
+           zuletzt_erreicht=NOW(), beendet_am=CASE WHEN $6 THEN NOW() ELSE NULL END,
+           fortschritt_am=CASE WHEN $7 THEN NOW() ELSE COALESCE(fortschritt_am, gestartet_am) END
+     WHERE id=$1`, [l.id, zustand, JSON.stringify(st), st.grund, st.snapshot, ende, bewegt]);
   if (ende && l.zustand !== zustand) {
     const text = zustand === 'erfolg' ? `VM ${l.vmid}: Sicherung vollständig und geprüft${st.snapshot ? ' (' + st.snapshot + ')' : ''}`
       : `VM ${l.vmid}: ${zustand === 'fehler' ? 'Fehler' : 'nicht in Ordnung'}${st.grund ? ' – ' + st.grund : ''}`;
@@ -877,6 +885,7 @@ async function sicherungStarten(p, wen) { // wen: Person oder AUTO
   const fehlt = einrichtung().sichern;
   if (fehlt.length) return { code: 503, body: { error: `Sichern ist noch nicht eingerichtet: ${fehlt.join(', ')}` } };
   if (!p) return { code: 404, body: { error: 'Station nicht gefunden' } };
+  if (p.nicht_sicherbar) return { code: 409, body: { error: p.nicht_sicherbar } };
   if (!p.sicherungs_id) return { code: 400, body: { error: 'Aus dem Rechnernamen lässt sich keine Kennung bilden' } };
   if (!p.ip) return { code: 400, body: { error: 'Adresse des PCs unbekannt – in UniFi nicht gefunden, bitte von Hand eintragen' } };
   if (aktiverLauf(p.lauf)) return { code: 409, body: { error: 'Für diesen PC läuft schon eine Sicherung' } };
@@ -1498,7 +1507,7 @@ function sicherungenRouter(deps = {}) {
       ablaeufe = new Map(r.rows.filter((x) => A.ablaufSichtbar(x)).map((x) => [x.station_id, x]));
     } catch (e) { console.warn('[sicherungen] Abläufe nicht lesbar:', e.message); }
     await Promise.all(pcs.map(async (p) => {
-      p.ablauf = A.ablaufZeile(ablaeufe.get(p.id));
+      p.ablauf = A.ablaufZeile(ablaeufe.get(p.id), p.agent?.gesehen_am);
       const job = jobs.get(p.id);
       p.job = jobZeile(job);
       // Die VM: die zuletzt wiederhergestellte dieses PCs, sonst die Nummer der Sicherung
@@ -1509,8 +1518,12 @@ function sicherungenRouter(deps = {}) {
       if (p.live?.erreichbar) p.live_abbild = V.abbildBewerten(ab, abbild.soll);
     }));
     const einr = einrichtung();
+    // Chromecasts und eigene VMs gehören nicht in die Liste – ausser es geschieht dort gerade noch
+    // etwas, das man sehen und beenden können muss. Eigene Einträge bleiben (sonst nicht löschbar).
+    const sichtbar = pcs.filter((p) => !p.nicht_sicherbar || p.eigen || p.vorgemerkt || aktiverLauf(p.lauf)
+      || p.ablauf?.zustand === 'laeuft' || p.job?.zustand === 'laeuft');
     res.json({
-      pcs, einrichtung: einr, vormerk_fehler: vm.fehler, ns: PC_NS, abbild,
+      pcs: sichtbar, einrichtung: einr, vormerk_fehler: vm.fehler, ns: PC_NS, abbild,
       // Für Menschen: was fehlt, was geht deshalb nicht, wer richtet es ein (nie Werte).
       hilfe: S.einrichtungErklaeren(einr, { vormerkFehler: vm.fehler }),
     });
@@ -1539,6 +1552,8 @@ function sicherungenRouter(deps = {}) {
   async function doppelt(werte, ausserId) {
     for (const z of await stationenLesen()) {
       if (z.id === ausserId) continue;
+      // Eine wiederhergestellte VM trägt den Namen des echten PCs; der soll sich trotzdem eintragen lassen.
+      if (!z.eigen && S.nichtSicherbar(z)) continue;
       if (S.sicherungsId(z.hostname || z.id) === werte.sicherungs_id) return `Es gibt schon einen PC „${z.hostname || z.id}“ mit dieser Kennung – bitte einen anderen Namen wählen`;
       if (werte.mac && S.macNorm(z.p_mac) === werte.mac) return `Diese MAC-Adresse gehört schon zu „${z.hostname || z.id}“`;
     }
@@ -1654,6 +1669,7 @@ function sicherungenRouter(deps = {}) {
   router.post('/pcs/:id/vormerkung', a(async (req, res) => {
     const p = await pcFuer(req);
     if (!p) return res.status(404).json({ error: 'Station nicht gefunden' });
+    if (p.nicht_sicherbar) return res.status(409).json({ error: p.nicht_sicherbar });
     if (!p.mac) return res.status(400).json({ error: 'Zuerst die MAC-Adresse eintragen' });
     try { await vormerkungSetzen(p, req.body?.auto !== false, wer(req)); } catch (e) { return res.status(502).json({ error: e.message }); }
     res.json({ ok: true });
@@ -1677,6 +1693,7 @@ function sicherungenRouter(deps = {}) {
     if (!z) return res.status(404).json({ error: 'PC nicht gefunden' });
     const clients = await unifiClients();
     const p = pcGrund(z, clients, null);
+    if (p.nicht_sicherbar) return res.status(409).json({ error: p.nicht_sicherbar });
     const einr = einrichtung();
     if (einr.vormerken.length) return res.status(503).json({ error: A.MELDUNG.vormerkenFehlt(einr.vormerken.join(', ')) });
     if (einr.sichern.length) return res.status(503).json({ error: A.MELDUNG.sichernFehlt(einr.sichern.join(', ')) });
