@@ -1,0 +1,46 @@
+# Am geteilten Test-Telefon (Rosenweg Gerät, Sperrbildschirm) mit dem Konto apptest anmelden:
+# "Mit Rosenweg-Konto anmelden" -> Anmeldeseite in Rosenweg Gerät (Authentik "Rosenweg Website",
+# apptest nur von CT 149). BENUTZER und PASSWORT gibt lauf.sh mit -e mit.
+appId: ch.rosenweg4303.telefon
+---
+- extendedWaitUntil:
+    visible: "Mit Rosenweg-Konto anmelden"
+    timeout: 30000
+- tapOn: "Mit Rosenweg-Konto anmelden"
+# Authentik beginnt beim Benutzernamen - oder gleich beim Passwort, wenn die Anmeldeseite von
+# einem abgebrochenen Versuch das Konto noch kennt ("Nicht Sie?").
+- extendedWaitUntil:
+    visible: "Email or Username|E-Mail oder Benutzername|Nicht Sie.*|Not you.*"
+    timeout: 60000
+- runFlow:
+    when:
+      visible: "Email or Username|E-Mail oder Benutzername"
+    commands:
+      - tapOn: "Email or Username|E-Mail oder Benutzername"
+      - inputText: ${BENUTZER}
+      - pressKey: Enter
+# Passwortseite: Authentik zeigt das Konto mit "Nicht Sie?" und setzt die Eingabe ins Passwortfeld.
+# Die Tastatur verdeckt dabei oft die Beschriftung "Passwort" - darum nicht darauf warten.
+- extendedWaitUntil:
+    visible: "Nicht Sie.*|Not you.*"
+    timeout: 30000
+- tapOn:
+    text: "Password|Passwort"
+    optional: true
+- inputText: ${PASSWORT}
+- pressKey: Enter
+- extendedWaitUntil:
+    notVisible: "Nicht Sie.*|Not you.*"
+    timeout: 60000
+# Authentik fragt beim ersten Mal nach der Einwilligung ("Weiter zu Rosenweg Website")
+- runFlow:
+    when:
+      visible: "Application requires following permissions.*"
+    commands:
+      - scrollUntilVisible:
+          element: "Continue|Weiter|Fortfahren"
+          direction: DOWN
+          timeout: 20000
+      - tapOn: "Continue|Weiter|Fortfahren"
+# Danach ist der Rosenweg Launcher oben; lauf.sh wartet darauf (adbd kann beim Entsperren kurz
+# neu starten, Maestro verliert dann am Ende die Verbindung - das Ergebnis dieses Ablaufs zählt nicht).

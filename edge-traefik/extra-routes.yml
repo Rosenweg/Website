@@ -259,7 +259,37 @@ http:
       service: iobroker-svc
       middlewares: [authentik-fwd, heizung4303-to-view]
       tls: { certResolver: cf }
+    # testtelefon.rosenweg4303.ch -> noVNC des geteilten Test-Telefons (Emulator, CT 149, 100.64.2.69:6080).
+    # NUR intern (Name nur im internen DNS + ipAllowList) UND hinter der Rosenweg-Anmeldung
+    # (Authentik-Provider "testtelefon-forward", Policy "testtelefon-access": bewohner, technik, Präsident).
+    testtelefon-outpost:
+      entryPoints: [websecure]
+      rule: Host(`testtelefon.rosenweg4303.ch`) && PathPrefix(`/outpost.goauthentik.io/`)
+      priority: 100
+      service: authentik-hosts-svc
+      middlewares: [testtelefon-nur-intern]
+      tls:
+        certResolver: cf
+        domains:
+          - main: testtelefon.rosenweg4303.ch
+    testtelefon-rw4303:
+      entryPoints: [websecure]
+      rule: Host(`testtelefon.rosenweg4303.ch`)
+      priority: 10
+      service: testtelefon-svc
+      middlewares: [testtelefon-nur-intern, authentik-fwd]
+      tls:
+        certResolver: cf
+        domains:
+          - main: testtelefon.rosenweg4303.ch
   middlewares:
+    testtelefon-nur-intern:
+      ipAllowList:
+        sourceRange:
+          - 100.64.0.0/10
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
     speedtest-nur-intern:
       ipAllowList:
         sourceRange:
@@ -309,6 +339,10 @@ http:
           - X-authentik-name
           - X-authentik-uid
   services:
+    testtelefon-svc:
+      loadBalancer:
+        servers:
+          - url: http://100.64.2.69:6080
     www-lxc-svc:
       loadBalancer:
         passHostHeader: true

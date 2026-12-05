@@ -1,0 +1,20 @@
+# Der Emulator "telefon" laeuft dauerhaft (Menschen bedienen ihn im Browser, der Dauertest nutzt ihn mit).
+[Unit]
+Description=Test-Telefon: Android-Emulator
+After=network-online.target telefon-schirm.service
+Wants=network-online.target
+Requires=telefon-schirm.service
+
+[Service]
+Type=forking
+User=android
+ExecStart=/home/android/telefon/telefon.sh start
+ExecStop=/home/android/telefon/telefon.sh stopp
+TimeoutStartSec=8min
+TimeoutStopSec=2min
+Restart=on-failure
+RestartSec=30
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

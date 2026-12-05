@@ -1,0 +1,15 @@
+# Nur der Telefonschirm (ohne die Werkzeugleiste des Emulators), nur lokal; nach aussen geht es
+# ueber telefon-web (noVNC) hinter der Anmeldung.
+[Unit]
+Description=Test-Telefon: Schirm als VNC (nur lokal)
+After=telefon-schirm.service
+Requires=telefon-schirm.service
+
+[Service]
+User=android
+ExecStart=/usr/bin/x11vnc -display :1 -clip 720x1600+0+0 -localhost -rfbport 5900 -shared -forever -nopw -noxdamage -repeat -quiet
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

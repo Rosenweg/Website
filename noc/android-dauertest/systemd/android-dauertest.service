@@ -1,12 +1,13 @@
-# Ein Lauf des Android-Dauertests (CT 149).
+# Ein Lauf des Android-Dauertests auf dem geteilten Test-Telefon (CT 149).
 [Unit]
 Description=Android-Dauertest der Rosenweg-Apps
-After=network-online.target
+After=network-online.target telefon.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 User=android
 ExecStart=/home/android/dauertest/lauf.sh
-TimeoutStartSec=45min
+# lauf.sh wartet bis 3 h, wenn jemand am Telefon angemeldet ist; der Lauf selbst dauert Minuten.
+TimeoutStartSec=4h
 Nice=10

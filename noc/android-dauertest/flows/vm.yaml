@@ -1,5 +1,7 @@
-# Rosenweg Virtuelle Computer (von /apps) mit Konto apptest: Liste "Meine Computer"
-# muss laden (apptest hat keinen Computer freigegeben), dann neu laden.
+# Rosenweg Virtuelle Computer (von /apps) mit Konto apptest auf dem geteilten Test-Telefon.
+# Auf geteilten Telefonen gibt es die virtuellen Computer mit Absicht nicht: die App muss
+# starten, das Konto kennen (keine Anmeldeseite stehen lassen) und genau diesen Hinweis der
+# API zeigen. Auf einem eigenen Gerät käme stattdessen die (für apptest leere) Liste.
 appId: ch.rosenweg4303.vm
 ---
 - launchApp
@@ -16,9 +18,9 @@ appId: ch.rosenweg4303.vm
     visible: "Meine Computer"
     timeout: 30000
 - extendedWaitUntil:
-    visible: "Für Sie ist noch kein Computer freigegeben.|.*verbunden.*"
+    visible: "Auf den geteilten Rosenweg-Telefonen gibt es die virtuellen Computer nicht.|Für Sie ist noch kein Computer freigegeben.|.*verbunden.*"
     timeout: 30000
-- tapOn: "Liste neu laden"
+- tapOn: "Nochmals|Liste neu laden"
 - extendedWaitUntil:
-    visible: "Für Sie ist noch kein Computer freigegeben."
+    visible: "Auf den geteilten Rosenweg-Telefonen gibt es die virtuellen Computer nicht.|Für Sie ist noch kein Computer freigegeben."
     timeout: 30000

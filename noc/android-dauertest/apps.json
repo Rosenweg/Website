@@ -1,5 +1,5 @@
 {
-  "_hinweis": "Apps im Android-Dauertest (CT 149). quelle 'index' = /apps (pbx.rosenweg4303.ch/api/apps/index.json, Pruefsumme der Datei und Signatur aus dem Index); 'github' = neuestes Release mit tag_praefix aus repo (APK + .sha256); 'datei' = APK liegt schon im CT. signatur: erwarteter SHA-256 des Signaturzertifikats; 'index' = signatur_sha256 aus index.json. anmeldung=true: Konto apptest (flows/anmelden.yaml), App wird als Update installiert, damit die Anmeldung bleibt.",
+  "_hinweis": "Apps im Android-Dauertest auf dem geteilten Test-Telefon (CT 149, lauf.sh). quelle 'index' = Katalog-App von /apps (pbx.rosenweg4303.ch/api/apps/index.json): Datei, Pruefsumme und Signatur aus dem Index pruefen; auf dem Telefon muss dieselbe Datei installiert (das macht Rosenweg Geraet) und fuer apptest sichtbar sein (Gruppen im Katalog). 'github' = neuestes Release mit tag_praefix aus repo (APK + .sha256), wird fuer den Lauf installiert und danach entfernt; 'datei' = APK liegt schon im CT. signatur: erwarteter SHA-256 des Signaturzertifikats; 'index' = signatur_sha256 aus index.json. anmeldung: nur noch Hinweis - am Telefon ist immer apptest angemeldet; zeigt eine App trotzdem ihren Anmeldeschirm, meldet flows/anmelden.yaml an.",
   "apps": [
     {
       "kennung": "bausteine",

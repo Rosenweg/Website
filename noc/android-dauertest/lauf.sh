@@ -1,16 +1,29 @@
 #!/bin/bash
-# Ein Dauertest-Lauf (als android im CT): Emulator aus Schnappschuss, je aktive App aus apps.json
-#   1. APK holen (/apps-Index oder Datei), Pruefsumme und Signaturzertifikat pruefen
-#   2. frisch installieren, Maestro-Ablauf, Schirmbild, Absturz-Puffer lesen
-#   3. ergebnis/<kennung>.json + .png, ergebnis/stand.json
-# danach Emulator stoppen (laeuft nicht dauernd: pve2 ist ausgelastet).
+# Ein Dauertest-Lauf (als android im CT) auf dem geteilten Test-Telefon: Emulator "telefon",
+# Rosenweg Gerät als Geräteverwalter, Nebenstelle 2103 (telefon/README.md). Das Telefon läuft
+# dauernd und gehört auch Menschen (https://testtelefon.rosenweg4303.ch) - darum:
+#   0. nur wenn niemand angemeldet ist (Sperrbildschirm); sonst warten, höchstens WARTEN_BELEGT_S
+#   1. am Sperrbildschirm mit dem Konto apptest anmelden (flows/telefon-anmelden.yaml)
+#   2. je aktive App aus apps.json:
+#        quelle index   Datei von /apps holen, Prüfsumme und Signaturzertifikat prüfen; auf dem
+#                       Telefon muss genau diese Datei installiert sein (das macht der Katalog von
+#                       Rosenweg Gerät, nicht dieses Skript) und für apptest sichtbar
+#        quelle github  neuestes Release holen, prüfen, für den Lauf installieren, danach entfernen
+#      dann Maestro-Ablauf, Schirmbild, Absturz-Puffer
+#   3. abmelden (Rosenweg Gerät löscht dabei die Daten der Apps), Installationsverbot wieder setzen
+#   4. ergebnis/<kennung>.json + .png, ergebnis/stand.json, an die Haupt-API melden
 #
 #   lauf.sh              alle aktiven Apps
-#   lauf.sh --nur-neu    nur wenn sich im /apps-Index eine Version geaendert hat (fuer die
-#                        5-Minuten-Abfrage nach einem Release); sonst still beenden
+#   lauf.sh --nur-neu    nur wenn sich im /apps-Index oder bei den GitHub-Releases etwas geändert
+#                        hat; ist das Telefon belegt, sofort still beenden
 #   lauf.sh bausteine    nur diese App
+#   OHNE_MELDEN=1 lauf.sh …   Ergebnis nur in ~/ergebnis, nichts ans NOC
 #
-# Melden: in /etc/android-dauertest.env (600 root:android) - direkt an die Haupt-API, nicht
+# adb während der Sitzung: Rosenweg Gerät sperrt Debugging für Sitzungen ohne Technik. Bis
+# Gerät .87 (Sperre entfällt bei bestätigtem Fernwartungs-Tunnel) gilt apptest in der Anlage
+# darum als Technik (pbx/api/app.py, telefon_status).
+#
+# Melden: in /etc/android-dauertest.env (640 root:android) - direkt an die Haupt-API, nicht
 # ueber den Proxy (die API prueft die Absender-Adresse 100.64.2.69):
 #   MELDE_URL=http://100.64.2.52:3000/api/isp/noc/android-dauertest  MELDE_TOKEN=...
 #   (= ANDROID_DAUERTEST_TOKEN in /opt/rosenweg-core/.env auf CT 128)
@@ -21,7 +34,12 @@ PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/build-tools/35.0.0:$HOME/maestro
 INDEX_URL=${INDEX_URL:-https://pbx.rosenweg4303.ch/api/apps/index.json}
 BASIS=${INDEX_URL%/api/apps/index.json}
 ERG=$HOME/ergebnis; mkdir -p "$ERG" "$HOME/apks"
+GERAET=ch.rosenweg4303.telefon
+FREIGABE="-n $GERAET/org.sipdroid.sipua.rosenweg.AdbFreigabe"
+WARTEN_BELEGT_S=${WARTEN_BELEGT_S:-10800}   # so lange auf ein freies Telefon warten (3 h)
+WARTEN_KATALOG_S=${WARTEN_KATALOG_S:-300}   # so lange darf der Katalog eine neue Fassung nachziehen
 [ -r /etc/android-dauertest.env ] && . /etc/android-dauertest.env
+[ -n "${OHNE_MELDEN:-}" ] && MELDE_URL=   # Ausprobieren von Hand: nichts ans NOC schicken
 
 exec 9>"$HOME/.lauf.sperre"; flock -n 9 || { echo "Lauf laeuft schon"; exit 0; }
 
@@ -42,16 +60,156 @@ curl -fsS --max-time 30 -o "$ERG/index.json.neu" "$INDEX_URL" || { echo "Index n
 if [ $NUR_NEU = 1 ] && [ -f "$ERG/quellen" ] && cmp -s "$ERG/quellen" "$ERG/quellen.neu"; then
   rm -f "$ERG/index.json.neu" "$ERG/quellen.neu"; exit 0
 fi
+
+# ─── Telefon ────────────────────────────────────────────────────────────────
+adb_da() { [ "$(adb get-state 2>/dev/null </dev/null)" = device ]; }
+warte_adb() {   # $1 = Versuche zu 2 s
+  local i
+  for i in $(seq 1 "${1:-30}"); do adb_da && return 0; sleep 2; done
+  return 1
+}
+oben() {   # Komponente der Activity im Vordergrund, z. B. ch.rosenweg4303.telefon/org...SperrActivity
+  adb shell dumpsys activity activities 2>/dev/null </dev/null \
+    | sed -n 's/.*topResumedActivity=ActivityRecord{[^ ]* [^ ]* \([^ }]*\).*/\1/p' | sed -n 1p | tr -d '\r'
+}
+gesperrt() {   # niemand angemeldet: Sperrbildschirm von Rosenweg Gerät
+  case "$(oben)" in "$GERAET"/*.SperrActivity | "$GERAET"/*.SperrHome) return 0 ;; esac
+  return 1
+}
+freigabe() {   # Installationsverbot fuer 10 Minuten aufheben (Maestro installiert seinen Treiber je Aufruf)
+  adb shell am broadcast -a "$GERAET.ADB_INSTALLATION" $FREIGABE >/dev/null 2>&1 </dev/null; sleep 1
+}
+maestro_lauf() {   # $1 = Ablauf, $2 = Log, Rest = weitere Argumente; Protokolle mit -e-Werten gleich weg
+  local flow=$1 log=$2 rc; shift 2
+  freigabe
+  timeout 600 maestro test "$flow" -e BENUTZER="${APPTEST_BENUTZER:-}" -e PASSWORT="${APPTEST_PASSWORT:-}" \
+    --no-ansi "$@" >"$log" 2>&1 </dev/null; rc=$?
+  rm -rf "$HOME/.maestro/tests"
+  return $rc
+}
+
+ANGEMELDET=0
+anmelden() {
+  local i o versuch
+  # Zwei Versuche: kurz nach einem Abmelden räumt Rosenweg Gerät noch auf, die Anmeldeseite
+  # lädt dann manchmal nicht (5.12.2026).
+  for versuch in 1 2; do
+    maestro_lauf "$HIER/flows/telefon-anmelden.yaml" "$ERG/telefon-anmelden.log"
+    # Beim Entsperren kann adbd kurz neu starten: erst wieder auf adb warten, dann schauen, was oben ist
+    warte_adb 30 || return 1
+    for i in $(seq 1 20); do
+      o=$(oben)
+      case "$o" in "" | "$GERAET"/*) sleep 3 ;; *) ANGEMELDET=1; return 0 ;; esac
+    done
+    # zurück auf den Sperrbildschirm (Anmeldeseite schliessen) und nochmals
+    adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 </dev/null; sleep 20
+  done
+  return 1
+}
+abmelden() {
+  local i
+  [ $ANGEMELDET = 1 ] || return 0
+  warte_adb 15
+  # Der Abmelde-Dienst ist nicht exportiert; im Emulator (userdebug) startet ihn root.
+  adb shell su 0 am start-foreground-service -n "$GERAET/org.sipdroid.sipua.rosenweg.AnmeldeDienst" \
+    -a "$GERAET.ABMELDEN" >/dev/null 2>&1 </dev/null
+  for i in $(seq 1 40); do
+    adb_da && gesperrt && { ANGEMELDET=0; return 0; }
+    sleep 3
+  done
+  # Rückfall: über die Benachrichtigung "Angemeldet: …" abmelden
+  maestro_lauf "$HIER/flows/telefon-abmelden.yaml" "$ERG/telefon-abmelden.log"
+  for i in $(seq 1 20); do
+    adb_da && gesperrt && { ANGEMELDET=0; return 0; }
+    sleep 3
+  done
+  echo "Abmelden fehlgeschlagen - apptest ist noch am Telefon angemeldet"
+  return 1
+}
+ENTFERNEN=()   # fuer den Lauf installierte Apps (quelle github/datei)
+aufraeumen() {
+  local p
+  if adb_da; then
+    for p in "${ENTFERNEN[@]:-}"; do [ -n "$p" ] && adb uninstall "$p" >/dev/null 2>&1 </dev/null; done
+    abmelden
+    # gescheiterte Anmeldung: die Anmeldeseite nicht offen lassen (sonst gilt das Telefon als belegt)
+    [ $ANGEMELDET = 0 ] && ! gesperrt && adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 </dev/null
+    adb shell am broadcast -a "$GERAET.ADB_INSTALLATION_ENDE" $FREIGABE >/dev/null 2>&1 </dev/null
+  fi
+  rm -rf "$HOME/.maestro/tests"
+}
+
+AKTIV=$(jq -c '.apps[] | select(.aktiv)' "$HIER/apps.json")
+[ -n "$NUR" ] && AKTIV=$(jq -c --arg k "$NUR" 'select(.kennung == $k)' <<<"$AKTIV")
+
+ergebnis() {   # $1 Eintrag, $2 Version, $3 Grund ("" = gruen), $4 Dauer
+  jq -n --arg k "$(jq -r .kennung <<<"$1")" --arg name "$(jq -r .name <<<"$1")" --arg paket "$(jq -r .paket <<<"$1")" \
+        --arg version "$2" --arg grund "$3" --argjson dauer "$4" --arg zeit "$(date -Iseconds)" \
+        '{kennung:$k, name:$name, paket:$paket, version:$version, ok:($grund == ""), grund:(if $grund == "" then null else $grund end), dauer_s:$dauer, zeit:$zeit}' \
+        >"$ERG/$(jq -r .kennung <<<"$1").json"
+}
+melden() {
+  local k STAND=()
+  for k in $(jq -r '.apps[] | select(.aktiv) | .kennung' "$HIER/apps.json"); do
+    [ -f "$ERG/$k.json" ] && STAND+=("$ERG/$k.json")
+  done
+  [ ${#STAND[@]} -gt 0 ] || return 0
+  jq -s '{zeit: (now | todate), apps: .}' "${STAND[@]}" >"$ERG/stand.json"
+  # Ein POST je Lauf mit Ergebnissen und Schirmbildern (base64). Die API zeigt es im NOC.
+  if [ -n "${MELDE_URL:-}" ] && [ -n "${MELDE_TOKEN:-}" ]; then
+    python3 - "$ERG" <<'PY' | curl -fsS --max-time 60 -H "X-Dauertest-Token: $MELDE_TOKEN" -H 'Content-Type: application/json' --data-binary @- "$MELDE_URL" >/dev/null \
+      || echo "Melden fehlgeschlagen"
+import base64, json, os, sys
+erg = sys.argv[1]
+stand = json.load(open(os.path.join(erg, 'stand.json')))
+for a in stand['apps']:
+    p = os.path.join(erg, a['kennung'] + '.png')
+    b = open(p, 'rb').read() if os.path.exists(p) else b''
+    a['schirmbild_png'] = base64.b64encode(b).decode() if b.startswith(b'\x89PNG\r\n\x1a\n') else None
+print(json.dumps(stand))
+PY
+  fi
+}
+alle_rot() {   # der Lauf kam gar nicht zu den Apps: jede aktive App rot mit demselben Grund
+  local e
+  echo "$1"
+  while read -r e; do [ -n "$e" ] && { rm -f "$ERG/$(jq -r .kennung <<<"$e").png"; ergebnis "$e" "" "$1" 0; }; done <<<"$AKTIV"
+  melden
+}
+
+if ! warte_adb 30; then
+  mv "$ERG/index.json.neu" "$ERG/index.json"; mv "$ERG/quellen.neu" "$ERG/quellen"
+  alle_rot "Test-Telefon nicht erreichbar (adb im CT 149: $(adb get-state 2>&1 </dev/null | tail -1))"
+  exit 1
+fi
+# Belegt? Menschen gehen vor. --nur-neu kommt in 5 Minuten wieder (quellen bleibt alt).
+T_BELEGT=$SECONDS
+until gesperrt; do
+  if [ $NUR_NEU = 1 ] || [ $((SECONDS - T_BELEGT)) -ge "$WARTEN_BELEGT_S" ]; then
+    echo "Test-Telefon ist belegt ($(oben)) - Lauf entfaellt"
+    rm -f "$ERG/index.json.neu" "$ERG/quellen.neu"; exit 0
+  fi
+  sleep 300
+  warte_adb 5 || true
+done
 mv "$ERG/index.json.neu" "$ERG/index.json"; mv "$ERG/quellen.neu" "$ERG/quellen"
 SIG_INDEX=$(jq -r '.signatur_sha256 // empty' "$ERG/index.json")
 
-"$HIER/emulator.sh" start || { echo "Emulator startet nicht"; exit 1; }
-timeout 300 maestro test "$HIER/flows/aufwaermen.yaml" --no-ansi >"$ERG/aufwaermen.log" 2>&1 </dev/null \
-  || timeout 300 maestro test "$HIER/flows/aufwaermen.yaml" --no-ansi >>"$ERG/aufwaermen.log" 2>&1 </dev/null || true
-rm -rf "$HOME/.maestro/tests"
+trap aufraeumen EXIT
+if ! anmelden; then
+  alle_rot "Anmeldung am Test-Telefon fehlgeschlagen ($(grep -m1 -E 'FAILED|Assertion is false|Element not found' "$ERG/telefon-anmelden.log" | cut -c1-160))"
+  exit 1
+fi
+
+installiert_sha() {   # Pruefsumme der auf dem Telefon installierten APK, leer wenn nicht installiert
+  local p
+  p=$(adb shell pm path "$1" 2>/dev/null </dev/null | tr -d '\r' | sed -n 's/^package://p' | grep '/base\.apk$' | sed -n 1p)
+  [ -n "$p" ] && adb shell sha256sum "$p" 2>/dev/null </dev/null | cut -c1-64
+}
+sichtbar() { adb shell pm list packages "$1" 2>/dev/null </dev/null | tr -d '\r' | grep -qx "package:$1"; }
 
 pruefe_app() {   # $1 = JSON-Eintrag aus apps.json; schreibt $ERG/<kennung>.json
-  local e=$1 k paket quelle flow sig apk soll_sha ist_sha ist_sig version="" grund="" t0=$SECONDS
+  local e=$1 k paket quelle flow sig apk soll_sha="" ist_sha ist_sig version="" grund="" t0=$SECONDS
   k=$(jq -r .kennung <<<"$e"); paket=$(jq -r .paket <<<"$e"); quelle=$(jq -r .quelle <<<"$e")
   flow="$HIER/$(jq -r .flow <<<"$e")"; sig=$(jq -r .signatur <<<"$e")
   [ "$sig" = index ] && sig=$SIG_INDEX
@@ -106,76 +264,67 @@ pruefe_app() {   # $1 = JSON-Eintrag aus apps.json; schreibt $ERG/<kennung>.json
     [ -z "$version" ] && version=$(aapt2 dump badging "$apk" 2>/dev/null | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
   fi
 
-  if [ -z "$grund" ]; then
-    # Ohne Anmeldung: immer frisch. Mit Anmeldung: als Update installieren, damit die
-    # Anmeldung von apptest erhalten bleibt (sonst stuendlich eine neue Anmeldung).
-    # Passt die Signatur der installierten App nicht (install -r scheitert), frisch.
-    if [ "$(jq -r .anmeldung <<<"$e")" != true ]; then adb uninstall "$paket" >/dev/null 2>&1; fi
-    adb logcat -b crash -c >/dev/null 2>&1
-    if ! adb install -r "$apk" >"$ERG/$k.install.log" 2>&1 \
-       && ! { adb uninstall "$paket" >/dev/null 2>&1; adb install "$apk" >>"$ERG/$k.install.log" 2>&1; }; then
-      grund="Installation fehlgeschlagen: $(tail -1 "$ERG/$k.install.log")"
-    else
-      # Einmal wiederholen, bevor rot gilt: Maestro meldet beim ersten Kontakt mit dem
-      # Treiber gelegentlich "Unknown error" nach 1 s (27.11.2026). Echte Fehler kommen zweimal.
-      local versuch
-      for versuch in 1 2; do
-        if timeout 600 maestro test "$flow" -e BENUTZER="${APPTEST_BENUTZER:-}" -e PASSWORT="${APPTEST_PASSWORT:-}" \
-             --no-ansi --format junit --output "$ERG/$k.junit.xml" >"$ERG/$k.maestro.log" 2>&1; then
-          grund=""
-          [ "$versuch" = 2 ] && echo "(im 2. Versuch gruen)" >>"$ERG/$k.maestro.log"
-          break
-        fi
-        grund="Ablauf: $(grep -m1 -E 'FAILED|Assertion is false|Element not found' "$ERG/$k.maestro.log" | cut -c1-200)"
-        [ "$grund" = "Ablauf: " ] && grund="Ablauf: $(grep -m1 -oE '<failure>[^<]*' "$ERG/$k.junit.xml" | sed 's/<failure>//' | cut -c1-200)"
-        [ "$grund" = "Ablauf: " ] && grund="Ablauf fehlgeschlagen (Log $ERG/$k.maestro.log)"
+  if [ -z "$grund" ] && [ "$quelle" = index ]; then
+    # Katalog-App: Rosenweg Gerät installiert sie selbst. Auf dem Telefon muss dieselbe Datei
+    # liegen wie auf /apps; nach einem frischen Release den Abgleich anstossen und kurz warten.
+    local tk=$SECONDS inst
+    inst=$(installiert_sha "$paket")
+    if [ "$inst" != "$soll_sha" ]; then
+      adb shell am broadcast -a "$GERAET.ADB_ABGLEICH" $FREIGABE >/dev/null 2>&1 </dev/null
+      while [ "$inst" != "$soll_sha" ] && [ $((SECONDS - tk)) -lt "$WARTEN_KATALOG_S" ]; do
+        sleep 20; inst=$(installiert_sha "$paket")
       done
-      # Maestro legt unter ~/.maestro/tests Protokolle MIT den -e-Werten (Passwort) ab
-      rm -rf "$HOME/.maestro/tests"
     fi
+    if [ -z "$inst" ]; then grund="auf dem Test-Telefon nicht installiert (Katalog von Rosenweg Gerät)"
+    elif [ "$inst" != "$soll_sha" ]; then
+      grund="auf dem Test-Telefon liegt nicht die Fassung von /apps ($(adb shell dumpsys package "$paket" 2>/dev/null </dev/null | tr -d '\r' | sed -n 's/^ *versionName=//p' | sed -n 1p) statt $version)"
+    elif ! sichtbar "$paket"; then grund="für apptest am Telefon nicht freigegeben (Gruppen im Katalog)"
+    fi
+  elif [ -z "$grund" ]; then
+    # Nicht im Katalog: für den Lauf installieren, aufraeumen() entfernt sie wieder.
+    freigabe
+    adb uninstall "$paket" >/dev/null 2>&1 </dev/null
+    if adb install -r "$apk" >"$ERG/$k.install.log" 2>&1 </dev/null; then ENTFERNEN+=("$paket")
+    else grund="Installation fehlgeschlagen: $(tail -1 "$ERG/$k.install.log")"; fi
+  fi
+
+  if [ -z "$grund" ]; then
+    adb logcat -b crash -c >/dev/null 2>&1 </dev/null
+    # Einmal wiederholen, bevor rot gilt: Maestro meldet beim ersten Kontakt mit dem
+    # Treiber gelegentlich "Unknown error" nach 1 s (27.11.2026). Echte Fehler kommen zweimal.
+    local versuch
+    for versuch in 1 2; do
+      if maestro_lauf "$flow" "$ERG/$k.maestro.log" --format junit --output "$ERG/$k.junit.xml"; then
+        grund=""
+        [ "$versuch" = 2 ] && echo "(im 2. Versuch gruen)" >>"$ERG/$k.maestro.log"
+        break
+      fi
+      grund="Ablauf: $(grep -m1 -E 'FAILED|Assertion is false|Element not found' "$ERG/$k.maestro.log" | cut -c1-200)"
+      [ "$grund" = "Ablauf: " ] && grund="Ablauf: $(grep -m1 -oE '<failure>[^<]*' "$ERG/$k.junit.xml" 2>/dev/null | sed 's/<failure>//' | cut -c1-200)"
+      [ "$grund" = "Ablauf: " ] && grund="Ablauf fehlgeschlagen (Log $ERG/$k.maestro.log)"
+      warte_adb 15 || true
+    done
     local _
     for _ in 1 2 3; do
-      adb exec-out screencap -p >"$ERG/$k.png" 2>/dev/null
+      adb exec-out screencap -p >"$ERG/$k.png" 2>/dev/null </dev/null
       [ "$(head -c 4 "$ERG/$k.png" | od -An -tx1 | tr -d ' ')" = 89504e47 ] && break
       sleep 2
     done
-    if adb logcat -b crash -d 2>/dev/null | grep -q "Process: $paket"; then
+    if adb logcat -b crash -d 2>/dev/null </dev/null | grep -q "Process: $paket"; then
       [ -z "$grund" ] && grund="Absturz im Hintergrund (logcat crash)"
     fi
+  else
+    rm -f "$ERG/$k.png"
   fi
 
-  jq -n --arg k "$k" --arg name "$(jq -r .name <<<"$e")" --arg paket "$paket" --arg version "$version" \
-        --arg grund "$grund" --argjson dauer $((SECONDS - t0)) --arg zeit "$(date -Iseconds)" \
-        '{kennung:$k, name:$name, paket:$paket, version:$version, ok:($grund == ""), grund:(if $grund == "" then null else $grund end), dauer_s:$dauer, zeit:$zeit}' \
-        >"$ERG/$k.json"
+  ergebnis "$e" "$version" "$grund" $((SECONDS - t0))
   echo "$k: $([ -z "$grund" ] && echo gruen || echo "rot - $grund") ($((SECONDS - t0)) s)"
 }
 
 # adb und maestro lesen stdin - darum die Liste auf fd 3 und die App ohne stdin
 while read -r e <&3; do
-  [ -n "$NUR" ] && [ "$(jq -r .kennung <<<"$e")" != "$NUR" ] && continue
-  pruefe_app "$e" </dev/null
-done 3< <(jq -c '.apps[] | select(.aktiv)' "$HIER/apps.json")
+  [ -n "$e" ] && pruefe_app "$e" </dev/null
+done 3<<<"$AKTIV"
 
-"$HIER/emulator.sh" stopp
-STAND=()
-for k in $(jq -r '.apps[] | select(.aktiv) | .kennung' "$HIER/apps.json"); do
-  [ -f "$ERG/$k.json" ] && STAND+=("$ERG/$k.json")
-done
-jq -s '{zeit: (now | todate), apps: .}' "${STAND[@]}" >"$ERG/stand.json"
-
-# Melden: ein POST je Lauf mit Ergebnissen und Schirmbildern (base64). Entscheidet die API
-# (Zustandswechsel, zweimal rot in Folge -> Technik), nicht dieses Skript.
-if [ -n "${MELDE_URL:-}" ] && [ -n "${MELDE_TOKEN:-}" ]; then
-  python3 - "$ERG" <<'PY' | curl -fsS --max-time 60 -H "X-Dauertest-Token: $MELDE_TOKEN" -H 'Content-Type: application/json' --data-binary @- "$MELDE_URL" >/dev/null \
-    || echo "Melden fehlgeschlagen"
-import base64, json, os, sys
-erg = sys.argv[1]
-stand = json.load(open(os.path.join(erg, 'stand.json')))
-for a in stand['apps']:
-    p = os.path.join(erg, a['kennung'] + '.png')
-    b = open(p, 'rb').read() if os.path.exists(p) else b''
-    a['schirmbild_png'] = base64.b64encode(b).decode() if b.startswith(b'\x89PNG\r\n\x1a\n') else None
-print(json.dumps(stand))
-PY
-fi
+aufraeumen; trap - EXIT
+melden
