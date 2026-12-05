@@ -153,3 +153,13 @@ test('Einrichtung: verständliche Texte, nie ein Wert', () => {
   assert.equal(k.length, 1);
   assert.equal(k[0].id, 'vormerken-ct135');
 });
+
+test('Nicht zu sichern: Chromecasts, Kiosk-Fernseher und eigene VMs', () => {
+  const pc = { role: 'windows', hardware: { macs: { eth0: 'a8:bb:cc:dd:ee:01' } } };
+  assert.equal(S.nichtSicherbar(pc), null);
+  assert.equal(S.nichtSicherbar({ role: 'eigen', hardware: null, p_mac: null }), null);
+  assert.match(S.nichtSicherbar({ role: 'chromecast', hardware: { mac: 'a4:77:33:a5:78:e6' } }), /Chromecast/);
+  assert.ok(S.nichtSicherbar({ role: 'kiosk' }));
+  assert.match(S.nichtSicherbar({ role: 'windows', hardware: { macs: { 'Ethernet 2': 'bc:24:11:be:c0:9b' } } }), /VM/);
+  assert.match(S.nichtSicherbar({ role: 'desktop', hardware: { hersteller: 'QEMU' } }), /VM/);
+});

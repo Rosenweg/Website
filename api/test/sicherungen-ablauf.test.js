@@ -597,3 +597,32 @@ test('Abbrechen: lässt sich CT 135 nicht erreichen, steht es in der Meldung', a
   assert.match(r.d.ablauf.meldung, /Vormerkung liess sich nicht entfernen/);
 });
 
+
+// ─── Fortschritt und was sich sichern lässt ─────────────────────────
+
+test('Fortschritt des Ablaufs: Schritt, Dauer, Warnung bei langem Stillstand und schweigendem PC', () => {
+  const jetzt = new Date('2026-12-05T01:00:00Z');
+  const vor = (m) => new Date(jetzt - m * 60000);
+  const r = { schritt: 'vorbereiten', zustand: 'laeuft', mit_agent: true, manuell: false, meldung: A.MELDUNG.vorbereitenLaeuft, schritt_seit: vor(4) };
+  // Beim Ausführen schweigt der Agent: kein Lebenszeichen in der Anzeige, keine Warnung.
+  assert.deepEqual(A.ablaufFortschritt(r, vor(4), jetzt), { anteil: 0, text: 'Schritt 1 von 6 · seit 4 Min.', warnung: null });
+  assert.match(A.ablaufFortschritt({ ...r, schritt_seit: vor(9) }, null, jetzt).warnung, /steckt vielleicht fest.*15 Min/);
+  const w = { ...r, meldung: A.MELDUNG.vorbereitenWarten };
+  assert.match(A.ablaufFortschritt(w, vor(1), jetzt).text, /PC zuletzt gemeldet vor 1 Min/);
+  assert.match(A.ablaufFortschritt(w, vor(6), jetzt).warnung, /meldet sich seit 6 Min/);
+  // Netzstart von Hand darf dauern
+  const hand = { schritt: 'warten', zustand: 'laeuft', mit_agent: false, manuell: true, schritt_seit: vor(60) };
+  assert.deepEqual(A.ablaufFortschritt(hand, null, jetzt), { anteil: 1 / 3, text: 'Schritt 2 von 3 · seit 1 h 0 Min.', warnung: null });
+  assert.equal(A.ablaufFortschritt({ ...r, zustand: 'fertig' }, null, jetzt), null);
+});
+
+test('Fortschritt der Sicherung: Stillstand, Funkstille, altes Abbild', () => {
+  const jetzt = new Date('2026-12-05T01:00:00Z');
+  const vor = (m) => new Date(jetzt - m * 60000);
+  const l = { am: vor(90), beendet_am: null, zuletzt_erreicht: vor(0), fortschritt_am: vor(2), status: { rechner: 'pc' } };
+  assert.deepEqual(A.laufFortschritt(l, jetzt), { text: 'läuft seit 1 h 30 Min. · letzter Fortschritt vor 2 Min.', warnung: null });
+  assert.match(A.laufFortschritt({ ...l, fortschritt_am: vor(25) }, jetzt).warnung, /25 Min. kein Fortschritt/);
+  assert.match(A.laufFortschritt({ ...l, zuletzt_erreicht: vor(7) }, jetzt).warnung, /keine Verbindung/);
+  assert.equal(A.laufFortschritt({ ...l, fortschritt_am: vor(80), status: { rechner: '' } }, jetzt).warnung, null);
+  assert.equal(A.laufFortschritt({ ...l, beendet_am: vor(1) }, jetzt), null);
+});

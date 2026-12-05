@@ -39,6 +39,26 @@ function macDoppelpunkt(mac) {
   return m ? m.replace(/-/g, ':') : null;
 }
 
+// ─── Was sich sichern lässt ────────────────────────────────────────
+
+/** Rollen aus der Stationen-Verwaltung, die keine Computer mit Platte und Netzstart sind. */
+const KEINE_PCS = { chromecast: 'Ein Chromecast lässt sich nicht sichern', kiosk: 'Dieses Gerät lässt sich nicht als PC sichern' };
+const PROXMOX_MAC = 'bc-24-11'; // Vorsatz der MACs, die Proxmox seinen VMs gibt
+
+/**
+ * Warum sich dieses Gerät hier nicht sichern lässt (Text für Menschen), sonst null.
+ * Eigene VMs sichert Proxmox selbst; der Netzstart würde sie nur unnötig neu starten.
+ * z = Zeile aus stationenLesen (role, hardware, p_mac).
+ */
+function nichtSicherbar(z) {
+  if (KEINE_PCS[z.role]) return KEINE_PCS[z.role];
+  const macs = [z.p_mac, ...Object.values(z.hardware?.macs || {})].map(macNorm).filter(Boolean);
+  if (/qemu|proxmox/i.test(z.hardware?.hersteller || '') || macs.some((m) => m.startsWith(PROXMOX_MAC))) {
+    return 'Das ist eine eigene VM – die sichert Proxmox selbst';
+  }
+  return null;
+}
+
 // ─── Kennung und VM-Nummer ─────────────────────────────────────────
 
 /**
@@ -400,6 +420,7 @@ function shQuote(s) {
 }
 
 module.exports = {
+  nichtSicherbar,
   macNorm, macDoppelpunkt, sicherungsId, naechsteVmid, VMID_AB, VMID_BIS,
   ZUSTAENDE, ENDZUSTAENDE, statusKvParsen, liveStatus,
   erwartungenParsen, erwartungFuer, upidZeit, gruppenAusSnapshots, ohneSicherung,

@@ -342,6 +342,13 @@ const ABLAUF_ICON = {
     fehler: '<span class="text-red-700 font-bold">✕</span>', abgebrochen: '<span class="text-slate-500 font-bold">✕</span>',
     uebersprungen: '<span class="text-slate-400">–</span>', offen: '<span class="text-slate-400">○</span>',
 };
+/** Balken (nur erledigte Schritte), Dauer und „steckt vielleicht fest“ – der Server rechnet (fortschritt). */
+function fortschrittHtml(f) {
+    if (!f) return '';
+    return (f.anteil != null ? `<div class="balken mt-2 w-full"><div style="width:${Math.max(3, Math.round(f.anteil * 100))}%"></div></div>` : '')
+        + `<div class="text-xs text-slate-600 mt-1">${esc(f.text)}</div>`
+        + (f.warnung ? `<div class="text-xs text-amber-800 font-medium mt-1">⚠ ${esc(f.warnung)}</div>` : '');
+}
 function ablaufHtml(p) {
     const a = p.ablauf;
     if (!a) return '';
@@ -357,6 +364,7 @@ function ablaufHtml(p) {
         ? `<button class="knopf mt-2" onclick="ablaufAbbrechen('${esc(p.id)}')" title="Bricht ab und nimmt die Vormerkung zurück. Geht nur, solange der PC noch nicht zum Neustart aufgefordert ist.">Abbrechen</button>` : '';
     return `<div class="rounded-lg border ${rahmen} px-3 py-2 mb-2 text-sm">
         <div class="font-medium">${esc(titel)}</div>
+        ${fortschrittHtml(a.fortschritt)}
         <ul class="mt-1 space-y-0.5">${liste}</ul>
         ${a.meldung ? `<div class="mt-1 ${a.zustand === 'fehler' ? 'text-red-800 font-medium' : 'text-slate-700'}">${esc(a.meldung)}</div>` : ''}
         ${(a.hinweise || []).map(h => `<div class="text-xs text-amber-800 mt-1">⚠ ${esc(h)}</div>`).join('')}
@@ -400,15 +408,18 @@ function technikHtml(p, x) {
 }
 
 // ── Stand des Abbilds ────────────────────────────────────────────
+let abbildOffen = null;
 function zeigeAbbild() {
     const b = $('abbildBox');
     if (!abbild) { b.classList.add('hidden'); return; }
     const v = abbild.version, bw = abbild.bewertung || {};
     const farbe = bw.stufe === 'warnung' ? 'bg-amber-50 text-amber-900' : bw.stufe === 'ok' ? 'bg-green-50 text-green-900' : 'bg-slate-50 text-slate-700';
     b.className = 'rounded-lg px-3 py-2 text-sm ' + farbe;
-    b.innerHTML = `<div><b>Abbild auf dem Netzstart-Server (CT 135):</b> ${v ? `Stand <span class="font-mono">${esc((v.sicherung_commit || v.commit || '?').slice(0, 8))}</span>, gebaut ${esc(datum(v.bau))}${v.ungespeichert ? ' (mit nicht committeten Änderungen)' : ''}` : 'kein Stand bekannt'}
+    // Eingeklappt, solange alles stimmt; was jemand auf- oder zuklappt, bleibt so.
+    const auf = abbildOffen ?? bw.stufe === 'warnung';
+    b.innerHTML = `<details ${auf ? 'open' : ''}><summary class="cursor-pointer" onclick="abbildOffen=!this.parentNode.open"><b>Abbild auf dem Netzstart-Server (CT 135)</b>${bw.stufe === 'ok' ? ' – aktuell' : bw.stufe === 'warnung' ? ' – ⚠ veraltet' : ''}</summary><div class="mt-1">${v ? `Stand <span class="font-mono">${esc((v.sicherung_commit || v.commit || '?').slice(0, 8))}</span>, gebaut ${esc(datum(v.bau))}${v.ungespeichert ? ' (mit nicht committeten Änderungen)' : ''}` : 'kein Stand bekannt'}
         ${abbild.soll ? ` · letzter Stand von <code>sicherung/</code> auf main: <span class="font-mono">${esc(abbild.soll.sha.slice(0, 8))}</span>${abbild.soll.titel ? ' „' + esc(abbild.soll.titel) + '“' : ''}` : ''}</div>
-        <div class="${bw.stufe === 'warnung' ? 'font-medium' : 'text-xs'}">${bw.stufe === 'warnung' ? '⚠ ' : ''}${esc(bw.text || '')}</div>`;
+        <div class="${bw.stufe === 'warnung' ? 'font-medium' : 'text-xs'}">${bw.stufe === 'warnung' ? '⚠ ' : ''}${esc(bw.text || '')}</div></details>`;
 }
 const abbildVeraltet = () => Boolean(abbild && abbild.bewertung && abbild.bewertung.veraltet);
 
@@ -493,6 +504,7 @@ function standGrund(p, x) {
                 ${s && s.schritt ? `<div class="text-xs text-slate-600 mt-1">Schritt ${s.schritt.nr || '?'}/${s.schritt.zahl || '?'}: ${esc(s.schritt.name)}</div>` : '<div class="text-xs text-slate-600 mt-1">startet …</div>'}
                 ${pm != null ? `<div class="balken mt-1 w-56"><div style="width:${Math.min(100, pm / 10)}%"></div></div>
                     <div class="text-xs text-slate-500">${(pm / 10).toFixed(1)} %${s.rest_s ? ' · noch etwa ' + dauer(s.rest_s) : ''}</div>` : ''}
+                ${fortschrittHtml(p.lauf && p.lauf.fortschritt)}
                 ${p.live && !p.live.erreichbar ? '<div class="text-xs text-amber-700">Gerade keine Verbindung zum PC</div>' : ''}`;
         }
         case 'erfolg': return `<span class="marke m-gut">Erfolg – vollständig und geprüft</span>

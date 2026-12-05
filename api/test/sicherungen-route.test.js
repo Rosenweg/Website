@@ -380,3 +380,23 @@ test('Auto-Start: Fehlschlag steht auf der Seite, kein zweiter Versuch, Knopf ge
   assert.equal(k.code, 200, JSON.stringify(k.d));
   assert.equal(db.laeufe.find((x) => x.station_id === pc.id).von, 'technik@example.org');
 });
+
+test('Chromecasts und eigene VMs: nicht in der Liste, kein Start, der Name bleibt für den echten PC frei', async () => {
+  const basisZ = stationen[0];
+  stationen.push(
+    { ...basisZ, id: 'cast', role: 'chromecast', hostname: 'Cast', hardware: { mac: 'a4:77:33:a5:78:e6' } },
+    { ...basisZ, id: 'vm-1', hostname: 'VM-PC', hardware: { macs: { eth0: 'bc:24:11:be:c0:9b' } } },
+  );
+  try {
+    const { d } = await rufen('GET', '/pcs');
+    assert.ok(d.pcs.some((p) => p.id === basisZ.id));
+    assert.ok(!d.pcs.some((p) => ['cast', 'vm-1'].includes(p.id)));
+    for (const pfad of ['ablauf', 'vormerkung', 'start']) {
+      const r = await rufen('POST', `/pcs/vm-1/${pfad}`, {});
+      assert.equal(r.status ?? r.s ?? r.code, 409, pfad);
+      assert.match(r.d.error, /eigene VM/);
+    }
+    const neu = await rufen('POST', '/pcs', { name: 'VM-PC', mac: 'a8:bb:cc:dd:ee:77' });
+    assert.ok(neu.d.ok, JSON.stringify(neu.d));
+  } finally { stationen.splice(-2); db.eigene = db.eigene.filter((e) => e.name !== 'VM-PC'); }
+});
