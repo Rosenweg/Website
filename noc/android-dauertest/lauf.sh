@@ -77,11 +77,23 @@ gesperrt() {   # niemand angemeldet: Sperrbildschirm von Rosenweg Gerät
   case "$(oben)" in "$GERAET"/*.SperrActivity | "$GERAET"/*.SperrHome) return 0 ;; esac
   return 1
 }
+sitzung() {   # jemand ist angemeldet (Merker von Rosenweg Gerät; im Emulator liest ihn root)
+  adb shell "su 0 grep -q 'name=\"rosenweg_angemeldet\" value=\"true\"' /data/data/$GERAET/shared_prefs/${GERAET}_preferences.xml" \
+    >/dev/null 2>&1 </dev/null
+}
+wecken() {   # Bildschirm an, Android-Sperre (Wischen) weg: sonst sieht Maestro den Sperrbildschirm nicht
+  adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 </dev/null
+  adb shell wm dismiss-keyguard >/dev/null 2>&1 </dev/null
+  sleep 2
+}
 freigabe() {   # Installationsverbot fuer 10 Minuten aufheben (Maestro installiert seinen Treiber je Aufruf)
   adb shell am broadcast -a "$GERAET.ADB_INSTALLATION" $FREIGABE >/dev/null 2>&1 </dev/null; sleep 1
 }
 maestro_lauf() {   # $1 = Ablauf, $2 = Log, Rest = weitere Argumente; Protokolle mit -e-Werten gleich weg
   local flow=$1 log=$2 rc; shift 2
+  # Nach einem Neustart liegt die Android-Sperre (Wischen) unter dem Sperrbildschirm von Rosenweg
+  # Gerät und kommt mit der Anmeldung hervor: vor jedem Ablauf wegnehmen (5.12.2026, alle Apps rot).
+  wecken
   freigabe
   timeout 600 maestro test "$flow" -e BENUTZER="${APPTEST_BENUTZER:-}" -e PASSWORT="${APPTEST_PASSWORT:-}" \
     --no-ansi "$@" >"$log" 2>&1 </dev/null; rc=$?
@@ -102,6 +114,8 @@ anmelden() {
       o=$(oben)
       case "$o" in "" | "$GERAET"/*) sleep 3 ;; *) ANGEMELDET=1; return 0 ;; esac
     done
+    # Die Anmeldung kann durchgehen, obwohl der Ablauf scheiterte (5.12.2026: Bildschirm war aus)
+    sitzung && { ANGEMELDET=1; return 0; }
     # zurück auf den Sperrbildschirm (Anmeldeseite schliessen) und nochmals
     adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 </dev/null; sleep 20
   done
@@ -132,6 +146,9 @@ aufraeumen() {
   local p
   if adb_da; then
     for p in "${ENTFERNEN[@]:-}"; do [ -n "$p" ] && adb uninstall "$p" >/dev/null 2>&1 </dev/null; done
+    # Der Lauf beginnt nur am Sperrbildschirm: Eine Sitzung, die jetzt besteht, ist die von apptest,
+    # auch wenn die Anmeldung als gescheitert galt. Nie angemeldet zurücklassen.
+    [ $ANGEMELDET = 0 ] && sitzung && ANGEMELDET=1
     abmelden
     # gescheiterte Anmeldung: die Anmeldeseite nicht offen lassen (sonst gilt das Telefon als belegt)
     [ $ANGEMELDET = 0 ] && ! gesperrt && adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 </dev/null
@@ -185,7 +202,8 @@ if ! warte_adb 30; then
 fi
 # Belegt? Menschen gehen vor. --nur-neu kommt in 5 Minuten wieder (quellen bleibt alt).
 T_BELEGT=$SECONDS
-until gesperrt; do
+wecken
+until gesperrt && ! sitzung; do
   if [ $NUR_NEU = 1 ] || [ $((SECONDS - T_BELEGT)) -ge "$WARTEN_BELEGT_S" ]; then
     echo "Test-Telefon ist belegt ($(oben)) - Lauf entfaellt"
     rm -f "$ERG/index.json.neu" "$ERG/quellen.neu"; exit 0

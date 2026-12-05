@@ -4,6 +4,7 @@
 #   telefon.sh start   Emulator starten, bis boot_completed warten, Fenster auf 720x1600+0+0
 #   telefon.sh stopp   sauber herunterfahren (Stand bleibt in userdata, kein Schnappschuss)
 #   telefon.sh fenster nur das Fenster zurechtruecken
+#   telefon.sh wlan    WLAN zum Standardnetz machen (noetig, damit sich 2103 an der Anlage anmeldet)
 #   telefon.sh bereit  0, wenn der Emulator laeuft und gebootet ist
 set -uo pipefail
 exec </dev/null
@@ -25,6 +26,28 @@ fenster() {
   xdotool windowmove "$w" 0 0 windowsize "$w" $BREITE $HOEHE
 }
 
+# Der Emulator hat ein simuliertes Mobilfunknetz (eth0) und ein simuliertes WLAN (wlan0). Nach
+# dem Booten bekommt das WLAN oft keine IPv4-Route und gilt als "ohne Internet"; Android nimmt
+# dann Mobilfunk als Standardnetz. Darueber registriert sich die Telefon-App nicht (sie tut es
+# wie auf den echten Telefonen nur im WLAN), 2103 bleibt an der Anlage "Unavailable".
+# WLAN einmal aus und ein behebt es.
+wlan_standard() {
+  local aus id
+  aus=$(adb shell dumpsys connectivity 2>/dev/null) || return 1
+  id=$(sed -n 's/.*Active default network: \([0-9][0-9]*\).*/\1/p' <<<"$aus" | head -1)
+  [ -n "$id" ] && grep -q "NetworkAgentInfo{network{$id} .*ni{WIFI" <<<"$aus"
+}
+wlan() {
+  local n
+  for n in 1 2 3; do
+    for _ in $(seq 10); do wlan_standard && return 0; sleep 3; done
+    echo "WLAN ist nicht das Standardnetz, schalte es aus und ein (Versuch $n)"
+    adb shell su 0 svc wifi disable; sleep 4; adb shell su 0 svc wifi enable
+  done
+  for _ in $(seq 10); do wlan_standard && return 0; sleep 3; done
+  echo "WLAN wird nicht zum Standardnetz - 2103 meldet sich so nicht an der Anlage an"; return 1
+}
+
 case "${1:-start}" in
   start)
     if ! laeuft; then
@@ -37,8 +60,13 @@ case "${1:-start}" in
       [ $((SECONDS - t0)) -gt 400 ] && { echo "Emulator bootet nicht (Log: $LOG)"; exit 1; }
       sleep 2
     done
+    # "wach bleiben" gilt nur am Netzstrom; der Emulator meldet nach dem Start teils "AC offline",
+    # dann schlaeft das Telefon ein und zeigt die Android-Sperre (5.12.2026).
+    adb emu power ac on >/dev/null; adb emu power status charging >/dev/null
     adb shell svc power stayon true
+    adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard
     fenster
+    wlan || true
     echo "bereit nach $((SECONDS - t0)) s" ;;
   stopp)
     laeuft || exit 0
@@ -46,6 +74,7 @@ case "${1:-start}" in
     for _ in $(seq 60); do laeuft || exit 0; sleep 1; done
     pkill -u "$(id -u)" -f 'qemu-system-x86_64.*-avd telefon' || true ;;
   fenster) fenster ;;
+  wlan) wlan ;;
   bereit) laeuft && gebootet ;;
-  *) echo "telefon.sh start|stopp|fenster|bereit"; exit 2 ;;
+  *) echo "telefon.sh start|stopp|fenster|wlan|bereit"; exit 2 ;;
 esac

@@ -51,7 +51,11 @@ Katalog der Anlage installieren (Signatur geprüft), dann
   2103 ist seit 5.12.2026 bestätigt (Entscheid Stefan): Technik kommt mit `rw-adb 2103` jederzeit
   auf das Gerät, auch wenn jemand angemeldet ist (Band auf dem Bildschirm).
 - **Notruf-Knopf:** nie drücken, nie testen.
-- Die Nebenstelle 2103 registriert sich bisher nicht an der Anlage (Endpunkt „Unavailable“) – offen.
+- **WLAN muss das Standardnetz sein:** Die Telefon-App meldet sich nur im WLAN an der Anlage an. Im
+  Emulator bekommt das simulierte WLAN nach dem Booten oft keine IPv4-Route, Android nimmt dann das
+  simulierte Mobilfunknetz und 2103 bleibt „Unavailable“. `telefon.sh start` schaltet das WLAN deshalb
+  bei Bedarf einmal aus und ein; von Hand: `telefon.sh wlan`. Mobile Daten nicht ausschalten – ohne
+  sie ist das Telefon bis zum WLAN-Neustart ganz offline.
 - Kein Ton (`-no-audio`), keine Kamera, kein NFC.
 - Zurück auf Anfang: `systemctl stop telefon`, Emulator einmal mit `-wipe-data` starten, Einrichtung wiederholen.
 
