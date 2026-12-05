@@ -29,6 +29,8 @@
 set -uo pipefail
 HIER=$(cd "$(dirname "$0")" && pwd)
 export ANDROID_HOME=$HOME/android-sdk MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
+# Maestros Treiber startet unter Last auf pve2 langsam (Vorgabe 15 s)
+export MAESTRO_DRIVER_STARTUP_TIMEOUT=120000
 PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/build-tools/35.0.0:$HOME/maestro/bin:$PATH
 INDEX_URL=${INDEX_URL:-https://pbx.rosenweg4303.ch/api/apps/index.json}
 BASIS=${INDEX_URL%/api/apps/index.json}
@@ -291,7 +293,7 @@ pruefe_app() {   # $1 = JSON-Eintrag aus apps.json; schreibt $ERG/<kennung>.json
     adb logcat -b crash -c >/dev/null 2>&1 </dev/null
     # Einmal wiederholen, bevor rot gilt: echte Fehler kommen zweimal. Stirbt dagegen Maestros
     # Treiber gleich beim Start ("Device server died", "Unknown error" - unter Last auf pve2, wenn
-    # die GitHub-Runner bauen), ist das kein Befund über die App: bis zu vier Versuche mit Pause.
+    # die GitHub-Runner bauen), ist das kein Befund über die App: bis zu vier Versuche mit wachsender Pause.
     local versuch
     for versuch in 1 2 3 4; do
       if maestro_lauf "$flow" "$ERG/$k.maestro.log" --format junit --output "$ERG/$k.junit.xml"; then
@@ -304,7 +306,7 @@ pruefe_app() {   # $1 = JSON-Eintrag aus apps.json; schreibt $ERG/<kennung>.json
       [ "$grund" = "Ablauf: " ] && grund="Ablauf fehlgeschlagen (Log $ERG/$k.maestro.log)"
       warte_adb 15 || true
       if grep -q -E 'DeviceServerDied|Device server died|Unknown error|UNAVAILABLE' "$ERG/$k.maestro.log" "$ERG/$k.junit.xml" 2>/dev/null; then
-        sleep 20
+        sleep $((versuch * 20))
       elif [ "$versuch" -ge 2 ]; then
         break
       fi
