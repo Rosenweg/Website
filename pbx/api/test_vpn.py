@@ -83,7 +83,9 @@ class VpnTest(unittest.TestCase):
                 return 200, {"ok": True}
             return 404, {}
 
-        for p in (mock.patch.object(pbx, "_wg", wg),
+        # app ist in der CI schon von einem anderen Test geladen (ohne PBX_WG_CONTROL_URL)
+        for p in (mock.patch.object(pbx, "WG_CONTROL_URL", "http://wg.test:3001"),
+                  mock.patch.object(pbx, "_wg", wg),
                   mock.patch.object(pbx, "require_admin", lambda: (TECHNIK, None)),
                   mock.patch.object(pbx, "_nummer_der_person", lambda conn, email, name: "309093"),
                   mock.patch.object(pbx.ami, "registered_aors", lambda: set())):
