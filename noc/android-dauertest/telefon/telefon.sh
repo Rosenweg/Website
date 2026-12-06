@@ -65,6 +65,10 @@ case "${1:-start}" in
     adb emu power ac on >/dev/null; adb emu power status charging >/dev/null
     adb shell svc power stayon true
     adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard
+    # Der Emulator schaltet zum Geraeteprofil pixel_6 dessen Kamera-Aussparung ein: ein schwarzer
+    # Kreis ueber der Statusleiste, der bei 720x1600 an der falschen Stelle sitzt. Weg damit.
+    adb shell cmd overlay disable com.android.internal.emulation.pixel_6 >/dev/null 2>&1
+    adb shell cmd overlay disable com.android.systemui.emulation.pixel_6 >/dev/null 2>&1
     fenster
     wlan || true
     echo "bereit nach $((SECONDS - t0)) s" ;;
