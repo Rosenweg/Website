@@ -1378,6 +1378,8 @@ def _telefon_abmelden(conn, ext, durch):
     conn.execute("UPDATE telefon_nextcloud SET abgemeldet_at = datetime('now') WHERE ext = ?", (ext,))
     conn.execute("INSERT INTO telefon_log (ext, ereignis, email, name, durch) VALUES (?,?,?,?,?)",
                  (ext, "ab", s["email"], s["name"], durch))
+    # VPN ausser Haus: sofort zurueck ins allgemeine Netz, nicht im Haus der Person bleiben
+    _vpn_abgleichen(conn, ext)
     return True
 
 
@@ -1481,6 +1483,12 @@ def telefon_status():
         fw = _fw_status(conn, ext)
         if fw is not None:
             extra["fernwartung"] = fw
+        # vpn: Tunnel ins Hausnetz, wenn das Telefon ausser Haus ist - neu | bereit | gesperrt
+        _vpn_abgleichen(conn, ext)
+        conn.commit()
+        vpn = _vpn_status(conn, ext)
+        if vpn is not None:
+            extra["vpn"] = vpn
         return jsonify({"ext": ext, "geraet": geraet["name"] if geraet else ext, "technik": technik,
                         "wlan_debug_bis": bis, **extra, **_sitzung_json(row), **_apps_fuer(conn, row)})
     finally:
@@ -1519,6 +1527,8 @@ def telefon_wlan():
     try:
         netz = _telefon_wlan_netz(conn, ext)
         r = conn.execute("SELECT netz, vlan, passwort FROM telefon_wlan WHERE netz = ?", (netz,)).fetchone()
+        _vpn_abgleichen(conn, ext)
+        conn.commit()
     finally:
         conn.close()
     if not r:
@@ -1969,6 +1979,7 @@ def telefon_einloesen():
         conn.execute("INSERT INTO telefon_log (ext, ereignis, email, name, durch) VALUES (?,?,?,?,?)",
                      (ext, "an", a["email"], a["name"], a["durch"]))
         _sip_person_anlegen(conn, ext)
+        _vpn_abgleichen(conn, ext)   # VPN ausser Haus: ins Netz der Person
         conn.commit()
         _sip_person_neu_laden()
         s = conn.execute("SELECT name, email, seit, gruppen FROM telefon_sitzungen WHERE ext = ?", (ext,)).fetchone()
@@ -2065,6 +2076,7 @@ def telefon_karte():
                      (ext, str(person.get("user_id") or ""), email, name, gruppen, anzeige))
         _karten_log(conn, ext, "an", email, name, karte)
         _sip_person_anlegen(conn, ext)
+        _vpn_abgleichen(conn, ext)   # VPN ausser Haus: ins Netz der Person
         conn.commit()
         _sip_person_neu_laden()
         s = conn.execute("SELECT name, email, seit, gruppen FROM telefon_sitzungen WHERE ext = ?", (ext,)).fetchone()
@@ -5658,6 +5670,7 @@ def smartphones_uebersicht():
         adb = {r["ext"]: r for r in conn.execute("SELECT ext, adresse, port, gemeldet FROM telefon_adb")}
         upd = {r["ext"]: r for r in conn.execute("SELECT * FROM telefon_updater")}
         zustand = _zentrale_zustand() if ADB_ZENTRALE_URL else {}
+        vpn_peers = _vpn_peers() if WG_CONTROL_URL else {}
         telefone = []
         for e in conn.execute("SELECT ext, name, client, enabled FROM sip_extensions "
                               "WHERE context = 'geteilt' ORDER BY ext"):
@@ -5674,6 +5687,7 @@ def smartphones_uebersicht():
                         and jetzt - int(adb[e["ext"]]["gemeldet"] or 0) < 900 else None),
                 "updater": _updater_json(conn, e["ext"], upd.get(e["ext"]), jetzt),
                 "fernwartung": _fw_uebersicht(conn, e["ext"], zustand, regs, jetzt),
+                "vpn": _vpn_uebersicht(conn, e["ext"], vpn_peers, jetzt) if WG_CONTROL_URL else None,
             })
         privat = [{"id": r["id"], "kennung": f"{r['nummer']}-p{r['id']}", "nummer": r["nummer"],
                    "geraet": r["geraet"], "seit": r["created_at"],
@@ -5696,9 +5710,261 @@ def smartphones_uebersicht():
                         "fernwartung_zentrale": {"eingerichtet": bool(ADB_ZENTRALE_URL), "erreichbar": bool(info),
                                                  "fingerabdruck": (info or {}).get("adb_fingerabdruck", ""),
                                                  "endpoint": (info or {}).get("endpoint_extern", "")},
+                        "vpn_eingerichtet": bool(WG_CONTROL_URL),
                         "fernwartung_verlauf": verlauf})
     finally:
         conn.close()
+
+
+# ─── VPN der geteilten Telefone ausser Haus (wg-control, CT 113) ─────────────
+# Stefan 6.12.2026: Ist ein geteiltes Telefon im Mobilfunk oder in einem fremden WLAN, baut
+# Rosenweg Geraet einen WireGuard-Tunnel ins Haus auf. Durch den Tunnel geht nur das Hausnetz
+# (VPN_ZIELE); das Telefon liegt dort im selben Netz wie im WLAN "Rosenweg" (abgemeldet
+# RK-Clients, angemeldet das Haus der Person). Der Zugang entsteht ohne Rueckfrage fuer jedes
+# Telefon mit Geraete-Token; Technik kann ihn auf /smartphones sperren.
+# Der private Schluessel bleibt auf dem Telefon, der Preshared Key steht nur in der Antwort
+# von POST /api/telefon/vpn und wird hier nicht gespeichert.
+# Ohne PBX_WG_CONTROL_URL bleibt alles beim Alten: der Status nennt kein VPN.
+WG_CONTROL_URL = os.environ.get("PBX_WG_CONTROL_URL", "").rstrip("/")
+WG_CONTROL_TOKEN = os.environ.get("PBX_WG_CONTROL_TOKEN", "")
+VPN_ZIELE = os.environ.get("PBX_VPN_ZIELE", "100.64.0.0/16")
+# Einfuehren in Schritten: nur diese Nebenstellen bekommen ein VPN (z.B. "2103" = Test-Telefon).
+# Leer = alle geteilten Telefone.
+VPN_NUR = {x.strip() for x in os.environ.get("PBX_VPN_NUR", "").split(",") if x.strip()}
+VPN_GRUND_VLAN = 9   # RK-Clients
+_VPN_MERK = {"peers": (0.0, None)}
+
+
+def _wg(methode, pfad, daten=None, timeout=5):
+    """Anfrage an wg-control (Bearer PBX_WG_CONTROL_TOKEN). Antwort: (Status, JSON)."""
+    if not WG_CONTROL_URL or len(WG_CONTROL_TOKEN) < 16:
+        raise RuntimeError("wg-control nicht eingerichtet")
+    r = requests.request(methode, WG_CONTROL_URL + pfad, json=daten, timeout=timeout,
+                         headers={"Authorization": f"Bearer {WG_CONTROL_TOKEN}"})
+    try:
+        d = r.json()
+    except ValueError:
+        d = {}
+    return r.status_code, d if isinstance(d, dict) else {}
+
+
+def _vpn_netz(conn, ext):
+    """(Netzname, VLAN), in dem das Telefon jetzt liegen soll - dieselbe Regel wie beim WLAN."""
+    netz = _telefon_wlan_netz(conn, ext)
+    r = conn.execute("SELECT vlan FROM telefon_wlan WHERE netz = ?", (netz,)).fetchone()
+    if r and int(r["vlan"] or 0) > 0:
+        return netz, int(r["vlan"])
+    return TELEFON_WLAN_GRUNDNETZ, VPN_GRUND_VLAN
+
+
+def _vpn_abgleichen(conn, ext):
+    """Zugang des Telefons ins richtige Netz stellen (beim An-/Abmelden und bei jedem Status).
+    Schreibt in conn, ohne commit. Scheitert nie nach aussen: Anmelden geht auch ohne wg-control."""
+    if not WG_CONTROL_URL:
+        return
+    try:
+        v = conn.execute("SELECT peer_id, vlan, gesperrt FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
+        if not v or v["gesperrt"] or not v["peer_id"]:
+            return
+        _, soll = _vpn_netz(conn, ext)
+        if soll == int(v["vlan"] or 0):
+            return
+        status, _d = _wg("PATCH", f"/peers/{v['peer_id']}", {"vlan": soll}, timeout=3)
+        if status == 404:
+            # wg-control kennt den Zugang nicht mehr: das Telefon meldet seinen Schluessel neu
+            conn.execute("UPDATE telefon_vpn SET pubkey = '', peer_id = '', adresse = '', geaendert = datetime('now') "
+                         "WHERE ext = ?", (ext,))
+            app.logger.warning("VPN %s: Zugang bei wg-control weg, Telefon meldet neu", ext)
+            return
+        if status != 200:
+            raise RuntimeError(f"wg-control PATCH: HTTP {status}")
+        conn.execute("UPDATE telefon_vpn SET vlan = ?, geaendert = datetime('now') WHERE ext = ?", (soll, ext))
+        app.logger.info("VPN %s: jetzt VLAN %s", ext, soll)
+    except Exception as e:  # noqa: BLE001
+        app.logger.warning("VPN %s abgleichen: %s", ext, e)
+
+
+def _vpn_status(conn, ext):
+    """Feld "vpn" im Status des Telefons, None = nicht nennen (wg-control nicht eingerichtet)."""
+    if not WG_CONTROL_URL or (VPN_NUR and str(ext) not in VPN_NUR):
+        return None
+    v = conn.execute("SELECT pubkey, peer_id, vlan, gesperrt FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
+    if v and v["gesperrt"]:
+        return {"stand": "gesperrt"}
+    if not v or not v["pubkey"] or not v["peer_id"]:
+        return {"stand": "neu"}
+    return {"stand": "bereit", "pubkey": v["pubkey"], "vlan": int(v["vlan"] or 0)}
+
+
+def _vpn_peer_weg(peer_id):
+    if not peer_id:
+        return
+    status, _d = _wg("DELETE", f"/peers/{peer_id}")
+    if status not in (200, 404):
+        raise RuntimeError(f"wg-control DELETE: HTTP {status}")
+
+
+def _vpn_konfig(text):
+    """Felder aus der WireGuard-Konfiguration von wg-control (der private Schluessel fehlt dort)."""
+    k = {}
+    for zeile in str(text or "").splitlines():
+        if "=" in zeile:
+            a, b = zeile.split("=", 1)
+            k[a.strip().lower()] = b.strip()
+    return k
+
+
+@app.post("/api/telefon/vpn")
+def telefon_vpn_melden():
+    """Rosenweg Geraet meldet den oeffentlichen WireGuard-Schluessel seines VPN {pubkey} und bekommt
+    den Zugang: {stand: bereit, adresse, dns, peer_public, psk, ziele, endpoint, keepalive}.
+    Ohne Rueckfrage (Stefan 6.12.2026). Jede Meldung legt den Zugang neu an (neuer Preshared Key)."""
+    ext, deny = _geraet()
+    if deny:
+        return deny
+    if not WG_CONTROL_URL:
+        return jsonify({"error": "VPN nicht eingerichtet"}), 404
+    pub = str((request.get_json(silent=True) or {}).get("pubkey") or "").strip()
+    try:
+        if len(base64.b64decode(pub, validate=True)) != 32:
+            raise ValueError
+    except (ValueError, binascii.Error):
+        return jsonify({"error": "pubkey: 32 Byte Base64"}), 400
+    conn = db.connect()
+    try:
+        v = conn.execute("SELECT * FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
+        if v and v["gesperrt"]:
+            return jsonify({"stand": "gesperrt"}), 403
+        # hoechstens ein neuer Zugang je Telefon in 2 Minuten
+        if v and v["peer_id"] and time.time() - int(v["gemeldet"] or 0) < 120:
+            return jsonify({"error": "zu oft"}), 429
+        netz, vlan = _vpn_netz(conn, ext)
+        name = f"Telefon {ext}"
+        try:
+            if v:
+                _vpn_peer_weg(v["peer_id"])
+            daten = {"name": name, "vlan": vlan, "allowed_ips": VPN_ZIELE, "public_key": pub}
+            status, d = _wg("POST", "/peers", daten)
+            if status == 409:
+                # derselbe Schluessel haengt noch an einem alten Zugang dieses Telefons
+                _s, alle = _wg("GET", "/peers")
+                for p in alle.get("peers") or []:
+                    if p.get("public_key") == pub and p.get("name") == name:
+                        _vpn_peer_weg(p.get("id"))
+                status, d = _wg("POST", "/peers", daten)
+            if status != 200 or not d.get("id"):
+                raise RuntimeError(f"wg-control POST: HTTP {status}")
+        except Exception as e:  # noqa: BLE001
+            app.logger.warning("VPN %s anlegen: %s", ext, e)
+            return jsonify({"error": "VPN-Dienst nicht erreichbar"}), 502
+        k = _vpn_konfig(d.get("config"))
+        conn.execute("INSERT INTO telefon_vpn (ext, pubkey, peer_id, adresse, vlan, gemeldet) VALUES (?,?,?,?,?,?) "
+                     "ON CONFLICT(ext) DO UPDATE SET pubkey = excluded.pubkey, peer_id = excluded.peer_id, "
+                     "adresse = excluded.adresse, vlan = excluded.vlan, gemeldet = excluded.gemeldet, "
+                     "geaendert = datetime('now')",
+                     (ext, pub, d["id"], str(d.get("assigned_ip") or ""), vlan, int(time.time())))
+        _fw_log(conn, ext, "vpn zugang", durch=f"Telefon ({netz})")
+        conn.commit()
+        _VPN_MERK["peers"] = (0.0, None)
+        res = jsonify({"stand": "bereit", "pubkey": pub, "vlan": vlan,
+                       "adresse": k.get("address", ""), "dns": k.get("dns", ""),
+                       "peer_public": k.get("publickey", ""), "psk": k.get("presharedkey", ""),
+                       "ziele": k.get("allowedips", ""), "endpoint": k.get("endpoint", ""),
+                       "keepalive": 25})
+        res.headers["Cache-Control"] = "no-store"
+        return res
+    finally:
+        conn.close()
+
+
+@app.post("/api/telefon/<ext>/vpn")
+def telefon_vpn_schalten(ext):
+    """Technik/Praesident: {aktion: sperren | freigeben}. sperren nimmt den Zugang sofort bei
+    wg-control weg (verlorenes Telefon); freigeben laesst das Telefon einen neuen holen."""
+    user, deny = require_admin()
+    if deny:
+        return deny
+    if not re.fullmatch(r"[0-9]{2,8}", ext):
+        return jsonify({"error": "Nebenstelle ungueltig"}), 400
+    aktion = str((request.get_json(silent=True) or {}).get("aktion") or "")
+    if aktion not in ("sperren", "freigeben"):
+        return jsonify({"error": "aktion: sperren | freigeben"}), 400
+    if not WG_CONTROL_URL:
+        return jsonify({"error": "VPN nicht eingerichtet"}), 404
+    conn = db.connect()
+    try:
+        if not conn.execute("SELECT 1 FROM sip_extensions WHERE ext = ? AND context = 'geteilt'", (ext,)).fetchone():
+            return jsonify({"error": "kein geteiltes Telefon"}), 404
+        v = conn.execute("SELECT peer_id FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
+        weg = True
+        if aktion == "sperren" and v and v["peer_id"]:
+            try:
+                _vpn_peer_weg(v["peer_id"])
+            except Exception as e:  # noqa: BLE001
+                weg = False
+                app.logger.warning("VPN %s sperren bei wg-control: %s", ext, e)
+        if aktion == "sperren" and not weg:
+            # Sperre trotzdem merken (kein neuer Zugang), aber ehrlich melden: der alte steht noch
+            conn.execute("INSERT INTO telefon_vpn (ext, gesperrt, durch) VALUES (?,1,?) "
+                         "ON CONFLICT(ext) DO UPDATE SET gesperrt = 1, durch = excluded.durch, geaendert = datetime('now')",
+                         (ext, actor(user)))
+            _fw_log(conn, ext, "vpn sperren (Zugang steht noch)", durch=actor(user))
+            conn.commit()
+            return jsonify({"error": "Gesperrt, aber der VPN-Dienst war nicht erreichbar: der Zugang steht noch. "
+                                     "Nochmals sperren."}), 502
+        conn.execute("INSERT INTO telefon_vpn (ext, gesperrt, durch) VALUES (?,?,?) "
+                     "ON CONFLICT(ext) DO UPDATE SET gesperrt = excluded.gesperrt, pubkey = '', peer_id = '', "
+                     "adresse = '', durch = excluded.durch, geaendert = datetime('now')",
+                     (ext, 1 if aktion == "sperren" else 0, actor(user)))
+        _fw_log(conn, ext, f"vpn {aktion}", durch=actor(user))
+        conn.commit()
+        _VPN_MERK["peers"] = (0.0, None)
+    finally:
+        conn.close()
+    app.logger.info("VPN %s: %s durch %s", ext, aktion, actor(user))
+    return jsonify({"ok": True})
+
+
+def _vpn_peers():
+    """Zugaenge bei wg-control mit letztem Handshake, 10 s gemerkt. {} wenn nicht erreichbar."""
+    zeit, wert = _VPN_MERK["peers"]
+    if wert is not None and time.time() - zeit < 10:
+        return wert
+    try:
+        status, d = _wg("GET", "/peers", timeout=3)
+        wert = {p.get("id"): p for p in d.get("peers") or []} if status == 200 else {}
+    except Exception as e:  # noqa: BLE001
+        app.logger.warning("wg-control /peers: %s", e)
+        wert = {}
+    _VPN_MERK["peers"] = (time.time(), wert)
+    return wert
+
+
+def _vpn_uebersicht(conn, ext, peers, jetzt):
+    """Spalte "VPN" auf /smartphones: stand keiner | bereit | gesperrt, Netz, letzter Handshake."""
+    v = conn.execute("SELECT * FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
+    d = {"stand": "keiner", "adresse": None, "vlan": None, "netz": None, "letzter_handshake": 0,
+         "verbunden": False, "durch": None}
+    if not v:
+        return d
+    d["durch"] = v["durch"]
+    if v["gesperrt"]:
+        d["stand"] = "gesperrt"
+        return d
+    if not v["peer_id"]:
+        return d
+    n = conn.execute("SELECT netz FROM telefon_wlan WHERE vlan = ?", (v["vlan"],)).fetchone()
+    p = peers.get(v["peer_id"]) or {}
+    hs = 0
+    try:   # wg-control liefert ISO-Zeit oder nichts
+        if p.get("latest_handshake"):
+            hs = int(datetime.fromisoformat(str(p["latest_handshake"]).replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        hs = 0
+    d.update({"stand": "bereit", "adresse": v["adresse"], "vlan": int(v["vlan"] or 0),
+              "netz": n["netz"] if n else None, "letzter_handshake": hs,
+              "verbunden": bool(hs and jetzt - hs < 180)})
+    return d
 
 
 @app.get("/api/pbx/telefon-sitzungen")
