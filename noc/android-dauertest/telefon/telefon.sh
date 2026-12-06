@@ -69,6 +69,10 @@ case "${1:-start}" in
     # Kreis ueber der Statusleiste, der bei 720x1600 an der falschen Stelle sitzt. Weg damit.
     adb shell cmd overlay disable com.android.internal.emulation.pixel_6 >/dev/null 2>&1
     adb shell cmd overlay disable com.android.systemui.emulation.pixel_6 >/dev/null 2>&1
+    # Drei Tasten (Zurueck, Home, Uebersicht) statt Wischgesten: Android 15 startet mit Gesten,
+    # und die sind ueber noVNC mit der Maus kaum zu treffen (Wunsch Stefan 6.12.2026). Der Stand
+    # liegt in userdata; hier gesetzt, damit er auch ein neu angelegtes AVD trifft.
+    adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1
     fenster
     wlan || true
     echo "bereit nach $((SECONDS - t0)) s" ;;
