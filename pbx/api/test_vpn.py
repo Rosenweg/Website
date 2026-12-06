@@ -167,6 +167,17 @@ class VpnTest(unittest.TestCase):
         self.sitzung(True)   # PATCH -> 404: Telefon soll neu melden
         self.assertEqual(self.status()["vpn"], {"stand": "neu"})
 
+    def test_nur_ausgewaehlte_nebenstellen(self):
+        """PBX_VPN_NUR: beim Einfuehren nennt der Status das VPN nur diesen Telefonen."""
+        conn = db.connect()
+        try:
+            with mock.patch.object(pbx, "VPN_NUR", {"2103"}):
+                self.assertIsNone(pbx._vpn_status(conn, "2003"))
+            with mock.patch.object(pbx, "VPN_NUR", {"2003"}):
+                self.assertIsNotNone(pbx._vpn_status(conn, "2003"))
+        finally:
+            conn.close()
+
     def test_schluessel_ungueltig(self):
         self.assertEqual(self.c.post("/api/telefon/vpn", headers=GERAET, json={"pubkey": "kurz"}).status_code, 400)
         self.assertEqual(self.c.post("/api/telefon/vpn", json={"pubkey": PUB}).status_code, 401)

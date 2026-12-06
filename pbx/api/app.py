@@ -5728,6 +5728,9 @@ def smartphones_uebersicht():
 WG_CONTROL_URL = os.environ.get("PBX_WG_CONTROL_URL", "").rstrip("/")
 WG_CONTROL_TOKEN = os.environ.get("PBX_WG_CONTROL_TOKEN", "")
 VPN_ZIELE = os.environ.get("PBX_VPN_ZIELE", "100.64.0.0/16")
+# Einfuehren in Schritten: nur diese Nebenstellen bekommen ein VPN (z.B. "2103" = Test-Telefon).
+# Leer = alle geteilten Telefone.
+VPN_NUR = {x.strip() for x in os.environ.get("PBX_VPN_NUR", "").split(",") if x.strip()}
 VPN_GRUND_VLAN = 9   # RK-Clients
 _VPN_MERK = {"peers": (0.0, None)}
 
@@ -5783,7 +5786,7 @@ def _vpn_abgleichen(conn, ext):
 
 def _vpn_status(conn, ext):
     """Feld "vpn" im Status des Telefons, None = nicht nennen (wg-control nicht eingerichtet)."""
-    if not WG_CONTROL_URL:
+    if not WG_CONTROL_URL or (VPN_NUR and str(ext) not in VPN_NUR):
         return None
     v = conn.execute("SELECT pubkey, peer_id, vlan, gesperrt FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
     if v and v["gesperrt"]:
