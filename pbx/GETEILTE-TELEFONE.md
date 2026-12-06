@@ -694,12 +694,16 @@ baut es selbst einen WireGuard-Tunnel ins Haus auf.
   („⛔ sperren“, verlorenes Telefon): der Zugang ist bei wg-control sofort weg; „freigeben“ lässt
   das Telefon einen neuen holen.
 - **Wann der Tunnel steht:** sobald ein Netz da ist und keines davon das Hausnetz ist. Das Haus
-  erkennt das Telefon am TXT-Eintrag `location.rosenweg4303.ch` = „Rosenweg …“: Den kennt nur der
-  Namensdienst im Haus, öffentlich gibt es ihn nicht (**nie öffentlich eintragen**, sonst baut kein
-  Telefon mehr einen Tunnel auf). Gefragt wird direkt der Namensdienst, den das WLAN nennt – am
-  Tunnel und an „Privates DNS“ vorbei. Antwortet er gar nicht, entscheidet die Adresse
-  (`100.64.0.0/16`), damit bei einem Ausfall des Namensdienstes nicht alle Telefone im Haus einen
-  Tunnel aufbauen. Mobilfunk zählt nie als Hausnetz.
+  erkennt das Telefon wie die Laptops (os-stationen, `tunnel-schalter.sh`) am TXT-Eintrag der
+  lokalen TLD `location.` = „Rosenweg GBT“: Den kennt nur der Namensdienst im Haus, und eine TLD,
+  die es öffentlich nicht gibt, kann niemand versehentlich veröffentlichen. Gefragt wird direkt
+  der Namensdienst, den das WLAN nennt – am Tunnel und an „Privates DNS“ vorbei, die Antwort
+  hängt also nicht davon ab, ob der Tunnel gerade steht. Antwortet der Namensdienst gar nicht,
+  entscheidet die Adresse (`100.64.0.0/16`), damit bei einem Ausfall nicht alle Telefone im Haus
+  einen Tunnel aufbauen. Mobilfunk zählt nie als Hausnetz.
+- **Prüfen:** Aus dem Haus heraus lässt sich nur die Schaltlogik prüfen, nicht der Datenweg – der
+  Router schleift nicht auf die eigene öffentliche Adresse zurück. Dafür braucht es Mobilfunk
+  oder einen Handy-Hotspot.
 
 ```
 Telefon (Rosenweg Gerät, Vpn.java) ──WireGuard UDP 51830──► wg-control (CT 113) ──► Heim-VLAN
