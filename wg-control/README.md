@@ -17,6 +17,7 @@ Gleichstand und liefert jedem Zugang seine fertige Client-Konfiguration.
 |---|---|---|
 | ISP-Bereich, Zugang für eine Person | `POST /api/isp/vpn-accounts` | `0.0.0.0/0, ::/0` — alles |
 | Laptop-Station bei der Anmeldung | `POST /api/stations/:id/tunnel` | `100.64.0.0/16` — nur das Hausnetz |
+| Geteiltes Telefon ausser Haus (Anlage, CT 220) | `POST /api/telefon/vpn` der Anlage | `100.64.0.0/16` — nur das Hausnetz |
 
 Grenzen auf der API-Seite (Haupt-API): VPN-Konten 10 pro Stunde und höchstens
 10 Konten; Stations-Tunnel 10 pro Stunde und höchstens 20 je Konto.
@@ -34,6 +35,14 @@ Widerspruch in der Doku, sondern eine echte Überschneidung, die nicht stört,
 solange `192.168.2.x` CT 113 nie verlässt (am 28.11.2026 nachgesehen: nur
 Masquerade auf `eth1`–`eth15`, keine Route nach aussen). Die WireGuard-Server
 der UDM selbst nutzen `192.168.9.0/24` und `192.168.14.0/24`.
+
+**Netz wechseln (seit 6.12.2026).** `PATCH /peers/:id` mit `{vlan}` stellt einen bestehenden
+Zugang in ein anderes Heim-VLAN: Schlüssel, Adresse und Tunnel bleiben, nur die Regel
+`from <peer> table <vlan>` wechselt. Gebraucht von den geteilten Telefonen: abgemeldet RK-Clients
+(VLAN 9), angemeldet das Haus der Person – die Anlage stellt beim An- und Abmelden um
+(`pbx/GETEILTE-TELEFONE.md`, „VPN ausser Haus“). Offene Verbindungen des alten Netzes kappt
+`conntrack -D`, falls das Werkzeug installiert ist (auf CT 113 am 6.12.2026 nicht); ohne es laufen
+sie ins Leere, weil die Antwort-Übersetzung nicht mehr zum neuen Ausgang passt.
 
 **Schlüssel.** Bringt der Aufrufer `public_key` mit, erzeugt wg-control keinen
 privaten Schlüssel; `GET /peers/:id/config` und `/qr` antworten dann 409. Der

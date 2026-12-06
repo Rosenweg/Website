@@ -311,6 +311,22 @@ CREATE TABLE IF NOT EXISTS telefon_tunnel (
     geaendert    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- VPN der geteilten Telefone ausser Haus (wg-control, CT 113): ein Zugang je Telefon, mit dem
+-- Schluessel des Telefons (nur der oeffentliche Teil). vlan = Netz, in dem der Zugang gerade
+-- liegt (abgemeldet RK-Clients, angemeldet das Haus der Person). gesperrt: kein Zugang, bis
+-- Technik auf /smartphones freigibt. Der Preshared Key steht hier nicht.
+CREATE TABLE IF NOT EXISTS telefon_vpn (
+    ext          TEXT PRIMARY KEY,
+    pubkey       TEXT NOT NULL DEFAULT '',
+    peer_id      TEXT NOT NULL DEFAULT '',        -- id bei wg-control
+    adresse      TEXT NOT NULL DEFAULT '',        -- Adresse im Tunnelnetz
+    vlan         INTEGER NOT NULL DEFAULT 0,
+    gesperrt     INTEGER NOT NULL DEFAULT 0,
+    gemeldet     INTEGER NOT NULL DEFAULT 0,      -- epoch s, letzter Zugang ausgegeben
+    durch        TEXT,                            -- wer zuletzt gesperrt/freigegeben hat
+    geaendert    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Sitzungen ueber den Tunnel (von adb-zentrale gemeldet). person = Konto auf adb-zentrale
 -- bzw. "App-Updater"; befehle = JSON-Liste der rw-adb-Befehlszeilen (interaktiv nur "shell").
 CREATE TABLE IF NOT EXISTS telefon_fernwartung (
