@@ -12,20 +12,29 @@ Willkommensseiten. Stattdessen soll ein eigener Browser als Flutter-App kommen.
 |---|---|
 | Wofür | **alle Webseiten**: normaler Browser mit Adresszeile und Suche, ersetzt Chrome als Standard für Links |
 | Tabs | **ja, einfache Tabs**: Liste, neu, schliessen; `target=_blank` und `window.open` als neuer Tab |
-| Plattformen | **Android + Desktop** |
+| Plattformen | **Android + Desktop, auch Linux** |
 | Daten | **Lesezeichen, Verlauf, Cookies usw. werden mit dem Backend synchronisiert**, am Rosenweg-Konto. Wer sich auf einem anderen Telefon anmeldet, hat seinen Browser wieder. |
 | Gemeinsame Lesezeichen | pflegt die Anlage, für alle gleich |
 
 Verworfen: Chrome per Richtlinie zähmen (Device Owner, `BrowserSignin=0` usw.) und Cromite als
 Ersatz. Beides wäre kleiner gewesen; gewünscht ist ein eigener Rosenweg-Browser.
 
-## Einschränkung: kein Linux
+## Linux: Unterbau noch offen
 
-Die Rosenweg-Apps laufen sonst immer auf Linux, macOS, Windows, Android und iOS
-([flutter-apps.md](flutter-apps.md)). Für einen Browser braucht es eine eingebettete
-WebView, und `flutter_inappwebview` unterstützt laut Doku Android, iOS, macOS, Windows und
-Web, **nicht Linux** (nachgesehen 06.12.2026). „Desktop“ heisst hier also macOS und Windows.
-Auf den Linux-Stationen bleiben Firefox und Chromium.
+Die Rosenweg-Apps laufen immer auf Linux, macOS, Windows, Android und iOS
+([flutter-apps.md](flutter-apps.md)); **ohne Linux ist keine Option** (Stefan 06.12.2026).
+Für einen Browser braucht es eine eingebettete WebView:
+
+| Paket | Linux-Unterbau | Plattformen | Haken |
+|---|---|---|---|
+| `flutter_inappwebview` | — | Android, iOS, macOS, Windows, Web | **kein Linux**; sonst am vollständigsten (Tabs/Fenster, Downloads, Cookie-Verwaltung) |
+| `webview_all` 1.5.5 | WebKitGTK (`webkit2gtk-4.1`, in Debian 13) | Android, iOS, macOS, Windows, Linux, Web | API wie `webview_flutter`, eher einfach; Tabs, Downloads, Cookie-Zugriff ungeprüft |
+| `webview_cef` 0.6.2 | Chromium (CEF) | Windows, macOS, Linux | gross (eigener Chromium), Android bräuchte ein zweites Paket |
+
+Stand pub.dev 06.12.2026. Vor dem Bau ein **Prototyp auf einer Linux-Station**: eingebettet in
+Flutter, mehrere Tabs, Download, Cookies lesen/setzen (für den Sync). Danach entscheiden:
+ein Paket für alles (`webview_all`), oder `flutter_inappwebview` für Android/macOS/Windows plus
+`webview_cef` bzw. `webview_all` für Linux hinter einer gemeinsamen Schnittstelle.
 
 ## Aufbau
 
@@ -68,9 +77,9 @@ Auf den Linux-Stationen bleiben Firefox und Chromium.
 
 ## Reihenfolge, wenn es losgeht
 
-1. Offene Fragen 1–2 entscheiden (Cookies und Passwörter bestimmen den Sync-Entwurf).
+1. Offene Fragen 1–2 entscheiden (Cookies und Passwörter bestimmen den Sync-Entwurf) und Linux-Prototyp (Unterbau wählen).
 2. App ohne Sync auf Android, ausprobieren auf dem Test-Telefon (2103), Chrome bleibt.
 3. Sync für Lesezeichen und Verlauf (API + App).
 4. Cookie-Sync nach dem Entscheid aus Frage 1.
 5. Rosenweg Gerät: neuer Standard-Browser; danach Chrome ausblenden.
-6. macOS und Windows.
+6. Desktop (Linux, macOS, Windows) mit dem Unterbau aus dem Prototyp.
