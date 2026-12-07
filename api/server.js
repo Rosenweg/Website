@@ -23635,7 +23635,8 @@ app.get('/api/isp/noc/public/dashboard', async (req, res) => {
   if (zugang === 'offen') {
     // Absenderdomaenen der Kunden sind kein Wandbild-Inhalt.
     const json = res.json.bind(res);
-    res.json = (o) => json(o && o.outbound ? { ...o, outbound: { ...o.outbound, top_senders: [] } } : o);
+    // Die Dienstwacht-Liste nennt Container und Dienste: auch kein Wandbild-Inhalt.
+    res.json = (o) => json(o && o.outbound ? { ...o, outbound: { ...o.outbound, top_senders: [] }, dienst_wacht: [] } : o);
   }
   return nocDashboardHandler(req, res);
 });
@@ -23877,9 +23878,13 @@ async function nocDashboardHandler(req, res) {
     // Was die Dienstwacht offen hat — die Zahl gehoert neben die anderen,
     // sonst schaut niemand hin. Ein leeres Feld ist die gute Nachricht.
     let befunde = 0;
+    let wachtListe = [];
     try {
       const b = await pool.query('SELECT count(*)::int AS n FROM dienst_wacht');
       befunde = b.rows[0]?.n || 0;
+      // Die Liste dazu: im NOC sieht man, was offen ist, ohne die Meldungen zusammenzusuchen.
+      wachtListe = (await pool.query(
+        `SELECT host, knoten, ebene, unit, zustand, seit FROM dienst_wacht ORDER BY seit DESC, host, unit LIMIT 300`)).rows;
     } catch {}
     const nc = await nextcloudZustand();
 
@@ -23956,6 +23961,7 @@ async function nocDashboardHandler(req, res) {
         subscribers_active: subsActive,
         dienst_befunde: befunde,
       },
+      dienst_wacht: wachtListe,
       nextcloud: nc,
     });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -31406,6 +31412,15 @@ async function initDB() {
         UNIQUE (host, unit)
       );
       CREATE INDEX IF NOT EXISTS idx_dienst_wacht_knoten ON dienst_wacht(knoten);
+      -- Wann ein Befund zuletzt gemeldet wurde. Bleibt, wenn der Befund verschwindet:
+      -- kommt er innerhalb der Ruhezeit wieder (07.12.2026: ioBroker run-rpc_pipefs
+      -- 4 Mal an einem Morgen), wird er nicht nochmals gemeldet.
+      CREATE TABLE IF NOT EXISTS dienst_wacht_gemeldet (
+        host VARCHAR(120) NOT NULL,
+        unit VARCHAR(160) NOT NULL,
+        gemeldet_am TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (host, unit)
+      );
       -- Letzter Bericht je Knoten. dienst_wacht allein kennt nur Befunde: ein gesunder
       -- Knoten hat dort keine Zeile und konnte deshalb nie als verstummt auffallen.
       CREATE TABLE IF NOT EXISTS dienst_wacht_knoten (
