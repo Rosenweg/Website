@@ -550,16 +550,24 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
     """Fuehrt die Warteschlange. Gibt den Bericht fuer das NOC zurueck (oder None)."""
     rel = zustand.setdefault("_rel", {"apps": {}, "laeuft": {}, "uebersprungen": {}, "letzte": None, "repos": [], "repos_zeit": 0, "pruef_zeit": 0})
     aktiv = E["RELEASE_QUEUE"] == "1"
-    # 1. Flutter-App-Repos (Aufrufer von basis app.yml), stuendlich neu bestimmen
-    if now - rel["repos_zeit"] > 3600 or not rel["repos"]:
+    # 1. Flutter-App-Repos (Aufrufer von basis app.yml), stuendlich neu bestimmen.
+    # Nur echte Aufrufer: eine nicht auskommentierte uses:-Zeile. rosenweg-basis selbst
+    # nennt den Aufruf nur im Kommentar und hat kein workflow_dispatch mit veroeffentlichen
+    # (07.12.2026: stand faelschlich in der Reihe, Start 422, alle Releases seit 06.12. blockiert).
+    aufrufer = re.compile(r"^[ \t-]*uses:[ \t]*Rosenweg/rosenweg-basis/\.github/workflows/app\.yml@", re.M)
+    if now - rel["repos_zeit"] > 3600 or not rel["repos"] or rel.get("repos_regel") != 2:
         liste = []
         for repo in repos:
+            if repo == "rosenweg-basis": continue
             try:
                 d = api("/repos/%s/%s/contents/.github/workflows/%s" % (ORG, repo, E["RELEASE_WORKFLOW"]), tok, etag=True)
-                if "rosenweg-basis/.github/workflows/app.yml@" in b64dec(d.get("content", "")): liste.append(repo)
+                if aufrufer.search(b64dec(d.get("content", ""))): liste.append(repo)
             except RuntimeError:
                 pass   # 404: kein solcher Workflow
-        rel["repos"], rel["repos_zeit"] = liste, now
+        rel["repos"], rel["repos_zeit"], rel["repos_regel"] = liste, now, 2
+        # Was nicht (mehr) in der Reihe steht, wartet auch nicht mehr
+        for r in [r for r in rel["apps"] if r not in liste]:
+            del rel["apps"][r]
     # 2. Faellige Versionen (alle RELEASE_PRUEF_S): pubspec-Version ohne Tag
     if now - rel["pruef_zeit"] >= int(E["RELEASE_PRUEF_S"]):
         rel["pruef_zeit"] = now
@@ -625,8 +633,16 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
             seit, repo, tag = wartend.pop(0)
             if TROCKEN:
                 log("Release wuerde starten: %s %s (faellig seit %s)" % (repo, tag, seit)); break
-            if not release_starten(tok, repo, tag, rel):
-                hinweis = "Start nicht moeglich (Berechtigung Actions: Write der GitHub-App?)"; break
+            code = release_starten(tok, repo, tag, rel)
+            if code is True: continue
+            if code in (404, 422):
+                # Workflow kennt kein workflow_dispatch/veroeffentlichen: nur diese App ueberspringen,
+                # die Reihe geht weiter (sonst haelt eine App alle anderen auf)
+                rel["uebersprungen"]["%s %s" % (repo, tag)] = {"repo": repo, "tag": tag, "seit": seit, "url": None,
+                                                              "grund": "Start HTTP %s" % code}
+                log("Release %s %s uebersprungen: Start HTTP %s (workflow_dispatch mit veroeffentlichen?)" % (repo, tag, code), err=True)
+                continue
+            hinweis = "Start nicht moeglich (Berechtigung Actions: Write der GitHub-App?)"; break
     else:
         hinweis = "Warteschlange ausgeschaltet (RELEASE_QUEUE=0): Releases starten wie bisher beim Merge"
     return {"aktiv": aktiv, "parallel_max": parallel, "hinweis": hinweis,
@@ -636,7 +652,7 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
             "letzte": rel["letzte"]}
 
 def release_starten(tok, repo, tag, rel, versuche=0):
-    """workflow_dispatch mit veroeffentlichen=true am Zweig main. False bei Fehler."""
+    """workflow_dispatch mit veroeffentlichen=true am Zweig main. True, sonst der HTTP-Code (oder False)."""
     daten = json.dumps({"ref": E["RELEASE_BRANCH"], "inputs": {"veroeffentlichen": "true"}}).encode()
     r = urllib.request.Request("https://api.github.com/repos/%s/%s/actions/workflows/%s/dispatches" % (ORG, repo, E["RELEASE_WORKFLOW"]),
         data=daten, method="POST", headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json",
@@ -646,6 +662,9 @@ def release_starten(tok, repo, tag, rel, versuche=0):
         urllib.request.urlopen(r, timeout=30).read()
     except urllib.error.HTTPError as e:
         log("Release-Start %s %s: HTTP %s" % (repo, tag, e.code), err=True)
+        return e.code
+    except urllib.error.URLError as e:
+        log("Release-Start %s %s: %s" % (repo, tag, e.reason), err=True)
         return False
     rel["laeuft"][repo] = {"tag": tag, "seit": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time())), "versuche": versuche, "run_id": None}
     schalten("Release gestartet: %s %s%s" % (repo, tag, " (zweiter Versuch)" if versuche else ""))

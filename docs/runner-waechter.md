@@ -116,6 +116,12 @@ Ziel: Nie mehr 14 Releases gleichzeitig. Ein Merge auf `main` startet in einer F
   mindestens 2 freien macOS-Plätzen. Linux, Android und Windows haben keine eigene Grenze.
 - **Fehler:** Fehlt nach dem Lauf der Tag, startet er das Release **einmal** neu; scheitert auch das,
   wird es übersprungen (steht im NOC rot, Warnung) und die Reihe geht weiter.
+- **Start abgelehnt (07.12.2026):** Antwortet GitHub beim Start mit 404/422 (kein `workflow_dispatch`
+  mit `veroeffentlichen`), wird nur diese App übersprungen und die Reihe geht weiter. Vorher hielt
+  ein solcher Start alle an: `rosenweg-basis` stand fälschlich in der Reihe (ihre `app.yml` nennt den
+  Aufruf im Kommentar), Start 422, vom 06.12. bis 07.12. kam kein App-Release durch. Als App gilt
+  seither nur ein Repo mit einer echten `uses: Rosenweg/rosenweg-basis/.github/workflows/app.yml@…`-Zeile,
+  `rosenweg-basis` nie.
 - **Keine Änderung seit dem letzten Release:** `app.yml` baut bei einem Wächter-Release nur die Plattformen,
   die sich seit dem letzten `v*`-Tag geändert haben. Hat sich keine geändert (z. B. nur die Version
   angehoben), endet der Lauf grün ohne Tag und ohne Release. Der Wächter erkennt das (Lauf `success`,
