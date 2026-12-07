@@ -120,6 +120,7 @@ const { sicherungenRouter, alleNachfuehren } = require('../routes/sicherungen');
 const pve = {
   vms: [{ vmid: 9001, name: 'r9-pc1-alt', type: 'qemu', status: 'stopped', node: 'pve2' }, { vmid: 100, name: 'web', type: 'qemu', status: 'running', node: 'pve1' }],
   aufrufe: [], taskStatus: { status: 'running' },
+  ceph: { bytes_used: 1e12, bytes_total: 3e12 },
   konfig: { machine: 'pc-i440fx-11.1', bios: 'ovmf', memory: 8192, cores: 4, cpu: 'host', sata0: 'vms:vm-9002-disk-1,discard=on', net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0', ostype: 'win10' },
 };
 async function pveAPI(method, pfad, body) {
@@ -128,6 +129,9 @@ async function pveAPI(method, pfad, body) {
   if (pfad === '/nodes') return [{ node: 'pve1', status: 'online' }, { node: 'pve2', status: 'offline' }];
   if (method === 'POST' && /^\/nodes\/[^/]+\/qemu$/.test(pfad)) return 'UPID:pve1:00001234:00ABCDEF:6560F000:qmrestore:9002:root@pam:';
   if (pfad.includes('/tasks/')) return pve.taskStatus;
+  if (pfad === '/storage/vms') return { type: 'rbd', pool: 'vms' };
+  if (pfad === '/cluster/ceph/status') return { pgmap: pve.ceph };
+  if (/^\/nodes\/[^/]+\/ceph\/pool\/vms\/status$/.test(pfad)) return { size: 3 };
   if (method === 'GET' && pfad.endsWith('/config')) return { ...pve.konfig };
   if (method === 'PUT' && pfad.endsWith('/config')) { for (const [k, v] of Object.entries(body)) pve.konfig[k] = v; return null; }
   throw new Error('PVE: unbekannt ' + method + ' ' + pfad);
@@ -232,6 +236,7 @@ test('Wiederherstellen: Restore, Nachbearbeitung, Umstellung, mit Karte nur nach
   assert.equal(r.d.knoten, 'pve1');
   assert.equal(r.d.umstellen, true);
   const post = pve.aufrufe.find((x) => x.method === 'POST');
+  assert.ok(pve.aufrufe.some((x) => x.pfad === '/cluster/ceph/status'), 'Platz vor dem Restore geprueft');
   assert.equal(post.pfad, '/nodes/pve1/qemu');
   assert.deepEqual(post.body, { vmid: 9002, archive: 'PBS-PC-Sicherungen:backup/vm/9001/2025-12-01T12:00:00Z', storage: 'vms', unique: 1 });
 
@@ -274,6 +279,17 @@ test('Wiederherstellen: Restore, Nachbearbeitung, Umstellung, mit Karte nur nach
   assert.equal(win(l.d).job.zustand, 'erfolg');
   assert.equal(win(l.d).vm.vmid, 9002);
   assert.equal(win(l.d).vm.bus, 'sata', 'die Attrappe hat sata0 in der Konfiguration');
+});
+
+test('Wiederherstellen: zu wenig Platz auf Ceph -> abgelehnt, kein Restore (07.12.2026)', async () => {
+  db.jobs.length = 0; pve.aufrufe.length = 0;
+  pve.ceph = { bytes_used: 2.3e12, bytes_total: 3e12 }; // 77 % + 3 x 500 GB -> weit ueber 90 %
+  const r = await rufen('POST', '/pcs/win-1/wiederherstellen', {});
+  assert.equal(r.code, 409, JSON.stringify(r.d));
+  assert.match(r.d.error, /Zu wenig Platz.*Ceph wäre danach bei 127 %/);
+  assert.ok(!pve.aufrufe.some((x) => x.method === 'POST'), 'kein Restore angestossen');
+  assert.equal(db.jobs.length, 0);
+  pve.ceph = { bytes_used: 1e12, bytes_total: 3e12 };
 });
 
 test('Wiederherstellen ohne Häkchen, falsche Eingaben und Restore-Fehler', async () => {

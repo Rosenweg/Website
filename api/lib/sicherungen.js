@@ -419,10 +419,36 @@ function shQuote(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * Reicht der Platz fuer einen Restore? (07.12.2026: der Test-Restore von r9-pc1 fuellte Ceph
+ * bis full_ratio 0.95; danach war jeder Schreibzugriff im Cluster gesperrt und alles stand.)
+ * Gerechnet wird mit der vollen Disk-Groesse der Sicherung: ein PC-Abbild ist kaum duenn
+ * (r9-pc1: 96 % ohne Nullen). Bei Ceph zaehlt der Rohplatz mal Kopien; [grenze] 0.90 ist
+ * backfillfull, ab dort verteilt Ceph nicht mehr um. Ohne Ceph: freier Platz mit 10 % Reserve.
+ * Liefert null, wenn es passt, sonst den Satz fuer die Person.
+ */
+function platzFuerRestore({ groesse, ceph = null, kopien = 3, frei = null, grenze = 0.90 }) {
+  const gib = (b) => `${Math.round(b / 2 ** 30)} GiB`;
+  if (!(groesse > 0)) return null; // Groesse unbekannt: nicht blockieren, der Backup-Server meldet sie sonst immer
+  if (ceph && ceph.total > 0) {
+    const vorher = ceph.used / ceph.total;
+    const nachher = (ceph.used + groesse * kopien) / ceph.total;
+    if (nachher <= grenze) return null;
+    return `Zu wenig Platz: Die Sicherung braucht ${gib(groesse)} (${kopien}-fach ${gib(groesse * kopien)}). `
+      + `Ceph wäre danach bei ${Math.round(nachher * 100)} % (jetzt ${Math.round(vorher * 100)} %, Grenze ${Math.round(grenze * 100)} %). `
+      + 'Erst Platz schaffen, z. B. eine alte VM dieses PCs löschen.';
+  }
+  if (frei != null && groesse > frei * 0.9) {
+    return `Zu wenig Platz: Die Sicherung braucht ${gib(groesse)}, frei sind ${gib(frei)}.`;
+  }
+  return null;
+}
+
 module.exports = {
   nichtSicherbar,
   macNorm, macDoppelpunkt, sicherungsId, naechsteVmid, VMID_AB, VMID_BIS,
   ZUSTAENDE, ENDZUSTAENDE, statusKvParsen, liveStatus,
   erwartungenParsen, erwartungFuer, upidZeit, gruppenAusSnapshots, ohneSicherung,
   shQuote, eigenerPcPruefen, eigeneStationId, fernbedienungVerweigert, einrichtungErklaeren,
+  platzFuerRestore,
 };

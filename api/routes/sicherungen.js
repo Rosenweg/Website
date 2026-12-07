@@ -1234,7 +1234,20 @@ async function neuesterSnapshot(backupVmid) {
   return {
     sek: Number(n['backup-time']), iso: V.snapshotZeit(n['backup-time']),
     pruefung: n.verification?.state === 'failed' ? 'fehler' : n.verification?.state === 'ok' ? 'ok' : 'offen',
+    groesse: Number(n.size) || null,
   };
+}
+
+/** Platz auf dem Ziel-Speicher: bei Ceph (rbd) Rohplatz und Kopienzahl des Pools, sonst frei. */
+async function speicherLage(knoten) {
+  const cfg = await pveAPI('GET', `/storage/${PVE_VM_SPEICHER}`);
+  if (cfg?.type === 'rbd') {
+    const st = await pveAPI('GET', '/cluster/ceph/status');
+    const pool = await pveAPI('GET', `/nodes/${knoten}/ceph/pool/${cfg.pool || PVE_VM_SPEICHER}/status`);
+    return { ceph: { used: Number(st.pgmap.bytes_used), total: Number(st.pgmap.bytes_total) }, kopien: Number(pool.size) || 3 };
+  }
+  const st = await pveAPI('GET', `/nodes/${knoten}/storage/${PVE_VM_SPEICHER}/status`);
+  return { frei: Number(st.avail) };
 }
 
 async function jobLaeuft(stationId) {
@@ -1293,6 +1306,12 @@ async function wiederherstellenStarten(p, opt, wen) {
   } catch (e) { return { code: 502, body: { error: `Proxmox nicht lesbar (${e.message})` } }; }
   if (!knoten) return { code: 502, body: { error: 'Kein erreichbarer Proxmox-Knoten' } };
   if (umstellen && !KNOTEN_ADRESSEN.has(knoten)) return { code: 400, body: { error: `Für „${knoten}“ ist kein Umstell-Zugang eingerichtet (PVE_KNOTEN_ADRESSEN)` } };
+
+  // Erst Platz pruefen: ein voller Ceph-Speicher legt den ganzen Cluster lahm (07.12.2026).
+  try {
+    const zuWenig = S.platzFuerRestore({ groesse: snap.groesse, ...(await speicherLage(knoten)) });
+    if (zuWenig) return { code: 409, body: { error: zuWenig } };
+  } catch (e) { return { code: 502, body: { error: `Freier Platz auf „${PVE_VM_SPEICHER}“ nicht lesbar (${e.message}) – nicht wiederhergestellt` } }; }
 
   const archiv = `${PVE_PC_SPEICHER}:backup/vm/${Number(p.vmid)}/${snap.iso}`;
   let upid;
