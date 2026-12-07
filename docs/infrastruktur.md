@@ -163,7 +163,10 @@ Authentik gesetzt (Meldung „Windows-Anmeldung wird nicht mitgeführt“).
 - **Dienstwacht** (`scripts/rw-dienstwacht.sh` auf jedem Knoten, alle 15 Min):
   meldet fehlgeschlagene oder hängende Units in Knoten und Containern an die API;
   neue Befunde gehen an die Technik-WhatsApp-Gruppe, verstummte Knoten zusätzlich
-  per Mail.
+  per Mail. Ein Befund, der innerhalb von 6 Stunden wiederkommt, wird nicht nochmals
+  gemeldet (`DIENSTWACHT_RUHE_STUNDEN`, Tabelle `dienst_wacht_gemeldet`). Jede Meldung
+  nennt den Gesamtstand und verlinkt die Liste im NOC (`isp-admin.html#dienstwacht`,
+  `DIENSTWACHT_LISTE_URL`); das anonyme Wandbild zeigt nur die Zahl.
 - **Runner-Wächter** (`scripts/rw-runner-waechter.sh` auf pve2, jede Minute):
   schaltet die Linux-GitHub-Runner 1–4 als Kaskade nach Warteschlange zu und ab;
   siehe [`runner-waechter.md`](runner-waechter.md).

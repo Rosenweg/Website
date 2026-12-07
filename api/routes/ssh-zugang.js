@@ -27,10 +27,14 @@ const { isTechnik, isPraesident } = require('../lib/groups');
 const { schluesselPruefen, alsZeile, githubSchluessel, GITHUB_BENUTZER } = require('../lib/sshkeys');
 const { queueWhatsappMessage, resolveTechnikWhatsappGroupId } = require('../lib/whatsapp');
 const { geheimnisGleich, fehlerFuerClient } = require('../lib/utils');
+const { dienstwachtText } = require('../lib/dienstwacht');
 
 const router = express.Router();
 
 const HOST_TOKEN = process.env.SSH_HOST_TOKEN || '';
+// Dienstwacht: ein Befund, der innerhalb dieser Zeit wiederkommt, wird nicht nochmals gemeldet.
+const WACHT_RUHE_STUNDEN = Number(process.env.DIENSTWACHT_RUHE_STUNDEN || 6);
+const WACHT_LISTE_URL = process.env.DIENSTWACHT_LISTE_URL || 'https://isp.rosenweg4303.ch/isp-admin.html#dienstwacht';
 const HOSTNAME_MUSTER = /^[a-zA-Z0-9]([a-zA-Z0-9._-]{0,118}[a-zA-Z0-9])?$/;
 // Unix-Login. Bewusst eng: Dieser Wert geht in eine Datei, die sudo liest,
 // und in einen Dateinamen im Zwischenspeicher auf dem Host. Punkte sind
@@ -580,7 +584,7 @@ router.post('/dienste', requireHostToken, async (req, res) => {
        ON CONFLICT (knoten) DO UPDATE SET zuletzt = NOW(), stumm_gemeldet_am = NULL`, [knoten]);
 
     const gesehen = [];
-    let neuGemeldet = 0;
+    const neu = [];
     for (const b of befunde) {
       const host = String(b.host || '').slice(0, 120);
       const unit = String(b.unit || '').slice(0, 160);
@@ -595,7 +599,7 @@ router.post('/dienste', requireHostToken, async (req, res) => {
            SET zustand = EXCLUDED.zustand, zuletzt_gesehen = NOW(), knoten = EXCLUDED.knoten
          RETURNING (xmax = 0) AS ist_neu`,
         [host, knoten, ebene, unit, zustand]);
-      if (r.rows[0]?.ist_neu) neuGemeldet++;
+      if (r.rows[0]?.ist_neu) neu.push({ host, unit, zustand });
     }
 
     // Was dieser Knoten nicht mehr meldet, ist behoben. Nur seine
@@ -608,25 +612,42 @@ router.post('/dienste', requireHostToken, async (req, res) => {
     // Neue Befunde melden. Eine Wacht, die niemanden weckt, ist keine —
     // genau daran sind die drei Ausfaelle vom 29. August vorbeigelaufen.
     // Nur Neues, sonst wird die Meldung zur Tapete und niemand liest sie.
-    if (neuGemeldet > 0) {
+    // Und nur einmal je Ruhezeit: Ein Dienst, der in einem ueberlasteten
+    // Container flackert, kam am 07.12.2026 sonst alle halbe Stunde wieder.
+    let gemeldet = 0;
+    if (neu.length) {
       try {
-        const frisch = await pool.query(
-          `SELECT host, unit, zustand FROM dienst_wacht
-            WHERE knoten = $1 AND seit > NOW() - INTERVAL '5 minutes'
-            ORDER BY host, unit LIMIT 12`, [knoten]);
-        if (frisch.rows.length) {
-          const zeilen = frisch.rows.map(f => `• ${f.host}: ${f.unit} (${f.zustand})`).join('\n');
+        const schluessel = neu.map(n => `${n.host}|${n.unit}`);
+        const kuerzlich = await pool.query(
+          `SELECT host || '|' || unit AS k FROM dienst_wacht_gemeldet
+            WHERE host || '|' || unit = ANY($1::text[])
+              AND gemeldet_am > NOW() - make_interval(hours => $2::int)`, [schluessel, WACHT_RUHE_STUNDEN]);
+        const still = new Set(kuerzlich.rows.map(x => x.k));
+        const melden = neu.filter(n => !still.has(`${n.host}|${n.unit}`));
+        if (melden.length) {
+          await pool.query(
+            `INSERT INTO dienst_wacht_gemeldet (host, unit, gemeldet_am)
+             SELECT split_part(k, '|', 1), substr(k, strpos(k, '|') + 1), NOW() FROM unnest($1::text[]) AS k
+             ON CONFLICT (host, unit) DO UPDATE SET gemeldet_am = NOW()`,
+            [melden.map(n => `${n.host}|${n.unit}`)]);
+          const gesamt = (await pool.query(
+            `SELECT count(*)::int AS n, count(DISTINCT host)::int AS hosts,
+                    count(*) FILTER (WHERE seit < NOW() - INTERVAL '1 day')::int AS alt
+               FROM dienst_wacht`)).rows[0];
           const gid = await resolveTechnikWhatsappGroupId();
           if (gid) await queueWhatsappMessage({
             chatId: gid,
-            body: `Dienstwacht ${knoten}: ${neuGemeldet} neue Befunde\n${zeilen}`,
+            body: dienstwachtText({ knoten, melden, gesamt, url: WACHT_LISTE_URL }),
             sourceType: 'dienst-wacht',
           });
+          gemeldet = melden.length;
         }
+        // Alte Merkzeilen weg, sonst waechst die Tabelle mit jedem je gesehenen Dienst.
+        await pool.query(`DELETE FROM dienst_wacht_gemeldet WHERE gemeldet_am < NOW() - INTERVAL '7 days'`);
       } catch (e) { console.warn('[dienstwacht] Meldung fehlgeschlagen:', e.message); }
     }
 
-    res.json({ aufgenommen: gesehen.length, neu: neuGemeldet, behoben: weg.rowCount });
+    res.json({ aufgenommen: gesehen.length, neu: neu.length, gemeldet, behoben: weg.rowCount });
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
