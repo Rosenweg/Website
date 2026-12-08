@@ -19,7 +19,8 @@ Die App holt danach selbst (Abgleich bzw. Rosenweg Updater). Code: `api/lib/fcm.
 - `POST /api/me/push-geraete {app, token, geraet?}` — nach dem Anmelden und bei jedem neuen FCM-Token.
 - `DELETE /api/me/push-geraete {app, token}` — beim Abmelden (geteiltes Telefon: Person abgemeldet).
 - Beim `PUT` der App-Daten schickt die App ihr Token als `push_token` mit; sie wird dann ausgelassen.
-- Ein Token gehört genau einer Person (wechselt am geteilten Telefon mit). Höchstens 20 je Person und App.
+- Eine Zeile je Token, Person und App: ein fremdes Token kann niemand übernehmen. Höchstens 20 je Person
+  und App.
   Ungültige Tokens (FCM `UNREGISTERED`/404) löscht der Server beim Senden.
 
 ## Einrichten je App

@@ -4,8 +4,9 @@
 //   POST   /api/me/push-geraete   { app, token, geraet? }   Geraet anmelden (bzw. Token erneuern)
 //   DELETE /api/me/push-geraete   { app, token }            abmelden (eigenes Handy abgemeldet,
 //                                                            geteiltes Telefon: Person abgemeldet)
-// Ein Token gehoert immer genau einer Person: meldet sich am geteilten Telefon
-// jemand anderes an, wandert es mit (ON CONFLICT). Ausweise und Grenzen wie bei
+// Eine Zeile je (Token, Person, App): wer ein fremdes Token kennt, kann es der
+// anderen Person nicht wegnehmen. Am geteilten Telefon bekommt jede Person ihre
+// eigene Zeile; beim Abmelden loescht die App ihre. Ausweise und Grenzen wie bei
 // den App-Daten (lib/app-daten.js zugriffVerweigert): nur die eigene App.
 //
 // benachrichtigen(): Datennachricht an alle Geraete der Person fuer diese App,
@@ -21,11 +22,12 @@ function ensureSchema(pool) {
   if (!schemaVersprechen.has(pool)) {
     schemaVersprechen.set(pool, pool.query(`
       CREATE TABLE IF NOT EXISTS push_geraete (
-        token TEXT PRIMARY KEY,
+        token TEXT NOT NULL,
         user_id INTEGER NOT NULL,
         app TEXT NOT NULL,
         geraet TEXT,
-        angemeldet TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        angemeldet TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (token, user_id, app)
       );
       CREATE INDEX IF NOT EXISTS push_geraete_person ON push_geraete (user_id, app);
     `).catch((e) => { schemaVersprechen.delete(pool); throw e; }));
@@ -38,8 +40,7 @@ async function anmelden(pool, { userId, app, token, geraet }) {
   await pool.query(
     `/* push:anmelden */ INSERT INTO push_geraete (token, user_id, app, geraet, angemeldet)
        VALUES ($1, $2, $3, $4, NOW())
-     ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, app = EXCLUDED.app,
-       geraet = EXCLUDED.geraet, angemeldet = NOW()`, [token, userId, app, geraet]);
+     ON CONFLICT (token, user_id, app) DO UPDATE SET geraet = EXCLUDED.geraet, angemeldet = NOW()`, [token, userId, app, geraet]);
   // Nur die juengsten behalten (alte Installationen, die nie abgemeldet wurden)
   await pool.query(
     `/* push:kuerzen */ DELETE FROM push_geraete WHERE user_id = $1 AND app = $2 AND token NOT IN (
