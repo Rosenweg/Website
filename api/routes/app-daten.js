@@ -25,6 +25,11 @@
 // muss, und Konflikte je Eintrag bräuchten dort eine Datei je Eintrag (ETags
 // je Datei, PROPFIND). Hier: ein Aufruf je Abgleich, Version statt Dateiliste,
 // gleicher Weg wie die übrigen Portal-Daten der Apps.
+//
+// Aktiv abgleichen (Entscheid 08.12.2026): nach jedem PUT, der etwas geändert
+// hat, bekommen die anderen Geräte der Person eine FCM-Datennachricht
+// { art: "app-daten", app, version } und holen sofort (routes/push-geraete.js).
+// Das auslösende Gerät nennt sein FCM-Token in push_token und wird ausgelassen.
 
 const ad = require('../lib/app-daten');
 
@@ -146,7 +151,7 @@ async function abgleichen({ pool, userId, app, body, name = null, jetzt = Date.n
   }
 }
 
-function appDatenRoutes(app, { pool, authMiddleware }) {
+function appDatenRoutes(app, { pool, authMiddleware, melden = null }) {
   const pruefen = (req, res) => {
     res.set('Cache-Control', 'no-store');
     const name = String(req.params.app || '').toLowerCase();
@@ -181,8 +186,15 @@ function appDatenRoutes(app, { pool, authMiddleware }) {
     const name = pruefen(req, res);
     if (!name) return;
     try {
-      const r = await abgleichen({ pool, userId: ad.benutzerId(req), app: name, body: req.body, name: req.user.name || null });
+      const userId = ad.benutzerId(req);
+      const r = await abgleichen({ pool, userId, app: name, body: req.body, name: req.user.name || null });
       if (r.status === 200) res.set('ETag', `"v${r.json.version}"`);
+      if (r.status === 200 && r.json.uebernommen > 0 && melden) {
+        const ausser = typeof req.body?.push_token === 'string' ? req.body.push_token : null;
+        Promise.resolve()
+          .then(() => melden({ userId, app: name, version: r.json.version, ausser }))
+          .catch(e => console.warn('[app-daten] melden:', e.message));
+      }
       res.status(r.status).json(r.json);
     } catch (e) {
       console.error('[app-daten] abgleichen:', e.message);
