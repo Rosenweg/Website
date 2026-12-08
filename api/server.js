@@ -25586,7 +25586,26 @@ require('./routes/app-tunnel').appTunnelRoutes(app, { pool, rateLimitGuard });
 
 // Persoenliche App-Daten (z.B. Wecker der Rosenweg Uhr) auf allen Geraeten einer Person gleich:
 // GET/PUT /api/me/app-daten/:app -> routes/app-daten.js (Modell und Konfliktregel: lib/app-daten.js)
-require('./routes/app-daten').appDatenRoutes(app, { pool, authMiddleware });
+// Push über FCM, je App ein Firebase-Projekt (lib/fcm.js, routes/push-geraete.js)
+const fcm = require('./lib/fcm').erstelle();
+const pushGeraete = require('./routes/push-geraete');
+pushGeraete.pushGeraeteRoutes(app, { pool, authMiddleware });
+require('./routes/app-daten').appDatenRoutes(app, {
+  pool, authMiddleware,
+  melden: ({ userId, app: paket, version, ausser }) => pushGeraete.benachrichtigen({
+    pool, fcm, userId, app: paket, ausser, daten: { art: 'app-daten', app: paket, version },
+  }),
+});
+// Neue App-Versionen sofort an alle Apps (FCM-Thema apps-katalog je Projekt)
+require('./lib/apps-katalog-melden').erstelle({
+  url: process.env.APPS_KATALOG_URL || 'https://pbx.rosenweg4303.ch/api/apps/index.json',
+  melden: async ({ stand, apps }) => {
+    for (const paket of fcm.pakete()) {
+      await fcm.senden(paket, { topic: 'apps-katalog' }, { art: 'katalog', stand, apps: JSON.stringify(apps) })
+        .catch(e => console.warn('[apps-katalog]', paket, e.message));
+    }
+  },
+}).starten();
 // Rosenweg Handwerker (App): Erinnerungen, Vorschläge aus Reparatur, Export-Protokoll, Mitarbeiter löschen
 hwAppRoutes.handwerkerAppRoutes(app, {
   pool, authMiddleware, requirePermission, hwSchreibend, hwSichtVon, hwFirmaLesbar, hwFirmaAntwort,
