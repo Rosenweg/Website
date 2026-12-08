@@ -1,9 +1,9 @@
-# Stuendlich, leicht gestreut (pve2: GitHub-Runner und win-runner laufen auf demselben Knoten).
+# Einmal pro Nacht (Entscheid Stefan 5.12.2026): tagsüber gehört das Test-Telefon den Menschen.
 [Unit]
-Description=Android-Dauertest stuendlich
+Description=Android-Dauertest einmal pro Nacht
 
 [Timer]
-OnCalendar=hourly
+OnCalendar=*-*-* 03:00:00 Europe/Zurich
 RandomizedDelaySec=10min
 Persistent=false
 

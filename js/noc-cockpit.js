@@ -111,6 +111,20 @@
         `<span class="noc-wert" data-el="${k}">—</span></div>`).join('')}
     </div>`;
 
+  // Offene Befunde der Dienstwacht als Liste (07.12.2026: vorher nur die Zahl;
+  // wer wissen wollte was, musste die WhatsApp-Meldungen zusammensuchen).
+  const WACHT = `
+    <div id="dienstwacht" data-el="wacht-block" class="mb-4" hidden>
+      <div class="flex items-center justify-between mb-2">
+        <div class="flex items-center gap-2">
+          <span class="noc-led led-amber"></span>
+          <span class="text-[11px] font-mono uppercase tracking-wider text-slate-300">Dienstwacht · offene Befunde</span>
+          <span class="text-[10px] text-slate-500 font-mono" data-el="wacht-kopf"></span>
+        </div>
+      </div>
+      <div class="noc-tile noc-breit" data-el="wacht-liste"></div>
+    </div>`;
+
   const MAIL = `
     <div class="noc-gitter">
       <div class="noc-tile noc-breit">
@@ -267,7 +281,7 @@
     <div data-el="fw-liste" class="noc-stationen"><div class="text-xs text-slate-500 font-mono">lade…</div></div>`;
 
   // Android-Dauertest der Rosenweg-Apps (CT 149, api/routes/android-dauertest.js): eine Karte
-  // je App, rot zuerst; grau = letzter Lauf älter als 2 h (dann klemmt der Prüfer selbst).
+  // je App, rot zuerst; grau = letzter Lauf älter als 26 h (läuft einmal pro Nacht auf dem Test-Telefon).
   // Schirmbild per Klick (nur mit Token bzw. angemeldet).
   const APPS = `
     <div class="flex items-center justify-between mt-5 mb-2">
@@ -523,7 +537,7 @@
     }
 
     ziel.className = 'noc-cockpit' + (modus === 'wandbild' ? ' noc-wandbild' : '') + ' sm:rounded-2xl ' + (ziel.className || '');
-    ziel.innerHTML = `<div class="noc-inner">${KOPF(modus)}${MAIL}${UNIFI}${STATIONEN}${FERNWARTUNG}${APPS}${RUNNER}${SERVER}</div>`;
+    ziel.innerHTML = `<div class="noc-inner">${KOPF(modus)}${WACHT}${MAIL}${UNIFI}${STATIONEN}${FERNWARTUNG}${APPS}${RUNNER}${SERVER}</div>`;
     const el = (n) => ziel.querySelector(`[data-el="${n}"]`);
     const setz = (n, wert, klasse) => { const e = el(n); if (!e) return; e.textContent = wert; if (klasse) e.className = klasse; };
     // Eine Kachel in der Dienste-Leiste: Lampe, Wert, Erklaerung beim Draufzeigen.
@@ -569,6 +583,45 @@
     // Lagebild ist eine kaputte Kachel besser als eine leere Seite.
     const sicher = (fn, was) => { try { fn(); } catch (e) { console.warn('[noc] ' + was + ':', e.message); } };
 
+    // Je Container/Knoten eine Zeile mit seinen Diensten; Neues oben, Altes als solches erkennbar.
+    let wachtGesprungen = false;
+    function malWacht(liste) {
+      const block = el('wacht-block');
+      if (!block) return;
+      block.hidden = !liste.length;
+      if (!liste.length) return;
+      const jetzt = Date.now();
+      const alter = (t) => {
+        const h = (jetzt - new Date(t).getTime()) / 3600e3;
+        return h < 1 ? Math.max(1, Math.round(h * 60)) + ' min' : h < 48 ? Math.round(h) + ' h' : Math.round(h / 24) + ' T';
+      };
+      const gruppen = new Map();
+      for (const b of liste) {
+        if (!gruppen.has(b.host)) gruppen.set(b.host, { knoten: b.knoten, seit: b.seit, dienste: [] });
+        const g = gruppen.get(b.host);
+        g.dienste.push(b);
+        if (new Date(b.seit) > new Date(g.seit)) g.seit = b.seit;
+      }
+      const reihen = [...gruppen.entries()].sort((a, b) => new Date(b[1].seit) - new Date(a[1].seit));
+      const tag = liste.filter((b) => jetzt - new Date(b.seit).getTime() < 864e5).length;
+      setz('wacht-kopf', `${liste.length} in ${gruppen.size} · ${tag} seit 24 h`);
+      el('wacht-liste').innerHTML = reihen.map(([host, g]) => {
+        const frisch = jetzt - new Date(g.seit).getTime() < 864e5;
+        return `<div class="noc-srv-zeile" style="align-items:flex-start">
+          <div class="noc-name ${frisch ? 'text-amber-300' : 'text-slate-400'}" title="${esc(g.knoten || '')}">${esc(host)}</div>
+          <div class="text-xs font-mono text-slate-300" style="grid-column:span 2">${g.dienste.map((b) =>
+            `<span class="mr-3 whitespace-nowrap" title="seit ${esc(new Date(b.seit).toLocaleString('de-CH'))}">${esc(b.unit)}`
+            + ` <span class="${b.zustand === 'failed' ? 'text-rose-400' : 'text-amber-300'}">${esc(b.zustand)}</span>`
+            + ` <span class="text-slate-500">${alter(b.seit)}</span></span>`).join('')}</div>
+        </div>`;
+      }).join('');
+      // Link aus der WhatsApp-Meldung (…#dienstwacht): einmal hinspringen, sobald die Liste steht.
+      if (!wachtGesprungen && location.hash === '#dienstwacht') {
+        wachtGesprungen = true;
+        block.scrollIntoView({ block: 'start' });
+      }
+    }
+
     function malDashboard(d) {
       sicher(() => {
         const out = d.outbound || {};
@@ -604,6 +657,8 @@
         const w = c.dienst_befunde ?? 0;
         dienst('wacht', w === 0 ? true : 'warn', w, w === 0 ? 'keine offenen Meldungen' : w + ' offene Meldungen der Dienstwacht');
       }, 'zahlen');
+
+      sicher(() => malWacht(d.dienst_wacht || []), 'dienstwacht');
 
       sicher(() => {
         const nc = d.nextcloud || {};
@@ -1052,7 +1107,7 @@
     const t5 = setInterval(server, Math.max(intervallMs, 30000));
     // Fernwartung: die API merkt sich die Antwort der Anlage 20 s.
     const t6 = setInterval(fernwartung, Math.max(intervallMs, 30000));
-    // Apps-Test: läuft stündlich - jede Minute nachsehen genügt.
+    // Apps-Test: läuft einmal pro Nacht - jede Minute nachsehen genügt.
     const t7 = setInterval(appsTest, Math.max(intervallMs, 60000));
     const t8 = setInterval(runnerTest, Math.max(intervallMs, 20000));
     const t9 = setInterval(wetterTest, Math.max(intervallMs, 30000));

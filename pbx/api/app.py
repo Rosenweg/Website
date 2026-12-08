@@ -1378,6 +1378,8 @@ def _telefon_abmelden(conn, ext, durch):
     conn.execute("UPDATE telefon_nextcloud SET abgemeldet_at = datetime('now') WHERE ext = ?", (ext,))
     conn.execute("INSERT INTO telefon_log (ext, ereignis, email, name, durch) VALUES (?,?,?,?,?)",
                  (ext, "ab", s["email"], s["name"], durch))
+    # VPN ausser Haus: sofort zurueck ins allgemeine Netz, nicht im Haus der Person bleiben
+    _vpn_abgleichen(conn, ext)
     return True
 
 
@@ -1481,6 +1483,12 @@ def telefon_status():
         fw = _fw_status(conn, ext)
         if fw is not None:
             extra["fernwartung"] = fw
+        # vpn: Tunnel ins Hausnetz, wenn das Telefon ausser Haus ist - neu | bereit | gesperrt
+        _vpn_abgleichen(conn, ext)
+        conn.commit()
+        vpn = _vpn_status(conn, ext)
+        if vpn is not None:
+            extra["vpn"] = vpn
         return jsonify({"ext": ext, "geraet": geraet["name"] if geraet else ext, "technik": technik,
                         "wlan_debug_bis": bis, **extra, **_sitzung_json(row), **_apps_fuer(conn, row)})
     finally:
@@ -1519,6 +1527,8 @@ def telefon_wlan():
     try:
         netz = _telefon_wlan_netz(conn, ext)
         r = conn.execute("SELECT netz, vlan, passwort FROM telefon_wlan WHERE netz = ?", (netz,)).fetchone()
+        _vpn_abgleichen(conn, ext)
+        conn.commit()
     finally:
         conn.close()
     if not r:
@@ -1969,6 +1979,7 @@ def telefon_einloesen():
         conn.execute("INSERT INTO telefon_log (ext, ereignis, email, name, durch) VALUES (?,?,?,?,?)",
                      (ext, "an", a["email"], a["name"], a["durch"]))
         _sip_person_anlegen(conn, ext)
+        _vpn_abgleichen(conn, ext)   # VPN ausser Haus: ins Netz der Person
         conn.commit()
         _sip_person_neu_laden()
         s = conn.execute("SELECT name, email, seit, gruppen FROM telefon_sitzungen WHERE ext = ?", (ext,)).fetchone()
@@ -2065,6 +2076,7 @@ def telefon_karte():
                      (ext, str(person.get("user_id") or ""), email, name, gruppen, anzeige))
         _karten_log(conn, ext, "an", email, name, karte)
         _sip_person_anlegen(conn, ext)
+        _vpn_abgleichen(conn, ext)   # VPN ausser Haus: ins Netz der Person
         conn.commit()
         _sip_person_neu_laden()
         s = conn.execute("SELECT name, email, seit, gruppen FROM telefon_sitzungen WHERE ext = ?", (ext,)).fetchone()
@@ -2412,6 +2424,7 @@ APPS_REGISTER_ALTER = int(os.environ.get("PBX_APPS_REGISTER_ALTER", "300"))
 APPS_REGISTER = {}
 APPS_KATALOG_REPOS = {}
 APPS_KATALOG_INFO = {}
+APPS_KATALOG_WEITERE = {}      # aus katalog.<paket>.weitere_repos: Repo -> (Paketname, erlaubte Plattformen)
 APPS_OEFFENTLICH_OHNE = set()
 APPS_NUR_PRIVAT = set()        # aus apps-register.json "nur_privat": gehoert nie auf ein geteiltes Telefon
 APPS_AUFGEGEBEN = set()        # aus apps-register.json "aufgegeben": nicht mehr auf /apps
@@ -2435,6 +2448,7 @@ def _apps_logos(logos):
 def _apps_register_uebernehmen(d, quelle):
     """Register pruefen und die vier Namen neu binden (atomar je Name). True = uebernommen."""
     global APPS_REGISTER, APPS_KATALOG_REPOS, APPS_KATALOG_INFO, APPS_OEFFENTLICH_OHNE, APPS_AUFGEGEBEN, APPS_NUR_PRIVAT
+    global APPS_KATALOG_WEITERE
     try:
         if d.get("version") != 1:
             raise ValueError("version")
@@ -2447,12 +2461,20 @@ def _apps_register_uebernehmen(d, quelle):
             register[k].setdefault("text", "")
             register[k].setdefault("fuer", "")
             register[k].setdefault("logo", "")
-        repos, info, ohne = {}, {}, set()
+        repos, info, ohne, weitere = {}, {}, set(), {}
         privat = {e["paket"] for e in register.values() if e.get("nur_privat") is True}
         for paket, e in d["katalog"].items():
             if not _APP_PAKET.fullmatch(paket) or not _APP_REPO.fullmatch(e["repo"]):
                 raise ValueError(f"katalog.{paket}")
             repos[e["repo"]] = paket
+            # Weitere Repos derselben Karte (z.B. Messenger-Desktop): nur die genannten Desktop-Plattformen,
+            # nie Android (das bleibt allein beim Hauptrepo und im Katalog der Telefone).
+            for wrepo, pfs in (e.get("weitere_repos") or {}).items():
+                if not _APP_REPO.fullmatch(wrepo) or wrepo in repos or wrepo in weitere \
+                        or not isinstance(pfs, list) or not pfs \
+                        or any(x not in ("linux-deb", "macos", "windows") for x in pfs):
+                    raise ValueError(f"katalog.{paket}.weitere_repos")
+                weitere[wrepo] = (paket, tuple(pfs))
             i = {f: v for f, v in e.items() if f in ("logo", "logos", "name", "text", "fuer", "technik")}
             if i:
                 info[paket] = i
@@ -2472,6 +2494,7 @@ def _apps_register_uebernehmen(d, quelle):
         return False
     APPS_REGISTER, APPS_KATALOG_REPOS, APPS_KATALOG_INFO, APPS_OEFFENTLICH_OHNE = register, repos, info, ohne
     APPS_AUFGEGEBEN = aus
+    APPS_KATALOG_WEITERE = weitere
     APPS_NUR_PRIVAT = privat
     _APPS_REGISTER_STAND.update(quelle=quelle, fehler="")
     return True
@@ -2673,6 +2696,30 @@ def apps_index():
         if downloads:
             karten.append({"app": app_id, "name": e["name"], "text": e["text"], "fuer": e["fuer"],
                            "logo": e["logo"], "paket": e["paket"], "downloads": downloads})
+    # Katalog-Apps mit weiteren Repos (z.B. Messenger: Android aus messages-rosenweg, Desktop aus
+    # rosenweg-messenger): eine Karte mit Android plus den Desktop-Dateien; ohne Desktop-Datei bleibt es
+    # bei der Katalog-Zeile.
+    for paket in sorted({p for p, _ in APPS_KATALOG_WEITERE.values()}):
+        if paket in APPS_AUFGEGEBEN:
+            continue
+        dl = []
+        a = im_katalog.get(paket)
+        if a:
+            dl.append({"plattform": "android", "titel": "Android", "version": a["version_name"],
+                       "groesse": a["groesse"], "sha256": a["sha256"], "stand": a["stand"],
+                       "url": a["url"], "notiz": a["notiz"]})
+        erlaubt = {pf for p, pfs in APPS_KATALOG_WEITERE.values() if p == paket for pf in pfs}
+        for pf_id, pf in APPS_PLATTFORMEN.items():
+            v = neu.get((paket, pf_id))
+            if pf_id in erlaubt and v:
+                dl.append({"plattform": pf_id, "titel": pf["titel"], "version": v["version"],
+                           "groesse": v["groesse"], "sha256": v["sha256"], "stand": v["zeit"],
+                           "url": f"/api/apps/datei/{paket}/{pf_id}", "notiz": v["notiz"]})
+        if any(d["plattform"] != "android" for d in dl):
+            info = APPS_KATALOG_INFO.get(paket, {})
+            karten.append({"app": paket, "name": info.get("name") or (a["name"] if a else paket),
+                           "text": info.get("text") or "", "fuer": info.get("fuer") or "",
+                           "logo": info.get("logo") or "", "paket": paket, "downloads": dl})
     liste = _apps_liste(rows, apps, karten, nur_anzeige)
     return _oeffentlich(jsonify({"apps": apps, "karten": karten, "liste": liste,
                                  "signatur_sha256": APPS_SIGNATUR_SHA256}))
@@ -2684,7 +2731,9 @@ def _apps_liste(rows, apps, karten, nur_anzeige):
     'telefone' (im Katalog der geteilten Telefone, kommt dort automatisch), 'technik'.
     nur_anzeige: ohne Download (APPS_OEFFENTLICH_OHNE, z.B. Rosenweg Geraet); dann fehlen url/sha256."""
     im_katalog = {r["paket"] for r in rows}
-    karte_nach_paket = {k["paket"]: k for k in karten}
+    register_pakete = {e["paket"] for e in APPS_REGISTER.values()}
+    karte_nach_paket = {k["paket"]: k for k in karten if k["paket"] in register_pakete}
+    katalog_karten = {k["paket"]: k for k in karten if k["paket"] not in register_pakete}
     reihe = {r["paket"]: i for i, r in enumerate(rows)}
     liste = []
 
@@ -2717,8 +2766,11 @@ def _apps_liste(rows, apps, karten, nur_anzeige):
         info = APPS_KATALOG_INFO.get(a["paket"], {})
         dl = {"plattform": "android", "titel": "Android", "version": a["version_name"], "groesse": a["groesse"],
               "sha256": a["sha256"], "stand": a["stand"], "url": a["url"], "notiz": a["notiz"]}
+        kk = katalog_karten.get(a["paket"])
+        downloads = [dl] + [d for d in (kk["downloads"] if kk else []) if d["plattform"] != "android"]
+        haupt = max(downloads, key=lambda d: (_version_teile(d["version"]), d["stand"] or ""))
         liste.append(eintrag(a["paket"], info.get("name") or a["name"], info.get("text"), info.get("fuer"),
-                             info.get("logo"), [dl], bool(info.get("technik")), a["version_name"], a["stand"],
+                             info.get("logo"), downloads, bool(info.get("technik")), haupt["version"], haupt["stand"],
                              logos=info.get("logos")))
     for r in nur_anzeige:
         info = APPS_KATALOG_INFO.get(r["paket"], {})
@@ -2759,7 +2811,8 @@ def apps_download(paket):
 
 @app.get("/api/apps/datei/<app_id>/<plattform>")
 def apps_datei(app_id, plattform):
-    if app_id not in APPS_REGISTER or plattform not in APPS_PLATTFORMEN or plattform == "android":
+    weitere = any(p == app_id and plattform in pfs for p, pfs in APPS_KATALOG_WEITERE.values())
+    if (app_id not in APPS_REGISTER and not weitere) or plattform not in APPS_PLATTFORMEN or plattform == "android":
         return jsonify({"error": "unbekannt"}), 404
     conn = db.connect()
     try:
@@ -2769,7 +2822,8 @@ def apps_datei(app_id, plattform):
     if not v:
         return jsonify({"error": "unbekannt"}), 404
     endung = os.path.splitext(v["datei"])[1]
-    name = re.sub(r"[^A-Za-z0-9]+", "-", f"{APPS_REGISTER[app_id]['name']}-{v['version']}").strip("-").lower()
+    anzeige = APPS_REGISTER[app_id]["name"] if app_id in APPS_REGISTER else APPS_KATALOG_INFO.get(app_id, {}).get("name") or app_id
+    name = re.sub(r"[^A-Za-z0-9]+", "-", f"{anzeige}-{v['version']}").strip("-").lower()
     return _oeffentlich(send_from_directory(APPS_DATEIEN_DIR, v["datei"], as_attachment=True,
                                             download_name=f"{name}{endung}",
                                             mimetype=APPS_PLATTFORMEN[plattform]["mime"]))
@@ -2782,7 +2836,8 @@ def _apps_einspielen(schluessel, plattform, quelle, version_soll=None):
     register = APPS_REGISTER.get(schluessel)
     paket_soll = register["paket"] if register else schluessel
     pf = APPS_PLATTFORMEN[plattform]
-    if not register and plattform != "android":
+    if not register and plattform != "android" and not any(
+            p == schluessel and plattform in pfs for p, pfs in APPS_KATALOG_WEITERE.values()):
         return jsonify({"error": "Katalog-Apps gibt es nur fuer Android"}), 400
     f = request.files.get("datei")
     if not f or not f.filename:
@@ -2927,6 +2982,9 @@ def apps_release():
     repo = str(claims.get("repository", ""))
     ref = str(claims.get("ref", ""))
     schluessel = next((k for k, e in APPS_REGISTER.items() if e["repo"] == repo), None) or APPS_KATALOG_REPOS.get(repo)
+    weitere = APPS_KATALOG_WEITERE.get(repo)
+    if not schluessel and weitere:
+        schluessel = weitere[0]
     tag = ref[len("refs/tags/"):] if ref.startswith("refs/tags/") else ""
     tag_version = tag[1:] if tag[:1] == "v" else tag
     if (not schluessel or claims.get("repository_owner") != "Rosenweg" or claims.get("ref_type") != "tag"
@@ -2937,6 +2995,11 @@ def apps_release():
     plattform = str(request.form.get("plattform") or "android")
     if plattform not in APPS_PLATTFORMEN:
         return jsonify({"error": "plattform: " + ", ".join(APPS_PLATTFORMEN)}), 400
+    if repo in APPS_KATALOG_REPOS and repo not in {e["repo"] for e in APPS_REGISTER.values()} and plattform != "android":
+        return jsonify({"error": "Katalog-Apps gibt es nur fuer Android"}), 400
+    if weitere and plattform not in weitere[1]:
+        # Teil-Repo einer Karte (z.B. Messenger-Desktop): nie Android, das wuerde die Katalog-APK verdraengen
+        return jsonify({"error": f"dieses Repo darf nur {', '.join(weitere[1])} liefern"}), 403
     return _apps_einspielen(schluessel, plattform, f"{repo}@{tag}", version_soll=tag_version)
 
 
@@ -5607,6 +5670,7 @@ def smartphones_uebersicht():
         adb = {r["ext"]: r for r in conn.execute("SELECT ext, adresse, port, gemeldet FROM telefon_adb")}
         upd = {r["ext"]: r for r in conn.execute("SELECT * FROM telefon_updater")}
         zustand = _zentrale_zustand() if ADB_ZENTRALE_URL else {}
+        vpn_peers = _vpn_peers() if WG_CONTROL_URL else {}
         telefone = []
         for e in conn.execute("SELECT ext, name, client, enabled FROM sip_extensions "
                               "WHERE context = 'geteilt' ORDER BY ext"):
@@ -5623,6 +5687,7 @@ def smartphones_uebersicht():
                         and jetzt - int(adb[e["ext"]]["gemeldet"] or 0) < 900 else None),
                 "updater": _updater_json(conn, e["ext"], upd.get(e["ext"]), jetzt),
                 "fernwartung": _fw_uebersicht(conn, e["ext"], zustand, regs, jetzt),
+                "vpn": _vpn_uebersicht(conn, e["ext"], vpn_peers, jetzt) if WG_CONTROL_URL else None,
             })
         privat = [{"id": r["id"], "kennung": f"{r['nummer']}-p{r['id']}", "nummer": r["nummer"],
                    "geraet": r["geraet"], "seit": r["created_at"],
@@ -5645,9 +5710,261 @@ def smartphones_uebersicht():
                         "fernwartung_zentrale": {"eingerichtet": bool(ADB_ZENTRALE_URL), "erreichbar": bool(info),
                                                  "fingerabdruck": (info or {}).get("adb_fingerabdruck", ""),
                                                  "endpoint": (info or {}).get("endpoint_extern", "")},
+                        "vpn_eingerichtet": bool(WG_CONTROL_URL),
                         "fernwartung_verlauf": verlauf})
     finally:
         conn.close()
+
+
+# ─── VPN der geteilten Telefone ausser Haus (wg-control, CT 113) ─────────────
+# Stefan 6.12.2026: Ist ein geteiltes Telefon im Mobilfunk oder in einem fremden WLAN, baut
+# Rosenweg Geraet einen WireGuard-Tunnel ins Haus auf. Durch den Tunnel geht nur das Hausnetz
+# (VPN_ZIELE); das Telefon liegt dort im selben Netz wie im WLAN "Rosenweg" (abgemeldet
+# RK-Clients, angemeldet das Haus der Person). Der Zugang entsteht ohne Rueckfrage fuer jedes
+# Telefon mit Geraete-Token; Technik kann ihn auf /smartphones sperren.
+# Der private Schluessel bleibt auf dem Telefon, der Preshared Key steht nur in der Antwort
+# von POST /api/telefon/vpn und wird hier nicht gespeichert.
+# Ohne PBX_WG_CONTROL_URL bleibt alles beim Alten: der Status nennt kein VPN.
+WG_CONTROL_URL = os.environ.get("PBX_WG_CONTROL_URL", "").rstrip("/")
+WG_CONTROL_TOKEN = os.environ.get("PBX_WG_CONTROL_TOKEN", "")
+VPN_ZIELE = os.environ.get("PBX_VPN_ZIELE", "100.64.0.0/16")
+# Einfuehren in Schritten: nur diese Nebenstellen bekommen ein VPN (z.B. "2103" = Test-Telefon).
+# Leer = alle geteilten Telefone.
+VPN_NUR = {x.strip() for x in os.environ.get("PBX_VPN_NUR", "").split(",") if x.strip()}
+VPN_GRUND_VLAN = 9   # RK-Clients
+_VPN_MERK = {"peers": (0.0, None)}
+
+
+def _wg(methode, pfad, daten=None, timeout=5):
+    """Anfrage an wg-control (Bearer PBX_WG_CONTROL_TOKEN). Antwort: (Status, JSON)."""
+    if not WG_CONTROL_URL or len(WG_CONTROL_TOKEN) < 16:
+        raise RuntimeError("wg-control nicht eingerichtet")
+    r = requests.request(methode, WG_CONTROL_URL + pfad, json=daten, timeout=timeout,
+                         headers={"Authorization": f"Bearer {WG_CONTROL_TOKEN}"})
+    try:
+        d = r.json()
+    except ValueError:
+        d = {}
+    return r.status_code, d if isinstance(d, dict) else {}
+
+
+def _vpn_netz(conn, ext):
+    """(Netzname, VLAN), in dem das Telefon jetzt liegen soll - dieselbe Regel wie beim WLAN."""
+    netz = _telefon_wlan_netz(conn, ext)
+    r = conn.execute("SELECT vlan FROM telefon_wlan WHERE netz = ?", (netz,)).fetchone()
+    if r and int(r["vlan"] or 0) > 0:
+        return netz, int(r["vlan"])
+    return TELEFON_WLAN_GRUNDNETZ, VPN_GRUND_VLAN
+
+
+def _vpn_abgleichen(conn, ext):
+    """Zugang des Telefons ins richtige Netz stellen (beim An-/Abmelden und bei jedem Status).
+    Schreibt in conn, ohne commit. Scheitert nie nach aussen: Anmelden geht auch ohne wg-control."""
+    if not WG_CONTROL_URL:
+        return
+    try:
+        v = conn.execute("SELECT peer_id, vlan, gesperrt FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
+        if not v or v["gesperrt"] or not v["peer_id"]:
+            return
+        _, soll = _vpn_netz(conn, ext)
+        if soll == int(v["vlan"] or 0):
+            return
+        status, _d = _wg("PATCH", f"/peers/{v['peer_id']}", {"vlan": soll}, timeout=3)
+        if status == 404:
+            # wg-control kennt den Zugang nicht mehr: das Telefon meldet seinen Schluessel neu
+            conn.execute("UPDATE telefon_vpn SET pubkey = '', peer_id = '', adresse = '', geaendert = datetime('now') "
+                         "WHERE ext = ?", (ext,))
+            app.logger.warning("VPN %s: Zugang bei wg-control weg, Telefon meldet neu", ext)
+            return
+        if status != 200:
+            raise RuntimeError(f"wg-control PATCH: HTTP {status}")
+        conn.execute("UPDATE telefon_vpn SET vlan = ?, geaendert = datetime('now') WHERE ext = ?", (soll, ext))
+        app.logger.info("VPN %s: jetzt VLAN %s", ext, soll)
+    except Exception as e:  # noqa: BLE001
+        app.logger.warning("VPN %s abgleichen: %s", ext, e)
+
+
+def _vpn_status(conn, ext):
+    """Feld "vpn" im Status des Telefons, None = nicht nennen (wg-control nicht eingerichtet)."""
+    if not WG_CONTROL_URL or (VPN_NUR and str(ext) not in VPN_NUR):
+        return None
+    v = conn.execute("SELECT pubkey, peer_id, vlan, gesperrt FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
+    if v and v["gesperrt"]:
+        return {"stand": "gesperrt"}
+    if not v or not v["pubkey"] or not v["peer_id"]:
+        return {"stand": "neu"}
+    return {"stand": "bereit", "pubkey": v["pubkey"], "vlan": int(v["vlan"] or 0)}
+
+
+def _vpn_peer_weg(peer_id):
+    if not peer_id:
+        return
+    status, _d = _wg("DELETE", f"/peers/{peer_id}")
+    if status not in (200, 404):
+        raise RuntimeError(f"wg-control DELETE: HTTP {status}")
+
+
+def _vpn_konfig(text):
+    """Felder aus der WireGuard-Konfiguration von wg-control (der private Schluessel fehlt dort)."""
+    k = {}
+    for zeile in str(text or "").splitlines():
+        if "=" in zeile:
+            a, b = zeile.split("=", 1)
+            k[a.strip().lower()] = b.strip()
+    return k
+
+
+@app.post("/api/telefon/vpn")
+def telefon_vpn_melden():
+    """Rosenweg Geraet meldet den oeffentlichen WireGuard-Schluessel seines VPN {pubkey} und bekommt
+    den Zugang: {stand: bereit, adresse, dns, peer_public, psk, ziele, endpoint, keepalive}.
+    Ohne Rueckfrage (Stefan 6.12.2026). Jede Meldung legt den Zugang neu an (neuer Preshared Key)."""
+    ext, deny = _geraet()
+    if deny:
+        return deny
+    if not WG_CONTROL_URL:
+        return jsonify({"error": "VPN nicht eingerichtet"}), 404
+    pub = str((request.get_json(silent=True) or {}).get("pubkey") or "").strip()
+    try:
+        if len(base64.b64decode(pub, validate=True)) != 32:
+            raise ValueError
+    except (ValueError, binascii.Error):
+        return jsonify({"error": "pubkey: 32 Byte Base64"}), 400
+    conn = db.connect()
+    try:
+        v = conn.execute("SELECT * FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
+        if v and v["gesperrt"]:
+            return jsonify({"stand": "gesperrt"}), 403
+        # hoechstens ein neuer Zugang je Telefon in 2 Minuten
+        if v and v["peer_id"] and time.time() - int(v["gemeldet"] or 0) < 120:
+            return jsonify({"error": "zu oft"}), 429
+        netz, vlan = _vpn_netz(conn, ext)
+        name = f"Telefon {ext}"
+        try:
+            if v:
+                _vpn_peer_weg(v["peer_id"])
+            daten = {"name": name, "vlan": vlan, "allowed_ips": VPN_ZIELE, "public_key": pub}
+            status, d = _wg("POST", "/peers", daten)
+            if status == 409:
+                # derselbe Schluessel haengt noch an einem alten Zugang dieses Telefons
+                _s, alle = _wg("GET", "/peers")
+                for p in alle.get("peers") or []:
+                    if p.get("public_key") == pub and p.get("name") == name:
+                        _vpn_peer_weg(p.get("id"))
+                status, d = _wg("POST", "/peers", daten)
+            if status != 200 or not d.get("id"):
+                raise RuntimeError(f"wg-control POST: HTTP {status}")
+        except Exception as e:  # noqa: BLE001
+            app.logger.warning("VPN %s anlegen: %s", ext, e)
+            return jsonify({"error": "VPN-Dienst nicht erreichbar"}), 502
+        k = _vpn_konfig(d.get("config"))
+        conn.execute("INSERT INTO telefon_vpn (ext, pubkey, peer_id, adresse, vlan, gemeldet) VALUES (?,?,?,?,?,?) "
+                     "ON CONFLICT(ext) DO UPDATE SET pubkey = excluded.pubkey, peer_id = excluded.peer_id, "
+                     "adresse = excluded.adresse, vlan = excluded.vlan, gemeldet = excluded.gemeldet, "
+                     "geaendert = datetime('now')",
+                     (ext, pub, d["id"], str(d.get("assigned_ip") or ""), vlan, int(time.time())))
+        _fw_log(conn, ext, "vpn zugang", durch=f"Telefon ({netz})")
+        conn.commit()
+        _VPN_MERK["peers"] = (0.0, None)
+        res = jsonify({"stand": "bereit", "pubkey": pub, "vlan": vlan,
+                       "adresse": k.get("address", ""), "dns": k.get("dns", ""),
+                       "peer_public": k.get("publickey", ""), "psk": k.get("presharedkey", ""),
+                       "ziele": k.get("allowedips", ""), "endpoint": k.get("endpoint", ""),
+                       "keepalive": 25})
+        res.headers["Cache-Control"] = "no-store"
+        return res
+    finally:
+        conn.close()
+
+
+@app.post("/api/telefon/<ext>/vpn")
+def telefon_vpn_schalten(ext):
+    """Technik/Praesident: {aktion: sperren | freigeben}. sperren nimmt den Zugang sofort bei
+    wg-control weg (verlorenes Telefon); freigeben laesst das Telefon einen neuen holen."""
+    user, deny = require_admin()
+    if deny:
+        return deny
+    if not re.fullmatch(r"[0-9]{2,8}", ext):
+        return jsonify({"error": "Nebenstelle ungueltig"}), 400
+    aktion = str((request.get_json(silent=True) or {}).get("aktion") or "")
+    if aktion not in ("sperren", "freigeben"):
+        return jsonify({"error": "aktion: sperren | freigeben"}), 400
+    if not WG_CONTROL_URL:
+        return jsonify({"error": "VPN nicht eingerichtet"}), 404
+    conn = db.connect()
+    try:
+        if not conn.execute("SELECT 1 FROM sip_extensions WHERE ext = ? AND context = 'geteilt'", (ext,)).fetchone():
+            return jsonify({"error": "kein geteiltes Telefon"}), 404
+        v = conn.execute("SELECT peer_id FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
+        weg = True
+        if aktion == "sperren" and v and v["peer_id"]:
+            try:
+                _vpn_peer_weg(v["peer_id"])
+            except Exception as e:  # noqa: BLE001
+                weg = False
+                app.logger.warning("VPN %s sperren bei wg-control: %s", ext, e)
+        if aktion == "sperren" and not weg:
+            # Sperre trotzdem merken (kein neuer Zugang), aber ehrlich melden: der alte steht noch
+            conn.execute("INSERT INTO telefon_vpn (ext, gesperrt, durch) VALUES (?,1,?) "
+                         "ON CONFLICT(ext) DO UPDATE SET gesperrt = 1, durch = excluded.durch, geaendert = datetime('now')",
+                         (ext, actor(user)))
+            _fw_log(conn, ext, "vpn sperren (Zugang steht noch)", durch=actor(user))
+            conn.commit()
+            return jsonify({"error": "Gesperrt, aber der VPN-Dienst war nicht erreichbar: der Zugang steht noch. "
+                                     "Nochmals sperren."}), 502
+        conn.execute("INSERT INTO telefon_vpn (ext, gesperrt, durch) VALUES (?,?,?) "
+                     "ON CONFLICT(ext) DO UPDATE SET gesperrt = excluded.gesperrt, pubkey = '', peer_id = '', "
+                     "adresse = '', durch = excluded.durch, geaendert = datetime('now')",
+                     (ext, 1 if aktion == "sperren" else 0, actor(user)))
+        _fw_log(conn, ext, f"vpn {aktion}", durch=actor(user))
+        conn.commit()
+        _VPN_MERK["peers"] = (0.0, None)
+    finally:
+        conn.close()
+    app.logger.info("VPN %s: %s durch %s", ext, aktion, actor(user))
+    return jsonify({"ok": True})
+
+
+def _vpn_peers():
+    """Zugaenge bei wg-control mit letztem Handshake, 10 s gemerkt. {} wenn nicht erreichbar."""
+    zeit, wert = _VPN_MERK["peers"]
+    if wert is not None and time.time() - zeit < 10:
+        return wert
+    try:
+        status, d = _wg("GET", "/peers", timeout=3)
+        wert = {p.get("id"): p for p in d.get("peers") or []} if status == 200 else {}
+    except Exception as e:  # noqa: BLE001
+        app.logger.warning("wg-control /peers: %s", e)
+        wert = {}
+    _VPN_MERK["peers"] = (time.time(), wert)
+    return wert
+
+
+def _vpn_uebersicht(conn, ext, peers, jetzt):
+    """Spalte "VPN" auf /smartphones: stand keiner | bereit | gesperrt, Netz, letzter Handshake."""
+    v = conn.execute("SELECT * FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
+    d = {"stand": "keiner", "adresse": None, "vlan": None, "netz": None, "letzter_handshake": 0,
+         "verbunden": False, "durch": None}
+    if not v:
+        return d
+    d["durch"] = v["durch"]
+    if v["gesperrt"]:
+        d["stand"] = "gesperrt"
+        return d
+    if not v["peer_id"]:
+        return d
+    n = conn.execute("SELECT netz FROM telefon_wlan WHERE vlan = ?", (v["vlan"],)).fetchone()
+    p = peers.get(v["peer_id"]) or {}
+    hs = 0
+    try:   # wg-control liefert ISO-Zeit oder nichts
+        if p.get("latest_handshake"):
+            hs = int(datetime.fromisoformat(str(p["latest_handshake"]).replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        hs = 0
+    d.update({"stand": "bereit", "adresse": v["adresse"], "vlan": int(v["vlan"] or 0),
+              "netz": n["netz"] if n else None, "letzter_handshake": hs,
+              "verbunden": bool(hs and jetzt - hs < 180)})
+    return d
 
 
 @app.get("/api/pbx/telefon-sitzungen")

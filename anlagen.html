@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Steuerung &amp; Anlagen</title>
+  <link rel="icon" href="/logo-rosenweg.png">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/js/authentik-auth.js?v=6"></script>
+  <script src="/js/site-config.js"></script>
+  <style>
+    /* HMI-Farbwelt wie die Operator-Ansicht der Heizung (iobroker/heizung-operator.html) */
+    :root { --bg:#0b1220; --card:#101c33; --line:#21385c; --fg:#eaf2ff; --lbl:#8aa0bd; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; --off:#475569; }
+    body { background:var(--bg); }
+    #anl-app { color:var(--fg); font-family:'Segoe UI',system-ui,sans-serif; flex:1 1 auto; min-height:0; }
+    .hmi-bar { background:linear-gradient(90deg,#13203a,#0e1830); border-bottom:1px solid #1e3a5f; }
+    .dot { width:9px; height:9px; border-radius:50%; display:inline-block; background:var(--off); flex:none; }
+    .dot.ok { background:var(--ok); } .dot.warn { background:var(--warn); } .dot.alarm { background:var(--bad); } .dot.keine-verbindung { background:var(--off); }
+    .pill { font-size:11px; padding:1px 8px; border-radius:999px; background:#14361f; color:#86efac; white-space:nowrap; }
+    .pill.warn { background:#3d2a0a; color:#fcd34d; } .pill.alarm { background:#4a1414; color:#fca5a5; } .pill.keine-verbindung { background:#1e293b; color:#94a3b8; }
+    .side-item { display:flex; align-items:center; justify-content:space-between; gap:.5rem; padding:.5rem .65rem; border-radius:.5rem; color:var(--fg); text-decoration:none; font-size:.9rem; }
+    .side-item:hover { background:#16243d; } .side-item.on { background:#1b2c4a; }
+    .side-grp { font-size:.68rem; letter-spacing:.08em; text-transform:uppercase; color:var(--lbl); margin:.9rem .5rem .25rem; }
+    .anl-row { display:flex; align-items:center; justify-content:space-between; gap:.75rem; background:var(--card); border:1px solid var(--line); border-radius:.65rem; padding:.8rem .9rem; color:var(--fg); text-decoration:none; }
+    .anl-row b { display:block; font-size:.95rem; } .anl-row span.k { display:block; font-size:.8rem; color:var(--lbl); margin-top:.1rem; }
+    .pcard { background:var(--card); border:1px solid var(--line); border-radius:.65rem; padding:.7rem .85rem; }
+    .pcard .h { color:var(--lbl); font-size:.78rem; display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
+    .pcard .v { font-size:1.5rem; font-weight:700; font-variant-numeric:tabular-nums; line-height:1.25; }
+    .pcard .v small { font-size:.78rem; color:var(--lbl); font-weight:400; margin-left:.2rem; }
+    .pcard .row { display:flex; align-items:baseline; justify-content:space-between; gap:.5rem; padding:.2rem 0; border-top:1px solid #1a2d4d; }
+    .pcard .row:first-of-type { border-top:0; }
+    .pcard .row .l { color:var(--lbl); font-size:.85rem; } .pcard .row .r { font-weight:600; font-variant-numeric:tabular-nums; }
+    .pcard .hint { color:var(--lbl); font-size:.72rem; margin-top:.25rem; }
+    .tab { padding:.4rem .9rem; border-radius:999px; border:1px solid var(--line); color:var(--lbl); font-size:.85rem; background:transparent; }
+    .tab.on { background:#1b2c4a; color:var(--fg); border-color:#33507e; }
+    .sw { font-size:.78rem; font-weight:600; padding:.3rem .8rem; border-radius:.45rem; border:1px solid #33507e; background:#16243d; color:var(--fg); }
+    .sw:disabled { opacity:.5; }
+    .sw.an { background:#14361f; border-color:#22c55e; color:#86efac; }
+    .flex-wrap { flex-wrap:wrap; }
+    .live { font-size:.78rem; padding:.2rem .6rem; border-radius:999px; background:#1e2b45; color:var(--fg); white-space:nowrap; }
+    .live .dot { margin-right:.35rem; vertical-align:middle; }
+    .banner { background:#2a1d0a; border:1px solid #7c5a14; color:#fcd34d; border-radius:.5rem; padding:.5rem .8rem; font-size:.85rem; }
+    .schema-box { background:var(--bg); border:1px solid var(--line); border-radius:.75rem; padding:.5rem; }
+    .schema-box svg { width:100%; height:auto; display:block; max-height:calc(100dvh - 190px); }
+    .schema-box.hoch svg { max-width:460px; margin:0 auto; max-height:none; }
+
+    /* SVG-Schema (Klassen der Anlagenbilder in img/anlagen/) */
+    svg .lbl { fill:#8aa0bd; font-size:13px; } svg .unit { fill:#6b809e; font-size:12px; }
+    svg .val { fill:#eaf2ff; font-weight:700; font-variant-numeric:tabular-nums; }
+    svg .card { fill:#101c33; stroke:#21385c; stroke-width:1.5; } svg .cardttl { fill:#9fb4d2; font-size:13px; font-weight:600; }
+    svg .pipe { stroke:#3b5a86; stroke-width:6; fill:none; stroke-linecap:round; stroke-linejoin:round; }
+    svg .lead { stroke:#3b5a86; stroke-width:1.5; stroke-dasharray:3 3; }
+    svg .link { fill:#7dd3fc; font-size:12px; cursor:pointer; text-decoration:underline; }
+    svg .ind { fill:#475569; } svg .ind.an { fill:#22c55e; } svg .ind.hot.an { fill:#fb923c; }
+    svg .ind[data-stufe="ok"] { fill:#22c55e; } svg .ind[data-stufe="warn"] { fill:#f59e0b; } svg .ind[data-stufe="alarm"] { fill:#ef4444; }
+    svg .val.an { fill:#22c55e; } svg .val.okgruen[data-stufe="ok"] { fill:#22c55e; }
+    svg [data-stufe="warn"].val, svg .val [data-stufe="warn"] { fill:#f59e0b; } svg [data-stufe="alarm"].val, svg .val [data-stufe="alarm"] { fill:#ef4444; }
+    svg .glow { opacity:0; transition:opacity .4s; } svg .glow.an { opacity:.9; }
+    svg .coil { stroke:#7a8aa3; } svg .coil.an { stroke:#fb923c; }
+    svg .fluss .pf-ein, svg .fluss .pf-bezug { display:none; }
+    svg .fluss.neg .pf-ein { display:block; fill:#22c55e; } svg .fluss.pos .pf-bezug { display:block; fill:#ef4444; }
+    svg .fluss.neg line { stroke:#22c55e; } svg .fluss.pos line { stroke:#ef4444; }
+    svg .richt.neg { fill:#22c55e; } svg .richt.pos { fill:#ef4444; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+  <nav id="main-nav" class="bg-white shadow-lg sticky top-0 z-50"></nav>
+  <script src="/js/nav.js?v=3"></script>
+  <script>RosenwegNav.init({ active: 'anlagen', basePath: '/' });</script>
+
+  <main id="anl-app" class="flex flex-col">
+    <section class="hmi-bar">
+      <div class="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+        <div>
+          <h1 class="text-lg md:text-xl font-semibold">Steuerung &amp; Anlagen</h1>
+          <p class="text-xs" style="color:var(--lbl)">Live-Ansichten der Haustechnik</p>
+        </div>
+        <div id="login-container"></div>
+      </div>
+    </section>
+
+    <div id="meldung" class="max-w-7xl mx-auto w-full px-4 pt-3 hidden"></div>
+
+    <div class="max-w-7xl mx-auto w-full px-3 md:px-4 py-3 md:grid md:gap-4 flex-1" style="grid-template-columns:240px minmax(0,1fr)">
+      <!-- Anlagenliste: Seitenleiste (Computer) bzw. Übersicht (Smartphone) -->
+      <aside id="liste" aria-label="Anlagen"></aside>
+      <!-- Detail -->
+      <section id="detail" class="min-w-0"></section>
+    </div>
+  </main>
+
+  <script>
+  (function () {
+    'use strict';
+    var $ = function (id) { return document.getElementById(id); };
+    var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+    var mq = window.matchMedia('(max-width:767px)');
+    var STATUS = { ok: 'OK', warn: 'ACHTUNG', alarm: 'ALARM', 'keine-verbindung': 'KEINE VERBINDUNG' };
+
+    var liste = [];            // sichtbare Anlagen (GET /api/anlagen)
+    var angemeldet = false;
+    var meta = {};             // id -> Register-Eintrag (GET /api/anlagen/:id)
+    var stand = {};            // id -> letzter Stand
+    var aktiv = null;          // gewählte Anlage (Hash)
+    var tab = 'werte';         // Smartphone: werte | schema
+    var svgCache = {};
+    var stream = null;         // { ctl, id }
+    var letzteMeldung = 0;
+
+    function api(pfad, opt) {
+      var h = {};
+      var t = typeof AuthentikAuth !== 'undefined' && AuthentikAuth.getToken();
+      if (t) h.Authorization = 'Bearer ' + t;
+      if (opt && opt.body) h['Content-Type'] = 'application/json';
+      return fetch(pfad, { method: (opt && opt.method) || 'GET', headers: h, body: opt && opt.body, cache: 'no-store' });
+    }
+    function hinweis(text) {
+      var m = $('meldung');
+      if (!text) { m.classList.add('hidden'); m.innerHTML = ''; return; }
+      m.classList.remove('hidden'); m.innerHTML = '<div class="banner">' + esc(text) + '</div>';
+    }
+
+    // ── Liste ──────────────────────────────────────────────────────
+    function rang(a) { return { alarm: 0, warn: 1, 'keine-verbindung': 2, ok: 3 }[a.status]; }
+    function kurzText(a) {
+      return a.kurz.map(function (k) { return esc(k.label) + ' ' + esc(k.t) + (k.einheit ? ' ' + esc(k.einheit) : '') + (k.r ? ' (' + esc(k.r) + ')' : ''); }).join(' · ');
+    }
+    function renderListe() {
+      var el = $('liste');
+      if (!liste.length) {
+        el.innerHTML = '<p class="text-sm" style="color:var(--lbl)">' + (angemeldet ? 'Für deine Gruppe ist keine Anlage freigegeben.' : 'Bitte anmelden, um alle Anlagen zu sehen.') + '</p>';
+        return;
+      }
+      if (mq.matches) {
+        // Smartphone: Übersicht, was Aufmerksamkeit braucht, steht oben
+        var sortiert = liste.slice().sort(function (a, b) { return rang(a) - rang(b); });
+        el.innerHTML = '<div class="grid gap-2">' + sortiert.map(function (a) {
+          return '<a class="anl-row" href="#' + esc(a.id) + '"><div><b>' + esc(a.name) + '</b><span class="k">' + kurzText(a) + '</span></div>' +
+            '<span class="pill ' + esc(a.status) + '">' + esc(STATUS[a.status] || a.status) + '</span></a>';
+        }).join('') + '</div>';
+        return;
+      }
+      var gruppen = {}, reihe = [];
+      liste.forEach(function (a) { if (!gruppen[a.haus_name]) { gruppen[a.haus_name] = []; reihe.push(a.haus_name); } gruppen[a.haus_name].push(a); });
+      el.innerHTML = reihe.map(function (h) {
+        return '<div class="side-grp">' + esc(h) + '</div>' + gruppen[h].map(function (a) {
+          return '<a class="side-item' + (a.id === aktiv ? ' on' : '') + '" href="#' + esc(a.id) + '" title="' + esc(STATUS[a.status] || '') + '"><span>' + esc(a.name.replace(/ Rosenweg \d+$/, '')) +
+            '</span><span class="dot ' + esc(a.status) + '"></span></a>';
+        }).join('');
+      }).join('');
+    }
+    function ladeListe() {
+      return api('/api/anlagen').then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (d) {
+        liste = d.anlagen || []; angemeldet = !!d.angemeldet;
+        if (Date.now() - letzteMeldung > 0) hinweis(null);
+        renderListe();
+        if (!aktiv && !location.hash && !mq.matches && liste.length) { location.replace('#' + liste[0].id); }
+      }).catch(function () { hinweis('Die Anlagenliste ist gerade nicht erreichbar.'); });
+    }
+
+    // ── Detail ─────────────────────────────────────────────────────
+    function tcol(t) {
+      if (t == null) return '#475569';
+      var s = [[20, '#2563eb'], [40, '#06b6d4'], [55, '#f59e0b'], [75, '#dc2626']];
+      if (t <= s[0][0]) return s[0][1]; if (t >= s[3][0]) return s[3][1];
+      for (var i = 0; i < 3; i++) if (t >= s[i][0] && t <= s[i + 1][0]) return mix(s[i][1], s[i + 1][1], (t - s[i][0]) / (s[i + 1][0] - s[i][0]));
+      return '#475569';
+    }
+    function mix(a, b, f) {
+      var x = parseInt(a.slice(1), 16), y = parseInt(b.slice(1), 16);
+      var r = (x >> 16) + (((y >> 16) - (x >> 16)) * f), g = ((x >> 8) & 255) + ((((y >> 8) & 255) - ((x >> 8) & 255)) * f), c = (x & 255) + (((y & 255) - (x & 255)) * f);
+      return '#' + ((1 << 24) | (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(c)).toString(16).slice(1);
+    }
+
+    /** Werte in das Schema schreiben: data-wert (Text), data-an-wert, data-temp-wert, data-stufe-wert, data-vorz-wert, data-richtung-wert. */
+    function schemaFuellen(root, s) {
+      if (!root || !s) return;
+      var W = s.werte || {};
+      var q = function (a, f) { Array.prototype.forEach.call(root.querySelectorAll('[' + a + ']'), function (e) { f(e, W[e.getAttribute(a)]); }); };
+      q('data-wert', function (e, v) { e.textContent = v ? v.t : '–'; });
+      // Werte pro Wohnung nur für Angemeldete: ohne Anmeldung ausblenden, Hinweis zeigen
+      var mehr = !!(meta[aktiv] && meta[aktiv].mehr_nach_anmeldung);
+      Array.prototype.forEach.call(root.querySelectorAll('[data-nur-angemeldet]'), function (e) { e.style.display = mehr ? 'none' : ''; });
+      Array.prototype.forEach.call(root.querySelectorAll('[data-nur-anonym]'), function (e) { e.style.display = mehr ? '' : 'none'; });
+      q('data-an-wert', function (e, v) {
+        var ab = parseFloat(e.getAttribute('data-an-ab') || '0');
+        var an = !!v && (typeof v.w === 'boolean' ? v.w : (typeof v.w === 'number' && v.w > ab));
+        e.classList.toggle('an', an);
+      });
+      q('data-temp-wert', function (e, v) { e.setAttribute('stop-color', tcol(v && typeof v.w === 'number' ? v.w : null)); });
+      q('data-stufe-wert', function (e, v) { e.setAttribute('data-stufe', (v && v.s) || 'none'); });
+      q('data-vorz-wert', function (e, v) {
+        var w = v && typeof v.w === 'number' ? v.w : 0;
+        e.classList.toggle('neg', w < 0); e.classList.toggle('pos', w > 0);
+      });
+      q('data-richtung-wert', function (e, v) {
+        e.textContent = v && v.r ? v.r : '';
+        e.classList.toggle('neg', !!v && typeof v.w === 'number' && v.w < 0); e.classList.toggle('pos', !!v && typeof v.w === 'number' && v.w > 0);
+      });
+    }
+    function linksPruefen(root) {
+      Array.prototype.forEach.call(root.querySelectorAll('a[data-link]'), function (a) {
+        var ok = liste.some(function (x) { return x.id === a.getAttribute('data-link'); });
+        a.style.display = ok ? '' : 'none';
+      });
+    }
+
+    function kartenHtml(m, s) {
+      var W = (s && s.werte) || {};
+      var gruppen = [], idx = {};
+      m.werte.forEach(function (v) {
+        var g = v.gruppe || v.label;
+        if (!(g in idx)) { idx[g] = gruppen.length; gruppen.push({ titel: g, werte: [] }); }
+        gruppen[idx[g]].werte.push(v);
+      });
+      return '<div class="grid gap-2 sm:grid-cols-2 md:grid-cols-3">' + gruppen.map(function (g) {
+        var stufe = null;
+        g.werte.forEach(function (v) { var x = W[v.key]; if (x && x.s && x.s !== 'ok' && (stufe !== 'alarm')) stufe = x.s; });
+        var kopf = '<div class="h"><span>' + esc(g.titel) + '</span>' + (stufe ? '<span class="pill ' + stufe + '">' + (STATUS[stufe]) + '</span>' : '') + '</div>';
+        var hint = g.werte.map(function (v) { return v.hinweis; }).filter(Boolean)[0];
+        var koerper;
+        if (g.werte.length === 1 && !g.werte[0].schaltbar) {
+          var v = g.werte[0], x = W[v.key] || { t: '–' };
+          koerper = '<div class="v">' + esc(x.t) + (v.einheit ? '<small>' + esc(v.einheit) + '</small>' : '') + (x.r ? '<small>' + esc(x.r) + '</small>' : '') + '</div>';
+        } else {
+          koerper = g.werte.map(function (v) {
+            var x = W[v.key] || { t: '–' };
+            var wert = esc(x.t) + (v.einheit && x.t !== '–' && v.typ !== 'bool' ? ' <small style="color:var(--lbl);font-weight:400">' + esc(v.einheit) + '</small>' : '');
+            var sw = v.schaltbar ? ' <button class="sw' + (x.w === true ? ' an' : '') + '" data-schalten="' + esc(v.key) + '" data-ziel="' + (x.w === true ? '0' : '1') + '">' + (x.w === true ? 'Ausschalten' : 'Einschalten') + '</button>' : '';
+            return '<div class="row"><span class="l">' + esc(v.label) + '</span><span class="r">' + wert + sw + '</span></div>';
+          }).join('');
+        }
+        return '<div class="pcard">' + kopf + koerper + (hint ? '<div class="hint">' + esc(hint) + '</div>' : '') + '</div>';
+      }).join('') + '</div>' + (m.mehr_nach_anmeldung ? '<p class="text-xs mt-2" style="color:var(--lbl)">Werte pro Wohnung nach Anmeldung.</p>' : '');
+    }
+
+    function schaltFeld(m, s) {
+      // Computer: Schalter unter dem Schema (das Schema selbst ist nur Anzeige)
+      var sw = m.werte.filter(function (v) { return v.schaltbar; });
+      if (!sw.length) return '';
+      var W = (s && s.werte) || {};
+      return '<div class="pcard mt-3"><div class="h"><span>Schalten (Technik)</span></div>' + sw.map(function (v) {
+        var x = W[v.key] || { t: '–' };
+        return '<div class="row"><span class="l">' + esc(v.label) + '</span><span class="r">' + esc(x.t) +
+          ' <button class="sw' + (x.w === true ? ' an' : '') + '" data-schalten="' + esc(v.key) + '" data-ziel="' + (x.w === true ? '0' : '1') + '">' + (x.w === true ? 'Ausschalten' : 'Einschalten') + '</button></span></div>';
+      }).join('') + '</div>';
+    }
+
+    // Schema-Bilder werden 7 Tage (immutable) zwischengespeichert: bei jeder Änderung an img/anlagen/*.svg hochzählen.
+    var SCHEMA_V = 2;
+    function svgLaden(datei) {
+      if (svgCache[datei]) return Promise.resolve(svgCache[datei]);
+      return fetch(datei + (datei.indexOf('?') < 0 ? '?' : '&') + 'v=' + SCHEMA_V).then(function (r) { if (!r.ok) throw new Error('Schema ' + r.status); return r.text(); }).then(function (t) { svgCache[datei] = t; return t; });
+    }
+
+    function stempel(s) {
+      var el = $('live-pill'); if (!el) return;
+      var ok = s && s.verbunden;
+      var zeit = s ? new Date(s.ts).toLocaleTimeString('de-CH') : '–';
+      el.innerHTML = '<span class="dot ' + (s ? esc(s.status) : 'keine-verbindung') + '"></span>' + (ok ? 'live · ' + zeit : 'keine Verbindung');
+    }
+
+    /** Werte, Banner, Karten und Schalter nachziehen, ohne das Schema neu aufzubauen. */
+    function teilUpdate() {
+      var m = meta[aktiv], s = stand[aktiv];
+      if (!m) return;
+      stempel(s);
+      var v = $('verb');
+      if (v) v.innerHTML = (s && !s.verbunden) ? '<div class="banner mb-2">Keine Verbindung zur Anlage. Die Werte erscheinen wieder, sobald sie erreichbar ist.</div>' : '';
+      var k = $('karten'); if (k) k.innerHTML = kartenHtml(m, s);
+      var sf = $('schaltfeld'); if (sf) sf.innerHTML = schaltFeld(m, s);
+      var box = $('schema'); if (box && box.firstChild) schemaFuellen(box, s);
+    }
+
+    function renderDetail() {
+      var d = $('detail');
+      var a = liste.filter(function (x) { return x.id === aktiv; })[0];
+      if (mq.matches && !aktiv) { d.innerHTML = ''; return; }
+      if (!aktiv) { d.innerHTML = '<p class="text-sm" style="color:var(--lbl)">Bitte links eine Anlage wählen.</p>'; return; }
+      if (!a) { d.innerHTML = '<div class="pcard"><b>Keine Berechtigung oder unbekannte Anlage.</b><p class="text-sm mt-1" style="color:var(--lbl)">' + (angemeldet ? 'Für deine Gruppe ist diese Anlage nicht freigegeben.' : 'Bitte anmelden.') + '</p></div>'; return; }
+      var m = meta[aktiv], s = stand[aktiv];
+      if (!m) { d.innerHTML = '<p class="text-sm" style="color:var(--lbl)">Lade …</p>'; return; }
+      var mob = mq.matches;
+      var kopf = '<div class="flex flex-wrap items-center justify-between gap-2 mb-2">' +
+        '<div class="flex items-center gap-2 min-w-0">' + (mob ? '<a href="#" id="zurueck" class="text-lg px-1" aria-label="Zurück zur Übersicht">‹</a>' : '') +
+        '<h2 class="font-semibold">' + esc(m.name) + '</h2></div>' +
+        '<div class="flex items-center gap-2 flex-none">' + (m.technik_link ? '<a class="text-xs underline" style="color:#7dd3fc" href="' + esc(m.technik_link) + '" target="_blank" rel="noopener">Technik-HMI ↗</a>' : '') +
+        '<span class="live" id="live-pill"></span></div></div>';
+      var tabs = '';
+      var inhalt;
+      if (mob) {
+        tabs = '<div class="flex gap-2 mb-2"><button class="tab' + (tab === 'werte' ? ' on' : '') + '" data-tab="werte">Werte</button><button class="tab' + (tab === 'schema' ? ' on' : '') + '" data-tab="schema">Schema</button></div>';
+        inhalt = tab === 'werte' ? '<div id="karten"></div>' : '<div class="schema-box hoch" id="schema"></div>';
+      } else {
+        inhalt = '<div class="schema-box" id="schema"></div><div id="schaltfeld"></div>';
+      }
+      d.innerHTML = kopf + '<div id="verb"></div>' + tabs + inhalt;
+      teilUpdate();
+      var box = $('schema');
+      if (box) {
+        var f = mob ? m.schema.hochformat : m.schema;
+        svgLaden(f.datei).then(function (t) {
+          if (aktiv !== m.id || $('schema') !== box) return;
+          box.innerHTML = t; schemaFuellen(box, stand[m.id]); linksPruefen(box);
+        }).catch(function () { box.innerHTML = '<p class="text-sm p-3" style="color:var(--lbl)">Das Schema konnte nicht geladen werden.</p>'; });
+      }
+    }
+
+    /** Neuer Stand: nur Werte, Anzeige und Liste aktualisieren (kein Neuaufbau des Schemas). */
+    function standNeu(id, s) {
+      stand[id] = s;
+      var l = liste.filter(function (x) { return x.id === id; })[0];
+      if (l) { l.status = s.status; l.verbunden = s.verbunden; }
+      if (id !== aktiv) return;
+      teilUpdate();
+      renderListe();
+    }
+
+    // ── Live (SSE über fetch, damit der Anmelde-Header mitgeht) ────
+    function streamStop() { if (stream) { stream.ctl.abort(); stream = null; } }
+    function streamStart(id) {
+      streamStop();
+      var ctl = new AbortController(), mein = { ctl: ctl, id: id };
+      stream = mein;
+      var wartezeit = 2000;
+      (function verbinden() {
+        if (stream !== mein) return;
+        var h = {}, t = typeof AuthentikAuth !== 'undefined' && AuthentikAuth.getToken();
+        if (t) h.Authorization = 'Bearer ' + t;
+        var letzter = Date.now();
+        var wach = setInterval(function () { if (Date.now() - letzter > 12000) { clearInterval(wach); ctl.abort(); } }, 4000);
+        fetch('/api/anlagen/' + encodeURIComponent(id) + '/live', { headers: h, signal: ctl.signal, cache: 'no-store' }).then(function (r) {
+          if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+          var rd = r.body.getReader(), dec = new TextDecoder(), puffer = '';
+          wartezeit = 2000;
+          return (function lesen() {
+            return rd.read().then(function (x) {
+              if (x.done) return;
+              letzter = Date.now();
+              puffer += dec.decode(x.value, { stream: true });
+              var teile = puffer.split('\n\n'); puffer = teile.pop();
+              teile.forEach(function (blk) {
+                var m = /^data: (.*)$/m.exec(blk);
+                if (m) { try { standNeu(id, JSON.parse(m[1])); } catch (e) { /* defekter Block */ } }
+              });
+              return lesen();
+            });
+          })();
+        }).catch(function () { /* Abbruch oder Fehler: unten neu verbinden */ }).then(function () {
+          clearInterval(wach);
+          if (stream !== mein) return;
+          var s = stand[id];
+          if (s && s.verbunden) { s = Object.assign({}, s, { verbunden: false, status: 'keine-verbindung', status_text: 'Keine Verbindung' }); standNeu(id, s); }
+          ctl = new AbortController(); mein.ctl = ctl;
+          setTimeout(verbinden, wartezeit); wartezeit = Math.min(wartezeit * 2, 15000);
+        });
+      })();
+    }
+
+    // ── Routing (Hash) ─────────────────────────────────────────────
+    function route() {
+      var id = decodeURIComponent((location.hash || '').replace(/^#/, ''));
+      aktiv = id || null;
+      tab = 'werte';
+      renderListe(); renderDetail();
+      document.body.dataset.ansicht = aktiv ? 'detail' : 'liste';
+      $('liste').style.display = (mq.matches && aktiv) ? 'none' : '';
+      $('detail').style.display = (mq.matches && !aktiv) ? 'none' : '';
+      streamStop();
+      if (!aktiv) return;
+      api('/api/anlagen/' + encodeURIComponent(aktiv)).then(function (r) {
+        if (r.status === 401 || r.status === 403 || r.status === 404) return null;
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      }).then(function (d) {
+        if (!d) { renderDetail(); return; }
+        meta[d.anlage.id] = d.anlage; stand[d.anlage.id] = d.stand;
+        if (aktiv !== d.anlage.id) return;
+        renderDetail(); streamStart(d.anlage.id);
+      }).catch(function () { hinweis('Die Anlage ist gerade nicht erreichbar.'); });
+    }
+
+    // ── Bedienung ──────────────────────────────────────────────────
+    document.addEventListener('click', function (e) {
+      var t = e.target.closest('[data-tab]');
+      if (t) { tab = t.getAttribute('data-tab'); renderDetail(); return; }
+      if (e.target.closest('#zurueck')) { e.preventDefault(); location.hash = ''; history.replaceState(null, '', location.pathname); route(); return; }
+      var a = e.target.closest('a[data-link]');
+      if (a) { e.preventDefault(); location.hash = '#' + a.getAttribute('data-link'); return; }
+      var b = e.target.closest('[data-schalten]');
+      if (b && !b.disabled) {
+        var key = b.getAttribute('data-schalten'), an = b.getAttribute('data-ziel') === '1';
+        var v = meta[aktiv].werte.filter(function (x) { return x.key === key; })[0];
+        if (!window.confirm((an ? 'Einschalten: ' : 'Ausschalten: ') + v.label + '?')) return;
+        b.disabled = true;
+        api('/api/anlagen/' + encodeURIComponent(aktiv) + '/schalten', { method: 'POST', body: JSON.stringify({ key: key, wert: an }) }).then(function (r) {
+          if (!r.ok) return r.json().catch(function () { return {}; }).then(function (j) { throw new Error(j.error || ('Fehler ' + r.status)); });
+          hinweis(null);
+        }).catch(function (err) { hinweis('Schalten nicht möglich: ' + err.message); b.disabled = false; });
+      }
+    });
+    window.addEventListener('hashchange', route);
+    (mq.addEventListener ? mq.addEventListener.bind(mq, 'change') : mq.addListener.bind(mq))(function () { renderListe(); route(); });
+    setInterval(function () { if (!document.hidden) ladeListe().then(function () { if (aktiv) renderDetail(); }); }, 20000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden && aktiv) streamStart(aktiv); });
+
+    // ── Start ──────────────────────────────────────────────────────
+    function start() {
+      ladeListe().then(route);
+    }
+    AuthentikAuth.init({ requireAuth: false, onLogin: start }).then(function (user) {
+      if (!user) AuthentikAuth.createLoginButton('login-container');
+      start();
+    }).catch(function () { start(); });
+  })();
+  </script>
+</body>
+</html>

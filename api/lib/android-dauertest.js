@@ -1,23 +1,20 @@
 // Android-Dauertest der Rosenweg-Apps (CT 149, noc/android-dauertest): reine Logik.
 //
 // Der CT schickt nach jedem Lauf einen POST mit dem Ergebnis je App (ok/Grund,
-// Version, Schirmbild). Hier wird geprüft, was ankommt, und entschieden, wann
-// die Technik eine Meldung bekommt (Entscheid Stefan 27.11.2026):
-//   - rot: nach zweimal rot in Folge; sofort beim ersten Rot, wenn die Version
-//     gegenüber dem letzten Lauf neu ist (gerade erschienenes Release)
-//   - wieder grün: einmal, wenn vorher rot gemeldet wurde
-//   - Prüfer still: kein Lauf seit CT_STILL_MS -> einmal melden
-// Die Routen (routes/android-dauertest.js) machen Datenbank und Versand.
+// Version, Schirmbild). Hier wird geprüft, was ankommt, und der Stand fürs NOC
+// gerechnet. Seit dem 5.12.2026 (Entscheid Stefan) meldet der Dauertest nichts
+// mehr per WhatsApp oder Mail: der Stand steht nur im NOC. Der Emulator ist
+// seither das geteilte Test-Telefon und läuft einmal pro Nacht.
+// Die Routen (routes/android-dauertest.js) machen die Datenbank.
 
 const KENNUNG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const PAKET = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+){1,8}$/;
 const PNG_KOPF = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MAX_APPS = 60;
 const MAX_BILD = 3 * 1024 * 1024;
-// Läuft stündlich: älter als 2 h = Prüfer selbst kaputt (grau im NOC),
-// nach 3 h eine Meldung an die Technik.
-const ALT_MS = 2 * 60 * 60 * 1000;
-const CT_STILL_MS = 3 * 60 * 60 * 1000;
+// Läuft einmal pro Nacht: älter als 26 h = eine Nacht ohne Lauf (grau im NOC) -
+// Prüfer kaputt oder das Telefon war die ganze Zeit belegt.
+const ALT_MS = 26 * 60 * 60 * 1000;
 
 const text = (v, max) => (v == null ? '' : String(v)).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
 
@@ -61,25 +58,11 @@ function eingabePruefen(body) {
 }
 
 // Neuer Zustand einer App aus dem vorherigen (Zeile aus der Tabelle oder null)
-// und dem neuen Ergebnis. meldung: null | 'rot' | 'gruen'.
+// und dem neuen Ergebnis: wie oft in Folge rot (steht im NOC), Version bleibt
+// stehen, wenn der Lauf keine nennen konnte (Download kaputt).
 function bewerten(vorher, neu) {
   const version = neu.version || vorher?.version || '';
-  if (neu.ok) {
-    return { rot_in_folge: 0, alarmiert: false, version, meldung: vorher?.alarmiert ? 'gruen' : null, neues_release: false };
-  }
-  const rot = (vorher?.rot_in_folge || 0) + 1;
-  // Neues Release: eine andere Version als beim letzten Lauf. Ohne vorherigen
-  // Lauf (App neu im Test) zählt das nicht - sonst meldet jede neue App sofort.
-  const neuesRelease = !!(vorher && vorher.version && neu.version && vorher.version !== neu.version);
-  const melden = !vorher?.alarmiert && (rot >= 2 || neuesRelease);
-  return { rot_in_folge: rot, alarmiert: !!vorher?.alarmiert || melden, version, meldung: melden ? 'rot' : null, neues_release: neuesRelease };
-}
-
-function meldungText(app, art, { rot_in_folge = 1, neuesRelease = false } = {}) {
-  const wer = `${app.name}${app.version ? ' ' + app.version : ''}`;
-  if (art === 'gruen') return `✅ Android-Dauertest: ${wer} ist wieder grün.`;
-  const warum = neuesRelease && rot_in_folge === 1 ? 'gleich nach dem neuen Release' : `${rot_in_folge}× in Folge`;
-  return `🔴 Android-Dauertest: ${wer} rot (${warum}).\n${app.grund || ''}\nSchirmbild im NOC (ISP-Admin, Abschnitt Apps).`;
+  return { rot_in_folge: neu.ok ? 0 : (vorher?.rot_in_folge || 0) + 1, version };
 }
 
 // Für das NOC: Ampel und Liste. zeilen = Tabelle ohne Schirmbild.
@@ -109,4 +92,4 @@ function oeffentlich(z) {
   return { ...z, apps: z.apps.map(a => ({ ...a, grund: a.ok ? null : 'rot', schirmbild: false })) };
 }
 
-module.exports = { eingabePruefen, bewerten, meldungText, zusammenfassung, oeffentlich, ALT_MS, CT_STILL_MS, MAX_BILD };
+module.exports = { eingabePruefen, bewerten, zusammenfassung, oeffentlich, ALT_MS, MAX_BILD };

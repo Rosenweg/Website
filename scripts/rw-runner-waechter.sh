@@ -83,6 +83,7 @@ export FSTRIM_MIN="${FSTRIM_MIN:-60}" IO_MAX="${IO_MAX:-15}" NOT_AB="${NOT_AB:-8
 export DAEMON_MAX_MIN="${DAEMON_MAX_MIN:-60}" MEM_MAX="${MEM_MAX:-90}" FSTRIM_SPERRE_MIN="${FSTRIM_SPERRE_MIN:-5}" FSTRIM_TIMEOUT_S="${FSTRIM_TIMEOUT_S:-600}"
 export GRADLE_JVMARGS="${GRADLE_JVMARGS:--Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC}" KOTLIN_JVMARGS="${KOTLIN_JVMARGS:--Xmx1536m}" GRADLE_WORKERS="${GRADLE_WORKERS:-4}"
 export GRADLE_PRUEF_MIN="${GRADLE_PRUEF_MIN:-60}"
+export WIN_AUFR_MIN="${WIN_AUFR_MIN:-5}"
 [ -r "$APP_KEY" ] || { echo "rw-runner-waechter: App-Schluessel $APP_KEY fehlt" >&2; exit 1; }
 mkdir -p "$(dirname "$STATE")"
 
@@ -442,6 +443,34 @@ def messen_vm(vmid):
     except ValueError:
         return None
 
+# ── Windows-Runner aufraeumen (03.12.2026) ──
+# Abgebrochene Jobs lassen Prozesse zurueck, die _work\_temp sperren; der naechste setup-msys2 bricht
+# dann ab ("msys64 already exists"). Ohne laufenden Job werden deshalb Reste beendet, aber NUR:
+# Besitzer gh-runner UND Programm unter C:\actions-runner\_work UND aelter als 10 Minuten.
+# gh-runner ist auf der VM am Desktop angemeldet: nie pauschal nach Konto beenden. C:\msys64 (feste
+# Installation) und Git bleiben unberuehrt. Geloescht wird hier nichts (liefe als SYSTEM, Gefahr durch
+# Verknuepfungen); _temp leert der Runner beim naechsten Job selbst.
+WIN_PS = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+if (Get-Process -Name Runner.Worker) { 'BUSY'; exit }
+$grenze = (Get-Date).AddMinutes(-10)
+foreach ($p in @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like 'C:\actions-runner\_work\*' -and $_.CreationDate -lt $grenze })) {
+  if ((Invoke-CimMethod -InputObject $p -MethodName GetOwner).User -ne 'gh-runner') { continue }
+  if (Get-Process -Name Runner.Worker) { 'BUSY'; exit }
+  Stop-Process -Id $p.ProcessId -Force
+  'BEENDET ' + $p.Name + ' (' + $p.ProcessId + ') ' + $p.ExecutablePath
+}
+"""
+
+def win_aufraeumen(vmid):
+    """Gibt Zeilen der VM zurueck (BUSY oder BEENDET ...)."""
+    enc = base64.b64encode(WIN_PS.encode("utf-16-le")).decode()
+    p = subprocess.run(["qm", "guest", "exec", vmid, "--timeout", "40", "--", "powershell", "-NoProfile",
+                        "-NonInteractive", "-EncodedCommand", enc], capture_output=True, text=True, timeout=55)
+    if p.returncode != 0:
+        raise RuntimeError("qm guest exec: %s" % (p.stderr.strip()[:200] or p.returncode))
+    return [z.strip() for z in json.loads(p.stdout or "{}").get("out-data", "").splitlines() if z.strip()]
+
 # ── Jobs: laufende und wartende, mit Fortschritt ──
 def iso(t):
     return calendar.timegm(time.strptime(t, "%Y-%m-%dT%H:%M:%SZ")) if t else None
@@ -521,16 +550,24 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
     """Fuehrt die Warteschlange. Gibt den Bericht fuer das NOC zurueck (oder None)."""
     rel = zustand.setdefault("_rel", {"apps": {}, "laeuft": {}, "uebersprungen": {}, "letzte": None, "repos": [], "repos_zeit": 0, "pruef_zeit": 0})
     aktiv = E["RELEASE_QUEUE"] == "1"
-    # 1. Flutter-App-Repos (Aufrufer von basis app.yml), stuendlich neu bestimmen
-    if now - rel["repos_zeit"] > 3600 or not rel["repos"]:
+    # 1. Flutter-App-Repos (Aufrufer von basis app.yml), stuendlich neu bestimmen.
+    # Nur echte Aufrufer: eine nicht auskommentierte uses:-Zeile. rosenweg-basis selbst
+    # nennt den Aufruf nur im Kommentar und hat kein workflow_dispatch mit veroeffentlichen
+    # (07.12.2026: stand faelschlich in der Reihe, Start 422, alle Releases seit 06.12. blockiert).
+    aufrufer = re.compile(r"^[ \t-]*uses:[ \t]*Rosenweg/rosenweg-basis/\.github/workflows/app\.yml@", re.M)
+    if now - rel["repos_zeit"] > 3600 or not rel["repos"] or rel.get("repos_regel") != 2:
         liste = []
         for repo in repos:
+            if repo == "rosenweg-basis": continue
             try:
                 d = api("/repos/%s/%s/contents/.github/workflows/%s" % (ORG, repo, E["RELEASE_WORKFLOW"]), tok, etag=True)
-                if "rosenweg-basis/.github/workflows/app.yml@" in b64dec(d.get("content", "")): liste.append(repo)
+                if aufrufer.search(b64dec(d.get("content", ""))): liste.append(repo)
             except RuntimeError:
                 pass   # 404: kein solcher Workflow
-        rel["repos"], rel["repos_zeit"] = liste, now
+        rel["repos"], rel["repos_zeit"], rel["repos_regel"] = liste, now, 2
+        # Was nicht (mehr) in der Reihe steht, wartet auch nicht mehr
+        for r in [r for r in rel["apps"] if r not in liste]:
+            del rel["apps"][r]
     # 2. Faellige Versionen (alle RELEASE_PRUEF_S): pubspec-Version ohne Tag
     if now - rel["pruef_zeit"] >= int(E["RELEASE_PRUEF_S"]):
         rel["pruef_zeit"] = now
@@ -596,8 +633,16 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
             seit, repo, tag = wartend.pop(0)
             if TROCKEN:
                 log("Release wuerde starten: %s %s (faellig seit %s)" % (repo, tag, seit)); break
-            if not release_starten(tok, repo, tag, rel):
-                hinweis = "Start nicht moeglich (Berechtigung Actions: Write der GitHub-App?)"; break
+            code = release_starten(tok, repo, tag, rel)
+            if code is True: continue
+            if code in (404, 422):
+                # Workflow kennt kein workflow_dispatch/veroeffentlichen: nur diese App ueberspringen,
+                # die Reihe geht weiter (sonst haelt eine App alle anderen auf)
+                rel["uebersprungen"]["%s %s" % (repo, tag)] = {"repo": repo, "tag": tag, "seit": seit, "url": None,
+                                                              "grund": "Start HTTP %s" % code}
+                log("Release %s %s uebersprungen: Start HTTP %s (workflow_dispatch mit veroeffentlichen?)" % (repo, tag, code), err=True)
+                continue
+            hinweis = "Start nicht moeglich (Berechtigung Actions: Write der GitHub-App?)"; break
     else:
         hinweis = "Warteschlange ausgeschaltet (RELEASE_QUEUE=0): Releases starten wie bisher beim Merge"
     return {"aktiv": aktiv, "parallel_max": parallel, "hinweis": hinweis,
@@ -607,7 +652,7 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
             "letzte": rel["letzte"]}
 
 def release_starten(tok, repo, tag, rel, versuche=0):
-    """workflow_dispatch mit veroeffentlichen=true am Zweig main. False bei Fehler."""
+    """workflow_dispatch mit veroeffentlichen=true am Zweig main. True, sonst der HTTP-Code (oder False)."""
     daten = json.dumps({"ref": E["RELEASE_BRANCH"], "inputs": {"veroeffentlichen": "true"}}).encode()
     r = urllib.request.Request("https://api.github.com/repos/%s/%s/actions/workflows/%s/dispatches" % (ORG, repo, E["RELEASE_WORKFLOW"]),
         data=daten, method="POST", headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json",
@@ -617,6 +662,9 @@ def release_starten(tok, repo, tag, rel, versuche=0):
         urllib.request.urlopen(r, timeout=30).read()
     except urllib.error.HTTPError as e:
         log("Release-Start %s %s: HTTP %s" % (repo, tag, e.code), err=True)
+        return e.code
+    except urllib.error.URLError as e:
+        log("Release-Start %s %s: %s" % (repo, tag, e.reason), err=True)
         return False
     rel["laeuft"][repo] = {"tag": tag, "seit": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time())), "versuche": versuche, "run_id": None}
     schalten("Release gestartet: %s %s%s" % (repo, tag, " (zweiter Versuch)" if versuche else ""))
@@ -778,6 +826,17 @@ try:
                 gradle_grenzen(ip, ct, im_ct)
         except Exception as e:
             log("Wache CT %s: %s" % (ct, e), err=True)
+    # Windows-Runner: alle WIN_AUFR_MIN Minuten, nur wenn die API ihn nicht busy meldet (03.12.2026)
+    try:
+        wz = zustand.setdefault("_win", {})
+        win_busy = any(inf.get("busy") for inf in api_runner.values()
+                       if "rosenweg-windows" in [l["name"] for l in inf.get("labels", [])])
+        if not TROCKEN and not win_busy and now - wz.get("zuletzt", 0) >= int(E["WIN_AUFR_MIN"]) * 60:
+            wz["zuletzt"] = now
+            for z in win_aufraeumen(E["WIN_VM"]):
+                if z != "BUSY": log("win-runner aufgeraeumt: %s" % z)
+    except Exception as e:
+        log("win-runner aufraeumen: %s" % e, err=True)
     # fstrim je Runner-CT hoechstens alle FSTRIM_MIN Minuten (01.12.2026): laeuft im Betrieb,
     # loescht nichts, gibt geloeschte Bloecke an den Thin-Pool zurueck (am 01.12. 17 GB auf pve2).
     for ip, ct in dict.fromkeys((r["ip"], r["ct"]) for r in runner):

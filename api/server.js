@@ -12567,6 +12567,10 @@ app.use('/api/raum-qr', require('./routes/raum-qr'));
 const salz = require('./routes/salz');
 app.use('/api/salz', salz.salzRouter({ rateLimitGuard }));
 
+// ANLAGEN-ANSICHT (Steuerung & Anlagen: Heizung, Solar, Enthärtung) -> routes/anlagen.js, Register anlagen.json
+const anlagenRoute = require('./routes/anlagen');
+app.use('/api/anlagen', anlagenRoute.anlagenRouter({ rateLimitGuard }));
+
 // SICHERUNGEN: PBS-Übersicht und PC-Sicherungen per Netzstart -> routes/sicherungen.js (sicherungen.html)
 const sicherungen = require('./routes/sicherungen');
 app.use('/api/sicherungen', sicherungen.sicherungenRouter({ pveAPI }));
@@ -19341,6 +19345,11 @@ async function ankuendigungenVeroeffentlichen() {
     haeuser: z.haeuser || [], by: z.von || '', ts: new Date(z.erstellt).getTime(),
   }));
   c.publish('display/announcements', JSON.stringify(liste), { qos: 1, retain: true });
+  // Nicht auf das eigene Echo vom Broker warten: am 2. Dezember kam es nach
+  // einer Neuverbindung nicht mehr an, und /api/display/stand (Kiosk-Seiten,
+  // Chromecasts) zeigte stundenlang die alte Liste, obwohl der Broker die neue
+  // hatte. Der Stand, den wir gerade senden, ist per Definition der richtige.
+  displayCache.announcements = liste;
 
   // Der alte Kanal: die erste aktive, sonst leer.
   const erste = liste[0];
@@ -19370,6 +19379,7 @@ app.post('/api/display/ankuendigungen', authMiddleware, requireMqttTechnik, asyn
     // Beide Achsen der Bedienung zu einer Hausliste. Leer heisst: alle.
     const haeuser = haeuserAusAuswahl({ stwegs: req.body?.stwegs, haeuser: req.body?.haeuser });
     const bis = req.body?.bis ? new Date(req.body.bis) : null;
+    if (bis && !isNaN(bis) && bis <= new Date()) return res.status(400).json({ error: '„Anzeigen bis“ liegt in der Vergangenheit' });
     const r = await pool.query(
       `INSERT INTO display_ankuendigungen (text, pdf, scroll, haeuser, von, bis)
        VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
@@ -19378,6 +19388,43 @@ app.post('/api/display/ankuendigungen', authMiddleware, requireMqttTechnik, asyn
        bis && !isNaN(bis) ? bis : null]);
     const liste = await ankuendigungenVeroeffentlichen();
     res.json({ ok: true, id: Number(r.rows[0].id), aktiv: liste.length });
+  } catch (e) { res.status(500).json({ error: fehlerFuerClient(e) }); }
+});
+
+// PATCH /api/display/ankuendigungen/:id  { aktiv?, bis? }
+//
+// Ausblenden statt löschen: Zeile und Aushang bleiben, und sie lässt sich
+// später wieder einblenden. 'bis' setzt das Ende neu oder löscht es (null).
+app.patch('/api/display/ankuendigungen/:id', authMiddleware, requireMqttTechnik, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Ungültige ID' });
+    const setzen = [];
+    const werte = [];
+    const body = req.body || {};
+    if ('aktiv' in body) {
+      if (typeof body.aktiv !== 'boolean') return res.status(400).json({ error: 'aktiv muss true oder false sein' });
+      werte.push(body.aktiv);
+      setzen.push('aktiv = $' + werte.length);
+    }
+    if ('bis' in body) {
+      let bis = null;
+      if (body.bis !== null && body.bis !== '') {
+        bis = new Date(body.bis);
+        if (isNaN(bis)) return res.status(400).json({ error: 'Ungültiges Datum' });
+        if (bis <= new Date()) return res.status(400).json({ error: '„Anzeigen bis“ liegt in der Vergangenheit' });
+      }
+      werte.push(bis);
+      setzen.push('bis = $' + werte.length);
+    }
+    if (!setzen.length) return res.status(400).json({ error: 'Nichts zu ändern' });
+    werte.push(id);
+    const r = await pool.query(
+      'UPDATE display_ankuendigungen SET ' + setzen.join(', ') + ' WHERE id = $' + werte.length + ' RETURNING id, aktiv, bis',
+      werte);
+    if (!r.rows.length) return res.status(404).json({ error: 'Nicht gefunden' });
+    const liste = await ankuendigungenVeroeffentlichen();
+    res.json({ ok: true, ankuendigung: r.rows[0], laufend: (liste || []).length });
   } catch (e) { res.status(500).json({ error: fehlerFuerClient(e) }); }
 });
 
@@ -23588,7 +23635,8 @@ app.get('/api/isp/noc/public/dashboard', async (req, res) => {
   if (zugang === 'offen') {
     // Absenderdomaenen der Kunden sind kein Wandbild-Inhalt.
     const json = res.json.bind(res);
-    res.json = (o) => json(o && o.outbound ? { ...o, outbound: { ...o.outbound, top_senders: [] } } : o);
+    // Die Dienstwacht-Liste nennt Container und Dienste: auch kein Wandbild-Inhalt.
+    res.json = (o) => json(o && o.outbound ? { ...o, outbound: { ...o.outbound, top_senders: [] }, dienst_wacht: [] } : o);
   }
   return nocDashboardHandler(req, res);
 });
@@ -23830,9 +23878,13 @@ async function nocDashboardHandler(req, res) {
     // Was die Dienstwacht offen hat — die Zahl gehoert neben die anderen,
     // sonst schaut niemand hin. Ein leeres Feld ist die gute Nachricht.
     let befunde = 0;
+    let wachtListe = [];
     try {
       const b = await pool.query('SELECT count(*)::int AS n FROM dienst_wacht');
       befunde = b.rows[0]?.n || 0;
+      // Die Liste dazu: im NOC sieht man, was offen ist, ohne die Meldungen zusammenzusuchen.
+      wachtListe = (await pool.query(
+        `SELECT host, knoten, ebene, unit, zustand, seit FROM dienst_wacht ORDER BY seit DESC, host, unit LIMIT 300`)).rows;
     } catch {}
     const nc = await nextcloudZustand();
 
@@ -23909,6 +23961,7 @@ async function nocDashboardHandler(req, res) {
         subscribers_active: subsActive,
         dienst_befunde: befunde,
       },
+      dienst_wacht: wachtListe,
       nextcloud: nc,
     });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -25533,7 +25586,26 @@ require('./routes/app-tunnel').appTunnelRoutes(app, { pool, rateLimitGuard });
 
 // Persoenliche App-Daten (z.B. Wecker der Rosenweg Uhr) auf allen Geraeten einer Person gleich:
 // GET/PUT /api/me/app-daten/:app -> routes/app-daten.js (Modell und Konfliktregel: lib/app-daten.js)
-require('./routes/app-daten').appDatenRoutes(app, { pool, authMiddleware });
+// Push über FCM, je App ein Firebase-Projekt (lib/fcm.js, routes/push-geraete.js)
+const fcm = require('./lib/fcm').erstelle();
+const pushGeraete = require('./routes/push-geraete');
+pushGeraete.pushGeraeteRoutes(app, { pool, authMiddleware });
+require('./routes/app-daten').appDatenRoutes(app, {
+  pool, authMiddleware,
+  melden: ({ userId, app: paket, version, ausser }) => pushGeraete.benachrichtigen({
+    pool, fcm, userId, app: paket, ausser, daten: { art: 'app-daten', app: paket, version },
+  }),
+});
+// Neue App-Versionen sofort an alle Apps (FCM-Thema apps-katalog je Projekt)
+require('./lib/apps-katalog-melden').erstelle({
+  url: process.env.APPS_KATALOG_URL || 'https://pbx.rosenweg4303.ch/api/apps/index.json',
+  melden: async ({ stand, apps }) => {
+    for (const paket of fcm.pakete()) {
+      await fcm.senden(paket, { topic: 'apps-katalog' }, { art: 'katalog', stand, apps: JSON.stringify(apps) })
+        .catch(e => console.warn('[apps-katalog]', paket, e.message));
+    }
+  },
+}).starten();
 // Rosenweg Handwerker (App): Erinnerungen, Vorschläge aus Reparatur, Export-Protokoll, Mitarbeiter löschen
 hwAppRoutes.handwerkerAppRoutes(app, {
   pool, authMiddleware, requirePermission, hwSchreibend, hwSichtVon, hwFirmaLesbar, hwFirmaAntwort,
@@ -31359,6 +31431,15 @@ async function initDB() {
         UNIQUE (host, unit)
       );
       CREATE INDEX IF NOT EXISTS idx_dienst_wacht_knoten ON dienst_wacht(knoten);
+      -- Wann ein Befund zuletzt gemeldet wurde. Bleibt, wenn der Befund verschwindet:
+      -- kommt er innerhalb der Ruhezeit wieder (07.12.2026: ioBroker run-rpc_pipefs
+      -- 4 Mal an einem Morgen), wird er nicht nochmals gemeldet.
+      CREATE TABLE IF NOT EXISTS dienst_wacht_gemeldet (
+        host VARCHAR(120) NOT NULL,
+        unit VARCHAR(160) NOT NULL,
+        gemeldet_am TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (host, unit)
+      );
       -- Letzter Bericht je Knoten. dienst_wacht allein kennt nur Befunde: ein gesunder
       -- Knoten hat dort keine Zeile und konnte deshalb nie als verstummt auffallen.
       CREATE TABLE IF NOT EXISTS dienst_wacht_knoten (

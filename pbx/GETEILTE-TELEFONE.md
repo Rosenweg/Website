@@ -678,6 +678,53 @@ A15 und wenn der Updater über den Tunnel läuft (bis dahin braucht CT 220 den d
 4. Prüfen: vom Mac im selben WLAN `nc -vz <telefon> 5555` → keine Verbindung; `rw-adb <ext>
    shell echo ok` auf adb-zentrale → ok (der Tunnel geht vom Telefon aus, UDP).
 
+### VPN ausser Haus (6. Dezember 2026, ab Rosenweg Gerät 1.4-rosenweg.89)
+
+Entscheid Stefan 6.12.2026: Ist ein geteiltes Telefon im **Mobilfunk oder in einem fremden WLAN**,
+baut es selbst einen WireGuard-Tunnel ins Haus auf.
+
+- **Was hindurchgeht:** nur das Hausnetz (`100.64.0.0/16`, `PBX_VPN_ZIELE`). Das übrige Internet
+  läuft direkt über das fremde Netz. Die Namen löst das Telefon im Tunnel beim Haus auf
+  (`100.64.2.1`), damit die Rosenweg-Dienste dieselben Adressen haben wie daheim – fällt der Tunnel
+  aus, löst das Telefon bis zum Abbau keine Namen auf.
+- **Wo das Telefon im Haus liegt:** wie im WLAN „Rosenweg“ – abgemeldet RK-Clients (VLAN 9),
+  angemeldet das Haus der Person (`_telefon_wlan_netz`). Die Anlage stellt den Zugang beim An- und
+  Abmelden um (`PATCH /peers/:id` an wg-control), der Tunnel bleibt stehen.
+- **Freigabe:** ohne Rückfrage für jedes Telefon mit Geräte-Token. Technik sperrt auf /smartphones
+  („⛔ sperren“, verlorenes Telefon): der Zugang ist bei wg-control sofort weg; „freigeben“ lässt
+  das Telefon einen neuen holen.
+- **Wann der Tunnel steht:** sobald ein Netz da ist und keines davon das Hausnetz ist. Das Haus
+  erkennt das Telefon wie die Laptops (os-stationen, `tunnel-schalter.sh`) am TXT-Eintrag der
+  lokalen TLD `location.` = „Rosenweg GBT“: Den kennt nur der Namensdienst im Haus, und eine TLD,
+  die es öffentlich nicht gibt, kann niemand versehentlich veröffentlichen. Gefragt wird direkt
+  der Namensdienst, den das WLAN nennt – am Tunnel und an „Privates DNS“ vorbei, die Antwort
+  hängt also nicht davon ab, ob der Tunnel gerade steht. Antwortet der Namensdienst gar nicht,
+  entscheidet die Adresse (`100.64.0.0/16`), damit bei einem Ausfall nicht alle Telefone im Haus
+  einen Tunnel aufbauen. Mobilfunk zählt nie als Hausnetz.
+- **Prüfen:** Aus dem Haus heraus lässt sich nur die Schaltlogik prüfen, nicht der Datenweg – der
+  Router schleift nicht auf die eigene öffentliche Adresse zurück. Dafür braucht es Mobilfunk
+  oder einen Handy-Hotspot.
+
+```
+Telefon (Rosenweg Gerät, Vpn.java) ──WireGuard UDP 51830──► wg-control (CT 113) ──► Heim-VLAN
+        │  POST /api/telefon/vpn {pubkey}                         ▲
+        └────────────────────────────► Anlage (CT 220) ──POST/PATCH/DELETE /peers──┘
+```
+
+- **Schlüssel:** Das Telefon erzeugt sein Paar selbst (privat nur in `noBackupFilesDir`), die Anlage
+  kennt nur den öffentlichen Teil (`telefon_vpn`). Der Preshared Key steht nur in der Antwort von
+  `POST /api/telefon/vpn` und auf dem Telefon, nicht in der Datenbank der Anlage.
+- **Zustimmung „VPN erlauben“:** gibt sich Gerät als Device Owner selbst (`setAlwaysOnVpnPackage`,
+  gleich wieder zurückgenommen – sonst meldet Android im Haus dauernd ein getrenntes VPN).
+- **Telefonie:** Im Mobilfunk meldet sich Rosenweg Telefon nur mit stehendem Tunnel an der Anlage an.
+- Status des Telefons: Feld `vpn` = `{stand: neu | bereit | gesperrt, pubkey, vlan}`.
+  Endpunkte: `POST /api/telefon/vpn` (Geräte-Token), `POST /api/telefon/<ext>/vpn
+  {aktion: sperren | freigeben}` (Technik); `GET /api/pbx/smartphones` liefert je Telefon `vpn`
+  (Stand, Netz, letzter Handshake).
+- Einrichten: `PBX_WG_CONTROL_URL=http://100.64.2.34:3001` und `PBX_WG_CONTROL_TOKEN` in
+  `/etc/default/pbx-api` (CT 220), wg-control mit `PATCH /peers/:id`. Ohne diese Angaben nennt der
+  Status kein VPN, und die Telefone tun nichts.
+
 ### Eigene Handys von außen: SIP über TLS (25. November 2026)
 
 Rosenweg Telefon ohne Rosenweg Gerät (eigenes Handy) registriert sich über **TLS auf Port 5061** bei `sip.rosenweg4303.ch`, drinnen wie draußen.

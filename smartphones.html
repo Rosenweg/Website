@@ -85,7 +85,7 @@
                 <table class="w-full text-sm">
                     <thead class="text-left text-slate-500"><tr>
                         <th class="py-1 pr-2">Nebenstelle</th><th class="pr-2">Gerät</th><th class="pr-2">Anlage</th>
-                        <th class="pr-2">Angemeldet</th><th class="pr-2">Fernwartung</th><th class="pr-2">WLAN-Debugging</th><th class="pr-2">Apps</th><th></th></tr></thead>
+                        <th class="pr-2">Angemeldet</th><th class="pr-2">Fernwartung</th><th class="pr-2">VPN</th><th class="pr-2">WLAN-Debugging</th><th class="pr-2">Apps</th><th></th></tr></thead>
                     <tbody id="telefone" class="divide-y"></tbody>
                 </table>
                 </div>
@@ -100,6 +100,10 @@
                     mit <code>rw-adb &lt;Nebenstelle&gt;</code>. Am Telefon steht während jeder Sitzung das Band „Fernwartung aktiv – Technik (Name)“.
                     Neuer Schlüssel eines Telefons: erst „Bestätigen“, dann steht der Tunnel. „⛔ aus“ wirkt sofort an der Zentrale und schaltet
                     adb am Telefon ab; „ein“ geht ohne USB. <span id="fwZentrale"></span></p>
+                <p class="text-xs text-slate-500 mt-1">VPN: Ist ein geteiltes Telefon im Mobilfunk oder in einem fremden WLAN, baut es selbst einen
+                    Tunnel ins Haus auf (nur das Hausnetz läuft hindurch) und liegt dort im selben Netz wie im WLAN „Rosenweg“:
+                    abgemeldet RK-Clients, angemeldet das Haus der Person. Der Zugang entsteht ohne Rückfrage;
+                    „⛔ sperren“ nimmt ihn sofort weg (verlorenes Telefon), „freigeben“ lässt das Telefon einen neuen holen.</p>
             </section>
 
             <section id="protokollBox" class="bg-white rounded-xl shadow p-5 hidden">
@@ -463,6 +467,29 @@ function fernwartungZelle(t) {
     return p + `<span class="font-mono text-xs" title="Adresse im Tunnel">${esc(f.adresse || '')}</span> · ${hs} `
         + knopf('aus', '⛔ aus', true) + sitz + fremd;
 }
+// ── VPN der geteilten Telefone ausser Haus (wg-control) ──
+function vpnZelle(t) {
+    const v = t.vpn;
+    if (!v) return '<span class="text-slate-400">nicht eingerichtet</span>';
+    const knopf = (aktion, text, rot) => `<button class="knopf${rot ? ' rot' : ''}" onclick="vpn('${esc(t.ext)}', '${aktion}')">${text}</button>`;
+    if (v.stand === 'gesperrt') return `<span class="punkt" style="background:${FW_FARBE.rot}"></span> gesperrt`
+        + (v.durch ? `<div class="text-xs text-slate-500">${esc(v.durch)}</div>` : '') + ' ' + knopf('freigeben', 'freigeben');
+    if (v.stand !== 'bereit') return '<span class="text-slate-400">noch kein Zugang</span> ' + knopf('sperren', '⛔ sperren', true);
+    const p = `<span class="punkt" style="background:${v.verbunden ? FW_FARBE.gruen : FW_FARBE.grau}"></span> `;
+    const hs = v.verbunden ? 'verbunden' : (v.letzter_handshake ? 'zuletzt ' + uhrzeit(v.letzter_handshake) : 'im Haus oder aus');
+    return p + `${esc(hs)} <div class="text-xs text-slate-500" title="Adresse im Tunnel ${esc(v.adresse || '')}">${esc(v.netz || ('VLAN ' + v.vlan))}</div> `
+        + knopf('sperren', '⛔ sperren', true);
+}
+async function vpn(ext, aktion) {
+    const frage = {sperren: 'VPN-Zugang von ' + ext + ' sperren?\nDer Tunnel ins Haus fällt sofort weg; im WLAN „Rosenweg“ geht das Telefon weiter.',
+                   freigeben: 'VPN-Zugang von ' + ext + ' wieder freigeben?\nDas Telefon holt sich selbst einen neuen Zugang.'}[aktion];
+    if (!confirm(frage)) return;
+    const r = await api('/api/telefon/' + encodeURIComponent(ext) + '/vpn', {method: 'POST', body: {aktion}});
+    const d = await json(r);
+    melde(r.ok ? {sperren: 'VPN gesperrt', freigeben: 'VPN freigegeben'}[aktion] : (d.error || 'Ging nicht.'), !r.ok);
+    lade();
+}
+
 async function fernwartung(ext, aktion) {
     const frage = {
         bestaetigen: 'Schlüssel von ' + ext + ' bestätigen?\nDanach steht der Tunnel zur adb-zentrale dauerhaft.',
@@ -544,6 +571,7 @@ async function lade() {
         <td class="pr-2">${punkt(t.registriert)} ${t.registriert ? 'erreichbar' : 'nicht erreichbar'}</td>
         <td class="pr-2">${t.angemeldet ? esc(t.angemeldet) + '<div class="text-xs text-slate-500">seit ' + esc(zeit(t.seit)) + '</div>' : '<span class="text-slate-400">niemand</span>'}</td>
         <td class="pr-2">${fernwartungZelle(t)}</td>
+        <td class="pr-2">${vpnZelle(t)}</td>
         <td class="pr-2">${t.wlan_debug_bis ? 'an bis ' + new Date(t.wlan_debug_bis * 1000).toLocaleTimeString('de-CH', {hour:'2-digit', minute:'2-digit'})
                          + ` <button class="knopf" onclick="wlanDebug('${esc(t.ext)}', 0)">aus</button>`
                          + (t.adb ? `<div class="text-xs font-mono select-all mt-1" title="Port meldet Rosenweg Gerät">adb connect ${esc(t.adb)}</div>`
@@ -554,7 +582,7 @@ async function lade() {
             <button class="knopf" onclick="protokoll('${esc(t.ext)}')">Protokoll</button>
             <button class="knopf" onclick="klingeln('${esc(t.ext)}')">🔔 Klingeln</button>
             ${t.angemeldet ? `<button class="knopf" onclick="abmelden('${esc(t.ext)}')">Abmelden</button>` : ''}</td></tr>`).join('')
-        || '<tr><td class="py-2 text-slate-500" colspan="8">Keine geteilten Telefone.</td></tr>';
+        || '<tr><td class="py-2 text-slate-500" colspan="9">Keine geteilten Telefone.</td></tr>';
     const fz = d.fernwartung_zentrale || {};
     $('fwAlleAus').classList.toggle('hidden', !fz.eingerichtet);
     $('fwVerlaufBox').classList.toggle('hidden', !fz.eingerichtet);

@@ -1,0 +1,10 @@
+[Unit]
+Description=Düsenpflege täglich prüfen (druckt nur, wenn nötig)
+
+[Timer]
+OnCalendar=*-*-* 10:30
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

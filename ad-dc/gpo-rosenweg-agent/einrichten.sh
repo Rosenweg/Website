@@ -50,13 +50,14 @@ REPO="Rosenweg/rosenweg-agent"
 declare -A AGENT_SHA256=(
     [0.1.0]="0a440c8811ff4caff4fe1dea55f6882dd02192a4ccf97d9a0c91917d32c2223c"
     [0.1.1]="8e077dff4f77fdaeceb25a628544c6a18059d5fbe1f5807b5dae93bd8d1c6e83"
+    [0.1.2]="bb78e5277f52539130709226eb53928adf4d1d63acd8d6a1f2be58f1a1b6e62f"
 )
 # Dasselbe fuer das Tray-Programm (rosenweg-agent-tray-windows-amd64.exe, ab
 # der Fassung mit Tray). Fehlt die Version hier, wird kein Tray verteilt.
 declare -A TRAY_SHA256=(
 )
-# os-stationen sicherung/windows/netzstart-einmal.ps1, Stand 4856e6f (27.11.2026).
-NETZSTART_SHA256="89b3d88450a877fb1d9d58a9a3f39f1a51ff14bff4750cd6bc9aaec6b91120e6"
+# os-stationen sicherung/windows/netzstart-einmal.ps1, Stand main vom 02.12.2026 (mit -Vorbereiten).
+NETZSTART_SHA256="d4dca66db88e27645248cdc038cc6f3803684db9f1b83a2256ccf3265b5fb857"
 
 # Was in agent.json steht. Keine Geheimnisse - die Anmeldung laeuft ueber
 # das Computerkonto (Kerberos), siehe kerberos-dienstkonto.sh.

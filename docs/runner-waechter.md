@@ -15,7 +15,7 @@ viele Runner tragen, wie Arbeit da ist.
   systemd-Dienste `actions.runner.Rosenweg.<name>.service`, nie der Container
   (Container-Start kostet Minuten und bringt gegenüber dem leeren Dienst kaum
   Entlastung). CT 145 auf pve3 wird per `ssh root@100.64.2.22 pct exec …` bedient.
-- Die Windows-VM `win-runner` (VM 142) wird **nicht** geschaltet.
+- Die Windows-VM `win-runner` (VM 142) wird **nicht** geschaltet, aber im Leerlauf aufgeräumt (siehe unten).
 - GitHub-Zugang: GitHub-App „Rosenweg Automatik“ (App ID 5960072), Schlüssel
   `/etc/rosenweg-github-app.pem` (0600). Nötig: Organisation → *Self-hosted
   runners: Read*, Repository → *Actions: Read*.
@@ -39,6 +39,7 @@ viele Runner tragen, wie Arbeit da ist.
 | Waisen-Daemons (02.12.2026) | je Lauf und Runner-CT: java-Prozesse von Gradle/Kotlin (Zuordnung über `rosenweg-runner-N` im Pfad bzw. `GRADLE_USER_HOME`) beenden (SIGTERM, nach 15 s SIGKILL), wenn der Runner keinen `Runner.Worker` hat; außerdem Daemons älter als `DAEMON_MAX_MIN` (60) im Leerlauf (≤ 6 CPU-Ticks in 3 s), solange kein Job dieses Runners so lange läuft. Anlass: Daemons mit 4–6 GB liefen 90 Min, CT 140 am Limit, Load 189 |
 | Speicherwache (02.12.2026) | je Runner-CT `(memory.current − inactive_file) / memory.max` ≥ `MEM_MAX` (90) % nach der Waisen-Bereinigung → Störung, Exit 1 |
 | fstrim-Sperre (02.12.2026) | `lock: fstrim` in `pct config`, kein fstrim-Prozess für den CT, seit `FSTRIM_SPERRE_MIN` (5) Min gesehen → `pct unlock`. Eigenes fstrim mit `timeout` (`FSTRIM_TIMEOUT_S`, 600), nach Abbruch Sperre lösen |
+| win-runner aufräumen (03.12.2026) | alle `WIN_AUFR_MIN` (5) Minuten, nur ohne laufenden Job (API und `Runner.Worker` in der VM): beendet per `qm guest exec` Reste abgebrochener Jobs, und zwar nur Prozesse von `gh-runner` mit Programm unter `C:\actions-runner\_work`, älter als 10 Minuten. Desktop-Sitzung, `C:\msys64` und Git bleiben unberührt, gelöscht wird nichts. Jede Aktion steht im Journal |
 | Gradle-Grenzen (02.12.2026) | `~/.gradle-<runner>/gradle.properties`: `org.gradle.jvmargs` (`GRADLE_JVMARGS`, Standard `-Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC`), `kotlin.daemon.jvmargs` (`KOTLIN_JVMARGS`, `-Xmx1536m`), `org.gradle.workers.max` (`GRADLE_WORKERS`, 4); stündlich (`GRADLE_PRUEF_MIN`) und nach jedem Aufräumen für alle Runner der Tabelle sichergestellt, fremde Zeilen bleiben; Lesen und Schreiben als Benutzer `runner` (runuser), Symlinks werden abgelehnt und gemeldet, Datei atomar per mktemp + mv. Neue Runner bekommen sie so ohne Handarbeit |
 | Thin-Pool | `lvs pve/data` je Knoten ≥ `POOL_MAX` (85) % → Exit 1 |
 
@@ -115,6 +116,12 @@ Ziel: Nie mehr 14 Releases gleichzeitig. Ein Merge auf `main` startet in einer F
   mindestens 2 freien macOS-Plätzen. Linux, Android und Windows haben keine eigene Grenze.
 - **Fehler:** Fehlt nach dem Lauf der Tag, startet er das Release **einmal** neu; scheitert auch das,
   wird es übersprungen (steht im NOC rot, Warnung) und die Reihe geht weiter.
+- **Start abgelehnt (07.12.2026):** Antwortet GitHub beim Start mit 404/422 (kein `workflow_dispatch`
+  mit `veroeffentlichen`), wird nur diese App übersprungen und die Reihe geht weiter. Vorher hielt
+  ein solcher Start alle an: `rosenweg-basis` stand fälschlich in der Reihe (ihre `app.yml` nennt den
+  Aufruf im Kommentar), Start 422, vom 06.12. bis 07.12. kam kein App-Release durch. Als App gilt
+  seither nur ein Repo mit einer echten `uses: Rosenweg/rosenweg-basis/.github/workflows/app.yml@…`-Zeile,
+  `rosenweg-basis` nie.
 - **Keine Änderung seit dem letzten Release:** `app.yml` baut bei einem Wächter-Release nur die Plattformen,
   die sich seit dem letzten `v*`-Tag geändert haben. Hat sich keine geändert (z. B. nur die Version
   angehoben), endet der Lauf grün ohne Tag und ohne Release. Der Wächter erkennt das (Lauf `success`,

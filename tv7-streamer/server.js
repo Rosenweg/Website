@@ -365,4 +365,4 @@ const server = http.createServer(async (req, res) => {
   sendJson(res, 404, { error: 'not found' });
 });
 
-server.listen(PORT, '0.0.0.0', () => log('tv7-streamer listening on', PORT));
+server.listen(PORT, '::', () => log('tv7-streamer listening on', PORT));

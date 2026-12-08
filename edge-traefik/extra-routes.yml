@@ -187,6 +187,36 @@ http:
         certResolver: cf
         domains:
           - main: display.rosenweg4303.ch
+    # cast.rosenweg4303.ch (Website #124): Cast-Empfaenger fuer Chromecasts als display-Station.
+    # /empfaenger -> /cast-empfaenger.html; /api/display/* -> API; sonst www-Frontend (display.html).
+    cast-api-rw4303:
+      entryPoints: [websecure]
+      rule: Host(`cast.rosenweg4303.ch`) && PathPrefix(`/api/display/`)
+      priority: 100
+      service: core-api-svc
+      tls:
+        certResolver: cf
+        domains:
+          - main: cast.rosenweg4303.ch
+    cast-empfaenger-rw4303:
+      entryPoints: [websecure]
+      rule: Host(`cast.rosenweg4303.ch`) && PathPrefix(`/empfaenger`)
+      priority: 60
+      service: www-lxc-svc
+      middlewares: [cast-empfaenger-rewrite]
+      tls:
+        certResolver: cf
+        domains:
+          - main: cast.rosenweg4303.ch
+    cast-page-rw4303:
+      entryPoints: [websecure]
+      rule: Host(`cast.rosenweg4303.ch`)
+      priority: 10
+      service: www-lxc-svc
+      tls:
+        certResolver: cf
+        domains:
+          - main: cast.rosenweg4303.ch
     # Kurze IPTV-URL: tv.rosenweg4303.ch -> api /api/tv/playlist.m3u (242 Kanaele).
     tv-rw4303:
       entryPoints: [websecure]
@@ -259,7 +289,37 @@ http:
       service: iobroker-svc
       middlewares: [authentik-fwd, heizung4303-to-view]
       tls: { certResolver: cf }
+    # testtelefon.rosenweg4303.ch -> noVNC des geteilten Test-Telefons (Emulator, CT 149, 100.64.2.69:6080).
+    # NUR intern (Name nur im internen DNS + ipAllowList) UND hinter der Rosenweg-Anmeldung
+    # (Authentik-Provider "testtelefon-forward", Policy "testtelefon-access": bewohner, technik, Präsident).
+    testtelefon-outpost:
+      entryPoints: [websecure]
+      rule: Host(`testtelefon.rosenweg4303.ch`) && PathPrefix(`/outpost.goauthentik.io/`)
+      priority: 100
+      service: authentik-hosts-svc
+      middlewares: [testtelefon-nur-intern]
+      tls:
+        certResolver: cf
+        domains:
+          - main: testtelefon.rosenweg4303.ch
+    testtelefon-rw4303:
+      entryPoints: [websecure]
+      rule: Host(`testtelefon.rosenweg4303.ch`)
+      priority: 10
+      service: testtelefon-svc
+      middlewares: [testtelefon-nur-intern, authentik-fwd]
+      tls:
+        certResolver: cf
+        domains:
+          - main: testtelefon.rosenweg4303.ch
   middlewares:
+    testtelefon-nur-intern:
+      ipAllowList:
+        sourceRange:
+          - 100.64.0.0/10
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
     speedtest-nur-intern:
       ipAllowList:
         sourceRange:
@@ -267,6 +327,9 @@ http:
           - 10.0.0.0/8
           - 172.16.0.0/12
           - 192.168.0.0/16
+    cast-empfaenger-rewrite:
+      replacePath:
+        path: /cast-empfaenger.html
     # Catch-all auf heizung.rosenweg9.ch -> direkt in die View (statt Editor).
     # Regex hostunabhaengig: Host() matcht ohne Gross-/Kleinschreibung, die Regex
     # nicht -> "HEIZUNG.rosenweg9.ch" lief frueher ungefiltert zu ioBroker durch.
@@ -309,6 +372,10 @@ http:
           - X-authentik-name
           - X-authentik-uid
   services:
+    testtelefon-svc:
+      loadBalancer:
+        servers:
+          - url: http://100.64.2.69:6080
     www-lxc-svc:
       loadBalancer:
         passHostHeader: true
@@ -348,11 +415,13 @@ http:
           timeout: 3s
         servers:
           - url: http://100.64.2.37:9000
+    # Rosenweg 25.11.2026: ueber HAProxy (127.0.0.1:9102) -> CT 105:9002 mit PROXY v2,
+    # damit Mosquitto die echte Client-Adresse kennt (CrowdSec). Vorher direkt :9001.
     mqtt-ws-svc:
       loadBalancer:
         passHostHeader: true
         servers:
-          - url: http://100.64.2.51:9001
+          - url: http://127.0.0.1:9102
     tv-playlist-svc:
       loadBalancer:
         passHostHeader: true
@@ -430,7 +499,9 @@ tcp:
       loadBalancer:
         servers:
           - address: 100.64.2.33:443
+    # Rosenweg 25.11.2026: Listener fuer aussen (:1884, PROXY v2) statt :1883.
     mqtts-broker-svc:
       loadBalancer:
+        serversTransport: proxy-v2
         servers:
-          - address: 100.64.2.51:1883
+          - address: 100.64.2.51:1884

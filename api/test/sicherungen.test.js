@@ -153,3 +153,24 @@ test('Einrichtung: verständliche Texte, nie ein Wert', () => {
   assert.equal(k.length, 1);
   assert.equal(k[0].id, 'vormerken-ct135');
 });
+
+test('Nicht zu sichern: Chromecasts, Kiosk-Fernseher und eigene VMs', () => {
+  const pc = { role: 'windows', hardware: { macs: { eth0: 'a8:bb:cc:dd:ee:01' } } };
+  assert.equal(S.nichtSicherbar(pc), null);
+  assert.equal(S.nichtSicherbar({ role: 'eigen', hardware: null, p_mac: null }), null);
+  assert.match(S.nichtSicherbar({ role: 'chromecast', hardware: { mac: 'a4:77:33:a5:78:e6' } }), /Chromecast/);
+  assert.ok(S.nichtSicherbar({ role: 'kiosk' }));
+  assert.match(S.nichtSicherbar({ role: 'windows', hardware: { macs: { 'Ethernet 2': 'bc:24:11:be:c0:9b' } } }), /VM/);
+  assert.match(S.nichtSicherbar({ role: 'desktop', hardware: { hersteller: 'QEMU' } }), /VM/);
+});
+
+test('platzFuerRestore: Ceph-Rohplatz mal Kopien, Grenze 90 % (07.12.2026)', () => {
+  const G = 2 ** 30;
+  // Stand nach dem Loeschen von 9001: 1936 von 3000 GB roh, r9-pc1 233 GiB -> 89 %
+  assert.equal(S.platzFuerRestore({ groesse: 233 * G, ceph: { used: 1.936e12, total: 3.0e12 }, kopien: 3 }), null);
+  // Stand vor dem Ausfall: 85 % -> ueber 100 %
+  assert.match(S.platzFuerRestore({ groesse: 233 * G, ceph: { used: 2.55e12, total: 3.0e12 }, kopien: 3 }), /Ceph wäre danach bei 1\d\d %/);
+  assert.equal(S.platzFuerRestore({ groesse: null, ceph: { used: 2.9e12, total: 3.0e12 } }), null, 'Groesse unbekannt: nicht blockieren');
+  assert.equal(S.platzFuerRestore({ groesse: 100 * G, frei: 200 * G }), null);
+  assert.match(S.platzFuerRestore({ groesse: 190 * G, frei: 200 * G }), /frei sind 200 GiB/);
+});

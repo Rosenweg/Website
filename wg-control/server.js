@@ -8,6 +8,7 @@
 //   GET    /peers/:id
 //   GET    /peers/:id/config       text/plain
 //   GET    /peers/:id/qr           image/png
+//   PATCH  /peers/:id              body: {vlan} — Heim-VLAN wechseln
 //   DELETE /peers/:id
 //
 // State: /var/lib/wg-control/state.json (Single Source of Truth)
@@ -453,6 +454,27 @@ const server = createServer(async (req, res) => {
       addPeerRule(peer);
 
       return send(res, 200, { ...peerWithStatus(peer), config: renderClientConf(peer) });
+    }
+
+    // Heim-VLAN eines bestehenden Zugangs wechseln (geteilte Telefone: abgemeldet RK-Clients,
+    // angemeldet das Haus der Person). Schluessel, Adresse und Tunnel bleiben; nur die Regel
+    // "from <peer> table <vlan>" wechselt. Offene Verbindungen des alten VLANs werden gekappt,
+    // damit nach dem Abmelden nichts im Netz der Person weiterlaeuft.
+    if ((m = routeMatch(req, 'PATCH', '/peers/:id'))) {
+      const peer = state.peers.find(x => x.id === m[0]);
+      if (!peer) return send(res, 404, { error: 'not found' });
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const vlan = parseInt(body.vlan, 10);
+      if (!VLAN_TO_IFACE[vlan]) return send(res, 400, { error: `unknown vlan ${body.vlan}` });
+      if (vlan !== peer.vlan) {
+        delPeerRule(peer);
+        peer.vlan = vlan;
+        addPeerRule(peer);
+        saveState(state);
+        writeWgConf();   // nur der Kommentar "vlan=" aendert sich, kein syncconf noetig
+        try { execFileSync('conntrack', ['-D', '-s', peer.assigned_ip], { stdio: 'ignore' }); } catch {}
+      }
+      return send(res, 200, peerWithStatus(peer));
     }
 
     if ((m = routeMatch(req, 'DELETE', '/peers/:id'))) {

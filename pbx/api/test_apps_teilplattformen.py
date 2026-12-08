@@ -85,5 +85,88 @@ class TeilplattformenTest(unittest.TestCase):
                          {"linux-deb": "1.0.4", "windows": "1.0.2"})
 
 
+MSG = "ch.rosenweg4303.messages"
+
+
+class KatalogKarteMitDesktopTest(unittest.TestCase):
+    """Eine Karte "Rosenweg Messenger": Android aus dem Katalog (messages-rosenweg), Desktop aus
+    rosenweg-messenger (weitere_repos). Desktop-Teil-Releases duerfen Android nicht verdraengen."""
+
+    @classmethod
+    def setUpClass(cls):
+        db.init_db()
+        conn = db.connect()
+        try:
+            conn.execute("INSERT OR REPLACE INTO telefon_apps (paket, name, art, gruppen, reihenfolge, aktiv, apk_datei, "
+                         "sha256, groesse, version_code, version_name) VALUES (?, 'Rosenweg Messenger', 'apk', '', 5, 1, "
+                         "'m.apk', ?, 100, 7, '2.3.0')", (MSG, "a" * 64))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def setUp(self):
+        weitere = {"Rosenweg/rosenweg-messenger": (MSG, ("linux-deb", "macos", "windows"))}
+        p = [mock.patch.dict(pbx.APPS_REGISTER, REGISTER, clear=True),
+             mock.patch.dict(pbx.APPS_KATALOG_REPOS, {"Rosenweg/messages-rosenweg": MSG}, clear=True),
+             mock.patch.dict(pbx.APPS_KATALOG_WEITERE, weitere, clear=True),
+             mock.patch.dict(pbx.APPS_KATALOG_INFO, {MSG: {"name": "Rosenweg Messenger", "text": "Chats"}}, clear=True),
+             mock.patch.object(pbx, "_apps_register_auffrischen", lambda erzwingen=False: None)]
+        for x in p:
+            x.start()
+            self.addCleanup(x.stop)
+        self.c = pbx.app.test_client()
+
+    def _release(self, repo, plattform, version, daten, name):
+        claims = {"repository": repo, "repository_owner": "Rosenweg", "ref": f"refs/tags/v{version}",
+                  "ref_type": "tag", "event_name": "workflow_dispatch"}
+        with mock.patch.object(pbx, "_github_oidc", return_value=claims):
+            return self.c.post("/api/apps/release", headers={"Authorization": "Bearer x"},
+                               content_type="multipart/form-data",
+                               data={"plattform": plattform, "version": version, "sha256": hashlib.sha256(daten).hexdigest(),
+                                     "datei": (io.BytesIO(daten), name)})
+
+    def test_desktop_release_kommt_auf_die_katalogkarte_und_android_bleibt(self):
+        r = self._release("Rosenweg/rosenweg-messenger", "linux-deb", "0.1.0", DEB, "rosenweg-messenger_0.1.0_amd64.deb")
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        d = self.c.get("/api/apps/index.json").get_json()
+        karte = next(k for k in d["karten"] if k["paket"] == MSG)
+        self.assertEqual({x["plattform"]: x["version"] for x in karte["downloads"]},
+                         {"android": "2.3.0", "linux-deb": "0.1.0"})
+        eintrag = next(e for e in d["liste"] if e["paket"] == MSG)
+        self.assertEqual(sorted(x["plattform"] for x in eintrag["downloads"]), ["android", "linux-deb"])
+        self.assertEqual(eintrag["version"], "2.3.0")
+        self.assertIn("handy", eintrag["gruppen"])
+        self.assertIn("computer", eintrag["gruppen"])
+        self.assertEqual(len([e for e in d["liste"] if e["paket"] == MSG]), 1)
+        # die Android-Zeile im Katalog ist unveraendert
+        self.assertEqual(next(a for a in d["apps"] if a["paket"] == MSG)["version_name"], "2.3.0")
+        dl = self.c.get(next(x for x in karte["downloads"] if x["plattform"] == "linux-deb")["url"])
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(dl.get_data(), DEB)
+
+    def test_desktop_repo_darf_kein_android(self):
+        r = self._release("Rosenweg/rosenweg-messenger", "android", "0.1.1", b"PK\x03\x04" + b"\0" * 64, "x.apk")
+        self.assertEqual(r.status_code, 403)
+
+    def test_hauptrepo_bleibt_android_only(self):
+        r = self._release("Rosenweg/messages-rosenweg", "linux-deb", "2.3.1", DEB, "x.deb")
+        self.assertEqual(r.status_code, 400)
+
+    def test_fremdes_repo_abgewiesen(self):
+        r = self._release("Rosenweg/anderes", "linux-deb", "1.0.0", DEB, "x.deb")
+        self.assertEqual(r.status_code, 403)
+
+    def test_register_laden_mit_weitere_repos(self):
+        d = {"version": 1, "apps": {}, "katalog": {MSG: {"repo": "Rosenweg/messages-rosenweg",
+             "weitere_repos": {"Rosenweg/rosenweg-messenger": ["macos"]}}}}
+        with mock.patch.multiple(pbx, APPS_REGISTER={}, APPS_KATALOG_REPOS={}, APPS_KATALOG_INFO={},
+                                 APPS_OEFFENTLICH_OHNE=set(), APPS_AUFGEGEBEN=set(), APPS_NUR_PRIVAT=set(),
+                                 APPS_KATALOG_WEITERE={}):
+            self.assertTrue(pbx._apps_register_uebernehmen(d, "test"))
+            self.assertEqual(pbx.APPS_KATALOG_WEITERE, {"Rosenweg/rosenweg-messenger": (MSG, ("macos",))})
+            d["katalog"][MSG]["weitere_repos"]["Rosenweg/rosenweg-messenger"] = ["android"]
+            self.assertFalse(pbx._apps_register_uebernehmen(d, "test"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -228,6 +228,10 @@
                 <div class="p-6 border-b">
                     <h3 class="font-medium text-gray-800 mb-3">Laufende Ankündigungen</h3>
                     <div id="ank-liste" class="space-y-2"><p class="text-sm text-gray-400">lade…</p></div>
+                    <details id="ank-pause-box" class="mt-4 hidden">
+                        <summary class="text-sm text-gray-600 cursor-pointer">Ausgeblendet oder abgelaufen (<span id="ank-pause-zahl">0</span>)</summary>
+                        <div id="ank-pause" class="space-y-2 mt-2"></div>
+                    </details>
                 </div>
 
                 <div class="p-6 space-y-3 border-b">
@@ -258,6 +262,9 @@
                             </div>
                         </div>
                     </div>
+                    <label class="block"><span class="text-sm font-medium text-gray-700">Anzeigen bis</span>
+                        <span class="block text-xs text-gray-500">Leer heisst: bis du sie ausblendest oder entfernst. Danach verschwindet sie von selbst (spätestens 5 Minuten später).</span>
+                        <input id="ank-bis" type="datetime-local" class="mt-1 border rounded-lg px-3 py-2 text-sm"></label>
                     <label class="flex items-center gap-2 text-sm text-gray-600">
                         <input id="disp-lauf" type="checkbox"> Laufschrift (scrollen)
                     </label>
@@ -1260,35 +1267,104 @@
             return h < 24 ? `vor ${h} h` : `vor ${Math.round(h / 24)} Tagen`;
         }
 
+        // datetime-local <-> Zeitpunkt. Das Feld kennt keine Zeitzone; gemeint
+        // ist immer die Ortszeit des Browsers (am Rosenweg: Europe/Zurich).
+        function ankBisAusFeld(wert) {
+            if (!wert) return null;
+            const d = new Date(wert);
+            return isNaN(d) ? null : d.toISOString();
+        }
+        function ankBisInsFeld(ts) {
+            if (!ts) return '';
+            const d = new Date(ts);
+            const z = n => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`;
+        }
+        function ankBisText(ts) {
+            if (!ts) return 'ohne Ende';
+            return 'bis ' + new Date(ts).toLocaleString('de-CH', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+        }
+
+        function ankZeile(a, laufend) {
+            const wo = (a.haeuser && a.haeuser.length) ? 'Rosenweg ' + a.haeuser.join(', ') : 'alle Anzeigen';
+            const was = (a.text || '').trim()
+                ? escape(a.text.slice(0, 160))
+                : '<span class="italic text-gray-500">nur Aushang</span>';
+            const abgelaufen = a.bis && new Date(a.bis) <= new Date();
+            const zustand = laufend ? ankBisText(a.bis) : (abgelaufen ? 'abgelaufen ' + ankBisText(a.bis).replace('bis ', '') : 'ausgeblendet');
+            const knoepfe = laufend
+                ? `<button onclick="ankEndeAendern(${a.id})" class="text-sm text-blue-600 hover:text-blue-800">Ende ändern</button>
+                   <button onclick="ankSchalten(${a.id}, false)" class="text-sm text-gray-600 hover:text-gray-800">ausblenden</button>`
+                : `<button onclick="ankSchalten(${a.id}, true)" class="text-sm text-blue-600 hover:text-blue-800">wieder einblenden</button>`;
+            return `<div class="border rounded-lg px-3 py-2 flex items-start justify-between gap-3${laufend ? '' : ' bg-gray-50'}">
+                <div class="min-w-0">
+                    <p class="text-sm text-gray-800 break-words">${was}</p>
+                    <p class="text-xs text-gray-500 mt-0.5">
+                        ${escape(wo)} · ${escape(zustand)} · von ${escape(a.von || '—')} · ${escape(ankAlter(a.erstellt))}
+                        ${a.pdf ? ` · <a href="${escape(a.pdf)}" target="_blank" class="text-blue-600 hover:text-blue-800">Aushang ansehen</a>` : ''}
+                    </p>
+                    <div id="ank-ende-${a.id}" class="hidden mt-2 flex flex-wrap items-center gap-2">
+                        <input type="datetime-local" class="border rounded px-2 py-1 text-sm" value="${escape(ankBisInsFeld(a.bis))}">
+                        <button onclick="ankEndeSpeichern(${a.id})" class="text-sm px-2 py-1 bg-blue-600 text-white rounded">speichern</button>
+                        <span class="text-xs text-gray-500">leer = ohne Ende</span>
+                    </div>
+                </div>
+                <div class="shrink-0 flex flex-col items-end gap-1">
+                    ${knoepfe}
+                    <button onclick="ankEntfernen(${a.id})" class="text-sm text-red-600 hover:text-red-800">entfernen</button>
+                </div>
+            </div>`;
+        }
+
+        let ankListe = [];
+
         async function ladeAnkuendigungen() {
             const el = document.getElementById('ank-liste');
             let d;
             try { d = await api('/api/display/ankuendigungen'); }
             catch (e) { el.innerHTML = `<p class="text-sm text-red-600">${escape(e.message)}</p>`; return; }
 
-            const laufend = (d.ankuendigungen || []).filter(a => a.aktiv);
-            if (!laufend.length) {
-                el.innerHTML = '<p class="text-sm text-gray-400">Keine laufende Ankündigung.</p>';
-                return;
+            ankListe = d.ankuendigungen || [];
+            const jetzt = new Date();
+            const laeuft = a => a.aktiv && (!a.bis || new Date(a.bis) > jetzt);
+            const laufend = ankListe.filter(laeuft);
+            const pause = ankListe.filter(a => !laeuft(a));
+            el.innerHTML = laufend.length
+                ? laufend.map(a => ankZeile(a, true)).join('')
+                : '<p class="text-sm text-gray-400">Keine laufende Ankündigung.</p>';
+            document.getElementById('ank-pause-box').classList.toggle('hidden', !pause.length);
+            document.getElementById('ank-pause-zahl').textContent = pause.length;
+            document.getElementById('ank-pause').innerHTML = pause.map(a => ankZeile(a, false)).join('');
+        }
+
+        async function ankAendern(id, body) {
+            try {
+                await api(`/api/display/ankuendigungen/${id}`, { method: 'PATCH', body });
+                await ladeAnkuendigungen();
+            } catch (e) { alert(e.message); }
+        }
+
+        function ankSchalten(id, an) {
+            const a = ankListe.find(x => x.id == id) || {};
+            const body = { aktiv: an };
+            // Wer eine abgelaufene wieder einblendet, will sie sehen: das alte
+            // Ende fällt weg, ein neues lässt sich danach setzen.
+            if (an && a.bis && new Date(a.bis) <= new Date()) {
+                if (!confirm('Das Ende ist schon vorbei. Ohne Ende wieder einblenden?\n\nEin neues Ende kannst du danach mit „Ende ändern“ setzen.')) return;
+                body.bis = null;
             }
-            el.innerHTML = laufend.map(a => {
-                const wo = (a.haeuser && a.haeuser.length)
-                    ? 'Rosenweg ' + a.haeuser.join(', ')
-                    : 'alle Anzeigen';
-                const was = (a.text || '').trim()
-                    ? escape(a.text.slice(0, 160))
-                    : '<span class="italic text-gray-500">nur Aushang</span>';
-                return `<div class="border rounded-lg px-3 py-2 flex items-start justify-between gap-3">
-                    <div class="min-w-0">
-                        <p class="text-sm text-gray-800 break-words">${was}</p>
-                        <p class="text-xs text-gray-500 mt-0.5">
-                            ${escape(wo)} · von ${escape(a.von || '—')} · ${escape(ankAlter(a.erstellt))}
-                            ${a.pdf ? ` · <a href="${escape(a.pdf)}" target="_blank" class="text-blue-600 hover:text-blue-800">Aushang ansehen</a>` : ''}
-                        </p>
-                    </div>
-                    <button onclick="ankEntfernen(${a.id})" class="shrink-0 text-sm text-red-600 hover:text-red-800">entfernen</button>
-                </div>`;
-            }).join('');
+            return ankAendern(id, body);
+        }
+
+        function ankEndeAendern(id) {
+            document.getElementById(`ank-ende-${id}`).classList.toggle('hidden');
+        }
+
+        function ankEndeSpeichern(id) {
+            const feld = document.querySelector(`#ank-ende-${id} input`);
+            const bis = ankBisAusFeld(feld.value);
+            if (bis && new Date(bis) <= new Date()) return alert('Das Ende liegt in der Vergangenheit.');
+            return ankAendern(id, { bis });
         }
 
         async function ankAnlegen() {
@@ -1299,15 +1375,18 @@
             };
             const text = document.getElementById('ank-text').value;
             if (!text.trim() && !dispPdfUrl) return melden('Text oder PDF nötig.', false);
+            const bis = ankBisAusFeld(document.getElementById('ank-bis').value);
+            if (bis && new Date(bis) <= new Date()) return melden('„Anzeigen bis“ liegt in der Vergangenheit.', false);
             const stwegs = [...document.querySelectorAll('.ank-stweg:checked')].map(i => Number(i.value));
             const haeuser = [...document.querySelectorAll('.ank-haus:checked')].map(i => Number(i.value));
             melden('sende…', true);
             try {
                 await api('/api/display/ankuendigungen', {
                     method: 'POST',
-                    body: { text, pdf: dispPdfUrl, stwegs, haeuser, scroll: document.getElementById('disp-lauf').checked },
+                    body: { text, pdf: dispPdfUrl, stwegs, haeuser, bis, scroll: document.getElementById('disp-lauf').checked },
                 });
                 document.getElementById('ank-text').value = '';
+                document.getElementById('ank-bis').value = '';
                 document.querySelectorAll('.ank-stweg:checked, .ank-haus:checked').forEach(i => { i.checked = false; });
                 dispPdfEntfernen();
                 melden('Gesendet.', true);
@@ -1316,7 +1395,7 @@
         }
 
         async function ankEntfernen(id) {
-            if (!confirm('Ankündigung entfernen?\n\nSie verschwindet sofort von allen Anzeigen; ein zugehöriger Aushang wird mitgelöscht.')) return;
+            if (!confirm('Ankündigung endgültig entfernen?\n\nSie verschwindet sofort von allen Anzeigen; ein zugehöriger Aushang wird mitgelöscht. Nur ausblenden lässt sie sich später wieder holen.')) return;
             try {
                 await api(`/api/display/ankuendigungen/${id}`, { method: 'DELETE' });
                 await ladeAnkuendigungen();

@@ -267,6 +267,16 @@
       "fuer": "Für die Technik und den Präsidenten.",
       "technik": true,
       "_notiz": "Plan Welle 4; Web-Seite sicherungen.html bleibt. Flutter, alle Plattformen. Immer grün (Technik), kein Farbwechsel. Nicht im Katalog der geteilten Telefone, nicht auf den Stationen."
+    },
+    "anlagen": {
+      "name": "Rosenweg Anlagen",
+      "repo": "Rosenweg/rosenweg-anlagen",
+      "paket": "ch.rosenweg4303.anlagen",
+      "logo": "/img/apps/rosenweg-anlagen.png?v=20261203",
+      "reihenfolge": 86,
+      "text": "Haustechnik live: Solaranlage, Heizung und Enthärtung mit Werten und Schema, wie die Seite „Steuerung & Anlagen“.",
+      "fuer": "Die Solaranlage sieht jede Person, auch ohne Anmeldung. Heizung und Enthärtung nur mit Anmeldung und Freigabe der Gruppe; Schalten (Warmwasserpumpe, Lüfter) nur die Technik.",
+      "_notiz": "Stefan 03.12.2026: eigene App zur Anlagen-Ansicht (anlagen.html bleibt). Flutter, alle Plattformen, nur Kern-API /api/anlagen (Rechte und Datenschutz filtert die API). Schema-Bilder laedt die App von der Website (img/anlagen/*.svg, ?v= wie SCHEMA_V in anlagen.html). Immer rot (Bewohner), kein Farbwechsel. Kind-Token: app_pfade-Standard (alles unter /api/) reicht; eng waere /api/anlagen/ und GET /api/auth/me."
     }
   },
   "katalog": {
@@ -324,6 +334,7 @@
     },
     "ch.rosenweg4303.messages": {
       "repo": "Rosenweg/messages-rosenweg",
+      "weitere_repos": { "Rosenweg/rosenweg-messenger": ["linux-deb", "macos", "windows"] },
       "logo": "/img/apps/rosenweg-messenger.png?v=20261127",
       "text": "Chats, Ankündigungen, Notfall-Meldungen und SMS.",
       "logos": {

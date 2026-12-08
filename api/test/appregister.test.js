@@ -66,6 +66,13 @@ test('apps-register.json ist gueltig und kennt die bisherigen Apps', () => {
   assert.ok(!daten.apps.energie.technik);
   assert.equal(daten.apps.energie.logo, '/img/apps/rosenweg-energie.png?v=20261128');
   assert.ok(fs.existsSync(path.join(WURZEL, daten.apps.energie.logo.split('?')[0])));
+  // Rosenweg Anlagen (Flutter, 03.12.2026): Kern-API /api/anlagen, Kind-Token mit dem Standard von app_pfade
+  assert.equal(daten.apps.anlagen.paket, 'ch.rosenweg4303.anlagen');
+  assert.equal(daten.apps.anlagen.repo, 'Rosenweg/rosenweg-anlagen');
+  assert.ok(!daten.apps.anlagen.technik);
+  assert.ok(fs.existsSync(path.join(WURZEL, daten.apps.anlagen.logo.split('?')[0])));
+  assert.ok(require('../lib/apppfade').erlaubt('ch.rosenweg4303.anlagen', 'GET', 'anlagen/solar-r9/live'));
+  assert.ok(require('../lib/apppfade').erlaubt('ch.rosenweg4303.anlagen', 'POST', 'anlagen/heizung-r9/schalten'));
   // Rosenweg Unterlagen (Flutter, 28.11.2026)
   assert.equal(daten.apps.unterlagen.paket, 'ch.rosenweg4303.unterlagen');
   assert.equal(daten.apps.unterlagen.repo, 'Rosenweg/rosenweg-unterlagen');
@@ -208,4 +215,27 @@ test('Rosenweg Anmeldung: nur_privat, Logo da, Paket und Repo wie die Begleit-Ap
   // sie steht nur unter apps, nie im Katalog der geteilten Telefone
   assert.equal(daten.katalog['ch.rosenweg4303.anmeldung'], undefined);
   assert.equal(reg.nachPaket('ch.rosenweg4303.anmeldung', daten).name, 'Rosenweg Anmeldung');
+});
+
+test('Rosenweg Messenger: eine Karte, Android aus messages-rosenweg, Desktop aus rosenweg-messenger', () => {
+  const k = daten.katalog['ch.rosenweg4303.messages'];
+  assert.equal(k.repo, 'Rosenweg/messages-rosenweg');
+  assert.deepEqual(k.weitere_repos, { 'Rosenweg/rosenweg-messenger': ['linux-deb', 'macos', 'windows'] });
+  assert.deepEqual(reg.pruefen(daten), []);
+});
+
+test('weitere_repos: nur Desktop-Plattformen, Repo einmalig', () => {
+  const kopie = () => JSON.parse(JSON.stringify(daten));
+  let d = kopie();
+  d.katalog['ch.rosenweg4303.messages'].weitere_repos['Rosenweg/rosenweg-messenger'] = ['android'];
+  assert.ok(reg.pruefen(d).some((f) => f.includes('Plattformen nur aus')));
+  d = kopie();
+  d.katalog['ch.rosenweg4303.messages'].weitere_repos['Rosenweg/rosenweg-messenger'] = [];
+  assert.ok(reg.pruefen(d).length > 0);
+  d = kopie();
+  d.katalog['ch.rosenweg4303.messages'].weitere_repos['Rosenweg/messages-rosenweg'] = ['macos'];
+  assert.ok(reg.pruefen(d).length > 0);   // Hauptrepo nochmal
+  d = kopie();
+  d.katalog['ch.rosenweg4303.messages'].weitere_repos['Rosenweg/rosenweg-vm'] = ['macos'];
+  assert.ok(reg.pruefen(d).length > 0);   // Repo gehoert schon einer anderen App
 });

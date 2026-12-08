@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 640" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Anlagenschema Heizungsraum Rosenweg 9 (Hochformat)">
+    <defs>
+      <linearGradient id="tankgrad" x1="0" y1="0" x2="0" y2="1">
+        <stop data-temp-wert="toben" offset="0" stop-color="#b45309"/>
+        <stop data-temp-wert="tunten" offset="1" stop-color="#1d4ed8"/>
+      </linearGradient>
+      <radialGradient id="heatglow"><stop offset="0" stop-color="#fb923c" stop-opacity="1"/><stop offset="1" stop-color="#fb923c" stop-opacity="0"/></radialGradient>
+    </defs>
+
+    <!-- Kombispeicher -->
+    <path class="pipe" d="M 75 62 V 44"/>
+    <path class="pipe" d="M 135 62 V 44"/>
+    <text x="105" y="36" class="lbl" font-size="12" text-anchor="middle">↑ Heizung / Warmwasser</text>
+    <rect x="30" y="64" width="150" height="330" rx="24" fill="url(#tankgrad)"/>
+    <rect x="30" y="64" width="150" height="330" rx="24" fill="none" stroke="#33507e" stroke-width="2.5"/>
+    <circle class="glow" data-an-wert="heiz" data-an-ab="0.05" cx="105" cy="350" r="58" fill="url(#heatglow)"/>
+    <path class="coil" data-an-wert="heiz" data-an-ab="0.05" d="M 48 340 h 114 M 48 353 h 114 M 48 366 h 114" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <text x="105" y="230" class="lbl" font-size="14" font-weight="600" text-anchor="middle" fill="#eaf2ff">Kombispeicher</text>
+
+    <!-- Temperaturen -->
+    <circle cx="180" cy="100" r="5" fill="#eaf2ff" stroke="#0b1220" stroke-width="1.5"/>
+    <line class="lead" x1="185" y1="100" x2="206" y2="100"/>
+    <circle cx="180" cy="352" r="5" fill="#eaf2ff" stroke="#0b1220" stroke-width="1.5"/>
+    <line class="lead" x1="185" y1="352" x2="206" y2="352"/>
+    <rect x="206" y="64" width="174" height="66" rx="8" class="card"/>
+    <text x="218" y="86" class="cardttl">🌡️ Speicher oben</text>
+    <text x="218" y="116" class="val" font-size="26"><tspan data-wert="toben">–</tspan><tspan class="unit" dx="4">°C</tspan></text>
+    <rect x="206" y="322" width="174" height="66" rx="8" class="card"/>
+    <text x="218" y="344" class="cardttl">🌡️ Speicher unten</text>
+    <text x="218" y="374" class="val" font-size="26"><tspan data-wert="tunten">–</tspan><tspan class="unit" dx="4">°C</tspan></text>
+
+    <!-- Heizstab -->
+    <rect x="206" y="146" width="174" height="160" rx="8" class="card"/>
+    <text x="218" y="168" class="cardttl">⚡ Heizstab (PV)</text>
+    <circle class="ind hot" data-an-wert="heiz" data-an-ab="0.05" cx="364" cy="162" r="6"/>
+    <text x="218" y="204" class="val" font-size="28"><tspan data-wert="heiz">–</tspan><tspan class="unit" dx="4">kW</tspan></text>
+    <text x="218" y="236" class="lbl" font-size="13">Modus: <tspan class="val" font-size="14" data-wert="heiz_modus">–</tspan></text>
+    <text x="218" y="258" class="lbl" font-size="13">Hand: <tspan class="val" font-size="14" data-wert="heiz_hand">–</tspan></text>
+    <text x="218" y="286" class="lbl" font-size="12">🔒 nur Anzeige (SmartFox)</text>
+
+    <!-- Warmwasserpumpe / Lüfter -->
+    <rect x="20" y="414" width="176" height="96" rx="8" class="card"/>
+    <text x="32" y="436" class="cardttl">💧 Warmwasserpumpe</text>
+    <circle class="ind" data-an-wert="ww" cx="180" cy="430" r="6"/>
+    <text x="32" y="472" class="val" font-size="22" data-wert="ww" data-an-wert="ww">–</text>
+    <text x="32" y="496" class="lbl" font-size="13"><tspan data-wert="ww_w">–</tspan><tspan class="unit" dx="3">W</tspan></text>
+    <rect x="204" y="414" width="176" height="96" rx="8" class="card"/>
+    <text x="216" y="436" class="cardttl">🌀 Lüfter Heizraum</text>
+    <circle class="ind" data-an-wert="luf" cx="364" cy="430" r="6"/>
+    <text x="216" y="472" class="val" font-size="22" data-wert="luf" data-an-wert="luf">–</text>
+    <text x="216" y="496" class="lbl" font-size="13"><tspan data-wert="luf_w">–</tspan><tspan class="unit" dx="3">W</tspan></text>
+
+    <!-- Gaswarner / Raumklima -->
+    <rect x="20" y="526" width="176" height="96" rx="8" class="card"/>
+    <text x="32" y="548" class="cardttl">🛑 Gaswarner</text>
+    <circle class="ind" data-stufe-wert="gas" cx="180" cy="542" r="6"/>
+    <text x="32" y="584" class="val okgruen" font-size="22" data-wert="gas" data-stufe-wert="gas">–</text>
+    <text x="32" y="608" class="lbl" font-size="13"><tspan data-wert="gas_ppm">–</tspan><tspan class="unit" dx="3">ppm Methan</tspan></text>
+    <rect x="204" y="526" width="176" height="96" rx="8" class="card"/>
+    <text x="216" y="548" class="cardttl">🌡️ Raumklima</text>
+    <text x="216" y="584" class="val" font-size="22"><tspan data-wert="kl_t" data-stufe-wert="kl_t">–</tspan><tspan class="unit" dx="3">°C</tspan></text>
+    <text x="216" y="608" class="lbl" font-size="14"><tspan data-wert="kl_h">–</tspan><tspan class="unit" dx="3">% rH</tspan></text>
+</svg>

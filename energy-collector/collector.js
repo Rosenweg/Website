@@ -1116,6 +1116,18 @@ app.get('/api/energy/solar-live', (req, res) => {
   });
 });
 
+// Leistung der PV-Ueberschuss-Verbraucher je Wohnung (energy/r9/ueberschuss/<wohnung>/total_w)
+// fuer die Anlagen-Ansicht der Haupt-API. NUR Leistung in W und ob der Wert frisch ist,
+// nie Verbrauch (kWh). Nicht in OFFENE_LESE_ROUTEN: nur ueber die Haupt-API (INTERN_LESER).
+app.get('/api/energy/ueberschuss-live', (req, res) => {
+  const now = Date.now();
+  const out = {};
+  for (const [wohnung, r] of ueberschussReadings) {
+    out[wohnung] = { w: Math.max(0, r.w), online: now - r.ts < 120000 };
+  }
+  res.json(out);
+});
+
 // Helper: subtract child meter values from parent rows (in-memory, after query)
 async function subtractChildren(meterId, parentRows, fromDate, toDate, bucketSec) {
   const children = childrenMap[meterId];

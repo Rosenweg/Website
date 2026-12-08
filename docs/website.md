@@ -42,6 +42,7 @@ API-Image `ghcr.io/rosenweg/rosenweg-api` ist dagegen das, was auf CT 128 läuft
 | Zähler | `/zaehler.html` | Zähler-Übersicht |
 | Entsorgung | `/entsorgung.html` | Abfallkalender |
 | Projekte | `/projekte.html` | Laufende Projekte |
+| Steuerung & Anlagen | `/anlagen.html#heizung-r9` | Live-Schema je Anlage (Heizung R9, Solar R9, Enthärtung). Computer: Liste + breites Schema; Smartphone: Übersicht, Werte-Karten, Hochformat-Schema. Solar offen, Rest nach Gruppen. `steuerung.html` leitet hierher um. Aufbau siehe unten |
 
 ### Verwaltung, Ausschuss, Technik
 | Seite | Pfad | Wer |
@@ -417,6 +418,9 @@ Aufraeumen und deckeln: [`rw-platz-machen.sh`](../scripts/rw-platz-machen.sh).
 Es loescht nichts — es komprimiert, deckelt das Journal und legt Regeln
 fuer Logdateien an, die von keiner erfasst werden.
 
+Lange Laeufe (z. B. der Android-Dauertest) melden sich erst nach ihrem
+eigenen `TimeoutStartSec`, nicht schon nach fuenf Minuten.
+
 ### `226/NAMESPACE` — logrotate lief gar nicht
 
 Auf CT 111 (cups-server) scheiterten `logrotate` und `man-db` nicht an
@@ -447,3 +451,24 @@ Zwei Wege:
 Einzeln nachziehen fuehrt ins Leere: es sind mehr als ein Dutzend
 Direktiven, und jede nicht abgeschaltete laesst den Start weiter
 scheitern. Alle auf einmal, oder `nesting=1`.
+
+## Anlagen-Ansicht (`anlagen.html`)
+
+- **Register** `anlagen.json` (Repo-Wurzel, im API-Image neben `server.js`): je Anlage `id`, `name`,
+  `haus`, `gruppen` (`null` = alle, auch ohne Anmeldung; Liste = Authentik-Gruppen; `"salz"` = wer im
+  Salzvorrat buchen darf), `quelle` (`iobroker` | `energie` | `salz`), `schema` (SVG breit + Hochformat unter
+  `img/anlagen/`), `werte` und `kurz`. Neue Anlage = Eintrag + zwei SVG; `api/lib/anlagen.js` prüft das Register
+  beim Start (`validiere`).
+- **API** (`api/routes/anlagen.js`): `GET /api/anlagen`, `GET /api/anlagen/:id`, `GET /api/anlagen/:id/live`
+  (SSE, ein gemeinsamer 3-s-Takt je Anlage, nur solange jemand zusieht), `POST /api/anlagen/:id/schalten`.
+  Abgefragt werden nur Register-Werte (ioBroker simple-api `getBulk`; Energie-Collector; `lagerUebersicht`).
+  Quelle weg: Status `keine-verbindung`.
+- **Schalten**: nur Gruppe `technik`, nur Werte mit `schaltbar` (Warmwasserpumpe, Lüfter Heizraum), Protokoll in
+  `admin_protokoll` (Bereich `anlagen`). Der Heizstab bleibt nur Anzeige.
+- **Datenschutz**: Wohnungs- und Hobbyraumzähler werden nie abgefragt, keine kWh je Wohnung; von Wohnungen nur
+  die Leistung der Überschuss-Verbraucher (`energy/r9/ueberschuss/<wohnung>/total_w`, Collector-Route
+  `/api/energy/ueberschuss-live`). Produktion, Netz, Allgemein, Heizstab: Leistung und Tageswerte.
+- **Schema-Anker** im SVG: `data-wert` (Text), `data-an-wert` (+`data-an-ab`), `data-temp-wert`,
+  `data-stufe-wert`, `data-vorz-wert`, `data-richtung-wert`; Links `a[data-link]` springen zu einer anderen Anlage.
+- ioBroker-Adresse: `IOBROKER_API_URL` (Standard `http://100.64.90.50:8087`). Die Operator-Ansicht
+  `iobroker/heizung-operator.html` bleibt als „Technik-HMI“ für die Technik.
