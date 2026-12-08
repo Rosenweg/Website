@@ -1,0 +1,19 @@
+# IPv6-Zugang fuer udpxy (CT 109 tv-proxy). udpxy selbst lauscht nur auf
+# IPv4 (-a 0.0.0.0); socat nimmt [::]:4022 an (nur IPv6) und reicht an
+# 127.0.0.1:4022 weiter. Grund: Firewall-Regel Rosenweg "IPv6 wie IPv4"
+# (08.12.2026) -- TV udpxy muss auch per IPv6 erreichbar sein.
+# Ablage: /etc/systemd/system/udpxy-v6.service in CT 109.
+[Unit]
+Description=udpxy ueber IPv6 (socat -> 127.0.0.1:4022)
+After=network-online.target udpxy.service
+Wants=network-online.target
+BindsTo=udpxy.service
+
+[Service]
+ExecStart=/usr/bin/socat TCP6-LISTEN:4022,ipv6only=1,reuseaddr,fork,backlog=64 TCP4:127.0.0.1:4022
+Restart=always
+RestartSec=2
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target

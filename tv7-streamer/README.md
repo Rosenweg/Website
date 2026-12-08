@@ -12,7 +12,7 @@ Eigenständiger Node-Proxy für Init7-TV. Liefert alle 242 Sender an Browser
 | Dienst | `tv7-streamer.service`, läuft seit 17.11.2026 als Systembenutzer **`tv7`** (nicht mehr root) |
 | Programm | `/opt/tv7-streamer/server.js` |
 | Umgebung | `/etc/default/tv7-streamer` (0600): `TV7_HMAC_SECRET`, `PORT=3000` |
-| udpxy | CT 109 `tv-proxy`, `100.64.9.24:4022` (Haupt-API: `UDPXY_BASE`/`UDPXY_HOST`) |
+| udpxy | CT 109 `tv-proxy`, `100.64.9.24:4022` (Haupt-API: `UDPXY_BASE`/`UDPXY_HOST`); IPv6 `[2a02:16a:1400:12:be24:11ff:fedf:7119]:4022` ueber socat (`udpxy-v6.service`) |
 
 ## Quellen pro Kanal
 
@@ -98,3 +98,9 @@ Danach in `tv.html` (isp.rosenweg4303.ch) einen Sender abspielen.
 `/etc/systemd/system/tv7-streamer.service.vor-sicherheit-2026-11-17`
 zurückkopieren, `systemctl daemon-reload && systemctl restart tv7-streamer`.
 Der Dienst läuft dann wieder als root.
+
+## IPv6 (08.12.2026)
+
+- tv7-streamer lauscht auf `::` (IPv4 und IPv6), Port 3000.
+- udpxy kann nur IPv4; `udpxy-v6.service` (socat) nimmt `[::]:4022` an und reicht an `127.0.0.1:4022` weiter.
+- Die Firewall der UDM Rosenweg erlaubt fuer jede TV-Regel auch das IPv6-Ziel (Regel "IPv6 wie IPv4").
