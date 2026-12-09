@@ -217,23 +217,29 @@ test('Rosenweg Anmeldung: nur_privat, Logo da, Paket und Repo wie die Begleit-Ap
   assert.equal(reg.nachPaket('ch.rosenweg4303.anmeldung', daten).name, 'Rosenweg Anmeldung');
 });
 
-test('Rosenweg Messenger: eine Karte, Android aus messages-rosenweg, Desktop aus rosenweg-messenger', () => {
+test('Rosenweg Messenger: eine Karte, alle Plattformen aus rosenweg-messenger-app (Flutter)', () => {
   const k = daten.katalog['ch.rosenweg4303.messages'];
-  assert.equal(k.repo, 'Rosenweg/messages-rosenweg');
-  assert.deepEqual(k.weitere_repos, { 'Rosenweg/rosenweg-messenger': ['linux-deb', 'macos', 'windows'] });
+  assert.equal(k.repo, 'Rosenweg/rosenweg-messenger-app');
+  assert.equal(k.weitere_repos, undefined);
   assert.deepEqual(reg.pruefen(daten), []);
 });
 
 test('weitere_repos: nur Desktop-Plattformen, Repo einmalig', () => {
-  const kopie = () => JSON.parse(JSON.stringify(daten));
+  // mit weitere_repos wie vor dem Umstieg auf Flutter (Desktop aus einem zweiten Repo)
+  const kopie = () => {
+    const d = JSON.parse(JSON.stringify(daten));
+    d.katalog['ch.rosenweg4303.messages'].weitere_repos = { 'Rosenweg/rosenweg-messenger': ['linux-deb', 'macos', 'windows'] };
+    return d;
+  };
   let d = kopie();
+  assert.deepEqual(reg.pruefen(d), []);
   d.katalog['ch.rosenweg4303.messages'].weitere_repos['Rosenweg/rosenweg-messenger'] = ['android'];
   assert.ok(reg.pruefen(d).some((f) => f.includes('Plattformen nur aus')));
   d = kopie();
   d.katalog['ch.rosenweg4303.messages'].weitere_repos['Rosenweg/rosenweg-messenger'] = [];
   assert.ok(reg.pruefen(d).length > 0);
   d = kopie();
-  d.katalog['ch.rosenweg4303.messages'].weitere_repos['Rosenweg/messages-rosenweg'] = ['macos'];
+  d.katalog['ch.rosenweg4303.messages'].weitere_repos['Rosenweg/rosenweg-messenger-app'] = ['macos'];
   assert.ok(reg.pruefen(d).length > 0);   // Hauptrepo nochmal
   d = kopie();
   d.katalog['ch.rosenweg4303.messages'].weitere_repos['Rosenweg/rosenweg-vm'] = ['macos'];
