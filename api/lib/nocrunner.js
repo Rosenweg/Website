@@ -171,14 +171,20 @@ function stauEntscheiden(zustand, stau, jetzt = Date.now()) {
 
 // Ohne Token (NOC_PUBLIC_OPEN): offene Laeufe und Release-Warteschlange mit Repo-, Workflow- und
 // Branchnamen (Entscheid 09.12.: nur Zahlen sind nutzlos), aber ohne Links und Run-IDs.
+// Feste Feldlisten, damit neue Felder nicht ungewollt oeffentlich werden; Warnungen ohne Text.
 // Runner-Jobs im Cockpit bleiben ohne Namen.
-const offenOeffentlich = (o) => { const { url: _u, run_id: _r, ...rest } = o; return rest; };
-const ohneLink = (x) => { if (!x || typeof x !== 'object') return x; const { url: _u, ...rest } = x; return rest; };
-const relOeffentlich = (r) => (r ? { ...r, laeuft: (r.laeuft || []).map(ohneLink), wartend: (r.wartend || []).map(ohneLink),
-  uebersprungen: (r.uebersprungen || []).map(ohneLink), letzte: Array.isArray(r.letzte) ? r.letzte.map(ohneLink) : ohneLink(r.letzte) } : null);
+const nur = (o, felder) => { const r = {}; for (const f of felder) if (o && o[f] !== undefined) r[f] = o[f]; return r; };
+const OFFEN_FELDER = ['repo', 'workflow', 'branch', 'pr', 'status', 'event', 'erstellt', 'gestartet', 'alter_s',
+  'eigen', 'github', 'mac', 'wartend', 'fertig', 'gesamt', 'arten'];
+const REL_FELDER = ['repo', 'tag', 'seit', 'ergebnis', 'versuche'];
+const offenOeffentlich = (o) => nur(o, OFFEN_FELDER);
+const relEintragOeffentlich = (x) => (x && typeof x === 'object' ? nur(x, REL_FELDER) : null);
+const relOeffentlich = (r) => (r ? { aktiv: r.aktiv, parallel_max: r.parallel_max,
+  laeuft: (r.laeuft || []).map(relEintragOeffentlich), wartend: (r.wartend || []).map(relEintragOeffentlich),
+  uebersprungen: (r.uebersprungen || []).map(relEintragOeffentlich), letzte: relEintragOeffentlich(r.letzte) } : null);
 function oeffentlich(z) {
   const job = (j) => (j ? { prozent: j.prozent, rest_s: j.rest_s, laufzeit_s: j.laufzeit_s } : null);
-  return { ...z, runner: z.runner.map((r) => ({ ...r, job: job(r.job) })),
+  return { ...z, warnungen: z.warnungen.map(() => 'Warnung'), runner: z.runner.map((r) => ({ ...r, job: job(r.job) })),
     warteschlange: [], offen: (z.offen || []).map(offenOeffentlich), release: relOeffentlich(z.release), letzter_schaltvorgang: z.letzter_schaltvorgang ? { zeit: z.letzter_schaltvorgang.zeit, text: '' } : null };
 }
 
