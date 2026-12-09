@@ -84,6 +84,8 @@ export DAEMON_MAX_MIN="${DAEMON_MAX_MIN:-60}" MEM_MAX="${MEM_MAX:-90}" FSTRIM_SP
 export GRADLE_JVMARGS="${GRADLE_JVMARGS:--Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC}" KOTLIN_JVMARGS="${KOTLIN_JVMARGS:--Xmx1536m}" GRADLE_WORKERS="${GRADLE_WORKERS:-4}"
 export GRADLE_PRUEF_MIN="${GRADLE_PRUEF_MIN:-60}"
 export WIN_AUFR_MIN="${WIN_AUFR_MIN:-5}"
+# NOC-Unterseite Actions-Laeufe: waiting/pending/requested nur in Repos mit Push in den letzten AKTIV_TAGE Tagen
+export AKTIV_TAGE="${AKTIV_TAGE:-7}"
 [ -r "$APP_KEY" ] || { echo "rw-runner-waechter: App-Schluessel $APP_KEY fehlt" >&2; exit 1; }
 mkdir -p "$(dirname "$STATE")"
 
@@ -488,19 +490,22 @@ def jobs_lesen(tok, laeufe, dauern):
         d = api("/repos/%s/%s/actions/runs/%d/jobs?filter=latest&per_page=100" % (ORG, repo, lauf["id"]), tok, etag=True)
         pr = (lauf.get("pull_requests") or [{}])[0].get("number")
         # offene Laeufe der ganzen Organisation fuers NOC: je Lauf Jobs nach Ort
+        # (NOC-Unterseite noc-actions.html: dazu Ereignis, Zeiten, Lauf-Nr. und Runner-Arten)
         z = {"repo": repo, "workflow": lauf.get("name", ""), "branch": lauf.get("head_branch", ""), "pr": pr,
              "status": lauf.get("status", ""), "url": lauf.get("html_url", ""),
+             "event": lauf.get("event", ""), "run_id": lauf.get("id"), "versuch": lauf.get("run_attempt"),
+             "erstellt": lauf.get("created_at"), "gestartet": lauf.get("run_started_at"),
              "alter_s": int(jetzt - iso(lauf["created_at"])) if lauf.get("created_at") else None,
-             "eigen": 0, "github": 0, "mac": 0, "wartend": 0, "fertig": 0, "gesamt": 0}
+             "eigen": 0, "github": 0, "mac": 0, "wartend": 0, "fertig": 0, "gesamt": 0, "arten": []}
         for j in d["jobs"]:
             z["gesamt"] += 1
             lab = j.get("labels", [])
+            art = "eigen" if "self-hosted" in lab else "macos" if any("macos" in l for l in lab) else "github"
+            if j["status"] != "completed" and art not in z["arten"]: z["arten"].append(art)
             if j["status"] == "completed": z["fertig"] += 1
             elif j["status"] == "in_progress":
-                if "self-hosted" in lab: z["eigen"] += 1
-                elif any("macos" in l for l in lab): z["mac"] += 1
-                else: z["github"] += 1
-            elif j["status"] in ("queued", "waiting", "pending"): z["wartend"] += 1
+                z[{"eigen": "eigen", "macos": "mac", "github": "github"}[art]] += 1
+            elif j["status"] in ("queued", "waiting", "pending", "requested"): z["wartend"] += 1
         lauf_zaehler[lauf["id"]] = z
         for j in d["jobs"]:
             schluessel = "%s/%s/%s" % (repo, lauf.get("name", ""), re.sub(r"\(.*\)", "", j["name"]).strip())
@@ -530,13 +535,23 @@ def jobs_lesen(tok, laeufe, dauern):
                                 "wartezeit_s": int(jetzt - iso(j["created_at"])) if j.get("created_at") else None})
     return laufend, wartend
 
-def laeufe_lesen(tok, repos):
+def laeufe_lesen(tok, repos, aktive):
+    """queued/in_progress in allen Repos (die Kaskade braucht sie), waiting/pending/requested
+    (Freigabe, Concurrency, eben angelegt) nur fuers NOC und nur in Repos mit Aktivitaet:
+    Push in den letzten AKTIV_TAGE Tagen oder ein offener Lauf. Alles mit ETag."""
     laeufe = []
     for repo in repos:
         for status in ("queued", "in_progress"):
             d = api("/repos/%s/%s/actions/runs?status=%s&per_page=50" % (ORG, repo, status), tok, etag=True)
             laeufe += [(repo, x) for x in d["workflow_runs"]]
-    return laeufe
+    mit_lauf = {r for r, _ in laeufe}
+    for repo in repos:
+        if repo not in aktive and repo not in mit_lauf: continue
+        for status in ("waiting", "pending", "requested"):
+            d = api("/repos/%s/%s/actions/runs?status=%s&per_page=50" % (ORG, repo, status), tok, etag=True)
+            laeufe += [(repo, x) for x in d["workflow_runs"]]
+    # ein Lauf kann zwischen zwei Abfragen den Status wechseln: nur einmal zaehlen
+    return list({x["id"]: (r, x) for r, x in laeufe}.values())
 
 
 # ── Release-Warteschlange ──
@@ -673,10 +688,12 @@ def release_starten(tok, repo, tag, rel, versuche=0):
 try:
     tok = app_token()
     api_runner = {r["name"]: r for r in seiten("/orgs/%s/actions/runners" % ORG, tok, "runners")}
-    repos, n = [], 1
+    repos, aktive, n = [], set(), 1
     while True:
         d = api("/orgs/%s/repos?per_page=100&page=%d" % (ORG, n), tok)
         repos += [x["name"] for x in d if not x.get("archived")]
+        aktive |= {x["name"] for x in d if not x.get("archived") and x.get("pushed_at")
+                   and now - iso(x["pushed_at"]) < int(E["AKTIV_TAGE"]) * 86400}
         if len(d) < 100: break
         n += 1
 
@@ -685,9 +702,9 @@ try:
     dauern = zustand.setdefault("_dauern", {})
     for pfad, (et, daten) in (zustand.get("_etags") or {}).items(): etags[pfad] = (et, daten)
 
-    laeufe = laeufe_lesen(tok, repos)
+    laeufe = laeufe_lesen(tok, repos, aktive)
     laufend, wartend_liste = jobs_lesen(tok, laeufe, dauern)
-    offen = sorted(lauf_zaehler.values(), key=lambda z: -(z["alter_s"] or 0))[:60]
+    offen = sorted(lauf_zaehler.values(), key=lambda z: -(z["alter_s"] or 0))[:200]
     wartend = len(wartend_liste)
     stau = {"wartend": wartend, "lange": sum(1 for w in wartend_liste if (w.get("wartezeit_s") or 0) > int(E["STAU_S"])),
             "aeltester_s": max([w.get("wartezeit_s") or 0 for w in wartend_liste], default=0)}
@@ -869,7 +886,7 @@ try:
         if i:
             time.sleep(int(E["MESS_S"]))
             # nur Jobs der laufenden Laeufe neu, Laufliste bleibt vom Anfang des Laufs
-            laufend, _ = jobs_lesen(tok, [x for x in laeufe if x[1]["status"] != "queued"], dauern)
+            laufend, _ = jobs_lesen(tok, [x for x in laeufe if x[1]["status"] == "in_progress"], dauern)
             api_runner = {r["name"]: r for r in seiten("/orgs/%s/actions/runners" % ORG, tok, "runners")}
         cts = {}
         eintraege = []

@@ -95,6 +95,28 @@ Einrichtung: `BERICHT_BASE` und `BERICHT_TOKEN` in
 `RUNNER_WAECHTER_TOKEN` in der Umgebung der API (CT 128), optional
 `RUNNER_WAECHTER_IPS` (Standard `100.64.2.21`).
 
+## NOC-Unterseite „Actions-Läufe“ (09.12.2026)
+
+Unter den Runner-Karten im Cockpit steht die Kachel **Actions · offene Läufe** (Zahl, laufend/wartend,
+die acht ältesten Läufe). Ein Klick (oder „alle Läufe →“) öffnet `noc-actions.html` (+ `js/noc-actions.js`):
+
+- **Läuft** und **Wartet** getrennt, je die ältesten zuerst: Repo · Workflow (Link zu GitHub), Branch/Tag
+  bzw. PR, Ereignis (Push, PR, von Hand/Wächter, Zeitplan …), Status (`in_progress`, `queued`,
+  `waiting` = Freigabe, `pending` = Concurrency, `requested`), Jobs (fertig/gesamt, wo sie laufen),
+  Runner-Art je Lauf aus den Job-Labels (eigen = `self-hosted`, macOS, GitHub), Dauer seit Start bzw.
+  Wartezeit seit Anlage (zählt im Browser weiter). Filterfeld, Handy: Karten statt Tabelle.
+- **Release-Warteschlange**: läuft (seit, Link), wartend in Reihenfolge (Merge-Zeit, „fällig seit“),
+  zuletzt, übersprungen mit Grund.
+- Aktualisiert alle 30 s (nicht in einem verborgenen Tab).
+
+Daten: `GET /api/isp/noc/public/actions` (X-Noc-Token) bzw. `/api/isp/noc/actions` (angemeldet,
+Technik/Präsident), Schutz wie bei den übrigen NOC-Endpunkten. Die API fragt **nicht** selbst bei
+GitHub: sie gibt den letzten Wächter-Bericht (Feld `offen`, bis 200 Läufe) weiter, ETag/304 durch
+Express. Der Wächter liest dafür zusätzlich zu `queued`/`in_progress` (alle Repos) die Stati
+`waiting`, `pending`, `requested`, aber nur in Repos mit Push in den letzten `AKTIV_TAGE` (7) Tagen
+oder mit offenem Lauf, alles mit ETag. Folgemessungen holen nur noch Jobs von `in_progress`-Läufen.
+Ohne Token (NOC_PUBLIC_OPEN) fehlen Repo-, Workflow-, Branchnamen und Links.
+
 ## Release-Warteschlange (Flutter-Apps)
 
 Ziel: Nie mehr 14 Releases gleichzeitig. Ein Merge auf `main` startet in einer Flutter-App
@@ -135,7 +157,7 @@ Ziel: Nie mehr 14 Releases gleichzeitig. Ein Merge auf `main` startet in einer F
   einem Runner aus (kein macOS, kein Windows) und stauen deshalb kaum. Soll es später auch dort
   eine Reihe geben, müsste `release.yml` statt `workflow_run` ein `workflow_dispatch` bekommen und
   der Wächter die Tags `v<VERSION_NAME>` gegen `gradle.properties` vergleichen.
-- **NOC:** Zeile „Release-Warteschlange“ in der Kachel Runner: läuft / wartend / letzte / übersprungen.
+- **NOC:** Zeile „Release-Warteschlange“ in der Kachel Runner: läuft / wartend / letzte / übersprungen; ausführlich auf der Unterseite `noc-actions.html`.
 - **Einschalten** erst, wenn alle Aufrufer umgestellt sind: Reihenfolge (1) Basis-PR mergen, (2) Aufrufer
   per `rw-massen-pr.sh` umstellen und mergen, (3) `RELEASE_QUEUE=1` auf pve2, (4) Org-Variable
   `RELEASE_WARTESCHLANGE=true` setzen. Aus: Variable löschen, dann starten Pushes wieder selbst.

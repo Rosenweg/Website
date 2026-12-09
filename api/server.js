@@ -23763,6 +23763,14 @@ app.get('/api/isp/noc/public/runner', (req, res) => {
   return nocRunner.lesen(req, res);
 });
 app.get('/api/isp/noc/runner', authMiddleware, requireTechnikOrPraesident, nocRunner.lesen);
+// Unterseite noc-actions.html: alle offenen Actions-Laeufe + Release-Warteschlange (aus demselben Bericht)
+app.get('/api/isp/noc/public/actions', (req, res) => {
+  const zugang = checkNocToken(req, res);
+  if (!zugang) return;
+  req.nocOffen = zugang === 'offen';
+  return nocRunner.lesenActions(req, res);
+});
+app.get('/api/isp/noc/actions', authMiddleware, requireTechnikOrPraesident, nocRunner.lesenActions);
 
 // Android-Dauertest (CT 149, noc/android-dauertest): Läufe annehmen, NOC-Kachel, Meldungen
 // an die Technik (routes/android-dauertest.js). POST nur mit X-Dauertest-Token von CT 149.

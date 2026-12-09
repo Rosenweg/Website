@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Quelle: Repo Rosenweg/Website. Unterseite des NOC (Kachel "Actions" in js/noc-cockpit.js):
+       alle laufenden und wartenden GitHub-Actions-Läufe der Organisation Rosenweg und die
+       Release-Warteschlange des Runner-Wächters. Daten: /api/isp/noc/(public/)actions, derselbe
+       Wächter-Bericht wie die Runner-Kachel (docs/runner-waechter.md), kein eigener GitHub-Zugang.
+       Liegt wie noc-fullscreen.html auf fe-www UND fe-isp; ausrollen mit
+       scripts/rw-web-ausrollen.sh --neu noc-actions.html js/noc-actions.js -->
+  <title>Actions-Läufe — NOC Rosenweg</title>
+  <link rel="icon" href="/logo-rosenweg-isp.png">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #0b1220; color: #cbd5e1; font-family: 'JetBrains Mono', ui-monospace, monospace; }
+    .noc-tile { background: rgba(15,23,42,0.6); border: 1px solid #334155; border-radius: .65rem; padding: .85rem; min-width: 0; }
+    .noc-label { font-size: .65rem; letter-spacing: .08em; text-transform: uppercase; color: #94a3b8; margin-bottom: .25rem; }
+    .noc-big { font-size: 1.85rem; font-weight: 700; color: #f1f5f9; font-variant-numeric: tabular-nums; line-height: 1.1; }
+    .noc-led { width: .55rem; height: .55rem; border-radius: 50%; background: #94a3b8; display: inline-block; flex-shrink: 0; }
+    .led-green { background: #34d399; box-shadow: 0 0 8px #34d399; }
+    .led-amber { background: #fbbf24; box-shadow: 0 0 8px #fbbf24; }
+    .led-red   { background: #f87171; box-shadow: 0 0 8px #f87171; }
+    .led-grau  { background: #475569; }
+    .noc-tag { font-size: .6rem; text-transform: uppercase; letter-spacing: .03em; border-radius: .25rem; padding: .05rem .35rem; border: 1px solid #334155; color: #cbd5e1; white-space: nowrap; }
+    .tag-eigen  { border-color: #0e7490; color: #67e8f9; }
+    .tag-github { border-color: #475569; color: #e2e8f0; }
+    .tag-macos  { border-color: #7c3aed; color: #c4b5fd; }
+    .lauf { display: grid; gap: .15rem .75rem; align-items: center; padding: .5rem .65rem; border: 1px solid #334155; border-left-width: 4px; border-radius: .5rem; background: rgba(15,23,42,0.6); font-size: .75rem; min-width: 0; }
+    .lauf.st-in_progress { border-left-color: #34d399; }
+    .lauf.st-queued, .lauf.st-requested { border-left-color: #fbbf24; }
+    .lauf.st-waiting, .lauf.st-pending { border-left-color: #38bdf8; }
+    .lauf .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #f1f5f9; font-weight: 600; }
+    .lauf .leise { color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lauf .zahl { font-variant-numeric: tabular-nums; color: #e2e8f0; white-space: nowrap; }
+    /* Handy: Karte in zwei Zeilen; ab 1024px eine Tabellenzeile */
+    .lauf { grid-template-columns: minmax(0,1fr) auto; }
+    @media (min-width: 1024px) {
+      .lauf { grid-template-columns: minmax(0,2.2fr) minmax(0,1.4fr) 7rem 9rem 6rem 9rem; }
+      .lauf-kopf { display: grid !important; grid-template-columns: minmax(0,2.2fr) minmax(0,1.4fr) 7rem 9rem 6rem 9rem; gap: .75rem; padding: 0 .65rem 0 calc(.65rem + 4px); }
+    }
+    .lauf-kopf { display: none; font-size: .6rem; text-transform: uppercase; letter-spacing: .08em; color: #64748b; margin-bottom: .25rem; }
+    a.gh { color: inherit; text-decoration: none; }
+    a.gh:hover { text-decoration: underline; }
+  </style>
+</head>
+<body class="min-h-screen p-3 sm:p-6">
+  <header class="flex flex-wrap items-center gap-3 mb-4 pb-3 border-b border-slate-700">
+    <a href="/noc-fullscreen.html" id="zurueck" class="text-cyan-300 hover:text-white text-sm">&larr; NOC</a>
+    <img src="/logo-rosenweg-isp.png" class="w-9 h-9 rounded-full bg-white p-0.5" alt="">
+    <div class="min-w-0">
+      <div class="text-xs uppercase tracking-widest text-cyan-300">ROSENWEG NOC — GITHUB ACTIONS</div>
+      <div class="text-xl sm:text-2xl font-bold text-slate-100">Laufende und wartende Läufe</div>
+    </div>
+    <div class="ml-auto flex items-center gap-2 text-[11px] text-slate-400">
+      <span class="noc-led led-grau" id="led"></span>
+      <span id="stand">lade…</span>
+      <button id="jetzt" class="px-2 py-1 border border-slate-600 rounded hover:bg-slate-800 text-slate-200">Aktualisieren</button>
+    </div>
+  </header>
+
+  <div id="fehler" class="hidden mb-3 rounded-lg border border-rose-800 bg-rose-950/60 text-rose-200 text-sm px-3 py-2"></div>
+
+  <section class="grid gap-3 grid-cols-2 lg:grid-cols-4 mb-5">
+    <div class="noc-tile"><div class="noc-label">Laufend</div><div class="noc-big text-emerald-300" id="z-laufend">—</div><div class="text-[11px] text-slate-400" id="z-laufend-leise">&nbsp;</div></div>
+    <div class="noc-tile"><div class="noc-label">Wartend</div><div class="noc-big text-amber-300" id="z-wartend">—</div><div class="text-[11px] text-slate-400" id="z-wartend-leise">&nbsp;</div></div>
+    <div class="noc-tile"><div class="noc-label">Jobs laufend</div><div class="noc-big" id="z-jobs">—</div><div class="text-[11px] text-slate-400" id="z-jobs-leise">&nbsp;</div></div>
+    <div class="noc-tile"><div class="noc-label">Release-Warteschlange</div><div class="noc-big" id="z-release">—</div><div class="text-[11px] text-slate-400" id="z-release-leise">&nbsp;</div></div>
+  </section>
+
+  <div class="flex flex-wrap items-center gap-2 mb-3">
+    <input id="filter" type="search" placeholder="Filter: Repo, Workflow, Branch …" class="flex-1 min-w-[12rem] bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-sm text-slate-100 placeholder-slate-500">
+    <span class="text-[11px] text-slate-500" id="warnungen"></span>
+  </div>
+
+  <section class="mb-6">
+    <h2 class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-300 mb-2"><span class="noc-led led-green"></span>Läuft <span class="text-slate-500" id="k-laufend"></span></h2>
+    <div class="lauf-kopf"><span>Repo · Workflow</span><span>Branch/Tag · Ereignis</span><span>Status</span><span>Jobs</span><span>Runner</span><span class="text-right">Dauer</span></div>
+    <div id="liste-laufend" class="grid gap-1.5"><div class="text-xs text-slate-500">lade…</div></div>
+  </section>
+
+  <section class="mb-6">
+    <h2 class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-300 mb-2"><span class="noc-led led-amber"></span>Wartet <span class="text-slate-500" id="k-wartend"></span></h2>
+    <div class="lauf-kopf"><span>Repo · Workflow</span><span>Branch/Tag · Ereignis</span><span>Status</span><span>Jobs</span><span>Runner</span><span class="text-right">Wartezeit</span></div>
+    <div id="liste-wartend" class="grid gap-1.5"><div class="text-xs text-slate-500">lade…</div></div>
+  </section>
+
+  <section class="mb-6">
+    <h2 class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-300 mb-2"><span class="noc-led led-grau" id="led-release"></span>Release-Warteschlange <span class="text-slate-500" id="k-release"></span></h2>
+    <div id="release" class="grid gap-3 md:grid-cols-2"><div class="text-xs text-slate-500">lade…</div></div>
+  </section>
+
+  <footer class="mt-4 text-[11px] text-slate-600 text-center leading-relaxed">
+    Quelle: Runner-Wächter auf pve2 (GitHub-App, jede Minute, Folgemessungen alle ~20 s) · Seite aktualisiert alle 30 s ·
+    <span id="fuss"></span>
+  </footer>
+
+  <script src="/js/authentik-auth.js?v=6"></script>
+  <script src="/js/noc-actions.js?v=1"></script>
+</body>
+</html>

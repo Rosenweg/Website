@@ -31,6 +31,27 @@ function jobPruefen(j) {
 }
 const zahl = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : null);
 
+// Offene Laeufe: hoechstens so viele nimmt die API an (der Waechter schickt die aeltesten zuerst).
+const OFFEN_MAX = 200;
+const LAUF_STATUS = new Set(['in_progress', 'queued', 'waiting', 'pending', 'requested']);
+const RUNNER_ARTEN = new Set(['eigen', 'github', 'macos']);
+const ZEIT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+const zeit = (v) => (ZEIT.test(String(v || '')) ? String(v) : null);
+function offenPruefen(o) {
+  o = o && typeof o === 'object' ? o : {};
+  return {
+    repo: text(o.repo, 80), workflow: text(o.workflow, 100), branch: text(o.branch, 100),
+    pr: Number.isInteger(o.pr) ? o.pr : null,
+    status: LAUF_STATUS.has(o.status) ? o.status : text(o.status, 20),
+    event: text(o.event, 40), run_id: Number.isSafeInteger(o.run_id) && o.run_id > 0 ? o.run_id : null,
+    versuch: zahl(o.versuch), url: url(o.url),
+    erstellt: zeit(o.erstellt), gestartet: zeit(o.gestartet),
+    alter_s: zahlOder(o.alter_s), eigen: zahl(o.eigen) || 0, github: zahl(o.github) || 0,
+    mac: zahl(o.mac) || 0, wartend: zahl(o.wartend) || 0, fertig: zahl(o.fertig) || 0, gesamt: zahl(o.gesamt) || 0,
+    arten: (Array.isArray(o.arten) ? o.arten : []).filter((a) => RUNNER_ARTEN.has(a)).slice(0, 3),
+  };
+}
+
 // Eingang pruefen. Liefert { bericht } oder { fehler }.
 function eingabePruefen(body) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.runner)) return { fehler: 'runner fehlt' };
@@ -66,6 +87,7 @@ function eingabePruefen(body) {
   const relEintrag = (x) => ({
     repo: text(x && x.repo, 80), tag: text(x && x.tag, 40), seit: text(x && x.seit, 40),
     ergebnis: text(x && x.ergebnis, 40), versuche: zahlOder(x && x.versuche), url: url(x && x.url),
+    grund: x && x.grund ? text(x.grund, 80) : null,
   });
   const release = rel ? {
     aktiv: !!rel.aktiv,
@@ -79,12 +101,7 @@ function eingabePruefen(body) {
   const st = body.stau && typeof body.stau === 'object' ? body.stau : null;
   const stau = st ? { wartend: zahlOder(st.wartend) || 0, lange: zahlOder(st.lange) || 0, aeltester_s: zahlOder(st.aeltester_s) } : null;
   // alle offenen Actions-Laeufe der Organisation (eigene Runner, GitHub, macOS, wartend)
-  const offen = (Array.isArray(body.offen) ? body.offen : []).slice(0, 60).map((o) => ({
-    repo: text(o && o.repo, 80), workflow: text(o && o.workflow, 100), branch: text(o && o.branch, 100),
-    pr: Number.isInteger(o && o.pr) ? o.pr : null, status: text(o && o.status, 20), url: url(o && o.url),
-    alter_s: zahlOder(o && o.alter_s), eigen: zahl(o && o.eigen) || 0, github: zahl(o && o.github) || 0,
-    mac: zahl(o && o.mac) || 0, wartend: zahl(o && o.wartend) || 0, fertig: zahl(o && o.fertig) || 0, gesamt: zahl(o && o.gesamt) || 0,
-  }));
+  const offen = (Array.isArray(body.offen) ? body.offen : []).slice(0, OFFEN_MAX).map(offenPruefen);
   const sch = body.letzter_schaltvorgang;
   return { bericht: {
     runner, cts, warteschlange, release, stau, offen,
@@ -153,10 +170,33 @@ function stauEntscheiden(zustand, stau, jetzt = Date.now()) {
 }
 
 // Ohne Token (NOC_PUBLIC_OPEN): keine Repo-, Workflow- und Branchnamen, keine Links.
+const offenOeffentlich = (o) => ({ status: o.status, event: o.event, erstellt: o.erstellt, gestartet: o.gestartet, alter_s: o.alter_s,
+  eigen: o.eigen, github: o.github, mac: o.mac, wartend: o.wartend, fertig: o.fertig, gesamt: o.gesamt, arten: o.arten });
 function oeffentlich(z) {
   const job = (j) => (j ? { prozent: j.prozent, rest_s: j.rest_s, laufzeit_s: j.laufzeit_s } : null);
   return { ...z, warnungen: z.warnungen.map(() => 'Warnung'), runner: z.runner.map((r) => ({ ...r, job: job(r.job) })),
-    warteschlange: [], offen: (z.offen || []).map((o) => ({ status: o.status, alter_s: o.alter_s, eigen: o.eigen, github: o.github, mac: o.mac, wartend: o.wartend, fertig: o.fertig, gesamt: o.gesamt })), release: z.release ? { ...z.release, laeuft: [], wartend: [], uebersprungen: [], letzte: null } : null, letzter_schaltvorgang: z.letzter_schaltvorgang ? { zeit: z.letzter_schaltvorgang.zeit, text: '' } : null };
+    warteschlange: [], offen: (z.offen || []).map(offenOeffentlich), release: z.release ? { ...z.release, laeuft: [], wartend: [], uebersprungen: [], letzte: null } : null, letzter_schaltvorgang: z.letzter_schaltvorgang ? { zeit: z.letzter_schaltvorgang.zeit, text: '' } : null };
 }
 
-module.exports = { oeffentlich, stauEntscheiden, STAU_JOBS, STAU_S, STAU_EINZEL_S, eingabePruefen, zusammenfassung, STILL_MS };
+// Unterseite "Actions-Laeufe" (noc-actions.html): nur was die Seite braucht, laufende und
+// wartende Laeufe getrennt, je die aeltesten zuerst; die Release-Warteschlange wartend nach "seit".
+// Ein Lauf gilt als laufend, wenn GitHub ihn so meldet; queued/waiting/pending/requested warten.
+function actionsSicht(z) {
+  const offen = z.offen || [];
+  const alter = (o) => -(o.alter_s || 0);
+  const laufend = offen.filter((o) => o.status === 'in_progress').sort((a, b) => alter(a) - alter(b));
+  const wartend = offen.filter((o) => o.status !== 'in_progress').sort((a, b) => alter(a) - alter(b));
+  const summe = (k) => offen.reduce((s, o) => s + (o[k] || 0), 0);
+  const rel = z.release ? { ...z.release, wartend: [...(z.release.wartend || [])].sort((a, b) => String(a.seit).localeCompare(String(b.seit))) } : null;
+  const status = {};
+  for (const o of offen) status[o.status] = (status[o.status] || 0) + 1;
+  return {
+    zeit: z.zeit || null, waechter: z.waechter, ampel: z.ampel, warnungen: z.warnungen,
+    abgeschnitten: offen.length >= OFFEN_MAX,
+    summen: { laeufe: offen.length, laufend: laufend.length, wartend: wartend.length, status,
+      jobs_eigen: summe('eigen'), jobs_github: summe('github'), jobs_mac: summe('mac'), jobs_wartend: summe('wartend') },
+    laufend, wartend, release: rel, stau: z.stau || null,
+  };
+}
+
+module.exports = { actionsSicht, OFFEN_MAX, oeffentlich, stauEntscheiden, STAU_JOBS, STAU_S, STAU_EINZEL_S, eingabePruefen, zusammenfassung, STILL_MS };
