@@ -167,6 +167,24 @@ class KatalogKarteMitDesktopTest(unittest.TestCase):
             d["katalog"][MSG]["weitere_repos"]["Rosenweg/rosenweg-messenger"] = ["android"]
             self.assertFalse(pbx._apps_register_uebernehmen(d, "test"))
 
+    def test_hauptrepo_mit_desktop_feld(self):
+        """Flutter-Messenger (09.12.): ein Repo fuer Android und Desktop ("desktop" in der Katalogkarte)."""
+        with mock.patch.dict(pbx.APPS_KATALOG_WEITERE, {"Rosenweg/messages-rosenweg": (MSG, ("windows",))}):
+            r = self._release("Rosenweg/messages-rosenweg", "windows", "2.3.2", b"MZ" + b"\0" * 64, "x-Setup.exe")
+            self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+            r = self._release("Rosenweg/messages-rosenweg", "linux-deb", "2.3.2", DEB, "x.deb")
+            self.assertEqual(r.status_code, 400)
+
+    def test_register_laden_mit_desktop(self):
+        d = {"version": 1, "apps": {}, "katalog": {MSG: {"repo": "Rosenweg/messages-rosenweg", "desktop": ["windows", "macos"]}}}
+        with mock.patch.multiple(pbx, APPS_REGISTER={}, APPS_KATALOG_REPOS={}, APPS_KATALOG_INFO={},
+                                 APPS_OEFFENTLICH_OHNE=set(), APPS_AUFGEGEBEN=set(), APPS_NUR_PRIVAT=set(),
+                                 APPS_KATALOG_WEITERE={}):
+            self.assertTrue(pbx._apps_register_uebernehmen(d, "test"))
+            self.assertEqual(pbx.APPS_KATALOG_WEITERE, {"Rosenweg/messages-rosenweg": (MSG, ("windows", "macos"))})
+            d["katalog"][MSG]["desktop"] = ["android"]
+            self.assertFalse(pbx._apps_register_uebernehmen(d, "test"))
+
 
 if __name__ == "__main__":
     unittest.main()
