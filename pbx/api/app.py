@@ -3005,7 +3005,7 @@ def apps_release():
     if repo in APPS_KATALOG_REPOS and repo not in {e["repo"] for e in APPS_REGISTER.values()} and plattform != "android" \
             and plattform not in (APPS_KATALOG_WEITERE.get(repo) or ("", ()))[1]:
         return jsonify({"error": "Katalog-Apps gibt es nur fuer Android"}), 400
-    if weitere and plattform not in weitere[1]:
+    if weitere and plattform not in weitere[1] and repo not in APPS_KATALOG_REPOS:
         # Teil-Repo einer Karte (z.B. Messenger-Desktop): nie Android, das wuerde die Katalog-APK verdraengen
         return jsonify({"error": f"dieses Repo darf nur {', '.join(weitere[1])} liefern"}), 403
     return _apps_einspielen(schluessel, plattform, f"{repo}@{tag}", version_soll=tag_version)
