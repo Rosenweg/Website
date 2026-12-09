@@ -178,6 +178,15 @@ class VpnTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_nur_ausgewaehlte_bekommen_zugang(self):
+        """PBX_VPN_NUR gilt auch beim Holen des Zugangs, nicht nur in der Statusanzeige."""
+        with mock.patch.object(pbx, "VPN_NUR", {"2103"}):
+            r = self.c.post("/api/telefon/vpn", headers=GERAET, json={"pubkey": PUB})
+            self.assertEqual(r.status_code, 404)
+            self.assertEqual(self.peers, {})
+        with mock.patch.object(pbx, "VPN_NUR", {"2003"}):
+            self.assertEqual(self.c.post("/api/telefon/vpn", headers=GERAET, json={"pubkey": PUB}).status_code, 200)
+
     def test_schluessel_ungueltig(self):
         self.assertEqual(self.c.post("/api/telefon/vpn", headers=GERAET, json={"pubkey": "kurz"}).status_code, 400)
         self.assertEqual(self.c.post("/api/telefon/vpn", json={"pubkey": PUB}).status_code, 401)
