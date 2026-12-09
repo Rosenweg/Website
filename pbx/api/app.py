@@ -2475,6 +2475,13 @@ def _apps_register_uebernehmen(d, quelle):
                         or any(x not in ("linux-deb", "macos", "windows") for x in pfs):
                     raise ValueError(f"katalog.{paket}.weitere_repos")
                 weitere[wrepo] = (paket, tuple(pfs))
+            # Hauptrepo liefert auch Desktop (z.B. Flutter-Messenger): "desktop": ["linux-deb", "macos", "windows"]
+            if "desktop" in e:
+                pfs = e["desktop"]
+                if not isinstance(pfs, list) or not pfs or e["repo"] in weitere \
+                        or any(x not in ("linux-deb", "macos", "windows") for x in pfs):
+                    raise ValueError(f"katalog.{paket}.desktop")
+                weitere[e["repo"]] = (paket, tuple(pfs))
             i = {f: v for f, v in e.items() if f in ("logo", "logos", "name", "text", "fuer", "technik")}
             if i:
                 info[paket] = i
@@ -2995,7 +3002,8 @@ def apps_release():
     plattform = str(request.form.get("plattform") or "android")
     if plattform not in APPS_PLATTFORMEN:
         return jsonify({"error": "plattform: " + ", ".join(APPS_PLATTFORMEN)}), 400
-    if repo in APPS_KATALOG_REPOS and repo not in {e["repo"] for e in APPS_REGISTER.values()} and plattform != "android":
+    if repo in APPS_KATALOG_REPOS and repo not in {e["repo"] for e in APPS_REGISTER.values()} and plattform != "android" \
+            and plattform not in (APPS_KATALOG_WEITERE.get(repo) or ("", ()))[1]:
         return jsonify({"error": "Katalog-Apps gibt es nur fuer Android"}), 400
     if weitere and plattform not in weitere[1]:
         # Teil-Repo einer Karte (z.B. Messenger-Desktop): nie Android, das wuerde die Katalog-APK verdraengen

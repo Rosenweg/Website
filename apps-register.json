@@ -334,6 +334,7 @@
     },
     "ch.rosenweg4303.messages": {
       "repo": "Rosenweg/rosenweg-messenger-app",
+      "desktop": ["linux-deb", "macos", "windows"],
       "logo": "/img/apps/rosenweg-messenger.png?v=20261127",
       "text": "Chats, Ankündigungen, Notfall-Meldungen und SMS.",
       "logos": {
