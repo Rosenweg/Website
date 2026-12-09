@@ -21,6 +21,7 @@
       <div class="text-xs uppercase tracking-widest text-cyan-300">ROSENWEG ISP — NOC WALLBOARD</div>
       <div class="text-2xl font-bold text-slate-100">Network Operations Center</div>
     </div>
+    <div class="ml-auto"><button id="noc-anmelden" hidden class="px-2 py-1 border border-cyan-700 rounded text-cyan-300 hover:bg-slate-800 text-sm">Anmelden</button></div>
   </header>
 
   <div id="noc"></div>
@@ -38,5 +39,6 @@
     // regelt das Modul, damit ein Menueeintrag nicht nur Striche zeigt.
     NocCockpit.starten(document.getElementById('noc'), { modus: 'wandbild', intervallMs: 5000 });
   </script>
+  <script src="/js/noc-anmelden.js?v=1"></script>
 </body>
 </html>

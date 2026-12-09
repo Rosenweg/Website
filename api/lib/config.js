@@ -41,6 +41,8 @@ const OAUTH_ALLOWED_HOSTS = new Set([
   'www.rosenweg4303.ch',
   'rosenweg4303.ch',
   'isp.rosenweg4303.ch',
+  // NOC-Wandbild: Knopf "Anmelden" fuer die volle Sicht (js/noc-anmelden.js).
+  'noc.rosenweg4303.ch',
   // MQTT-Topic-Browser (eigener Host, Seite via www-Frontend, WS-Upgrade -> Broker).
   'mqtt.rosenweg4303.ch',
   // Zutrittsverwaltung + PWA (eigener Host, Seite via www-Frontend; "/" -> /access.html).
