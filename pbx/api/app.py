@@ -5736,7 +5736,8 @@ VPN_GRUND_VLAN = 9   # RK-Clients
 
 def _vpn_fuer(ext):
     """Bekommt diese Nebenstelle ein VPN? (wg-control eingerichtet und, beim Einfuehren, in PBX_VPN_NUR)
-    Gilt ueberall, wo ein Zugang entsteht oder verschoben wird - nicht nur in der Statusanzeige."""
+    Gilt beim Holen eines Zugangs und in der Statusanzeige; das Verschieben bestehender Zugaenge
+    (_vpn_abgleichen) laeuft fuer alle."""
     return bool(WG_CONTROL_URL) and (not VPN_NUR or str(ext) in VPN_NUR)
 _VPN_MERK = {"peers": (0.0, None)}
 
@@ -5765,8 +5766,10 @@ def _vpn_netz(conn, ext):
 
 def _vpn_abgleichen(conn, ext):
     """Zugang des Telefons ins richtige Netz stellen (beim An-/Abmelden und bei jedem Status).
-    Schreibt in conn, ohne commit. Scheitert nie nach aussen: Anmelden geht auch ohne wg-control."""
-    if not _vpn_fuer(ext):
+    Schreibt in conn, ohne commit. Scheitert nie nach aussen: Anmelden geht auch ohne wg-control.
+    Bewusst ohne PBX_VPN_NUR: ein schon bestehender Zugang muss immer ins richtige Netz wandern,
+    auch wenn die Nebenstelle aus der Liste genommen wurde (sonst bliebe er im alten VLAN)."""
+    if not WG_CONTROL_URL:
         return
     try:
         v = conn.execute("SELECT peer_id, vlan, gesperrt FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
