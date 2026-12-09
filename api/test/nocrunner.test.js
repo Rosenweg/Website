@@ -132,12 +132,13 @@ test('Actions-Sicht ohne Bericht: leer, kein Fehler', () => {
   assert.equal(s.waechter.zustand, 'nie');
 });
 
-test('Actions-Sicht oeffentlich: ohne Repo, Workflow, Branch und Links', () => {
-  const b = nr.eingabePruefen({ runner: [r()], offen: [lauf({ repo: 'geheim-repo', workflow: 'GeheimWF', branch: 'geheim-zweig' })],
-    release: { aktiv: true, laeuft: [{ repo: 'geheim-app', tag: 'v1.0.0' }], wartend: [], uebersprungen: [] } }).bericht;
+test('Actions-Sicht oeffentlich: mit Repo, Workflow, Branch, ohne Links', () => {
+  const b = nr.eingabePruefen({ runner: [r()], offen: [lauf({ repo: 'app-x', workflow: 'Bauen', branch: 'main', url: 'https://github.com/o/app-x/actions/runs/5' })],
+    release: { aktiv: true, laeuft: [{ repo: 'app-y', tag: 'v1.0.0', url: 'https://github.com/o/app-y' }], wartend: [], uebersprungen: [] } }).bericht;
   const s = nr.actionsSicht(nr.oeffentlich(nr.zusammenfassung(b, jetzt, jetzt)));
-  const j = JSON.stringify(s);
-  assert.equal(/geheim|github\.com/.test(j), false);
-  assert.equal(s.laufend.length, 1);
-  assert.equal(s.laufend[0].status, 'in_progress');
+  assert.equal(/github\.com/.test(JSON.stringify(s)), false);
+  assert.equal(s.laufend[0].repo, 'app-x');
+  assert.equal(s.laufend[0].workflow, 'Bauen');
+  assert.equal(s.laufend[0].branch, 'main');
+  assert.equal(s.release.laeuft[0].repo, 'app-y');
 });
