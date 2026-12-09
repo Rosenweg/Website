@@ -174,6 +174,9 @@ class KatalogKarteMitDesktopTest(unittest.TestCase):
             self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
             r = self._release("Rosenweg/messages-rosenweg", "linux-deb", "2.3.2", DEB, "x.deb")
             self.assertEqual(r.status_code, 400)
+            # Android bleibt beim Hauptrepo erlaubt (Katalog-APK)
+            r = self._release("Rosenweg/messages-rosenweg", "android", "2.3.2", b"PK\x03\x04" + b"\0" * 64, "x.apk")
+            self.assertNotEqual(r.status_code, 403, r.get_data(as_text=True))
 
     def test_register_laden_mit_desktop(self):
         d = {"version": 1, "apps": {}, "katalog": {MSG: {"repo": "Rosenweg/messages-rosenweg", "desktop": ["windows", "macos"]}}}
