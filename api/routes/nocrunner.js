@@ -3,6 +3,8 @@
 //
 //   POST /api/isp/noc/runner          pve2 (X-Runner-Token, Absender-IP)
 //   GET  /api/isp/noc/public/runner   NOC (X-Noc-Token)  | ohne public: angemeldet
+//   GET  /api/isp/noc/public/actions  Unterseite noc-actions.html: alle offenen Laeufe der
+//                                     Organisation + Release-Warteschlange (gleicher Schutz)
 //
 // Der letzte Bericht liegt nur im Speicher: nach einem API-Neustart zeigt die
 // Kachel hoechstens eine Minute "nie", dann kommt der naechste Lauf.
@@ -64,4 +66,13 @@ function lesen(req, res) {
   res.json(req.nocOffen ? nr.oeffentlich(z) : z);
 }
 
-module.exports = { annehmen, lesen };
+// Unterseite "Actions-Laeufe": dieselbe Quelle (letzter Waechter-Bericht im Speicher), kein
+// eigener GitHub-Aufruf. Die Antwort traegt ein ETag (Express): ein Abruf ohne neuen Bericht
+// kommt als 304 zurueck.
+function lesenActions(req, res) {
+  const z = nr.zusammenfassung(letzter?.bericht || null, letzter?.zeit || 0);
+  res.set('Cache-Control', 'no-cache');
+  res.json(nr.actionsSicht(req.nocOffen ? nr.oeffentlich(z) : z));
+}
+
+module.exports = { annehmen, lesen, lesenActions };

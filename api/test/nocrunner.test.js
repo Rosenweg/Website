@@ -80,3 +80,64 @@ test('Stau und uebersprungenes Release faerben die Kachel', () => {
   assert.ok(z.warnungen.some((w) => /Stau/.test(w)));
   assert.ok(z.warnungen.some((w) => /uebersprungen/.test(w)));
 });
+
+// Unterseite noc-actions.html: alle offenen Laeufe + Release-Warteschlange
+const lauf = (x = {}) => ({ repo: 'rosenweg-uhr', workflow: 'App', branch: 'main', status: 'in_progress', event: 'push',
+  run_id: 42, versuch: 1, url: 'https://github.com/Rosenweg/rosenweg-uhr/actions/runs/42', erstellt: '2026-12-09T10:00:00Z',
+  gestartet: '2026-12-09T10:01:00Z', alter_s: 600, eigen: 1, github: 0, mac: 1, wartend: 2, fertig: 3, gesamt: 7, arten: ['eigen', 'macos'], ...x });
+
+test('Offene Laeufe: neue Felder geprueft, Unsinn verworfen', () => {
+  const o = nr.eingabePruefen({ runner: [r()], offen: [lauf({ event: 'workflow_dispatch', arten: ['eigen', 'quatsch'], erstellt: 'gestern', run_id: -1, url: 'https://evil.example/' })] }).bericht.offen[0];
+  assert.equal(o.event, 'workflow_dispatch');
+  assert.deepEqual(o.arten, ['eigen']);
+  assert.equal(o.erstellt, null);
+  assert.equal(o.gestartet, '2026-12-09T10:01:00Z');
+  assert.equal(o.run_id, null);
+  assert.equal(o.url, null);
+});
+
+test('Offene Laeufe: hoechstens OFFEN_MAX', () => {
+  const viele = Array.from({ length: nr.OFFEN_MAX + 30 }, (_, i) => lauf({ run_id: i + 1 }));
+  assert.equal(nr.eingabePruefen({ runner: [r()], offen: viele }).bericht.offen.length, nr.OFFEN_MAX);
+});
+
+test('Actions-Sicht: laufend/wartend getrennt, aelteste zuerst, Summen', () => {
+  const b = nr.eingabePruefen({ runner: [r()], offen: [
+    lauf({ run_id: 1, alter_s: 100 }),
+    lauf({ run_id: 2, alter_s: 900 }),
+    lauf({ run_id: 3, status: 'queued', alter_s: 50, eigen: 0, mac: 0, wartend: 4 }),
+    lauf({ run_id: 4, status: 'waiting', alter_s: 5000, eigen: 0, mac: 0, wartend: 1 }),
+    lauf({ run_id: 5, status: 'pending', alter_s: 10, eigen: 0, mac: 0, wartend: 0, gesamt: 0, fertig: 0 }),
+  ], release: { aktiv: true, laeuft: [{ repo: 'rosenweg-a', tag: 'v1.0.0', seit: '2026-12-09T09:00:00Z' }],
+    wartend: [{ repo: 'rosenweg-c', tag: 'v3.0.0', seit: '2026-12-09T08:00:00Z' }, { repo: 'rosenweg-b', tag: 'v2.0.0', seit: '2026-12-09T07:00:00Z' }],
+    uebersprungen: [{ repo: 'rosenweg-d', tag: 'v0.1.0', grund: 'Start HTTP 422' }] } }).bericht;
+  const s = nr.actionsSicht(nr.zusammenfassung(b, jetzt, jetzt));
+  assert.deepEqual(s.laufend.map((o) => o.run_id), [2, 1]);
+  assert.deepEqual(s.wartend.map((o) => o.run_id), [4, 3, 5]);
+  assert.equal(s.summen.laeufe, 5);
+  assert.equal(s.summen.jobs_eigen, 2);
+  assert.equal(s.summen.jobs_mac, 2);
+  assert.equal(s.summen.jobs_wartend, 2 * 2 + 4 + 1);
+  assert.deepEqual(s.summen.status, { in_progress: 2, queued: 1, waiting: 1, pending: 1 });
+  assert.equal(s.abgeschnitten, false);
+  assert.deepEqual(s.release.wartend.map((x) => x.repo), ['rosenweg-b', 'rosenweg-c'], 'Reihenfolge nach seit');
+  assert.equal(s.release.uebersprungen[0].grund, 'Start HTTP 422');
+});
+
+test('Actions-Sicht ohne Bericht: leer, kein Fehler', () => {
+  const s = nr.actionsSicht(nr.zusammenfassung(null, 0, jetzt));
+  assert.deepEqual(s.laufend, []);
+  assert.deepEqual(s.wartend, []);
+  assert.equal(s.release, null);
+  assert.equal(s.waechter.zustand, 'nie');
+});
+
+test('Actions-Sicht oeffentlich: ohne Repo, Workflow, Branch und Links', () => {
+  const b = nr.eingabePruefen({ runner: [r()], offen: [lauf({ repo: 'geheim-repo', workflow: 'GeheimWF', branch: 'geheim-zweig' })],
+    release: { aktiv: true, laeuft: [{ repo: 'geheim-app', tag: 'v1.0.0' }], wartend: [], uebersprungen: [] } }).bericht;
+  const s = nr.actionsSicht(nr.oeffentlich(nr.zusammenfassung(b, jetzt, jetzt)));
+  const j = JSON.stringify(s);
+  assert.equal(/geheim|github\.com/.test(j), false);
+  assert.equal(s.laufend.length, 1);
+  assert.equal(s.laufend[0].status, 'in_progress');
+});

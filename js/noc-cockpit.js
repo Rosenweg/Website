@@ -309,6 +309,7 @@
     <div data-el="runner-liste" class="noc-stationen"><div class="text-xs text-slate-500 font-mono">lade…</div></div>
     <div class="text-[10px] text-slate-500 font-mono mt-1 whitespace-pre-line" data-el="runner-fuss"></div>
     <div class="text-[10px] font-mono mt-1" data-el="runner-offen"></div>`;
+  // runner-offen ist die Kachel "Actions" (Unterseite noc-actions.html, api: /api/isp/noc/actions)
 
   // Alter eines Lebenszeichens, kurz: 3 min, 2 h, 4 T.
   const fmtAlter = (min) => {
@@ -942,8 +943,14 @@
           const link = o.url ? '<a class="hover:underline" target="_blank" rel="noopener" href="' + esc(o.url) + '">' + name + '</a>' : name;
           return '<div class="flex justify-between gap-2 text-slate-400"><span class="truncate">' + link + '</span><span class="shrink-0">' + wo + ' · ' + o.fertig + '/' + o.gesamt + ' · ' + fmtDauer(o.alter_s) + '</span></div>';
         };
-        el('runner-offen').innerHTML = '<div class="text-slate-300 mb-0.5">Offene Läufe: ' + of.length + ' · Jobs laufend ' + sum.eigen + ' eigen, ' + sum.github + ' GitHub, ' + sum.mac + ' macOS · wartend ' + sum.wartend + '</div>'
-          + of.slice(0, 25).map(zeile).join('') + (of.length > 25 ? '<div class="text-slate-500">… und ' + (of.length - 25) + ' weitere</div>' : '');
+        // Kachel "Actions": klickbar, oeffnet die Unterseite noc-actions.html mit allen Laeufen
+        const nLauf = of.filter((o) => o.status === 'in_progress').length;
+        el('runner-offen').innerHTML = '<div class="noc-tile mt-2 cursor-pointer hover:border-cyan-700" title="alle laufenden und wartenden Läufe">'
+          + '<div class="noc-label flex justify-between gap-2"><span>Actions · offene Läufe</span><a href="/noc-actions.html" class="text-cyan-300 hover:underline normal-case">alle Läufe →</a></div>'
+          + '<div class="flex flex-wrap items-baseline gap-x-3 mb-1"><span class="noc-mid">' + of.length + '</span>'
+          + '<span class="text-slate-300">' + nLauf + ' laufend · ' + (of.length - nLauf) + ' wartend · Jobs ' + sum.eigen + ' eigen, ' + sum.github + ' GitHub, ' + sum.mac + ' macOS · ' + sum.wartend + ' wartend</span></div>'
+          + of.slice(0, 8).map(zeile).join('') + (of.length > 8 ? '<div class="text-slate-500">… und ' + (of.length - 8) + ' weitere</div>' : '')
+          + '</div>';
       }, 'runner');
     }
 
@@ -990,6 +997,13 @@
         setz('apps-fehler', 'Apps: ' + e.message);
       }
     }
+
+    // Kachel "Actions" (unter den Runnern): Klick irgendwo ausser auf einen Link oeffnet die
+    // Unterseite. Der Wandbild-Token liegt im Tab (sessionStorage) und gilt dort mit.
+    el('runner-offen').addEventListener('click', (ev) => {
+      if (ev.target.closest('a') || !ev.target.closest('.noc-tile')) return;
+      location.href = '/noc-actions.html';
+    });
 
     // Schirmbild: holen() sendet Token bzw. Anmeldung mit, ein <img src> könnte das nicht.
     let bildUrl = null;
