@@ -1,10 +1,16 @@
 // Firebase Cloud Messaging (HTTP v1) ohne Firebase-SDK.
 //
-// Entscheid Stefan 08.12.2026: Push nur ueber FCM, je Rosenweg-App ein eigenes
-// Firebase-Projekt. Der Service-Account-Schluessel jedes Projekts liegt als
-//   <FCM_DIR>/<paket>.json        (z.B. /run/secrets/fcm/ch.rosenweg4303.clock.json)
-// auf dem Server (CT 128: /opt/rosenweg-core/secrets/fcm, nur lesend eingebunden),
-// nie im Repo. Fehlt die Datei, ist Push fuer diese App aus (kein Fehler).
+// Entscheid Stefan 08.12.2026: Push nur ueber FCM. Neu (09.12.2026): EIN gemeinsames
+// Firebase-Projekt "rosenweg" fuer alle Rosenweg-Apps statt je App eines. Schluessel
+// (Service-Account) auf dem Server (CT 128: /opt/rosenweg-core/secrets/fcm, nur lesend
+// unter /run/secrets/fcm eingebunden), nie im Repo:
+//   gemeinsam  FCM_SCHLUESSEL (Pfad) bzw. <FCM_DIR>/rosenweg.json   -> fuer alle Apps
+//   je App     <FCM_DIR>/<paket>.json  (bisher, z.B. ch.rosenweg4303.clock.json)
+// Hat eine App einen eigenen Schluessel, gilt zuerst der; lehnt FCM ein Token dort als
+// fremd ab (SENDER_ID_MISMATCH, Geraet hat schon die App-Version mit dem neuen
+// Projekt), versucht senden() es mit dem gemeinsamen. So laeuft der Umzug ohne Bruch:
+// alte und neue App-Versionen bekommen Push, bis der Schluessel je App weg ist.
+// Fehlt jeder Schluessel, ist Push fuer die App aus (kein Fehler).
 //
 // Nachrichten sind reine Datennachrichten ("jetzt abgleichen", "Katalog neu") ohne
 // persoenliche Inhalte; die App holt die Daten selbst bei der API.
@@ -15,6 +21,8 @@ const path = require('path');
 
 const PAKET = /^ch\.rosenweg4303\.[a-z0-9_]{1,40}$/;
 const SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
+/** Platzhalter-Paket fuer "nur das gemeinsame Projekt" (Themen an alle Apps). */
+const GEMEINSAM = 'ch.rosenweg4303.alle';
 
 function b64url(x) {
   return Buffer.from(x).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
@@ -37,41 +45,77 @@ function tokenTot(status, json) {
   return status === 404 || code === 'UNREGISTERED' || (status === 400 && code === 'INVALID_ARGUMENT');
 }
 
-function erstelle({ verzeichnis = process.env.FCM_DIR || '/run/secrets/fcm', holen = fetch, uhr = Date.now, log = console } = {}) {
-  const konten = new Map();   // paket -> { konto, mtime } | null
-  const zugang = new Map();   // paket -> { token, bis }
+/** Fehler, nach denen das Token zu einem anderen Firebase-Projekt gehoert. */
+function fremdesProjekt(status, json) {
+  const code = json?.error?.details?.find?.(d => d.errorCode)?.errorCode;
+  return code === 'SENDER_ID_MISMATCH' || (status === 403 && code !== 'UNREGISTERED');
+}
 
-  function konto(paket) {
-    if (!PAKET.test(String(paket))) return null;
-    const datei = path.join(verzeichnis, `${paket}.json`);
+function erstelle({
+  verzeichnis = process.env.FCM_DIR || '/run/secrets/fcm',
+  gemeinsam = process.env.FCM_SCHLUESSEL || null,
+  holen = fetch, uhr = Date.now, log = console,
+} = {}) {
+  const dateien = new Map();  // datei -> { konto, mtime } | null
+  const zugang = new Map();   // datei -> { token, bis }
+  const gemeinsamDatei = gemeinsam || path.join(verzeichnis, 'rosenweg.json');
+
+  function lesen(datei) {
     let st;
-    try { st = fs.statSync(datei); } catch { konten.set(paket, null); return null; }
-    const alt = konten.get(paket);
+    try { st = fs.statSync(datei); } catch { dateien.set(datei, null); return null; }
+    const alt = dateien.get(datei);
     if (alt && alt.mtime === st.mtimeMs) return alt.konto;
     try {
       const k = JSON.parse(fs.readFileSync(datei, 'utf8'));
       if (!k.project_id || !k.client_email || !k.private_key) throw new Error('Felder fehlen');
-      konten.set(paket, { konto: k, mtime: st.mtimeMs });
-      zugang.delete(paket);
+      dateien.set(datei, { konto: k, mtime: st.mtimeMs });
+      zugang.delete(datei);
       return k;
     } catch (e) {
-      log.warn(`[fcm] ${paket}: Schluessel unlesbar: ${e.message}`);
-      konten.set(paket, null);
+      log.warn(`[fcm] ${path.basename(datei)}: Schluessel unlesbar: ${e.message}`);
+      dateien.set(datei, null);
       return null;
     }
   }
 
-  function aktiv(paket) { return !!konto(paket); }
+  /** Schluessel fuer eine App, in dieser Reihenfolge: eigener, gemeinsamer. -> [{ datei, konto }] */
+  function konten(paket) {
+    if (!PAKET.test(String(paket))) return [];
+    const liste = [];
+    for (const datei of [path.join(verzeichnis, `${paket}.json`), gemeinsamDatei]) {
+      const k = lesen(datei);
+      if (k && !liste.some(x => x.datei === datei)) liste.push({ datei, konto: k });
+    }
+    return liste;
+  }
 
-  /** Alle Pakete mit Schluessel (fuer Meldungen an alle Apps). */
+  function aktiv(paket) { return konten(paket).length > 0; }
+
+  /** Alle Pakete mit eigenem Schluessel. */
   function pakete() {
     let namen = [];
     try { namen = fs.readdirSync(verzeichnis); } catch { return []; }
     return namen.filter(n => n.endsWith('.json')).map(n => n.slice(0, -5)).filter(p => PAKET.test(p) && aktiv(p));
   }
 
-  async function zugangsToken(paket, k) {
-    const z = zugang.get(paket);
+  /**
+   * Je Firebase-Projekt ein Paket, ueber das man es erreicht (fuer Themen wie apps-katalog,
+   * die in jedem Projekt nur einmal gesendet werden sollen). Gemeinsames Projekt zuerst.
+   */
+  function projekte() {
+    const gesehen = new Set();
+    const aus = [];
+    const g = lesen(gemeinsamDatei);
+    if (g) { gesehen.add(g.project_id); aus.push(GEMEINSAM); }
+    for (const p of pakete()) {
+      const k = konten(p)[0];
+      if (k && !gesehen.has(k.konto.project_id)) { gesehen.add(k.konto.project_id); aus.push(p); }
+    }
+    return aus;
+  }
+
+  async function zugangsToken(datei, k) {
+    const z = zugang.get(datei);
     if (z && z.bis > uhr() + 60000) return z.token;
     const r = await holen(k.token_uri || 'https://oauth2.googleapis.com/token', {
       method: 'POST',
@@ -84,37 +128,46 @@ function erstelle({ verzeichnis = process.env.FCM_DIR || '/run/secrets/fcm', hol
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.access_token) throw new Error(`OAuth ${r.status} ${j.error || ''}`.trim());
-    zugang.set(paket, { token: j.access_token, bis: uhr() + (Number(j.expires_in) || 3600) * 1000 });
+    zugang.set(datei, { token: j.access_token, bis: uhr() + (Number(j.expires_in) || 3600) * 1000 });
     return j.access_token;
   }
 
   /**
    * Datennachricht senden. ziel: { token } oder { topic }. daten: flache Map (Werte
    * werden zu Text). -> { ok, tot } (tot: Token ungueltig, beim Aufrufer loeschen).
+   * paket GEMEINSAM: nur das gemeinsame Projekt (Themen).
    */
   async function senden(paket, ziel, daten) {
-    const k = konto(paket);
-    if (!k) return { ok: false, tot: false, aus: true };
+    const liste = paket === GEMEINSAM
+      ? (lesen(gemeinsamDatei) ? [{ datei: gemeinsamDatei, konto: lesen(gemeinsamDatei) }] : [])
+      : konten(paket);
+    if (!liste.length) return { ok: false, tot: false, aus: true };
     const message = {
       ...(ziel.topic ? { topic: ziel.topic } : { token: ziel.token }),
       data: Object.fromEntries(Object.entries(daten).map(([a, b]) => [a, String(b)])),
       android: { priority: 'high', ttl: '3600s' },
     };
-    const r = await holen(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(k.project_id)}/messages:send`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${await zugangsToken(paket, k)}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (r.ok) return { ok: true, tot: false };
-    const j = await r.json().catch(() => ({}));
-    if (r.status === 401) zugang.delete(paket);
-    const tot = !ziel.topic && tokenTot(r.status, j);
-    if (!tot) log.warn(`[fcm] ${paket}: HTTP ${r.status} ${j?.error?.message || ''}`.trim());
-    return { ok: false, tot };
+    for (let i = 0; i < liste.length; i++) {
+      const { datei, konto: k } = liste[i];
+      const r = await holen(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(k.project_id)}/messages:send`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${await zugangsToken(datei, k)}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (r.ok) return { ok: true, tot: false };
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 401) zugang.delete(datei);
+      // Token aus dem anderen Projekt (Umzug): naechsten Schluessel versuchen
+      if (!ziel.topic && i < liste.length - 1 && fremdesProjekt(r.status, j)) continue;
+      const tot = !ziel.topic && tokenTot(r.status, j);
+      if (!tot) log.warn(`[fcm] ${paket}: HTTP ${r.status} ${j?.error?.message || ''}`.trim());
+      return { ok: false, tot };
+    }
+    return { ok: false, tot: false };
   }
 
-  return { aktiv, pakete, senden };
+  return { aktiv, pakete, projekte, senden };
 }
 
-module.exports = { erstelle, zusicherung, tokenTot, PAKET };
+module.exports = { erstelle, zusicherung, tokenTot, fremdesProjekt, PAKET, GEMEINSAM };

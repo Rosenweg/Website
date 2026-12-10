@@ -86,3 +86,30 @@ test('benachrichtigen: alle Geraete ausser dem ausloesenden, tote Tokens weg', a
   assert.deepEqual(gesendet.sort(), ['b', 'c']);
   assert.deepEqual(geloescht, ['c']);
 });
+
+test('gemeinsames Projekt: ohne eigenen Schluessel fuer alle Apps, Themen je Projekt einmal', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'fcm-'));
+  fs.writeFileSync(path.join(d, 'rosenweg.json'), JSON.stringify({ ...konto, project_id: 'rosenweg' }));
+  const n = netz([]);
+  const f = erstelle({ verzeichnis: d, holen: n.holen, log: still });
+  assert.equal(f.aktiv('ch.rosenweg4303.home'), true);
+  assert.deepEqual(f.projekte(), ['ch.rosenweg4303.alle']);
+  assert.equal((await f.senden('ch.rosenweg4303.home', { token: 't1' }, { art: 'x' })).ok, true);
+  assert.equal(n.aufrufe[1].url, 'https://fcm.googleapis.com/v1/projects/rosenweg/messages:send');
+});
+
+test('Umzug: eigener Schluessel zuerst, bei SENDER_ID_MISMATCH der gemeinsame', async () => {
+  const d = verzeichnis();
+  const g = path.join(d, 'gemeinsam.json');
+  fs.writeFileSync(g, JSON.stringify({ ...konto, project_id: 'rosenweg' }));
+  const n = netz([{ status: 403, json: { error: { status: 'PERMISSION_DENIED', details: [{ errorCode: 'SENDER_ID_MISMATCH' }] } } }]);
+  const f = erstelle({ verzeichnis: d, gemeinsam: g, holen: n.holen, log: still });
+  assert.deepEqual(f.projekte(), ['ch.rosenweg4303.alle', UHR]);
+  const a = await f.senden(UHR, { token: 'neu' }, { art: 'app-daten' });
+  assert.deepEqual(a, { ok: true, tot: false });
+  const sendungen = n.aufrufe.filter(x => x.url.includes('messages:send')).map(x => x.url);
+  assert.deepEqual(sendungen, [
+    'https://fcm.googleapis.com/v1/projects/rw-uhr/messages:send',
+    'https://fcm.googleapis.com/v1/projects/rosenweg/messages:send',
+  ]);
+});

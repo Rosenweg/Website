@@ -30,6 +30,8 @@
 // hat, bekommen die anderen Geräte der Person eine FCM-Datennachricht
 // { art: "app-daten", app, version } und holen sofort (routes/push-geraete.js).
 // Das auslösende Gerät nennt sein FCM-Token in push_token und wird ausgelassen.
+// Ohne FCM (Entscheid 09.12.2026): dieselbe Meldung geht zusätzlich retained an den
+// Broker, Thema zustellung/<user_id>/<app> (lib/zustellung.js, docs/push-fcm.md).
 
 const ad = require('../lib/app-daten');
 
