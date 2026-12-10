@@ -14,6 +14,7 @@ from unittest import mock
 _tmp = tempfile.mkdtemp()
 os.environ["PBX_DB_PATH"] = os.path.join(_tmp, "pbx.sqlite")
 os.environ["PBX_TELEFON_APPS_DIR"] = os.path.join(_tmp, "apps")
+os.environ["PBX_APPS_REGISTER_KOPIE"] = os.path.join(_tmp, "apps-register.json")
 
 import app as pbx  # noqa: E402
 import db  # noqa: E402
