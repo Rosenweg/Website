@@ -12,6 +12,7 @@ const sanitizeHtml = require('sanitize-html');
 // ─── Ausgelagerte Module (inkrementeller Router-Split) ───────────────
 const { escapeHtml, createSemaphore, normalizePhone, safeId, geheimnisGleich, fehlerFuerClient, hatSteuerzeichen } = require('./lib/utils');
 const stwegAppLib = require('./lib/stweg-app'); // Rosenweg STWEG: Rollen, Mitteilungen, Druck
+const pushMelden = require('./lib/push-melden'); // Push an die Rosenweg-Apps (FCM + eigene Verbindung)
 const druckApi = require('./lib/druckapi'); // Druck-API CT 111 und Gotenberg (Druck per Mail, Scanner-Zettel)
 
 // STWEG-Gruppen-Mapping + pure Klassifizierer -> lib/groups.js
@@ -3211,6 +3212,7 @@ app.post('/api/wasch/reservations', authMiddleware, async (req, res) => {
       }
       await client.query('COMMIT');
       res.json({ created: created.length, reservations: created });
+      if (created.length) waschMelden([req.user.user_id]);
     } else {
       // One-time reservation - check overlap
       const conflict = await client.query(
@@ -3241,6 +3243,7 @@ app.post('/api/wasch/reservations', authMiddleware, async (req, res) => {
       );
       await client.query('COMMIT');
       res.json(result.rows[0]);
+      waschMelden([req.user.user_id]);
     }
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -3329,6 +3332,7 @@ app.post('/api/wasch/sperrzeiten', authMiddleware, waschAdmin('write'), async (r
       await client.query('UPDATE wasch_reservations SET cancelled = true WHERE id = ANY($1::int[])', [b.rows.map(x => x.id)]);
     }
     await client.query('COMMIT');
+    waschMelden(b.rows.map(x => x.user_id));
     client.release();
     client = null;
     // Benachrichtigen (nach dem Speichern; Fehler beim Versand stoppen nichts)
@@ -3388,6 +3392,13 @@ app.get('/api/wasch/my/reservations', authMiddleware, async (req, res) => {
   }
 });
 
+// Push an Rosenweg Waschküche (lib/push-melden.js): die Personen, deren Reservationen sich
+// geaendert haben (neu, abgesagt, durch eine Sperrzeit entfallen). Die App stellt damit ihre
+// Erinnerungen sofort richtig; auf den anderen Geraeten der Person erscheint die neue Reservation.
+function waschMelden(userIds) {
+  pushMelden.melden({ app: pushMelden.APPS.waschkueche, art: 'reservation', uids: userIds });
+}
+
 // Cancel reservation (own or admin)
 app.delete('/api/wasch/reservations/:id', authMiddleware, async (req, res) => {
   try {
@@ -3401,6 +3412,7 @@ app.delete('/api/wasch/reservations/:id', authMiddleware, async (req, res) => {
     const result = await pool.query(query, params);
     if (result.rows.length === 0) return res.status(404).json({ error: 'Reservierung nicht gefunden' });
     res.json({ success: true });
+    waschMelden([result.rows[0].user_id]);
   } catch (err) {
     res.status(500).json({ error: 'Fehler' });
   }
@@ -3426,6 +3438,7 @@ app.delete('/api/wasch/reservations/:id/series', authMiddleware, async (req, res
       [r.user_id, r.room_id, r.recurring_until]
     );
     res.json({ success: true, cancelled: result.rowCount });
+    if (result.rowCount) waschMelden([r.user_id]);
   } catch (err) {
     res.status(500).json({ error: 'Fehler' });
   }
@@ -6689,6 +6702,7 @@ async function pollZevArchive() {
             throw e;
           }
           stored++;
+          zevRechnungMelden(rechnungId);
           // B3: unzugeordnete Rechnung -> Technik alarmieren (sie taucht in keiner Bewohner-Ansicht auf).
           if (zuordnung === 'unzugeordnet') {
             notifyTechnik(`⚠️ ZEV: Rechnung ohne Zuordnung (#${rechnungId}). Empfänger-Alias unbekannt: ${zevRecip || parsed.subject || '?'}. Bitte im Admin (zev-smartme) zuordnen.`, 'zev-unzugeordnet').catch(() => {});
@@ -9287,6 +9301,29 @@ async function zevSichtbareRechnungen(user, rows) {
   }));
 }
 
+// Push an Rosenweg ZEV (lib/push-melden.js), ohne Inhalt: eine neue oder neu zugeordnete
+// Rechnung an alle Kontakte der Wohnung, die sie sehen duerfen (zevSichtbareRechnungen);
+// eine unzugeordnete an die, die zuordnen: Ausschuss/Verwaltung der STWEG, Technik/Praesident
+// (wie GET /api/zev/unzugeordnet). Fehler nur ins Log.
+async function zevRechnungMelden(id) {
+  try {
+    const r = (await pool.query(
+      'SELECT id, stweg, wohnung_id, bewohner_email, zuordnung FROM zev_rechnungen WHERE id = $1', [id])).rows[0];
+    if (!r) return;
+    const ZEV = pushMelden.APPS.zev;
+    if (r.wohnung_id) {
+      const k = await pool.query(
+        `SELECT email FROM wohnungen_kontakte WHERE wohnung_id = $1 AND archiviert_am IS NULL AND email IS NOT NULL`, [r.wohnung_id]);
+      pushMelden.melden({ app: ZEV, art: 'rechnung', emails: [r.bewohner_email, ...k.rows.map(x => x.email)],
+        wer: async (p) => (await zevSichtbareRechnungen(p, [r])).length > 0 });
+    }
+    if ((r.zuordnung || 'unzugeordnet') === 'unzugeordnet') {
+      pushMelden.melden({ app: ZEV, art: 'rechnung-zuordnen', wer: (p) => isTechnik(p.groups) || isPraesident(p.groups)
+        || (r.stweg != null && (getAusschussStwegs(p.groups).has(r.stweg) || verwaltungStwegs(p.groups).has(r.stweg))) });
+    }
+  } catch (e) { console.warn('[zev] Push:', e.message); }
+}
+
 // Alle Rechnungen, die der User als Bewohner sehen darf (Liste, Statistik, Neuigkeiten).
 async function zevMeineRechnungen(user) {
   const email = String(user?.email || '').toLowerCase();
@@ -9579,6 +9616,7 @@ app.post('/api/zev/rechnung/:id/zuordnen', authMiddleware, requirePermission('wo
       neu: `${await wohnungText()}${bewName ? ' · ' + bewName : ''}`,
       detail: `STWEG ${stweg}${empfaengerNeu && warZugeordnet ? ' · bezahlt zurückgesetzt' : ''}`,
     }).catch(e2 => console.warn('[zev-zuordnen] Protokoll:', e2.message));
+    zevRechnungMelden(id);
     const remailZiel = allgemein ? remailAn : upd.rows[0].bewohner_email;
     if (b.remail === true && !remailZiel) {
       return res.json({ ok: true, remail: false, remail_error: allgemein ? 'Keine Allgemeinzähler-Adresse in der Konfiguration' : 'Kein Empfänger mit Mail-Adresse' });
@@ -12043,6 +12081,12 @@ async function requireTermineWrite(req, res, next) {
   }
 }
 
+// Push an Rosenweg Termine: alle, die die Termine dieser STWEG sehen (lib/termine.js termineStwegs)
+function termineMelden(stweg) {
+  pushMelden.melden({ app: pushMelden.APPS.termine, art: 'termin',
+    wer: (p) => termineLib.termineStwegs(p.groups, 'none').some(s => s.nr === stweg) });
+}
+
 // POST /api/stweg/:stweg/events — Termin anlegen
 app.post('/api/stweg/:stweg/events', authMiddleware, requireStwegAccess, requireTermineWrite, async (req, res) => {
   try {
@@ -12056,6 +12100,7 @@ app.post('/api/stweg/:stweg/events', authMiddleware, requireStwegAccess, require
       [stweg, w.title, w.description, w.start_date, w.end_date, w.all_day, w.location, w.category, req.user.user_id || req.user.id || null]
     );
     res.json(result.rows[0]);
+    termineMelden(stweg);
   } catch (err) {
     res.status(500).json({ error: 'Fehler beim Erstellen' });
   }
@@ -12082,6 +12127,7 @@ app.put('/api/stweg/:stweg/events/:id', authMiddleware, requireStwegAccess, requ
       [id, stweg, w.title, w.description, w.start_date, w.end_date, w.all_day, w.location, w.category]
     );
     res.json(r.rows[0]);
+    termineMelden(stweg);
   } catch (err) {
     res.status(500).json({ error: 'Fehler beim Speichern' });
   }
@@ -12095,6 +12141,7 @@ app.delete('/api/stweg/:stweg/events/:id', authMiddleware, requireStwegAccess, r
     const r = await pool.query('DELETE FROM stweg_events WHERE id = $1 AND stweg = $2', [id, parseInt(req.params.stweg, 10)]);
     if (!r.rowCount) return res.status(404).json({ error: 'Termin nicht gefunden' });
     res.json({ success: true });
+    termineMelden(parseInt(req.params.stweg, 10));
   } catch (err) {
     res.status(500).json({ error: 'Fehler' });
   }
@@ -12742,6 +12789,15 @@ async function docDarf(req) {
     technik: isTechnik(groups) || isPraesident(groups),
   };
 }
+// Push an Rosenweg Unterlagen (lib/push-melden.js), ohne Inhalt: neue, ersetzte, verschobene
+// oder zurueckgeholte Datei an alle, die sie lesen duerfen (docDarf wie /api/documents-neu).
+// Was ueber Samba/Nextcloud kommt, sieht die API nicht: das findet weiter die Abfrage der App.
+function unterlagenMelden(...pfade) {
+  const liste = [...new Set(pfade.filter(x => typeof x === 'string' && x))];
+  if (!liste.length) return;
+  pushMelden.melden({ app: pushMelden.APPS.unterlagen, art: 'dokument',
+    wer: async (p) => { const d = await docDarf({ user: p }); return liste.some(x => d.lesen(x)); } });
+}
 function docPfadOk(p) {
   return typeof p === 'string' && !p.includes('..') && !p.startsWith('/') && !/[%\\]/.test(p) && !/\0/.test(p);
 }
@@ -13291,6 +13347,7 @@ app.put('/api/documents/:path(*)', authMiddleware, canManageDocs, async (req, re
     let kennung = null;
     try { kennung = (await unterlagen.kennungenFuer(pool, [filePath])).get(filePath) || null; } catch (e) { console.warn('[DOCS] Kennung:', e.message); }
     res.json({ success: true, path: filePath, ersetzt: !!ersetzt, id: kennung, name: fileName });
+    unterlagenMelden(filePath);
   } catch (err) {
     console.error('Document upload error:', err.message);
     res.status(500).json({ error: 'Dokument konnte nicht hochgeladen werden' });
@@ -13357,6 +13414,7 @@ app.post('/api/documents-papierkorb/:id/wiederherstellen', authMiddleware, canMa
     previewCache.delete(r.pfad);
     docVerzeichnis.leeren();
     res.json({ success: true, path: r.pfad, umbenannt: r.umbenannt });
+    unterlagenMelden(r.pfad);
   } catch (err) {
     if (err.code === 'ENOENT') return res.status(404).json({ error: 'Die Datei im Papierkorb fehlt' });
     console.error('[DOCS] Wiederherstellen:', err.message);
@@ -13411,6 +13469,7 @@ app.post('/api/documents/move', authMiddleware, canManageDocs, async (req, res) 
     // Kennung und Projekt-Verknuepfungen ziehen mit (L5)
     await unterlagen.verschoben(pool, from, to).catch(e => console.warn('[DOCS] Kennung nachfuehren:', e.message));
     res.json({ success: true, from, to });
+    unterlagenMelden(to);
   } catch (err) {
     if (err.code === 'ENOENT') return res.status(404).json({ error: 'Quelldatei nicht gefunden' });
     console.error('Document move error:', err.message);
@@ -13570,6 +13629,13 @@ async function requireProjekteLesen(req, res, next) {
 
 async function projektePerm(req) {
   try { return (await getUserPermissions(req.user?.groups || []))['projekte']; } catch { return undefined; }
+}
+
+/** Push an Rosenweg Projekte (lib/push-melden.js), ohne Inhalt: an alle, die das Projekt
+ *  lesen duerfen (projekteRechte.projektLesen wie requireProjektLesen). */
+function projektMelden(stweg) {
+  pushMelden.melden({ app: pushMelden.APPS.projekte, art: 'projekt',
+    wer: async (p) => projekteRechte.projektLesen(p.groups, (await getUserPermissions(p.groups))['projekte'], stweg) });
 }
 
 /** Middleware: Projekt :slug lesen (R1/R2, Entscheid Stefan 28.11.2026): die Verwaltung
@@ -13834,6 +13900,7 @@ app.put('/api/projects/:slug/budget', authMiddleware, requireProjektBearbeiten, 
     );
     if (!row) return res.status(404).json({ error: 'Projekt nicht gefunden' });
     res.json(row);
+    projektMelden(req.projekt.stweg);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -14019,6 +14086,7 @@ app.post('/api/projects', authMiddleware, async (req, res) => {
           'INSERT INTO projects (slug, title, description, status, stweg) VALUES ($1, $2, $3, $4, $5) RETURNING *',
           [slug, title, description, status, st.stweg]);
         projektStwegsLeeren(); // P1: Dokumente gleich hochladbar
+        projektMelden(st.stweg);
         return res.status(201).json(r.rows[0]);
       } catch (e) { if (e.code !== '23505') throw e; }
     }
@@ -14056,6 +14124,7 @@ app.put('/api/projects/:slug', authMiddleware, requireProjektBearbeiten, async (
     const r = await pool.query(`UPDATE projects SET ${sets.join(', ')}, updated_at = NOW() WHERE slug = $${params.length} RETURNING *`, params);
     if (b.stweg !== undefined) projektStwegsLeeren(); // P1: Dokumentrechte folgen der STWEG
     res.json(r.rows[0]);
+    if (r.rows[0]) projektMelden(r.rows[0].stweg);
   } catch (err) { console.error('[projekt-bearbeiten]', err.message); res.status(500).json({ error: 'Projekt konnte nicht gespeichert werden' }); }
 });
 
@@ -14279,6 +14348,7 @@ app.post('/api/projects/:slug/comments', authMiddleware, requireProjekteLesen, r
       'INSERT INTO project_comments (project_id, user_name, user_email, text) VALUES ($1,$2,$3,$4) RETURNING *',
       [req.projekt.id, req.user.name, req.user.email, text]);
     res.json({ ...projekteRechte.kommentarOhneEmail(row, req.user.email), aenderbar: true });
+    projektMelden(req.projekt.stweg);
   } catch (err) {
     console.error('[projekte] kommentar', err.message);
     res.status(500).json({ error: 'Kommentar konnte nicht gespeichert werden' });
@@ -15399,6 +15469,7 @@ async function enqueueVerwaltungMail({
     );
   }
 
+  mailfreigabeMelden(queueId);   // Push an die Mailfreigabe-App (nach den Anhaengen)
   // Notification an Technik + Präsident: "Neue Mail wartet auf Freigabe"
   try {
     const approvers = await pool.query(
@@ -18348,6 +18419,8 @@ app.get('/api/energie/meine-zaehler', authMiddleware, async (req, res) => {
 // auch die MQTT-ACL (aclcheck), /api/auth/me (energie) und /api/zaehler-technik.
 const energieLesen = require('./routes/energie-lesen');
 app.use('/api/energy', energieLesen);
+// Neue Energie-Warnungen sofort an die App (Push, routes/energie-lesen.js warnungenPruefen)
+energieLesen.warnungenWaechter();
 
 // ─── MQTT-Auth (mosquitto-go-auth HTTP-Backend) ─────────────────────
 // Zweistufig: technische Write-User (collector) laufen ueber den files-Backend
@@ -20004,6 +20077,26 @@ async function mailQueueZugang(req, row) {
 }
 const mailQueueSchreibend = [kartenAdmin.mitKarteProtokollieren];
 
+// Push an Rosenweg Mailfreigabe (lib/push-melden.js), ohne Inhalt: neue, bearbeitete
+// (Freigaben zurueckgesetzt), freigegebene oder abgelehnte Mail an alle, die sie in der
+// Liste sehen (mailQueueZugang: Technik/Praesident, Freigebende nach Regel, wer sie einstellte).
+async function mailfreigabeMelden(id) {
+  try {
+    const row = (await pool.query(
+      'SELECT id, source_type, source_id, created_by FROM verwaltung_mail_queue WHERE id = $1', [id])).rows[0];
+    if (!row) return;
+    pushMelden.melden({ app: pushMelden.APPS.mailfreigabe, art: 'mail',
+      wer: async (p) => (await mailQueueZugang({ user: p }, row)).sehen });
+  } catch (e) { console.warn('[mail-queue] Push:', e.message); }
+}
+// Nach jeder erfolgreichen Aenderung einer Mail (PUT, freigeben, ablehnen) melden
+app.use('/api/verwaltung-mail-queue/:id', (req, res, next) => {
+  const id = Number(req.params.id);
+  if (req.method === 'GET' || !Number.isInteger(id) || id <= 0) return next();
+  res.once('finish', () => { if (res.statusCode >= 200 && res.statusCode < 300) mailfreigabeMelden(id); });
+  next();
+});
+
 // Liste aller Mails in der Queue (mit Filter)
 app.get('/api/verwaltung-mail-queue', authMiddleware, async (req, res) => {
   try {
@@ -20661,6 +20754,7 @@ app.post('/api/pbx/voicemail', requirePbxSecret, async (req, res) => {
           [personId, analysis.defekt_stweg, analysis.defekt_beschreibung.slice(0, 2000)],
         );
         reklamationId = ins.rows[0].id;
+        reklamationMelden(reklamationId, { neu: true });
         console.log(`[pbx-voicemail] Reklamation #${reklamationId} auto-erstellt (stweg=${analysis.defekt_stweg}, person=${personId})`);
       } catch (rekErr) {
         console.warn('[pbx-voicemail] Auto-Reklamation Fehler:', rekErr.message);
@@ -20799,6 +20893,7 @@ app.post('/api/pbx/voicemail-reklamation', requirePbxSecret, async (req, res) =>
       [personId, analysis.defekt_stweg || null, String(analysis.defekt_beschreibung).slice(0, 2000)],
     );
     const reklamationId = ins.rows[0].id;
+    reklamationMelden(reklamationId, { neu: true });
     console.log(`[pbx-voicemail-reklamation] #${reklamationId} erstellt (stweg=${analysis.defekt_stweg}, person=${personId})`);
     res.json({ ok: true, reklamation_id: reklamationId, person_id: personId });
   } catch (err) {
@@ -21754,6 +21849,7 @@ ${SITE_URL}/verwaltung.html`;
        VALUES ($1, $2, $3, 'whatsapp') RETURNING id`,
       [person.id, stweg, beschreibung.slice(0, 2000)],
     );
+    reklamationMelden(ins.rows[0].id, { neu: true });
     // Ausschuss per Mail-Outbox informieren (Direktversand intern)
     try {
       const stwegLabel = stweg ? `STWEG ${stweg}` : 'STWEG-uebergreifend';
@@ -22536,6 +22632,11 @@ async function updateReklamation(id, fields, actor) {
     if (bemerkung) logReklEvent(id, who, `💬 Nachricht an meldende Person: "${bemerkung.slice(0, 200)}"`).catch(() => {});
     notifyMelderStatus(updated, b.status, bemerkung).catch((e) => console.warn('[reklamation] Status-Mail:', e.message));
   }
+  // Push an Melder und Zugewiesene: Status oder Zuweisung geaendert (Reparatur-App fragt ab)
+  if ((b.status !== undefined && b.status !== before.status)
+    || (b.zugewiesen_an !== undefined && (b.zugewiesen_an || null) !== (before.zugewiesen_an || null))) {
+    reklamationMelden(id);
+  }
   // Aufwandentschaedigung: beim Wechsel auf 'erledigt' Entwurf fuer die zugewiesene Technik anlegen.
   if (b.status === 'erledigt' && before.status !== 'erledigt') {
     createAuslageEntwurfFromReklamation(updated, who).catch(() => {});
@@ -22617,6 +22718,26 @@ async function notifyReklAssignee(rekl, name) {
     return true;
   } catch (e) { console.warn('[reklamation-zuweisung-notify]', e.message); return false; }
 }
+// Push an Rosenweg Reparatur (lib/push-melden.js), ohne Inhalt: an die meldende Person und
+// das zugewiesene Technik-Mitglied; bei einer neuen Meldung dazu an alle, die sie bearbeiten
+// sehen (Technik/Praesident, Ausschuss/Verwaltung der STWEG: lib/stweg-sicht.js wie die Liste).
+async function reklamationMelden(id, { neu = false } = {}) {
+  try {
+    const rk = (await pool.query(
+      `SELECT r.stweg, r.zugewiesen_an, p.email AS melder FROM reklamationen r
+         LEFT JOIN personen p ON p.id = r.person_id WHERE r.id = $1`, [id])).rows[0];
+    if (!rk) return;
+    const REP = pushMelden.APPS.reparatur;
+    const uids = rk.zugewiesen_an
+      ? (await pool.query(`SELECT id FROM users WHERE name = $1 AND LOWER(groups_json::text) LIKE '%"technik"%'`, [rk.zugewiesen_an])).rows.map(x => x.id)
+      : [];
+    pushMelden.melden({ app: REP, art: 'meldung', emails: rk.melder ? [rk.melder] : [], uids });
+    if (neu) {
+      pushMelden.melden({ app: REP, art: 'meldung-neu',
+        wer: (p) => stwegSichtLib.sichtErlaubt(stwegSichtLib.stwegSicht(p.groups), rk.stweg) });
+    }
+  } catch (e) { console.warn('[reklamation] Push:', e.message); }
+}
 // Auto-Zuweisung beim Anlegen: hinterlegte Regel pro Kategorie anwenden (Technik-Mitglied
 // ODER Handwerker). Nur wenn die Meldung noch unzugewiesen ist. Best-effort.
 async function autoAssignReklamation(reklId) {
@@ -22643,6 +22764,8 @@ async function autoAssignReklamation(reklId) {
       await notifyReklAssignee(updated, rule.zugewiesen_an);
     }
   } catch (e) { console.warn('[reklamation-auto-assign]', e.message); }
+  // Neue Meldung (nach der Auto-Zuweisung, damit die Zugewiesene mitkommt)
+  reklamationMelden(reklId, { neu: true });
 }
 app.get('/api/reklamationen/:id/history', authMiddleware, requirePermission('reklamationen', 'read'), async (req, res) => {
   try {
@@ -22703,6 +22826,7 @@ app.post('/api/reklamationen/:id/history', authMiddleware, requirePermission('re
     const anMelder = !!rk.person_id;
     await logReklEvent(id, who, `🔧 ${text.slice(0, 480)}`, { anMelder });
     if (anMelder) notifyMelderSchritt(rk, text).catch((e) => console.warn('[reklamation-schritt-notify]', e.message));
+    if (anMelder) reklamationMelden(id);
     const r = await pool.query('SELECT created_at, who, event FROM reklamation_events WHERE reklamation_id = $1 ORDER BY created_at ASC, id ASC', [id]);
     res.json({ ok: true, events: r.rows });
   } catch (e) { console.error('[reklamation-history-post]', e); res.status(500).json({ error: 'Fehler' }); }
@@ -25619,9 +25743,12 @@ require('./routes/app-tunnel').appTunnelRoutes(app, { pool, rateLimitGuard });
 // Push über FCM, je App ein Firebase-Projekt (lib/fcm.js, routes/push-geraete.js)
 const fcm = require('./lib/fcm').erstelle();
 const pushGeraete = require('./routes/push-geraete');
-pushGeraete.pushGeraeteRoutes(app, { pool, authMiddleware });
+pushGeraete.pushGeraeteRoutes(app, { pool, authMiddleware, fcm });
 // Zustellung ohne FCM: dieselbe Meldung zusaetzlich an den Broker (lib/zustellung.js)
 zustellungLib.zustellungRoutes(app, { authMiddleware, zustellung });
+// Neues fuer alle Rosenweg-Apps (rosenweg-basis RosenwegPush): FCM und eigene Verbindung
+// zusammen, Haken in den Routen (lib/push-melden.js, docs/push-fcm.md "Sende-Haken").
+pushMelden.einrichten({ pool, fcm, benachrichtigen: pushGeraete.benachrichtigen, zustellung });
 require('./routes/app-daten').appDatenRoutes(app, {
   pool, authMiddleware,
   melden: async ({ userId, app: paket, version, ausser }) => {
@@ -29470,6 +29597,32 @@ function vmVorlagenStwegAus(v) {
   if (!Number.isFinite(n) || n < 1 || n > 8) return { fehler: 'Ungültige STWEG' };
   return { stweg: n };
 }
+
+// Push an Rosenweg Vollmachten (lib/push-melden.js), ohne Inhalt: nach jeder erfolgreichen
+// Aenderung einer Vollmacht (anlegen, aendern, unterschreiben, Papier aktivieren, hochladen,
+// widerrufen) an alle, die genau diese Vollmacht sehen (vmZeilen mit id: Geber, Miteigentuemer,
+// Bevollmaechtigte, Verwaltung/Ausschuss der STWEG mit Recht, Technik/Praesident). Die App
+// zeigt daraus „Bitte unterschreiben“, „aktiv“, „widerrufen“ usw. (lib/vollmacht-app.js).
+const VM_PUSH_PFAD = /^\/(?:(\d+)(?:\/(?:sign-digital|activate-paper|upload-signed|revoke))?)?\/?$/;
+function vollmachtMelden(id) {
+  const n = Number(id);
+  if (!Number.isInteger(n) || n <= 0) return;
+  pushMelden.melden({
+    app: pushMelden.APPS.vollmachten, art: 'vollmacht',
+    wer: async (p) => (await vmZeilen(await vmKontext({ user: p, headers: {} }), { id: n })).length > 0,
+  });
+}
+app.use('/api/vollmachten', (req, res, next) => {
+  const m = req.method === 'GET' ? null : VM_PUSH_PFAD.exec(req.path);
+  if (!m || (req.method === 'DELETE') || (!m[1] && req.method !== 'POST')) return next();
+  let antwortId = null;
+  const json = res.json.bind(res);
+  res.json = (body) => { antwortId = body && typeof body === 'object' ? body.id : null; return json(body); };
+  res.once('finish', () => {
+    if (res.statusCode >= 200 && res.statusCode < 300) vollmachtMelden(m[1] || antwortId);
+  });
+  next();
+});
 
 app.get('/api/vollmachten/templates', authMiddleware, async (req, res) => {
   try {

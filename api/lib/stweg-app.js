@@ -55,6 +55,14 @@ function sichtbarkeitenFuer(groups, nr) {
   return aus;
 }
 
+// Push (lib/push-melden.js): wer die Mitteilung lesen darf UND zur Gemeinschaft gehoert
+// (Kooperation: zu irgendeiner). 'oeffentlich' geht so nicht an jedes Konto im Haus.
+function mitteilungBetrifft(groups, nr, sichtbarkeit) {
+  const liste = Number(nr) === KOOPERATION ? ALLE_STWEGS : [Number(nr)];
+  if (!liste.some(n => rollenIn(groups, n).length)) return false;
+  return sichtbarkeitenFuer(groups, nr).has(sichtbarkeit);
+}
+
 // Schreiben: T/P und alter Admin immer; Kooperation nur diese; sonst Seitenrecht
 // 'stweg-mitteilungen' = write UND Ausschuss oder Verwaltung genau dieser STWEG.
 function mitteilungSchreibenErlaubt(groups, nr, seitenRecht, istAdmin = false) {
@@ -168,6 +176,6 @@ function einstellplaetzeHtml(rows, fuer, jetzt = Date.now()) {
 
 module.exports = {
   SEITE, KOOPERATION, SICHTBARKEITEN, MODULE, GRENZEN, BILD_TYPEN, BILD_MAX, stwegName, gueltigeNr, adresse,
-  rollenIn, sichtbarkeitenFuer, mitteilungSchreibenErlaubt, meineStwegs, mitteilungAusFormular, bildTypPruefen,
+  rollenIn, sichtbarkeitenFuer, mitteilungBetrifft, mitteilungSchreibenErlaubt, meineStwegs, mitteilungAusFormular, bildTypPruefen,
   kontaktlisteHtml, wohnungslisteHtml, einstellplaetzeHtml,
 };

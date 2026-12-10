@@ -62,11 +62,14 @@ function erstelle({ pool, publish = null, log = console }) {
     return schema;
   }
 
-  /** Nach einem PUT, der etwas geändert hat: an den Broker (Fehler nur ins Log). */
-  function melden({ userId, app, version }) {
+  /**
+   * Nach einem PUT, der etwas geändert hat (art app-daten), oder aus lib/push-melden.js
+   * (andere art, version = Zeitstempel): an den Broker (Fehler nur ins Log).
+   */
+  function melden({ userId, app, version, art = 'app-daten' }) {
     if (!publish) return false;
     try {
-      publish(thema(userId, app), JSON.stringify({ art: 'app-daten', app, version: Number(version) }),
+      publish(thema(userId, app), JSON.stringify({ art: String(art), app, version: Number(version) }),
         { qos: 1, retain: true });
       return true;
     } catch (e) {

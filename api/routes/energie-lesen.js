@@ -16,6 +16,7 @@ const { stwegSicht } = require('../lib/stweg-sicht');
 const { stwegVonHaus } = require('../lib/haeuser');
 const { zaehlerTechnikZugang } = require('../lib/zaehler-technik');
 const energieTarif = require('../lib/energie-tarif');
+const push = require('../lib/push-melden');
 
 // ElCom-Strompreis (Netzbetreiber, je Gemeinde/Jahr/Kategorie) baut lib/elcom.js —
 // hier nur anschliessen, nie die LINDAS-Abfrage nachbauen. Fehlt das Modul, gibt es
@@ -485,6 +486,41 @@ router.get('/warnungen', async (req, res) => {
   try { res.json(await warnungenFuer(req)); } catch (err) { fehler(res, err, 'warnungen'); }
 });
 
+// ─── Push bei neuer Warnung (lib/push-melden.js, Entscheid 10.12.2026) ───────
+// Die App fragt /warnungen in ihrer HintergrundAbfrage ab. Damit sie es sofort tut:
+// /alerts alle 5 min vergleichen; kommt eine Warnung (Zaehler+Art) neu dazu, geht eine
+// Meldung ohne Inhalt an die, denen warnungenFuer sie zeigen wuerde (eigener Zaehler;
+// offline dazu an vollen Zugriff). Erster Lauf nur merken. Endet eine Warnung und kommt
+// wieder, ist sie wieder neu (wie in der App).
+let bekannteWarnungen = null;
+const warnungSchluessel = (a) => `${a.meter_id}|${a.art}`;
+async function warnungenPruefen({ melden = push.melden } = {}) {
+  const r = await collector('/alerts', 30000);   // direkt, nicht aus dem 30-s-Zwischenspeicher
+  if (!r.ok) throw new Error(`Collector ${r.status}`);
+  const alerts = await r.json();
+  const liste = (Array.isArray(alerts) ? alerts : []).filter(a => a && a.meter_id && ['offline', 'hoch'].includes(a.art));
+  const vorher = bekannteWarnungen;
+  bekannteWarnungen = new Set(liste.map(warnungSchluessel));
+  if (!vorher) return 0;
+  const neu = liste.filter(a => !vorher.has(warnungSchluessel(a)));
+  if (!neu.length) return 0;
+  const offline = neu.some(a => a.art === 'offline');
+  await melden({
+    app: push.APPS.energie, art: 'warnung',
+    wer: async (p) => {
+      const eigene = new Set((await zaehlerDerPerson(p, true)).map(m => String(m.id)));
+      if (neu.some(a => eigene.has(String(a.meter_id)))) return true;
+      return offline && vollerZugriff({ user: p });
+    },
+  });
+  return neu.length;
+}
+function warnungenWaechter(ms = 5 * 60 * 1000) {
+  const t = setInterval(() => warnungenPruefen().catch(e => console.warn('[energie] Warnungen pruefen:', e.message)), ms);
+  if (t.unref) t.unref();
+  return t;
+}
+
 // ─── Rechte fuer die App (L4) ────────────────────────────────────────
 // Eine Quelle mit den Pruefungen: stwegSichtAktiv (STWEG-Sicht), zaehlerTechnikZugang
 // (requireZaehlerTechnik) + vollerZugriff (volle Technik-Sicht), requirePermission
@@ -651,3 +687,6 @@ module.exports.mqttEnergieErlaubt = mqttEnergieErlaubt;
 module.exports.tarifFuerHaus = tarifFuerHaus;
 module.exports.elcomSetzen = elcomSetzen;
 module.exports.mqttThemaVon = mqttThemaVon;
+module.exports.warnungenPruefen = warnungenPruefen;
+module.exports.warnungenWaechter = warnungenWaechter;
+module.exports.warnungenZuruecksetzen = () => { bekannteWarnungen = null; };

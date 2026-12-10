@@ -529,3 +529,27 @@ test('L10: GET /uebersicht bündelt Zähler, Live, heute, Anlagen, Warnungen, Ta
   assert.ok(stweg.body.zaehler.length >= 5);
   assert.ok(stweg.body.zaehler.every(z => z.rolle === 'stweg' && z.haus === 'r9'));
 });
+
+test('Push: neue Warnung meldet nur Betroffene; erster Lauf und Bekanntes still', async () => {
+  energieLesen.warnungenZuruecksetzen();
+  const gemeldet = [];
+  const melden = async (m) => { gemeldet.push(m); };
+  assert.equal(await energieLesen.warnungenPruefen({ melden }), 0);     // erster Lauf: nur merken
+  assert.equal(await energieLesen.warnungenPruefen({ melden }), 0);     // nichts Neues
+  assert.equal(gemeldet.length, 0);
+  ALERTS.push({ meter_id: 'r9-eg1', meter_name: 'EG links', art: 'offline', type: 'offline', seit: '2026-12-10T09:00:00.000Z' });
+  try {
+    assert.equal(await energieLesen.warnungenPruefen({ melden }), 1);
+    assert.equal(gemeldet.length, 1);
+    const m = gemeldet[0];
+    assert.equal(m.app, 'ch.rosenweg4303.energie');
+    assert.equal(m.art, 'warnung');
+    assert.deepEqual(Object.keys(m).sort(), ['app', 'art', 'wer']);    // keine Zaehlernamen, keine Werte
+    assert.equal(await m.wer({ email: 'anna@example.org', groups: ['r9-bewohner'] }), true);       // eigener Zaehler
+    assert.equal(await m.wer({ email: 'konfig@example.org', groups: ['konfig'] }), true);          // voller Zugriff, offline
+    assert.equal(await m.wer({ email: 'ausschuss@example.org', groups: ['stweg3-ausschuss'] }), false); // STWEG-Sicht allein nicht
+  } finally {
+    ALERTS.pop();
+    energieLesen.warnungenZuruecksetzen();
+  }
+});
