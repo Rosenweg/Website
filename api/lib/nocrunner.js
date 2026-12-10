@@ -19,6 +19,8 @@ const text = (v, max) => (v == null ? '' : String(v)).replace(/[\u0000-\u001f\u0
 const URL_GH = /^https:\/\/github\.com\/[A-Za-z0-9._\/-]{1,200}$/;
 const zahlOder = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const url = (v) => (URL_GH.test(String(v || '')) ? String(v) : null);
+const ZEIT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+const zeit = (v) => (ZEIT.test(String(v || '')) ? String(v) : null);
 function jobPruefen(j) {
   if (!j || typeof j !== 'object') return null;
   return {
@@ -27,6 +29,19 @@ function jobPruefen(j) {
     schritt: j.schritt ? text(j.schritt, 100) : null,
     schritte_fertig: zahlOder(j.schritte_fertig), schritte_gesamt: zahlOder(j.schritte_gesamt),
     laufzeit_s: zahlOder(j.laufzeit_s), prozent: zahlOder(j.prozent), rest_s: zahlOder(j.rest_s),
+    seit: zeit(j.seit),
+  };
+}
+// Letzte Jobs der eigenen Runner (fertig), neueste zuerst
+const LETZTE_MAX = 15;
+const ERGEBNISSE = new Set(['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'neutral', 'action_required', 'stale', 'startup_failure']);
+function letzterPruefen(x) {
+  x = x && typeof x === 'object' ? x : {};
+  return {
+    repo: text(x.repo, 80), workflow: text(x.workflow, 100), job: text(x.job, 100), branch: text(x.branch, 100),
+    pr: Number.isInteger(x.pr) ? x.pr : null, runner: NAME.test(String(x.runner || '')) ? String(x.runner) : '',
+    url: url(x.url), seit: zeit(x.seit), ende: zeit(x.ende), dauer_s: zahlOder(x.dauer_s),
+    ergebnis: ERGEBNISSE.has(x.ergebnis) ? x.ergebnis : '',
   };
 }
 const zahl = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : null);
@@ -35,8 +50,6 @@ const zahl = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(N
 const OFFEN_MAX = 200;
 const LAUF_STATUS = new Set(['in_progress', 'queued', 'waiting', 'pending', 'requested']);
 const RUNNER_ARTEN = new Set(['eigen', 'github', 'macos']);
-const ZEIT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
-const zeit = (v) => (ZEIT.test(String(v || '')) ? String(v) : null);
 function offenPruefen(o) {
   o = o && typeof o === 'object' ? o : {};
   return {
@@ -79,10 +92,13 @@ function eingabePruefen(body) {
     ct: text(c && c.ct, 20), knoten: text(c && c.knoten, 20), last: zahlOder(c && c.last), kerne: zahlOder(c && c.kerne),
     ram_gesamt_b: zahlOder(c && c.ram_gesamt_b), ram_frei_b: zahlOder(c && c.ram_frei_b),
   }));
-  const warteschlange = (Array.isArray(body.warteschlange) ? body.warteschlange : []).slice(0, 10).map((w) => ({
+  // wartende Jobs fuer eigene Runner (Linux und Windows), die am laengsten wartenden zuerst
+  const warteschlange = (Array.isArray(body.warteschlange) ? body.warteschlange : []).slice(0, 15).map((w) => ({
     repo: text(w && w.repo, 80), workflow: text(w && w.workflow, 100), job: text(w && w.job, 100),
-    url: url(w && w.url), wartezeit_s: zahlOder(w && w.wartezeit_s),
+    branch: text(w && w.branch, 100), pr: w && Number.isInteger(w.pr) ? w.pr : null,
+    url: url(w && w.url), erstellt: zeit(w && w.erstellt), wartezeit_s: zahlOder(w && w.wartezeit_s),
   }));
+  const letzte_jobs = (Array.isArray(body.letzte_jobs) ? body.letzte_jobs : []).slice(0, LETZTE_MAX).map(letzterPruefen);
   const rel = body.release && typeof body.release === 'object' ? body.release : null;
   const relEintrag = (x) => ({
     repo: text(x && x.repo, 80), tag: text(x && x.tag, 40), seit: text(x && x.seit, 40),
@@ -104,7 +120,7 @@ function eingabePruefen(body) {
   const offen = (Array.isArray(body.offen) ? body.offen : []).slice(0, OFFEN_MAX).map(offenPruefen);
   const sch = body.letzter_schaltvorgang;
   return { bericht: {
-    runner, cts, warteschlange, release, stau, offen,
+    runner, cts, warteschlange, letzte_jobs, release, stau, offen,
     wartend: zahl(body.wartend),
     trocken: !!body.trocken,
     fehler: body.fehler ? text(body.fehler, 300) : null,
@@ -115,7 +131,7 @@ function eingabePruefen(body) {
 
 // Fuer das NOC: Ampel, Warnungen, Liste.
 function zusammenfassung(bericht, empfangen, jetzt = Date.now()) {
-  if (!bericht) return { ampel: 'grau', waechter: { zustand: 'nie', alter_min: null }, runner: [], cts: [], warteschlange: [], warnungen: [], wartend: null, letzter_schaltvorgang: null };
+  if (!bericht) return { ampel: 'grau', waechter: { zustand: 'nie', alter_min: null }, runner: [], cts: [], warteschlange: [], letzte_jobs: [], warnungen: [], wartend: null, letzter_schaltvorgang: null };
   const alter = jetzt - empfangen;
   const still = alter > STILL_MS;
   const warnungen = [];
@@ -141,6 +157,7 @@ function zusammenfassung(bericht, empfangen, jetzt = Date.now()) {
     wartend: bericht.wartend,
     cts: bericht.cts,
     warteschlange: bericht.warteschlange,
+    letzte_jobs: bericht.letzte_jobs || [],
     offen: bericht.offen || [],
     release: bericht.release,
     stau: bericht.stau ? { ...bericht.stau, grenze_jobs: STAU_JOBS, grenze_min: STAU_S / 60, grenze_einzel_min: STAU_EINZEL_S / 60, aktiv: istStau(bericht.stau) } : null,
@@ -172,20 +189,26 @@ function stauEntscheiden(zustand, stau, jetzt = Date.now()) {
 // Ohne Token (NOC_PUBLIC_OPEN): offene Laeufe und Release-Warteschlange mit Repo-, Workflow- und
 // Branchnamen (Entscheid 09.12.: nur Zahlen sind nutzlos), aber ohne Links und Run-IDs.
 // Feste Feldlisten, damit neue Felder nicht ungewollt oeffentlich werden; Warnungen ohne Text.
-// Runner-Jobs im Cockpit bleiben ohne Namen.
+// Seit 10.12. gleich fuer die Runner-Karten (laufender Job), die Warteschlange und die letzten
+// Jobs: Namen ja (dieselben Repos/Branches stehen schon in "offen"), Links nein.
 const nur = (o, felder) => { const r = {}; for (const f of felder) if (o && o[f] !== undefined) r[f] = o[f]; return r; };
 const OFFEN_FELDER = ['repo', 'workflow', 'branch', 'pr', 'status', 'event', 'erstellt', 'gestartet', 'alter_s',
   'eigen', 'github', 'mac', 'wartend', 'fertig', 'gesamt', 'arten'];
 const REL_FELDER = ['repo', 'tag', 'seit', 'ergebnis', 'versuche'];
+const JOB_FELDER = ['repo', 'workflow', 'job', 'branch', 'pr', 'seit', 'schritt', 'schritte_fertig', 'schritte_gesamt',
+  'laufzeit_s', 'prozent', 'rest_s'];
+const WARTE_FELDER = ['repo', 'workflow', 'job', 'branch', 'pr', 'erstellt', 'wartezeit_s'];
+const LETZTE_FELDER = ['repo', 'workflow', 'job', 'branch', 'pr', 'runner', 'seit', 'ende', 'dauer_s', 'ergebnis'];
 const offenOeffentlich = (o) => nur(o, OFFEN_FELDER);
 const relEintragOeffentlich = (x) => (x && typeof x === 'object' ? nur(x, REL_FELDER) : null);
 const relOeffentlich = (r) => (r ? { aktiv: r.aktiv, parallel_max: r.parallel_max,
   laeuft: (r.laeuft || []).map(relEintragOeffentlich), wartend: (r.wartend || []).map(relEintragOeffentlich),
   uebersprungen: (r.uebersprungen || []).map(relEintragOeffentlich), letzte: relEintragOeffentlich(r.letzte) } : null);
 function oeffentlich(z) {
-  const job = (j) => (j ? { prozent: j.prozent, rest_s: j.rest_s, laufzeit_s: j.laufzeit_s } : null);
+  const job = (j) => (j ? nur(j, JOB_FELDER) : null);
   return { ...z, warnungen: z.warnungen.map(() => 'Warnung'), runner: z.runner.map((r) => ({ ...r, job: job(r.job) })),
-    warteschlange: [], offen: (z.offen || []).map(offenOeffentlich), release: relOeffentlich(z.release), letzter_schaltvorgang: z.letzter_schaltvorgang ? { zeit: z.letzter_schaltvorgang.zeit, text: '' } : null };
+    warteschlange: (z.warteschlange || []).map((w) => nur(w, WARTE_FELDER)),
+    letzte_jobs: (z.letzte_jobs || []).map((x) => nur(x, LETZTE_FELDER)), offen: (z.offen || []).map(offenOeffentlich), release: relOeffentlich(z.release), letzter_schaltvorgang: z.letzter_schaltvorgang ? { zeit: z.letzter_schaltvorgang.zeit, text: '' } : null };
 }
 
 // Unterseite "Actions-Laeufe" (noc-actions.html): nur was die Seite braucht, laufende und

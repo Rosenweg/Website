@@ -479,12 +479,34 @@ def iso(t):
 
 mac_laeuft = [0]
 lauf_zaehler = {}
+# Laeufe mit offenen Jobs auf eigenen Runnern (self-hosted). GitHub meldet einen Lauf als "queued",
+# solange irgendein Job darin wartet, auch wenn ein anderer Job schon auf unserem Runner laeuft
+# (10.12.2026: alle vier Runner busy, im NOC kein einziger Job). Die Folgemessungen lesen darum
+# nicht nur in_progress-Laeufe, sondern auch diese.
+laeufe_eigen = set()
+# fertige Jobs eigener Runner, die in einem noch offenen Lauf gesehen wurden (fuer "letzte Jobs")
+fertig_eigen = []
+# alle wartenden Jobs fuer eigene Runner (Linux und Windows), nur fuers NOC
+wartend_eigen = []
+
+def eigener_runner(j):
+    """Job laeuft/lief auf einem unserer Runner (nicht GitHub-gehostet)."""
+    g = j.get("runner_group_name") or ""
+    return bool(j.get("runner_name")) and g != "GitHub Actions" and not str(j.get("runner_name")).startswith("GitHub Actions")
+
+def job_eintrag(repo, lauf_name, branch, pr, j):
+    """Eintrag fuer die NOC-Liste "letzte Jobs" aus einem fertigen Job."""
+    a, b = iso(j.get("started_at")), iso(j.get("completed_at"))
+    return {"id": j["id"], "repo": repo, "workflow": lauf_name, "job": j.get("name", ""), "branch": branch, "pr": pr,
+            "runner": j.get("runner_name") or "", "url": j.get("html_url", ""), "seit": j.get("started_at"),
+            "ende": j.get("completed_at"), "dauer_s": int(b - a) if a and b else None, "ergebnis": j.get("conclusion") or ""}
 
 def jobs_lesen(tok, laeufe, dauern):
     """laeufe: [(repo, lauf)] -> (laufend {runner_name: info}, wartend [info])"""
     laufend, wartend = {}, []
     mac_laeuft[0] = 0
     lauf_zaehler.clear()
+    laeufe_eigen.clear(); del fertig_eigen[:]; del wartend_eigen[:]
     jetzt = time.time()
     for repo, lauf in laeufe:
         d = api("/repos/%s/%s/actions/runs/%d/jobs?filter=latest&per_page=100" % (ORG, repo, lauf["id"]), tok, etag=True)
@@ -508,6 +530,15 @@ def jobs_lesen(tok, laeufe, dauern):
             elif j["status"] in ("queued", "waiting", "pending", "requested"): z["wartend"] += 1
         lauf_zaehler[lauf["id"]] = z
         for j in d["jobs"]:
+            if j["status"] != "completed" and ("self-hosted" in j.get("labels", []) or eigener_runner(j)):
+                laeufe_eigen.add(lauf["id"])
+            if j["status"] == "completed" and eigener_runner(j):
+                fertig_eigen.append(job_eintrag(repo, lauf.get("name", ""), lauf.get("head_branch", ""), pr, j))
+            if j["status"] == "queued" and "self-hosted" in j.get("labels", []):
+                wartend_eigen.append({"repo": repo, "workflow": lauf.get("name", ""), "job": j["name"], "url": j["html_url"],
+                                      "branch": lauf.get("head_branch", ""), "pr": pr, "erstellt": j.get("created_at"),
+                                      "wartezeit_s": int(jetzt - iso(j["created_at"])) if j.get("created_at") else None})
+        for j in d["jobs"]:
             schluessel = "%s/%s/%s" % (repo, lauf.get("name", ""), re.sub(r"\(.*\)", "", j["name"]).strip())
             if j["status"] == "completed" and j.get("conclusion") == "success" and j.get("started_at") and j.get("completed_at"):
                 dauer = int(iso(j["completed_at"]) - iso(j["started_at"]))
@@ -523,8 +554,9 @@ def jobs_lesen(tok, laeufe, dauern):
                 lauf_s = int(jetzt - iso(j["started_at"])) if j.get("started_at") else 0
                 mediane = sorted(x[1] for x in dauern.get(schluessel, []))
                 med = mediane[len(mediane) // 2] if mediane else None
-                info = {"repo": repo, "workflow": lauf.get("name", ""), "job": j["name"],
+                info = {"id": j["id"], "repo": repo, "workflow": lauf.get("name", ""), "job": j["name"],
                         "branch": lauf.get("head_branch", ""), "pr": pr, "url": j["html_url"],
+                        "seit": j.get("started_at"), "runner": j["runner_name"], "eigen": eigener_runner(j),
                         "schritt": akt, "schritte_fertig": fertig, "schritte_gesamt": len(schritte),
                         "laufzeit_s": lauf_s, "schaetzung_gesamt_s": med}
                 if med: info["prozent"] = min(99, int(100 * lauf_s / med)); info["rest_s"] = max(0, med - lauf_s)
@@ -534,6 +566,37 @@ def jobs_lesen(tok, laeufe, dauern):
                 wartend.append({"repo": repo, "workflow": lauf.get("name", ""), "job": j["name"], "url": j["html_url"],
                                 "wartezeit_s": int(jetzt - iso(j["created_at"])) if j.get("created_at") else None})
     return laufend, wartend
+
+LETZTE_MAX = 15
+
+def letzte_pflegen(tok, zustand, laufend):
+    """Liste "letzte Jobs" der eigenen Runner im Zustand fuehren. Quellen: fertige Jobs in noch
+    offenen Laeufen (ohne Zusatzaufruf) und Jobs, die beim letzten Lauf liefen und jetzt nicht
+    mehr: die holt ein Aufruf je Job (/actions/jobs/<id>, hoechstens 10 je Lauf), denn ist der
+    ganze Lauf fertig, taucht er in keiner Laufliste mehr auf."""
+    lz = zustand.setdefault("_letzte_jobs", [])
+    lief = zustand.setdefault("_jobs_laufend", {})
+    bekannt = {x["id"] for x in lz}
+    for f in fertig_eigen:
+        if f["id"] not in bekannt: lz.append(f); bekannt.add(f["id"])
+    aktuell = {str(i["id"]): i for i in laufend.values() if i.get("eigen") and i.get("id")}
+    weg = [k for k in lief if k not in aktuell]
+    for k in weg[:10]:
+        i = lief.pop(k)
+        if int(k) in bekannt: continue
+        try:
+            j = api("/repos/%s/%s/actions/jobs/%s" % (ORG, i["repo"], k), tok)
+        except RuntimeError as e:
+            log("letzte Jobs: %s" % e); continue
+        if j.get("status") == "completed":
+            lz.append(job_eintrag(i["repo"], i.get("workflow", ""), i.get("branch", ""), i.get("pr"), j)); bekannt.add(j["id"])
+    for k in weg[10:]:
+        if now - lief[k].get("t", now) > 86400: lief.pop(k)   # Rest im naechsten Lauf, nach einem Tag vergessen
+    for k, i in aktuell.items():
+        lief[k] = {"repo": i["repo"], "workflow": i["workflow"], "branch": i["branch"], "pr": i["pr"], "t": now}
+    lz.sort(key=lambda x: x.get("ende") or "")
+    del lz[:-LETZTE_MAX]
+    return list(reversed(lz))
 
 def laeufe_lesen(tok, repos, aktive):
     """queued/in_progress in allen Repos (die Kaskade braucht sie), waiting/pending/requested
@@ -704,6 +767,12 @@ try:
 
     laeufe = laeufe_lesen(tok, repos, aktive)
     laufend, wartend_liste = jobs_lesen(tok, laeufe, dauern)
+    eigen_laeufe = set(laeufe_eigen)
+    warteschlange = sorted(wartend_eigen, key=lambda w: -(w.get("wartezeit_s") or 0))[:15]
+    try:
+        letzte_jobs = letzte_pflegen(tok, zustand, laufend)
+    except Exception as e:
+        log("letzte Jobs: %s" % e, err=True); letzte_jobs = []
     offen = sorted(lauf_zaehler.values(), key=lambda z: -(z["alter_s"] or 0))[:200]
     wartend = len(wartend_liste)
     stau = {"wartend": wartend, "lange": sum(1 for w in wartend_liste if (w.get("wartezeit_s") or 0) > int(E["STAU_S"])),
@@ -885,8 +954,12 @@ try:
     for i in range(int(E["MESSUNGEN"])):
         if i:
             time.sleep(int(E["MESS_S"]))
-            # nur Jobs der laufenden Laeufe neu, Laufliste bleibt vom Anfang des Laufs
-            laufend, _ = jobs_lesen(tok, [x for x in laeufe if x[1]["status"] == "in_progress"], dauern)
+            # nur Jobs der laufenden Laeufe und der Laeufe mit offenen Jobs auf eigenen Runnern neu
+            # (deren Lauf steht oft auf "queued"), Laufliste bleibt vom Anfang des Laufs. Fehlt einem
+            # busy Runner der Job (Lauf erst nach dem Anfang angelegt), bleibt der vorige stehen.
+            neu, _ = jobs_lesen(tok, [x for x in laeufe if x[1]["status"] == "in_progress" or x[1]["id"] in eigen_laeufe], dauern)
+            eigen_laeufe |= laeufe_eigen
+            laufend = {**laufend, **neu}
             api_runner = {r["name"]: r for r in seiten("/orgs/%s/actions/runners" % ORG, tok, "runners")}
         cts = {}
         eintraege = []
@@ -918,7 +991,7 @@ try:
                 eintraege.append({"name": n_, "art": "windows", "knoten": "pve2", "ct": "VM " + E["WIN_VM"], "online": on, "busy": bz,
                                   "dienst_aktiv": True, "soll_an": True, "job": laufend.get(n_) if bz else None,
                                   "vm": vm})
-        bericht_senden({"runner": eintraege, "cts": ctinfo, "wartend": wartend, "warteschlange": wartend_liste[:10],
+        bericht_senden({"runner": eintraege, "cts": ctinfo, "wartend": wartend, "warteschlange": warteschlange, "letzte_jobs": letzte_jobs,
                         "trocken": TROCKEN, "letzter_schaltvorgang": letzter, "api_aufrufe": dict(calls),
                         "release": release, "stau": stau, "offen": offen})
     log("API-Aufrufe in diesem Lauf: %d (davon 304: %d)" % (calls["gesamt"], calls["304"]))
