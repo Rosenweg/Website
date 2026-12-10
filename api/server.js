@@ -4891,6 +4891,7 @@ async function syncAuthentikUserRechte() {
       if (gleich && u.role === rolle && u.active === aktiv) continue;
       await pool.query('UPDATE users SET groups_json = $2, role = $3, active = $4, updated_at = NOW() WHERE id = $1',
         [u.id, JSON.stringify(gruppen), rolle, aktiv]);
+      if (!aktiv && u.active !== false) await zustellung.widerrufen(u.id).catch(e => console.warn('[zustellung] widerrufen:', e.message));
       geaendert++;
       const weg = alt.filter(g => !gruppen.includes(g));
       if (weg.length || u.active !== aktiv) console.log(`[authentik-sync] ${u.email}: ${!aktiv ? 'deaktiviert, ' : ''}${weg.length ? 'entzogen: ' + weg.join(',') : ''}`);
@@ -4908,6 +4909,7 @@ async function syncAuthentikUserRechte() {
       if (!u.authentik_sub || u.active === false || proEmail.has(u.email) || kennungen.has(String(u.authentik_sub))) continue;
       await pool.query('UPDATE users SET active = false, updated_at = NOW() WHERE id = $1', [u.id]);
       await pool.query('DELETE FROM sessions WHERE user_id = $1', [u.id]);
+      await zustellung.widerrufen(u.id).catch(e => console.warn('[zustellung] widerrufen:', e.message));
       console.log(`[authentik-sync] ${u.email}: Authentik-Konto nicht mehr vorhanden, deaktiviert`);
       geaendert++;
     }
@@ -18658,6 +18660,18 @@ async function msgSitzungClaims(username) {
 }
 let msgAltAnmeldungen = 0;   // Clients, die das JWT noch als Benutzernamen schicken (Uebergang)
 
+// Zustellung ohne FCM (lib/zustellung.js): rwzu-Tokens lesen nur ihr eigenes Thema
+// zustellung/<user_id>/<paket> und sys/crisis; die API meldet App-Daten dorthin.
+const zustellungLib = require('./lib/zustellung');
+const zustellung = zustellungLib.erstelle({
+  pool,
+  publish: (topic, payload, opt) => {
+    const c = apiMqttPublishClient();
+    if (!c) throw new Error('MQTT nicht konfiguriert');
+    c.publish(topic, payload, opt);
+  },
+});
+
 app.post('/api/mqtt/getuser', mqttBrokerGuard, async (req, res) => {
   try {
     const { username, password } = req.body || {};
@@ -18685,6 +18699,10 @@ app.post('/api/mqtt/getuser', mqttBrokerGuard, async (req, res) => {
       `SELECT 1 FROM mqtt_tokens WHERE token_hash = $1 AND username = $2 AND expires_at > NOW()`,
       [hash, String(username || '')]
     );
+    // Zustellung (rwzu-): nur solange die Person besteht und aktiv ist (lib/zustellung.js)
+    if (r.rows.length && zustellungLib.istZustellung(username)) {
+      return res.status((await zustellung.zeile(username)) ? 200 : 403).end();
+    }
     if (r.rows.length) return res.status(200).end();
     // Service-User (persistentes Passwort, nur im Broker)
     const s = await mqttServiceUserByUsername(username);
@@ -18695,7 +18713,7 @@ app.post('/api/mqtt/getuser', mqttBrokerGuard, async (req, res) => {
     // CONNECT ueber die Leitung, daher nur mit TLS aktivieren.
     // Namen von Service-Usern und Web-Tokens nie per Authentik-Login belegen lassen,
     // sonst bekaeme ein gleichnamiger Authentik-User deren ACL.
-    if (MQTT_PASSWORD_LOGIN && !s && !String(username || '').startsWith('rwweb-')) {
+    if (MQTT_PASSWORD_LOGIN && !s && !String(username || '').startsWith('rwweb-') && !zustellungLib.istZustellung(username)) {
       const ident = await authentikPasswordLogin(username, password);
       if (ident) {
         // Identitaet + Gruppen kurz als mqtt_tokens-Zeile cachen (Username als
@@ -18744,6 +18762,10 @@ app.post('/api/mqtt/aclcheck', mqttBrokerGuard, async (req, res) => {
       if (t === 'heartbeat' || t.startsWith('heartbeat/') || t === 'display' || t.startsWith('display/')) {
         return res.status(200).end();
       }
+    }
+    // Zustellung ohne FCM (rwzu-): nur eigenes Thema und sys/crisis lesen, sonst nichts
+    if (zustellungLib.istZustellung(username)) {
+      return res.status(zustellungLib.zugriff(await zustellung.zeile(username), topic, acc) ? 200 : 403).end();
     }
     // Messenger-JWT → Topic gegen sub_topics/pub_topics-Claims (acc 1/4=read/sub,
     // 2=write, 3=readwrite). Backend-Token darf alles.
@@ -25598,17 +25620,22 @@ require('./routes/app-tunnel').appTunnelRoutes(app, { pool, rateLimitGuard });
 const fcm = require('./lib/fcm').erstelle();
 const pushGeraete = require('./routes/push-geraete');
 pushGeraete.pushGeraeteRoutes(app, { pool, authMiddleware });
+// Zustellung ohne FCM: dieselbe Meldung zusaetzlich an den Broker (lib/zustellung.js)
+zustellungLib.zustellungRoutes(app, { authMiddleware, zustellung });
 require('./routes/app-daten').appDatenRoutes(app, {
   pool, authMiddleware,
-  melden: ({ userId, app: paket, version, ausser }) => pushGeraete.benachrichtigen({
-    pool, fcm, userId, app: paket, ausser, daten: { art: 'app-daten', app: paket, version },
-  }),
+  melden: async ({ userId, app: paket, version, ausser }) => {
+    zustellung.melden({ userId, app: paket, version });
+    return pushGeraete.benachrichtigen({
+      pool, fcm, userId, app: paket, ausser, daten: { art: 'app-daten', app: paket, version },
+    });
+  },
 });
 // Neue App-Versionen sofort an alle Apps (FCM-Thema apps-katalog je Projekt)
 require('./lib/apps-katalog-melden').erstelle({
   url: process.env.APPS_KATALOG_URL || 'https://pbx.rosenweg4303.ch/api/apps/index.json',
   melden: async ({ stand, apps }) => {
-    for (const paket of fcm.pakete()) {
+    for (const paket of fcm.projekte()) {   // je Firebase-Projekt einmal
       await fcm.senden(paket, { topic: 'apps-katalog' }, { art: 'katalog', stand, apps: JSON.stringify(apps) })
         .catch(e => console.warn('[apps-katalog]', paket, e.message));
     }
