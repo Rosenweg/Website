@@ -1,7 +1,7 @@
 # Push an die Rosenweg-Apps (FCM)
 
 Stand: 09.12.2026. Entscheid Stefan: Push über **Firebase Cloud Messaging**, künftig
-**ein gemeinsames Firebase-Projekt `rosenweg`** für alle Apps (bis 09.12.: je App ein
+**ein gemeinsames Firebase-Projekt `rosenweg-4303` („Rosenweg“)** für alle Apps (bis 09.12.: je App ein
 eigenes, z. B. `rosenweg-uhr`). Kann FCM nicht zustellen, nehmen die Apps selbst ihre
 **eigene MQTT-Verbindung** (Abschnitt „Zustellung ohne FCM“). Die App-Daten selbst bleiben in unserer
 Datenbank (`app_daten`); über FCM gehen nur Datennachrichten ohne persönliche Inhalte.
@@ -29,18 +29,21 @@ Die App holt danach selbst (Abgleich bzw. Rosenweg Updater). Code: `api/lib/fcm.
 
 | Datei (CT 128 `/opt/rosenweg-core/secrets/fcm/`, im Container `/run/secrets/fcm/`) | gilt für |
 |---|---|
-| `rosenweg.json` (oder Pfad in `FCM_SCHLUESSEL`) | alle Apps (gemeinsames Projekt `rosenweg`) |
+| `rosenweg-4303.json` (oder Pfad in `FCM_SCHLUESSEL`) | alle Apps (gemeinsames Projekt `rosenweg-4303`) |
 | `<paket>.json`, z. B. `ch.rosenweg4303.clock.json` | nur diese App (bisheriges Projekt) |
 
-Hat eine App beide, sendet die API zuerst mit dem eigenen. Antwortet FCM `SENDER_ID_MISMATCH`
-(das Gerät hat schon die App-Version mit dem gemeinsamen Projekt), nimmt sie den gemeinsamen.
+Die API sendet zuerst mit dem gemeinsamen. Antwortet FCM `SENDER_ID_MISMATCH` (das Gerät hat
+noch eine App-Version mit dem alten Projekt), nimmt sie den eigenen der App, falls vorhanden.
 Das Thema `apps-katalog` geht je Projekt genau einmal hinaus.
 
 ### Umzug einer App ins gemeinsame Projekt
 
-1. Firebase-Projekt `rosenweg` anlegen, je App eine Android-App mit dem Paketnamen eintragen.
-2. Dienstkonto-Schlüssel als `rosenweg.json` ablegen (Rechte wie unten). Die API liest ihn ohne Neustart.
-3. App mit der neuen `google-services.json` veröffentlichen. Neue Versionen melden ein neues Token an
+1. Projekt `rosenweg-4303` (erledigt 10.12.2026), je App eine Android-App mit dem Paketnamen
+   eintragen (Uhr: `ch.rosenweg4303.clock` und `.debug` eingetragen).
+2. Dienstkonto-Schlüssel als `rosenweg-4303.json` ablegen (erledigt, Rechte wie unten). Die API liest
+   ihn ohne Neustart.
+3. App mit der neuen `google-services.json` veröffentlichen
+   (`firebase apps:sdkconfig ANDROID <appId> --project rosenweg-4303`). Neue Versionen melden ein neues Token an
    (`POST /api/me/push-geraete`); alte Versionen bekommen weiter Push über den alten Schlüssel.
 4. Wenn keine alte Version mehr im Umlauf ist: `<paket>.json` löschen, altes Projekt abschalten.
    Tokens des alten Projekts verschwinden dann von selbst (FCM meldet sie als ungültig, bzw. die

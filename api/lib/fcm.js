@@ -4,12 +4,13 @@
 // Firebase-Projekt "rosenweg" fuer alle Rosenweg-Apps statt je App eines. Schluessel
 // (Service-Account) auf dem Server (CT 128: /opt/rosenweg-core/secrets/fcm, nur lesend
 // unter /run/secrets/fcm eingebunden), nie im Repo:
-//   gemeinsam  FCM_SCHLUESSEL (Pfad) bzw. <FCM_DIR>/rosenweg.json   -> fuer alle Apps
-//   je App     <FCM_DIR>/<paket>.json  (bisher, z.B. ch.rosenweg4303.clock.json)
-// Hat eine App einen eigenen Schluessel, gilt zuerst der; lehnt FCM ein Token dort als
-// fremd ab (SENDER_ID_MISMATCH, Geraet hat schon die App-Version mit dem neuen
-// Projekt), versucht senden() es mit dem gemeinsamen. So laeuft der Umzug ohne Bruch:
-// alte und neue App-Versionen bekommen Push, bis der Schluessel je App weg ist.
+//   gemeinsam  FCM_SCHLUESSEL (Pfad) bzw. <FCM_DIR>/rosenweg-4303.json -> fuer alle Apps
+//              (Projekt rosenweg-4303 "Rosenweg")
+//   je App     <FCM_DIR>/<paket>.json  (bisher, z.B. ch.rosenweg4303.clock.json, rosenweg-uhr)
+// Zuerst gilt der gemeinsame; lehnt FCM ein Token dort als fremd ab (SENDER_ID_MISMATCH:
+// das Geraet hat noch eine App-Version mit dem alten Projekt), versucht senden() es mit
+// dem eigenen der App. So laeuft der Umzug ohne Bruch: alte und neue App-Versionen
+// bekommen Push, bis der Schluessel je App weg ist.
 // Fehlt jeder Schluessel, ist Push fuer die App aus (kein Fehler).
 //
 // Nachrichten sind reine Datennachrichten ("jetzt abgleichen", "Katalog neu") ohne
@@ -58,7 +59,7 @@ function erstelle({
 } = {}) {
   const dateien = new Map();  // datei -> { konto, mtime } | null
   const zugang = new Map();   // datei -> { token, bis }
-  const gemeinsamDatei = gemeinsam || path.join(verzeichnis, 'rosenweg.json');
+  const gemeinsamDatei = gemeinsam || path.join(verzeichnis, 'rosenweg-4303.json');
 
   function lesen(datei) {
     let st;
@@ -78,11 +79,11 @@ function erstelle({
     }
   }
 
-  /** Schluessel fuer eine App, in dieser Reihenfolge: eigener, gemeinsamer. -> [{ datei, konto }] */
+  /** Schluessel fuer eine App, in dieser Reihenfolge: gemeinsamer, eigener. -> [{ datei, konto }] */
   function konten(paket) {
     if (!PAKET.test(String(paket))) return [];
     const liste = [];
-    for (const datei of [path.join(verzeichnis, `${paket}.json`), gemeinsamDatei]) {
+    for (const datei of [gemeinsamDatei, path.join(verzeichnis, `${paket}.json`)]) {
       const k = lesen(datei);
       if (k && !liste.some(x => x.datei === datei)) liste.push({ datei, konto: k });
     }
@@ -95,7 +96,8 @@ function erstelle({
   function pakete() {
     let namen = [];
     try { namen = fs.readdirSync(verzeichnis); } catch { return []; }
-    return namen.filter(n => n.endsWith('.json')).map(n => n.slice(0, -5)).filter(p => PAKET.test(p) && aktiv(p));
+    return namen.filter(n => n.endsWith('.json')).map(n => n.slice(0, -5))
+      .filter(p => PAKET.test(p) && lesen(path.join(verzeichnis, `${p}.json`)));
   }
 
   /**
@@ -108,8 +110,8 @@ function erstelle({
     const g = lesen(gemeinsamDatei);
     if (g) { gesehen.add(g.project_id); aus.push(GEMEINSAM); }
     for (const p of pakete()) {
-      const k = konten(p)[0];
-      if (k && !gesehen.has(k.konto.project_id)) { gesehen.add(k.konto.project_id); aus.push(p); }
+      const k = lesen(path.join(verzeichnis, `${p}.json`));
+      if (k && !gesehen.has(k.project_id)) { gesehen.add(k.project_id); aus.push(p); }
     }
     return aus;
   }
