@@ -5740,6 +5740,13 @@ VPN_ZIELE = os.environ.get("PBX_VPN_ZIELE", "100.64.0.0/16")
 # Leer = alle geteilten Telefone.
 VPN_NUR = {x.strip() for x in os.environ.get("PBX_VPN_NUR", "").split(",") if x.strip()}
 VPN_GRUND_VLAN = 9   # RK-Clients
+
+
+def _vpn_fuer(ext):
+    """Bekommt diese Nebenstelle ein VPN? (wg-control eingerichtet und, beim Einfuehren, in PBX_VPN_NUR)
+    Gilt beim Holen eines Zugangs und in der Statusanzeige; das Verschieben bestehender Zugaenge
+    (_vpn_abgleichen) laeuft fuer alle."""
+    return bool(WG_CONTROL_URL) and (not VPN_NUR or str(ext) in VPN_NUR)
 _VPN_MERK = {"peers": (0.0, None)}
 
 
@@ -5767,7 +5774,9 @@ def _vpn_netz(conn, ext):
 
 def _vpn_abgleichen(conn, ext):
     """Zugang des Telefons ins richtige Netz stellen (beim An-/Abmelden und bei jedem Status).
-    Schreibt in conn, ohne commit. Scheitert nie nach aussen: Anmelden geht auch ohne wg-control."""
+    Schreibt in conn, ohne commit. Scheitert nie nach aussen: Anmelden geht auch ohne wg-control.
+    Bewusst ohne PBX_VPN_NUR: ein schon bestehender Zugang muss immer ins richtige Netz wandern,
+    auch wenn die Nebenstelle aus der Liste genommen wurde (sonst bliebe er im alten VLAN)."""
     if not WG_CONTROL_URL:
         return
     try:
@@ -5794,7 +5803,7 @@ def _vpn_abgleichen(conn, ext):
 
 def _vpn_status(conn, ext):
     """Feld "vpn" im Status des Telefons, None = nicht nennen (wg-control nicht eingerichtet)."""
-    if not WG_CONTROL_URL or (VPN_NUR and str(ext) not in VPN_NUR):
+    if not _vpn_fuer(ext):
         return None
     v = conn.execute("SELECT pubkey, peer_id, vlan, gesperrt FROM telefon_vpn WHERE ext = ?", (ext,)).fetchone()
     if v and v["gesperrt"]:
@@ -5830,7 +5839,8 @@ def telefon_vpn_melden():
     ext, deny = _geraet()
     if deny:
         return deny
-    if not WG_CONTROL_URL:
+    if not _vpn_fuer(ext):
+        # wg-control fehlt oder die Nebenstelle ist beim Einfuehren (PBX_VPN_NUR) noch nicht dabei
         return jsonify({"error": "VPN nicht eingerichtet"}), 404
     pub = str((request.get_json(silent=True) or {}).get("pubkey") or "").strip()
     try:

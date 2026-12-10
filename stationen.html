@@ -779,6 +779,7 @@
         const BEFEHL_TITEL = {
             nachricht: 'Nachricht', abmelden: 'Abmelden', neustart: 'Neustart',
             netzstart_einmal: 'Netzstart (Sicherung)', inventar: 'Inventar lesen',
+            aktualisieren: 'Agent aktualisieren',
         };
         function befehlZeile(s) {
             const b = s.befehl_letzter;
@@ -2606,6 +2607,16 @@
                 true, { label: 'Hinweis an die Person', placeholder: 'z. B. Updates' });
         }
 
+        // Neue Agent-Fassung ohne Neustart des PCs: der Agent startet die
+        // geplante Aufgabe „Rosenweg-Agent aktualisieren“ (aus dem SYSVOL).
+        function befehlAktualisieren(id) {
+            dialogOeffnen(`„${id}" aktualisieren`,
+                'Der Agent startet die Aufgabe „Rosenweg-Agent aktualisieren“ (neue Fassung aus dem SYSVOL, falls dort eine liegt). Der Dienst hält dafür kurz an; ein Neustart des PCs ist nicht nötig. Danach zeigt „Befehle und Verlauf“ die neue Version beim nächsten Lebenszeichen.',
+                'Aktualisieren', 'bg-blue-600 hover:bg-blue-700',
+                async () => befehlSenden(id, 'aktualisieren', {}, `„${id}" startet nach dem nächsten Lebenszeichen die Aktualisierung.`),
+                false);
+        }
+
         // Wie „Zurücksetzen": den Namen abtippen. Der PC startet danach ins
         // Sicherungs-System und ist eine Weile nicht benutzbar.
         function befehlNetzstart(id) {
@@ -2822,7 +2833,8 @@
                     if (s.anschluss_abweichung) h += e(s.status !== 'gesperrt' || vomWaechter(s) ? 'Anschluss übernehmen und freigeben …' : 'Anschluss übernehmen …', 'anschlussUebernehmen', 'text-green-700');
                     if (istTechnikGruppe) h += e('Abmelden …', 'befehlAbmelden', 'text-orange-600')
                         + e('Neu starten …', 'befehlNeustart', 'text-orange-600')
-                        + e('Einmal vom Netz starten (Sicherung) …', 'befehlNetzstart', 'text-orange-600');
+                        + e('Einmal vom Netz starten (Sicherung) …', 'befehlNetzstart', 'text-orange-600')
+                        + e('Agent aktualisieren …', 'befehlAktualisieren', 'text-blue-700');
                     else h += '<div class="px-4 py-2 text-xs text-gray-400 max-w-[16rem]">Befehle an den Rechner (Abmelden, Neustart …) nur für die Gruppe Technik.</div>';
                     if (s.status === 'gesperrt' && !(s.anschluss_abweichung && vomWaechter(s))) h += e('Entsperren', 'entsperren', 'text-green-700');
                     if (s.status !== 'gesperrt') h += e('Sperren …', 'sperren', 'text-red-600');

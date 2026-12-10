@@ -269,6 +269,16 @@ const BEFEHLE = {
     minuten: 15,
     pruefen() { return { wert: {} }; },
   },
+  // Die geplante Aufgabe „Rosenweg-Agent aktualisieren“ (agent-installieren.ps1
+  // der Gruppenrichtlinie) sofort starten: eine neue Agent-Fassung aus dem
+  // SYSVOL kommt so ohne Neustart des PCs. Der Agent quittiert zuerst und
+  // startet die Aufgabe zehn Sekunden später; sie hält den Dienst kurz an.
+  aktualisieren: {
+    titel: 'Agent aktualisieren',
+    plattformen: ['windows'],
+    minuten: 15,
+    pruefen() { return { wert: {} }; },
+  },
   // Sofort ein volles Inventar schicken (BitLocker, Updates werden sonst nur
   // alle 30 Minuten gelesen).
   inventar: {

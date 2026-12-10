@@ -16,7 +16,8 @@
 # Auf dc1 als root, im Verzeichnis mit agent-installieren.ps1:
 #
 #   ./einrichten.sh --exe rosenweg-agent-windows-amd64.exe --netzstart netzstart-einmal.ps1
-#   ./einrichten.sh --version 0.1.1 --netzstart …   (Release von GitHub holen)
+#   ./einrichten.sh --exe … --tray rosenweg-agent-tray-windows-amd64.exe --netzstart …
+#   ./einrichten.sh --version 0.1.1 --netzstart …   (Release von GitHub holen, mit Tray ab 0.2.0)
 #   ./einrichten.sh --aus                            (Agent auf allen PCs entfernen)
 #   ./einrichten.sh --an                             (AUS wieder wegnehmen)
 #
@@ -51,6 +52,10 @@ declare -A AGENT_SHA256=(
     [0.1.1]="8e077dff4f77fdaeceb25a628544c6a18059d5fbe1f5807b5dae93bd8d1c6e83"
     [0.1.2]="bb78e5277f52539130709226eb53928adf4d1d63acd8d6a1f2be58f1a1b6e62f"
 )
+# Dasselbe fuer das Tray-Programm (rosenweg-agent-tray-windows-amd64.exe, ab
+# der Fassung mit Tray). Fehlt die Version hier, wird kein Tray verteilt.
+declare -A TRAY_SHA256=(
+)
 # os-stationen sicherung/windows/netzstart-einmal.ps1, Stand main vom 02.12.2026 (mit -Vorbereiten).
 NETZSTART_SHA256="d4dca66db88e27645248cdc038cc6f3803684db9f1b83a2256ccf3265b5fb857"
 
@@ -59,10 +64,11 @@ NETZSTART_SHA256="d4dca66db88e27645248cdc038cc6f3803684db9f1b83a2256ccf3265b5fb8
 API="https://www.rosenweg4303.ch/api"
 SPN="HTTP/www.rosenweg4303.ch"
 
-exe="" version="" netzstart="" schalter=""
+exe="" tray="" version="" netzstart="" schalter=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --exe) exe="$2"; shift 2 ;;
+        --tray) tray="$2"; shift 2 ;;
         --version) version="$2"; shift 2 ;;
         --netzstart) netzstart="$2"; shift 2 ;;
         --aus|--an) schalter="${1#--}"; shift ;;
@@ -147,6 +153,18 @@ else
         echo "$soll  $tmp/rosenweg-agent-windows-amd64.exe" | sha256sum -c --quiet - \
             || { echo "Release v$version hat nicht die bekannte Pruefsumme - abgebrochen." >&2; exit 1; }
         exe="$tmp/rosenweg-agent-windows-amd64.exe"
+        # Das Tray-Programm, wenn es fuer diese Version eine Pruefsumme gibt.
+        tsoll="${TRAY_SHA256[$version]:-}"
+        if [ -n "$tsoll" ]; then
+            curl -fsSL -o "$tmp/rosenweg-agent-tray-windows-amd64.exe" "$url/rosenweg-agent-tray-windows-amd64.exe"
+            (cd "$tmp" && grep ' rosenweg-agent-tray-windows-amd64.exe$' SHA256SUMS | sha256sum -c --quiet -) \
+                || { echo "SHA256SUMS des Releases passt nicht zur Tray-exe." >&2; exit 1; }
+            echo "$tsoll  $tmp/rosenweg-agent-tray-windows-amd64.exe" | sha256sum -c --quiet - \
+                || { echo "Tray-exe v$version hat nicht die bekannte Pruefsumme - abgebrochen." >&2; exit 1; }
+            tray="$tmp/rosenweg-agent-tray-windows-amd64.exe"
+        else
+            echo "Fuer Version $version steht keine Tray-Pruefsumme - ohne Tray-Programm."
+        fi
     fi
     [ -n "$exe" ] && [ -f "$exe" ] || { echo "--exe DATEI oder --version X.Y.Z angeben" >&2; exit 1; }
     # Ein Windows-Programm beginnt mit MZ - faengt eine HTML-Fehlerseite ab.
@@ -158,6 +176,14 @@ else
     install -m 0644 "$exe" "$start_dir/rosenweg-agent.exe.neu"
     mv "$start_dir/rosenweg-agent.exe.sha256.neu" "$start_dir/rosenweg-agent.exe.sha256"
     mv "$start_dir/rosenweg-agent.exe.neu" "$start_dir/rosenweg-agent.exe"
+    if [ -n "$tray" ]; then
+        [ -f "$tray" ] && [ "$(head -c 2 "$tray")" = "MZ" ] || { echo "$tray ist kein Windows-Programm" >&2; exit 1; }
+        sha256sum "$tray" | awk '{print $1}' > "$start_dir/rosenweg-agent-tray.exe.sha256.neu"
+        install -m 0644 "$tray" "$start_dir/rosenweg-agent-tray.exe.neu"
+        mv "$start_dir/rosenweg-agent-tray.exe.sha256.neu" "$start_dir/rosenweg-agent-tray.exe.sha256"
+        mv "$start_dir/rosenweg-agent-tray.exe.neu" "$start_dir/rosenweg-agent-tray.exe"
+        echo "Tray-Programm $(sha256sum "$tray" | cut -c1-12)… ins sysvol gelegt."
+    fi
     install -m 0644 "$netzstart" "$start_dir/netzstart-einmal.ps1"
     install -m 0644 "$HIER/agent-installieren.ps1" "$start_dir/agent-installieren.ps1"
     printf '{\n  "api": "%s",\n  "spn": "%s"\n}\n' "$API" "$SPN" > "$start_dir/agent.json"
