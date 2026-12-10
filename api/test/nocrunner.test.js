@@ -49,10 +49,32 @@ test('Job-Angaben: bereinigt, fremde Links verworfen', () => {
   assert.equal(e.bericht.warteschlange[0].wartezeit_s, 30);
 });
 
-test('oeffentliche Sicht ohne Repo-Namen', () => {
-  const b = nr.eingabePruefen({ runner: [r({ busy: true, job: { repo: 'geheim', job: 'b', prozent: 5 } })] }).bericht;
+test('oeffentliche Sicht: Namen ja, Links und IDs nein (Entscheid 09./10.12.)', () => {
+  const link = 'https://github.com/Rosenweg/geheimlink/actions/runs/1/job/2';
+  const b = nr.eingabePruefen({ runner: [r({ busy: true, job: { repo: 'Website', workflow: 'CI', job: 'build-api', branch: 'main', url: link, prozent: 5, seit: '2026-12-10T23:00:00Z' } })],
+    warteschlange: [{ repo: 'Website', job: 'build-isp', url: link, wartezeit_s: 30 }],
+    letzte_jobs: [{ repo: 'Website', job: 'build-web', runner: 'rosenweg-runner-1', url: link, ergebnis: 'success', ende: '2026-12-10T23:05:00Z' }] }).bericht;
   const o = nr.oeffentlich(nr.zusammenfassung(b, jetzt, jetzt));
-  assert.equal(JSON.stringify(o).includes('geheim'), false);
+  assert.equal(JSON.stringify(o).includes('geheimlink'), false);
+  assert.equal(o.runner[0].job.job, 'build-api');
+  assert.equal(o.runner[0].job.seit, '2026-12-10T23:00:00Z');
+  assert.equal(o.warteschlange[0].job, 'build-isp');
+  assert.equal(o.letzte_jobs[0].runner, 'rosenweg-runner-1');
+});
+
+test('letzte Jobs und Warteschlange: bereinigt und begrenzt', () => {
+  const viele = Array.from({ length: 30 }, (_, i) => ({ repo: 'x' + i, job: 'j', runner: i === 0 ? '../boese' : 'rosenweg-runner-2',
+    ergebnis: i === 1 ? 'erfunden' : 'failure', seit: 'gestern', dauer_s: 60, url: 'https://github.com/Rosenweg/x/actions/runs/1/job/' + i }));
+  const e = nr.eingabePruefen({ runner: [r()], letzte_jobs: viele, warteschlange: viele }).bericht;
+  assert.equal(e.letzte_jobs.length, 15);
+  assert.equal(e.warteschlange.length, 15);
+  assert.equal(e.letzte_jobs[0].runner, '');
+  assert.equal(e.letzte_jobs[1].ergebnis, '');
+  assert.equal(e.letzte_jobs[2].ergebnis, 'failure');
+  assert.equal(e.letzte_jobs[2].seit, null);
+  const z = nr.zusammenfassung(e, jetzt, jetzt);
+  assert.equal(z.letzte_jobs.length, 15);
+  assert.deepEqual(nr.zusammenfassung(null, 0, jetzt).letzte_jobs, []);
 });
 
 test('Stau: Alarm, hoechstens einer je Stunde, Entwarnung', () => {

@@ -83,6 +83,21 @@ status 142 --verbose`). Fusszeile: Zustand des Wächters, letzter Schaltvorgang,
 CT-Last, Warteschlange mit Wartezeit. Nur Namen und Status, keine Log-Inhalte.
 Ohne Token (NOC_PUBLIC_OPEN) fehlen Repo-/Branchnamen und Links.
 
+Unter den Karten (10.12.2026): **Warteschlange eigene Runner** (alle wartenden Jobs mit Label
+`self-hosted`, Linux und Windows, die ältesten 15, mit Wartezeit) und **Letzte Jobs** (die letzten 15
+fertigen Jobs auf eigenen Runnern: Runner, Repo · Workflow · Job, Branch/PR, Ergebnis, Dauer, Ende).
+Die letzten Jobs führt der Wächter im Zustand (`_letzte_jobs`): fertige Jobs in noch offenen Läufen
+liest er ohne Zusatzaufruf; ein Job, der im vorigen Lauf lief und jetzt fehlt (ganzer Lauf fertig),
+kostet einen Aufruf `/actions/jobs/<id>` (höchstens 10 je Lauf). Ohne Token zeigt das NOC Namen,
+aber keine Links (wie die Actions-Unterseite seit 09.12.).
+
+Fehler bis 10.12.2026: GitHub meldet einen Lauf als `queued`, solange darin irgendein Job wartet,
+auch wenn ein anderer Job schon auf unserem Runner läuft (typisch: Build-Matrix mit mehr Jobs als
+freien Runnern). Die zweite und dritte Messung lasen nur Jobs von `in_progress`-Läufen und
+überschrieben den ersten Bericht: alle Runner „Job“, aber nie ein Job zu sehen. Seither lesen die
+Folgemessungen auch alle Läufe mit offenen Jobs auf eigenen Runnern, und ein busy Runner ohne
+gefundenen Job behält den Job der vorigen Messung.
+
 Warnungen (Kachel rot): ein Runner, der laufen soll, ist offline; win-runner
 offline; Wächter meldet sich 5 Minuten nicht oder meldet einen Fehler.
 

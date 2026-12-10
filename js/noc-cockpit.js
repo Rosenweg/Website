@@ -308,6 +308,10 @@
     </div>
     <div data-el="runner-liste" class="noc-stationen"><div class="text-xs text-slate-500 font-mono">lade…</div></div>
     <div class="text-[10px] text-slate-500 font-mono mt-1 whitespace-pre-line" data-el="runner-fuss"></div>
+    <div class="grid gap-2 md:grid-cols-2 text-[10px] font-mono mt-1">
+      <div data-el="runner-warten"></div>
+      <div data-el="runner-letzte"></div>
+    </div>
     <div class="text-[10px] font-mono mt-1" data-el="runner-offen"></div>`;
   // runner-offen ist die Kachel "Actions" (Unterseite noc-actions.html, api: /api/isp/noc/actions)
 
@@ -877,6 +881,14 @@
     const fmtDauer = (sek) => (sek == null ? '—' : sek < 90 ? sek + ' s' : Math.round(sek / 60) + ' min');
     const fmtMb = (b) => (b == null ? '—' : b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.round(b / 1048576) + ' MB');
 
+    const fmtUhr = (iso) => (iso ? new Date(iso).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }) : '');
+    const ERGEBNIS = { success: ['ok', 'text-emerald-400'], failure: ['Fehler', 'text-red-400'], cancelled: ['abgebrochen', 'text-slate-400'],
+      timed_out: ['Zeit um', 'text-red-400'], skipped: ['übersprungen', 'text-slate-500'] };
+    // Ein Job (laufend, wartend oder fertig) als Zeile: Repo · Workflow · Job (Link), Branch/PR
+    const jobName = (j) => [j.repo ? j.repo.replace(/^rosenweg-/, '') : '', j.workflow, j.job].filter(Boolean).join(' · ');
+    const jobWo = (j) => (j.pr ? 'PR #' + j.pr : j.branch || '');
+    const jobLink = (j, text) => (j.url ? `<a href="${esc(j.url)}" target="_blank" rel="noopener" class="hover:underline">${esc(text)}</a>` : esc(text));
+
     function runnerKarte(r, cts) {
       const text = { busy: 'Job', idle: 'frei', startet: 'startet', aus: 'aus' }[r.zustand] || r.zustand;
       const j = r.job;
@@ -887,10 +899,13 @@
         const proz = j.prozent != null ? j.prozent : null;
         const rest = j.rest_s != null ? ' · noch ~' + fmtDauer(j.rest_s) : '';
         jobZeilen = `<div class="noc-st-was">${j.url ? `<a href="${esc(j.url)}" target="_blank" rel="noopener" class="underline">${esc(wo || 'Job')}</a>` : esc(wo)}</div>`
-          + (was ? `<div class="noc-st-was">${esc(was)}</div>` : '')
+          + (was || j.seit ? `<div class="noc-st-was">${esc([was, j.seit ? 'seit ' + fmtUhr(j.seit) : ''].filter(Boolean).join(' · '))}</div>` : '')
           + (proz != null ? `<div class="h-1.5 rounded bg-slate-700 my-1"><div class="h-1.5 rounded bg-cyan-400" style="width:${proz}%"></div></div>
               <div class="noc-st-was">${proz} %${rest} · ${esc(fmtDauer(j.laufzeit_s))}</div>` : '')
+          + (proz == null && j.laufzeit_s != null ? `<div class="noc-st-was">läuft ${esc(fmtDauer(j.laufzeit_s))}</div>` : '')
           + (j.schritt ? `<div class="noc-st-was">Schritt ${j.schritte_fertig != null ? (j.schritte_fertig + 1) + '/' + j.schritte_gesamt + ': ' : ''}${esc(j.schritt)}</div>` : '');
+      } else if (r.zustand === 'busy') {
+        jobZeilen = '<div class="noc-st-was">Job läuft (Angaben folgen)</div>';
       }
       let last = '';
       if (r.art === 'windows' && r.vm) {
@@ -927,16 +942,29 @@
           relZeile = '\nRelease-Warteschlange' + (rl.aktiv ? '' : ' (aus)') + ': läuft: ' + lauf + ' · wartend: ' + wart + ' · letzte: ' + let_ + skip;
         }
         const stauZeile = d.stau && d.stau.aktiv ? '\nSTAU: ' + d.stau.lange + ' Jobs warten länger als ' + d.stau.grenze_min + ' Min (insgesamt ' + d.stau.wartend + ', ältester ' + Math.round((d.stau.aeltester_s || 0) / 60) + ' Min)' : '';
-        const queue = (d.warteschlange || []).map((q) => `${q.repo} · ${q.job} (${fmtDauer(q.wartezeit_s)})`).join(' | ');
+        // Warteschlange (Jobs fuer eigene Runner) und letzte Jobs: je eine Liste unter den Karten
+        const ws = d.warteschlange || [];
+        el('runner-warten').innerHTML = '<div class="noc-label">Warteschlange eigene Runner' + (d.wartend != null ? ' · ' + d.wartend : '') + '</div>'
+          + (ws.length ? ws.map((q) => '<div class="flex justify-between gap-2 text-slate-400"><span class="truncate">' + jobLink(q, jobName(q))
+            + (jobWo(q) ? ' <span class="text-slate-500">' + esc(jobWo(q)) + '</span>' : '') + '</span><span class="shrink-0 text-amber-400">'
+            + esc(fmtDauer(q.wartezeit_s)) + '</span></div>').join('') : '<div class="text-slate-500">nichts wartet</div>');
+        const lj = d.letzte_jobs || [];
+        el('runner-letzte').innerHTML = '<div class="noc-label">Letzte Jobs</div>'
+          + (lj.length ? lj.slice(0, 10).map((x) => {
+            const [t, farbe] = ERGEBNIS[x.ergebnis] || [x.ergebnis || '—', 'text-slate-400'];
+            return '<div class="flex justify-between gap-2 text-slate-400"><span class="truncate">'
+              + esc((x.runner || '').replace(/^rosenweg-/, '')) + ' · ' + jobLink(x, jobName(x))
+              + (jobWo(x) ? ' <span class="text-slate-500">' + esc(jobWo(x)) + '</span>' : '') + '</span><span class="shrink-0"><span class="' + farbe + '">' + esc(t)
+              + '</span> · ' + esc(fmtDauer(x.dauer_s)) + (x.ende ? ' · ' + esc(fmtUhr(x.ende)) : '') + '</span></div>';
+          }).join('') : '<div class="text-slate-500">noch keine</div>');
         setz('runner-fuss', 'Wächter: ' + ({ ok: 'läuft', still: 'still', fehler: 'Fehler', nie: 'nie gemeldet' }[w.zustand] || '—')
           + (w.alter_min != null ? ' (' + fmtAlter(w.alter_min) + ')' : '')
           + (w.trocken ? ' · Trockenlauf' : '')
           + (sch && sch.text ? ' · zuletzt: ' + sch.text + (sch.zeit ? ' (' + new Date(sch.zeit).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }) + ')' : '') : '')
-          + stauZeile + relZeile + (cts ? '\n' + cts : '') + (queue ? '\nWarten: ' + queue : ''));
+          + stauZeile + relZeile + (cts ? '\n' + cts : ''));
         // alle offenen Laeufe der Organisation: wo laufen die Jobs, was wartet
         const of = d.offen || [];
         const sum = of.reduce((a, o) => ({ eigen: a.eigen + o.eigen, github: a.github + o.github, mac: a.mac + o.mac, wartend: a.wartend + o.wartend }), { eigen: 0, github: 0, mac: 0, wartend: 0 });
-        const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
         const zeile = (o) => {
           const name = o.repo ? esc(o.repo.replace(/^rosenweg-/, '')) + ' · ' + esc(o.workflow) + (o.pr ? ' #' + o.pr : o.branch ? ' (' + esc(o.branch) + ')' : '') : esc(o.status);
           const wo = [o.eigen ? o.eigen + ' eigen' : '', o.github ? o.github + ' GitHub' : '', o.mac ? o.mac + ' macOS' : '', o.wartend ? '<span class="text-amber-400">' + o.wartend + ' wartend</span>' : ''].filter(Boolean).join(', ') || '—';
