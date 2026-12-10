@@ -47,7 +47,11 @@ class TeilplattformenTest(unittest.TestCase):
 
     def setUp(self):
         p = [mock.patch.dict(pbx.APPS_REGISTER, REGISTER, clear=True),
-             mock.patch.object(pbx, "_apps_register_auffrischen", lambda erzwingen=False: None)]
+             mock.patch.object(pbx, "_apps_register_auffrischen", lambda erzwingen=False: None),
+             # Import-Reihenfolge egal: ein anderes Testmodul kann app vorher geladen haben
+             mock.patch.object(pbx, "TELEFON_APPS_DIR", os.path.join(_tmp, "apps")),
+             mock.patch.object(pbx, "APPS_DATEIEN_DIR", os.path.join(_tmp, "apps", "dateien")),
+             mock.patch.object(pbx, "APPS_REGISTER_KOPIE", os.path.join(_tmp, "apps-register.json"))]
         for x in p:
             x.start()
             self.addCleanup(x.stop)
@@ -111,7 +115,11 @@ class KatalogKarteMitDesktopTest(unittest.TestCase):
              mock.patch.dict(pbx.APPS_KATALOG_REPOS, {"Rosenweg/messages-rosenweg": MSG}, clear=True),
              mock.patch.dict(pbx.APPS_KATALOG_WEITERE, weitere, clear=True),
              mock.patch.dict(pbx.APPS_KATALOG_INFO, {MSG: {"name": "Rosenweg Messenger", "text": "Chats"}}, clear=True),
-             mock.patch.object(pbx, "_apps_register_auffrischen", lambda erzwingen=False: None)]
+             mock.patch.object(pbx, "_apps_register_auffrischen", lambda erzwingen=False: None),
+             # Import-Reihenfolge egal: ein anderes Testmodul kann app vorher geladen haben
+             mock.patch.object(pbx, "TELEFON_APPS_DIR", os.path.join(_tmp, "apps")),
+             mock.patch.object(pbx, "APPS_DATEIEN_DIR", os.path.join(_tmp, "apps", "dateien")),
+             mock.patch.object(pbx, "APPS_REGISTER_KOPIE", os.path.join(_tmp, "apps-register.json"))]
         for x in p:
             x.start()
             self.addCleanup(x.stop)
