@@ -96,6 +96,11 @@ test('Befehle: Art, Plattform und Parameter werden geprüft', () => {
   const v = P.befehlPruefen('sicherung_vorbereiten', { boese: 1 }, 'windows').wert;
   assert.deepEqual(v.parameter, {});
   assert.equal(v.minuten, 15);
+  // Agent aktualisieren: nur Windows, keine Parameter, 15 Minuten gültig
+  assert.match(P.befehlPruefen('aktualisieren', {}, 'linux').fehler, /gibt es auf linux nicht/);
+  const ak = P.befehlPruefen('aktualisieren', { boese: 1 }, 'windows').wert;
+  assert.deepEqual(ak.parameter, {});
+  assert.equal(ak.minuten, 15);
 });
 
 test('Quittungen und Meldungen: nur gültige', () => {
