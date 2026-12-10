@@ -181,14 +181,18 @@ schritt "Standard-Browser: $BROWSER" a shell cmd role add-role-holder android.ap
 
 # Hintergrund und Rechte der Geräte-App
 schritt "Akku-Optimierung aus (Geräte-App)" a shell dumpsys deviceidle whitelist +$GERAET
-if a shell pm path ch.rosenweg4303.messages >/dev/null 2>&1; then
-  schritt "Akku-Optimierung aus (Rosenweg Messenger: Notfälle auch im Ruhemodus)" a shell dumpsys deviceidle whitelist +ch.rosenweg4303.messages
-  schritt "\"Nicht stören\" kurz ausschalten (Notfall-Alarm im Messenger)" a shell cmd notification allow_dnd ch.rosenweg4303.messages
-  vollbild "Notfall-Fenster über dem Sperrbildschirm (Messenger)" ch.rosenweg4303.messages
-  schritt "Exakte Wecker (Notfall-Erinnerung alle 2 Minuten bis gelesen)" a shell appops set ch.rosenweg4303.messages SCHEDULE_EXACT_ALARM allow
-else
-  echo "später   Rosenweg Messenger noch nicht installiert (Katalog) — Skript danach nochmals laufen lassen"
-fi
+# Notfall-Alarm: alte SMS-App (messages) und neuer Flutter-Messenger (messenger), bis die alte
+# abgelöst ist. Was nicht installiert ist, wird übersprungen (kein Fehler).
+for p in ch.rosenweg4303.messages ch.rosenweg4303.messenger; do
+  if a shell pm path "$p" >/dev/null 2>&1; then
+    schritt "Akku-Optimierung aus ($p: Notfälle auch im Ruhemodus)" a shell dumpsys deviceidle whitelist +$p
+    schritt "\"Nicht stören\" kurz ausschalten (Notfall-Alarm, $p)" a shell cmd notification allow_dnd $p
+    vollbild "Notfall-Fenster über dem Sperrbildschirm ($p)" $p
+    schritt "Exakte Wecker (Notfall-Erinnerung alle 2 Minuten bis gelesen, $p)" a shell appops set $p SCHEDULE_EXACT_ALARM allow
+  else
+    echo "später   $p nicht installiert (Katalog) — Skript danach nochmals laufen lassen"
+  fi
+done
 # Kontakte/Kalender gleichen mit der Nextcloud ab: ohne Ausnahme sperrt Android ihnen im Ruhemodus
 # das Netz (XCover 27.11.2026: netpolicy blocked=DOZE|APP_STANDBY, Bucket 50). Ab Gerät v247 zieht
 # Rosenweg Gerät das selbst nach (Ausblenden nimmt die Ausnahme weg).

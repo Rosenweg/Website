@@ -95,15 +95,15 @@ Wichtig für die geplante Einrichtung per QR ohne Kabel.
 | Standard-Telefon-App | `adb shell cmd role add-role-holder android.app.role.DIALER ch.rosenweg4303.phone 0` | Knox oder Rückfrage beim Einrichten prüfen |
 | Standard-Browser | `adb shell cmd role add-role-holder android.app.role.BROWSER <paket> 0` | dito |
 | Akku-Optimierung ausnehmen | `adb shell dumpsys deviceidle whitelist +ch.rosenweg4303.telefon` | dito |
-| Akku-Optimierung für Rosenweg Messenger ausnehmen (MQTT bleibt im Ruhemodus offen, Notfälle kommen an) | `adb shell dumpsys deviceidle whitelist +ch.rosenweg4303.messages` | dito |
+| Akku-Optimierung für Rosenweg Messenger ausnehmen (MQTT bleibt im Ruhemodus offen, Notfälle kommen an) | `adb shell dumpsys deviceidle whitelist +ch.rosenweg4303.messages`, ebenso für den neuen Flutter-Messenger `ch.rosenweg4303.messenger` (das Skript überspringt, was nicht installiert ist) | dito |
 | Akku-Optimierung für Rosenweg Kontakte und Kalender ausnehmen (Abgleich mit der Nextcloud; ohne: netpolicy `blocked=DOZE\|APP_STANDBY`, Bucket 50, kein Netz) | `adb shell dumpsys deviceidle whitelist +ch.rosenweg4303.contacts` und `… +ch.rosenweg4303.calendar`, dazu `adb shell am set-standby-bucket <paket> active` | ab Gerät v247 zieht Rosenweg Gerät die Ausnahme für alle Rosenweg-Apps selbst nach (eigener adb-Zugang, beim Anmelden und stündlich) |
 | Rosenweg Telefon darf eingehende Anrufe als Vollbild über dem Sperrbildschirm zeigen (sonst nur ein Symbol, nicht annehmbar; Rosenweg Telefon warnt dauerhaft, solange es fehlt, und zeigt auf geteilten Telefonen Anrufe immer im Vollbild) | `adb shell appops set ch.rosenweg4303.phone USE_FULL_SCREEN_INTENT allow` (ab Android 14; bis Android 13 wird die Berechtigung mit der Installation erteilt, das Skript prüft sie nur) | dito |
 | Rosenweg Gerät bestätigt „Debugging über WLAN zulassen“ selbst – nur im WLAN „Rosenweg“ und nur, wenn die Anlage das Debugging zentral eingeschaltet hat (in anderen WLANs bestätigt ein Mensch von Hand) | `adb shell settings put secure enabled_accessibility_services ch.rosenweg4303.telefon/org.sipdroid.sipua.rosenweg.WlanBestaetiger` und `adb shell settings put secure accessibility_enabled 1` | dito |
 | Samsung-Aufforderung „Beenden der Galaxy-Einrichtung“ verschwindet (kommt aus den Einstellungen, dort nicht abschaltbar; Samsung Account lässt sich nicht deaktivieren) – Rosenweg Gerät entfernt genau diese Meldungen; ebenso den Google-Hinweis „Standortzugriff möglich – Dein IT-Administrator erlaubt der App …“ / „… hat Standortzugriff“ (samt „Erteilte Berechtigungen“) für Rosenweg-Apps, Hinweise zu fremden Apps bleiben. Seit Gerät-PR #19 erteilt Gerät Rechte nur noch, wenn sie fehlen, der Hinweis kommt also kaum noch | `adb shell cmd notification allow_listener ch.rosenweg4303.telefon/org.sipdroid.sipua.rosenweg.Benachrichtigungen` | dito |
 | Google-Meldung „Einrichtung von <Telefon> abschließen“ verschwindet (com.google.android.setupwizard, laufende Meldung; der Benachrichtigungs-Wächter darf sie nicht entfernen; XCover, nicht auf dem A15) | `adb shell settings put secure user_setup_personalization_state 10`, danach einmal `adb shell am force-stop com.google.android.setupwizard` | dito; ob sie nach einem Neustart wiederkommt, ist noch offen |
-| Messenger darf „Nicht stören“ für den Notfall-Alarm kurz ausschalten | `adb shell cmd notification allow_dnd ch.rosenweg4303.messages` | dito |
-| Rotes Notfall-Fenster über dem Sperrbildschirm (Android 14 erteilt es nicht von selbst) | `adb shell appops set ch.rosenweg4303.messages USE_FULL_SCREEN_INTENT allow` (ab Android 14, wie oben) | dito |
-| Exakte Wecker: Notfall-Erinnerung alle 2 min bis gelesen, auch im Tiefschlaf | `adb shell appops set ch.rosenweg4303.messages SCHEDULE_EXACT_ALARM allow` | dito |
+| Messenger darf „Nicht stören“ für den Notfall-Alarm kurz ausschalten | `adb shell cmd notification allow_dnd ch.rosenweg4303.messages`, ebenso `ch.rosenweg4303.messenger` | dito |
+| Rotes Notfall-Fenster über dem Sperrbildschirm (Android 14 erteilt es nicht von selbst) | `adb shell appops set ch.rosenweg4303.messages USE_FULL_SCREEN_INTENT allow` (ab Android 14, wie oben), ebenso `ch.rosenweg4303.messenger` | dito |
+| Exakte Wecker: Notfall-Erinnerung alle 2 min bis gelesen, auch im Tiefschlaf | `adb shell appops set ch.rosenweg4303.messages SCHEDULE_EXACT_ALARM allow`, ebenso `ch.rosenweg4303.messenger` | dito |
 | Zugriff auf alle Dateien (Aufräumen beim Abmelden, ab Android 14 auch Hintergrund der Person lesen) | `adb shell appops set ch.rosenweg4303.telefon MANAGE_EXTERNAL_STORAGE allow` | dito |
 | Fernwartung: Band „Fernwartung aktiv – Technik (Name)“ über allen Apps, im Kiosk und auf dem Sperrbild von Rosenweg Gerät | `adb shell appops set ch.rosenweg4303.telefon SYSTEM_ALERT_WINDOW allow` | dito; ohne: nur die Benachrichtigung „Fernwartung aktiv“, kein Band |
 | Geräte-App darf „Nicht stören“ kurz ausschalten (Telefon suchen: klingelt auch bei Nicht stören) | `adb shell cmd notification allow_dnd ch.rosenweg4303.telefon` | dito; ohne: Suchanruf klingelt nur bei stumm/vibrieren, nicht bei „Nicht stören“ |
@@ -427,7 +427,9 @@ Gruppen live aus Authentik, sonst `users.groups_json` (wie `/api/auth/me`).
   Einstellungen, Dateien, Geräteschlüssel, Benachrichtigungen) und bestätigt über
   `content://ch.rosenweg4303.messages.rosenweg.loeschen` → `call("gewischt")` = `{ok, zeit}`.
   Kommt innert 10 s keine Bestätigung, löscht Rosenweg Gerät wie früher komplett (Datenschutz vor
-  Komfort). Liste der Apps, die selbst löschen: `Katalog.LOESCHT_SELBST`. Ab Messenger v44,
+  Komfort). Liste der Apps, die selbst löschen: `Katalog.LOESCHT_SELBST` (ab Gerät v256 auch der
+  neue Flutter-Messenger `ch.rosenweg4303.messenger` über `content://ch.rosenweg4303.messenger.rosenweg.loeschen`;
+  bietet eine App den Provider nicht an, löscht Gerät sofort komplett). Ab Messenger v44,
   Rosenweg Gerät v194. Getestet: Daten weg (≈200 ms), alle Rechte bleiben.
 - **Nach dem Anmelden** holt der Messenger den Verlauf der Person neu vom Server. Ältere
   Direktnachrichten zeigen „🔒 Vor der Anmeldung an diesem Gerät verschlüsselt“ (neuer
