@@ -86,6 +86,13 @@ export GRADLE_PRUEF_MIN="${GRADLE_PRUEF_MIN:-60}"
 export WIN_AUFR_MIN="${WIN_AUFR_MIN:-5}"
 # NOC-Unterseite Actions-Laeufe: waiting/pending/requested nur in Repos mit Push in den letzten AKTIV_TAGE Tagen
 export AKTIV_TAGE="${AKTIV_TAGE:-7}"
+# Ausgleich eigene <-> GitHub (10.12.2026): erst mit AUSGLEICH=1 aktiv. Wartet ein Lauf eines
+# oeffentlichen Repos mit Runner-Wahl (rosenweg-basis runner-wahl.yml) laenger als AUSGLEICH_WARTE_S
+# auf der einen Seite, waehrend die andere Leerlauf hat, bricht der Waechter ihn ab und startet ihn
+# neu (die Wahl entscheidet dann neu). Nur Laeufe ohne laufenden Job, hoechstens AUSGLEICH_PRO_LAUF
+# je Minute, jeder Lauf nur einmal. GITHUB_MAX = gleichzeitige Jobs auf GitHub-Runnern (Gratis: 20).
+export AUSGLEICH="${AUSGLEICH:-0}" AUSGLEICH_WARTE_S="${AUSGLEICH_WARTE_S:-120}" AUSGLEICH_PRO_LAUF="${AUSGLEICH_PRO_LAUF:-1}"
+export GITHUB_MAX="${GITHUB_MAX:-20}"
 [ -r "$APP_KEY" ] || { echo "rw-runner-waechter: App-Schluessel $APP_KEY fehlt" >&2; exit 1; }
 mkdir -p "$(dirname "$STATE")"
 
@@ -488,6 +495,8 @@ laeufe_eigen = set()
 fertig_eigen = []
 # alle wartenden Jobs fuer eigene Runner (Linux und Windows), nur fuers NOC
 wartend_eigen = []
+# Jobs je Lauf aus der ersten Messung (fuer den Ausgleich): run_id -> (repo, lauf, jobs)
+lauf_jobs = {}
 
 def eigener_runner(j):
     """Job laeuft/lief auf einem unserer Runner (nicht GitHub-gehostet)."""
@@ -506,10 +515,11 @@ def jobs_lesen(tok, laeufe, dauern):
     laufend, wartend = {}, []
     mac_laeuft[0] = 0
     lauf_zaehler.clear()
-    laeufe_eigen.clear(); del fertig_eigen[:]; del wartend_eigen[:]
+    laeufe_eigen.clear(); del fertig_eigen[:]; del wartend_eigen[:]; lauf_jobs.clear()
     jetzt = time.time()
     for repo, lauf in laeufe:
         d = api("/repos/%s/%s/actions/runs/%d/jobs?filter=latest&per_page=100" % (ORG, repo, lauf["id"]), tok, etag=True)
+        lauf_jobs[lauf["id"]] = (repo, lauf, d["jobs"])
         pr = (lauf.get("pull_requests") or [{}])[0].get("number")
         # offene Laeufe der ganzen Organisation fuers NOC: je Lauf Jobs nach Ort
         # (NOC-Unterseite noc-actions.html: dazu Ereignis, Zeiten, Lauf-Nr. und Runner-Arten)
@@ -616,6 +626,87 @@ def laeufe_lesen(tok, repos, aktive):
     # ein Lauf kann zwischen zwei Abfragen den Status wechseln: nur einmal zaehlen
     return list({x["id"]: (r, x) for r, x in laeufe}.values())
 
+
+# ── Ausgleich eigene <-> GitHub (10.12.2026) ──
+def post_leer(pfad, token):
+    """POST ohne Rumpf; Antwort (oft leer) wird nicht gelesen."""
+    calls["gesamt"] += 1
+    r = urllib.request.Request("https://api.github.com" + pfad, method="POST", data=b"", headers={
+        "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "rw-runner-waechter"})
+    with urllib.request.urlopen(r, timeout=30) as f:
+        return f.status
+
+def jobart(j):
+    """eigen-linux / eigen-windows / gh-linux / gh-windows / mac / None"""
+    lab = j.get("labels") or []
+    if "self-hosted" in lab:
+        return "eigen-windows" if "rosenweg-windows" in lab else "eigen-linux" if LABEL in lab else None
+    if any("macos" in l for l in lab): return "mac"
+    if any(l.startswith("windows") for l in lab): return "gh-windows"
+    if any(l.startswith("ubuntu") for l in lab): return "gh-linux"
+    return None
+
+def ausgleich(tok, zustand, api_runner, runner):
+    """Abbrechen + spaeter neu starten, wenn eine Seite Leerlauf hat und auf der anderen ein
+    Lauf wartet. Gibt Logzeilen zurueck. Faesst nur Laeufe an, in denen kein Job laeuft."""
+    az = zustand.setdefault("_ausgleich", {"offen": {}, "erledigt": {}})
+    zeilen = []
+    # 1. abgebrochene Laeufe neu starten, sobald sie fertig sind (Abbruch braucht Sekunden)
+    for rid, z in list(az["offen"].items()):
+        lauf = api("/repos/%s/%s/actions/runs/%s" % (ORG, z["repo"], rid), tok)
+        if lauf.get("status") == "completed":
+            post_leer("/repos/%s/%s/actions/runs/%s/rerun" % (ORG, z["repo"], rid), tok)
+            zeilen.append("Ausgleich: %s Lauf %s neu gestartet" % (z["repo"], rid))
+            az["offen"].pop(rid)
+        elif now - z["zeit"] > 600:
+            zeilen.append("Ausgleich: %s Lauf %s nach 10 Min nicht abgebrochen, aufgegeben" % (z["repo"], rid))
+            az["offen"].pop(rid)
+    for rid, t in list(az["erledigt"].items()):
+        if now - t > 86400: az["erledigt"].pop(rid)
+    if E["AUSGLEICH"] != "1": return zeilen
+    # 2. Lage: Leerlauf eigene (online, nicht busy, keiner wartet) und Platz bei GitHub
+    alle = [j for _, _, jobs in lauf_jobs.values() for j in jobs]
+    offen = [j for j in alle if j["status"] in ("queued", "in_progress")]
+    zahl = lambda art, st=None: sum(1 for j in offen if jobart(j) == art and (st is None or j["status"] == st))
+    gh_belegt = sum(1 for j in offen if (jobart(j) or "").startswith(("gh-", "mac")))
+    win = [r for r in api_runner.values() if "rosenweg-windows" in [l["name"] for l in r.get("labels", [])]]
+    leer = {"linux": any(r["online"] and not r["busy"] for r in runner) and zahl("eigen-linux", "queued") == 0,
+            "windows": any(r.get("status") == "online" and not r.get("busy") for r in win) and zahl("eigen-windows", "queued") == 0}
+    gh_platz = gh_belegt < int(E["GITHUB_MAX"])
+    # 3. Kandidaten: oeffentliches Repo, Lauf mit Runner-Wahl, kein Job laeuft, ein Job wartet
+    #    laenger als AUSGLEICH_WARTE_S auf der Seite, deren Gegenseite frei ist
+    kand = []
+    for rid, (repo, lauf, jobs) in lauf_jobs.items():
+        if str(rid) in az["offen"] or str(rid) in az["erledigt"]: continue
+        if (lauf.get("repository") or {}).get("private", True): continue
+        if (lauf.get("head_repository") or {}).get("full_name", "") != (lauf.get("repository") or {}).get("full_name"): continue
+        if not any(re.search(r"(^|/ )wahl( /|$)", j["name"]) for j in jobs): continue
+        if any(j["status"] == "in_progress" for j in jobs): continue
+        for j in jobs:
+            if j["status"] != "queued" or not j.get("created_at"): continue
+            alter = now - iso(j["created_at"])
+            if alter < int(E["AUSGLEICH_WARTE_S"]): continue
+            art = jobart(j)
+            grund = None
+            if art == "gh-linux" and leer["linux"]: grund = "eigener Linux-Runner frei"
+            elif art == "gh-windows" and leer["windows"]: grund = "win-runner frei"
+            elif art in ("eigen-linux", "eigen-windows") and gh_platz: grund = "GitHub %d/%s belegt" % (gh_belegt, E["GITHUB_MAX"])
+            if grund:
+                kand.append((alter, rid, repo, j["name"], art, grund)); break
+    kand.sort(reverse=True)   # die am laengsten wartenden zuerst
+    for alter, rid, repo, job, art, grund in kand[:int(E["AUSGLEICH_PRO_LAUF"])]:
+        # unmittelbar vorher nochmals: laeuft inzwischen ein Job, nicht anfassen
+        frisch = api("/repos/%s/%s/actions/runs/%s/jobs?filter=latest&per_page=100" % (ORG, repo, rid), tok)["jobs"]
+        if any(j["status"] == "in_progress" for j in frisch):
+            zeilen.append("Ausgleich: %s Lauf %s inzwischen gestartet -> bleibt" % (repo, rid)); continue
+        zeilen.append("Ausgleich: %s Lauf %s (%s wartet %d s auf %s, %s) -> abbrechen und neu starten" % (
+            repo, rid, job, alter, art, grund))
+        if TROCKEN: continue
+        post_leer("/repos/%s/%s/actions/runs/%s/cancel" % (ORG, repo, rid), tok)
+        az["offen"][str(rid)] = {"repo": repo, "zeit": now}
+        az["erledigt"][str(rid)] = now
+    return zeilen
 
 # ── Release-Warteschlange ──
 def b64dec(t): return base64.b64decode(t).decode("utf-8", "replace")
@@ -943,6 +1034,11 @@ try:
         release = release_schritt(tok, zustand, not voll, voll)
     except Exception as e:
         log("Release-Warteschlange: %s" % e, err=True)
+
+    try:
+        for z in ausgleich(tok, zustand, api_runner, runner): log(z)
+    except Exception as e:
+        log("Ausgleich: %s" % e, err=True)
 
     zustand["_etags"] = {p: [et, d] for p, (et, d) in etags.items()}
     if not TROCKEN:

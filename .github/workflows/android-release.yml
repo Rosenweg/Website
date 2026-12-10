@@ -76,7 +76,8 @@ concurrency:
 
 jobs:
   # Runner-Wahl (Rosenweg/rosenweg-basis, runner-wahl.yml): privat immer eigene,
-  # oeffentlich eigene wenn frei oder zuschaltbar, Forks nie. macOS bleibt bei GitHub.
+  # oeffentlich eigener frei -> eigene, sonst GitHub mit Platz, sonst kuerzere
+  # Warteschlange; Forks nie. macOS bleibt bei GitHub.
   wahl:
     uses: Rosenweg/rosenweg-basis/.github/workflows/runner-wahl.yml@main
     secrets:
