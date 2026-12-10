@@ -4891,6 +4891,7 @@ async function syncAuthentikUserRechte() {
       if (gleich && u.role === rolle && u.active === aktiv) continue;
       await pool.query('UPDATE users SET groups_json = $2, role = $3, active = $4, updated_at = NOW() WHERE id = $1',
         [u.id, JSON.stringify(gruppen), rolle, aktiv]);
+      if (!aktiv && u.active !== false) await zustellung.widerrufen(u.id).catch(e => console.warn('[zustellung] widerrufen:', e.message));
       geaendert++;
       const weg = alt.filter(g => !gruppen.includes(g));
       if (weg.length || u.active !== aktiv) console.log(`[authentik-sync] ${u.email}: ${!aktiv ? 'deaktiviert, ' : ''}${weg.length ? 'entzogen: ' + weg.join(',') : ''}`);
@@ -4908,6 +4909,7 @@ async function syncAuthentikUserRechte() {
       if (!u.authentik_sub || u.active === false || proEmail.has(u.email) || kennungen.has(String(u.authentik_sub))) continue;
       await pool.query('UPDATE users SET active = false, updated_at = NOW() WHERE id = $1', [u.id]);
       await pool.query('DELETE FROM sessions WHERE user_id = $1', [u.id]);
+      await zustellung.widerrufen(u.id).catch(e => console.warn('[zustellung] widerrufen:', e.message));
       console.log(`[authentik-sync] ${u.email}: Authentik-Konto nicht mehr vorhanden, deaktiviert`);
       geaendert++;
     }
@@ -18697,6 +18699,10 @@ app.post('/api/mqtt/getuser', mqttBrokerGuard, async (req, res) => {
       `SELECT 1 FROM mqtt_tokens WHERE token_hash = $1 AND username = $2 AND expires_at > NOW()`,
       [hash, String(username || '')]
     );
+    // Zustellung (rwzu-): nur solange die Person besteht und aktiv ist (lib/zustellung.js)
+    if (r.rows.length && zustellungLib.istZustellung(username)) {
+      return res.status((await zustellung.zeile(username)) ? 200 : 403).end();
+    }
     if (r.rows.length) return res.status(200).end();
     // Service-User (persistentes Passwort, nur im Broker)
     const s = await mqttServiceUserByUsername(username);

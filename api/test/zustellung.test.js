@@ -51,3 +51,34 @@ test('zugang: rwzu-Benutzer, Thema in der Zeile, kurze Laufzeit mit Karte', asyn
   assert.equal(z.istZustellung(a.username), true);
   assert.equal(z.istZustellung('rwweb-1'), false);
 });
+
+test('zeile: nur gültige Tokens aktiver Personen (getuser und aclcheck)', async () => {
+  const aufrufe = [];
+  const pool = { query: async (sql, p) => { aufrufe.push({ sql, p }); return { rows: [] }; } };
+  const s = z.erstelle({ pool });
+  assert.equal(await s.zeile('rwweb-abc'), null);           // kein rwzu: gar nicht nachsehen
+  assert.equal(aufrufe.length, 0);
+  assert.equal(await s.zeile('rwzu-abc'), null);            // Person fehlt/inaktiv -> keine Zeile
+  const q = aufrufe.find(x => x.sql.includes('zustellung:zeile')).sql;
+  assert.match(q, /JOIN users u ON u\.id = /);
+  assert.match(q, /u\.active IS NOT FALSE/);
+  assert.match(q, /expires_at > NOW\(\)/);
+  assert.equal(z.zugriff(null, 'zustellung/42/ch.rosenweg4303.clock', 1), false);
+});
+
+test('widerrufen: rwzu-Tokens der Person löschen', async () => {
+  const aufrufe = [];
+  const pool = { query: async (sql, p) => { aufrufe.push({ sql, p }); return { rows: [], rowCount: 2 }; } };
+  const s = z.erstelle({ pool });
+  assert.equal(await s.widerrufen(42), 2);
+  const d = aufrufe.find(x => x.sql.includes('zustellung:widerrufen'));
+  assert.deepEqual(d.p, ['zustellung/42/%']);
+  assert.match(d.sql, /username LIKE 'rwzu-%'/);
+});
+
+test('server.js: getuser und aclcheck prüfen rwzu über zeile(), Deaktivieren widerruft', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /istZustellung\(username\)\) \{\n\s+return res\.status\(\(await zustellung\.zeile\(username\)\) \? 200 : 403\)/);
+  assert.match(src, /zustellungLib\.zugriff\(await zustellung\.zeile\(username\), topic, acc\)/);
+  assert.equal((src.match(/zustellung\.widerrufen\(u\.id\)/g) || []).length, 2);
+});

@@ -91,17 +91,33 @@ function erstelle({ pool, publish = null, log = console }) {
     return { url: BROKER, username, password, themen: [eigenes, KRISE], expires_in: laufzeitS };
   }
 
-  /** mqtt_tokens-Zeile eines rwzu-Benutzers (gültig) oder null. */
+  /**
+   * mqtt_tokens-Zeile eines rwzu-Benutzers oder null: Token gültig UND die Person gibt es
+   * noch und sie ist aktiv (wie mqttUserByUsername; die user_id steht im Thema). Gilt für
+   * getuser (Anmeldung am Broker) und aclcheck.
+   */
   async function zeile(username) {
     if (!istZustellung(username)) return null;
     await ensureSchema();
     const r = await pool.query(
-      `/* zustellung:zeile */ SELECT zustellung FROM mqtt_tokens
-        WHERE username = $1 AND expires_at > NOW() ORDER BY expires_at DESC LIMIT 1`, [String(username)]);
+      `/* zustellung:zeile */ SELECT t.zustellung FROM mqtt_tokens t
+         JOIN users u ON u.id = CAST(NULLIF(split_part(t.zustellung, '/', 2), '') AS INTEGER)
+        WHERE t.username = $1 AND t.expires_at > NOW() AND t.zustellung LIKE '${PRAEFIX}/%'
+          AND u.active IS NOT FALSE
+        ORDER BY t.expires_at DESC LIMIT 1`, [String(username)]);
     return r.rows[0] || null;
   }
 
-  return { melden, zugang, zeile, ensureSchema };
+  /** Person deaktiviert: ihre rwzu-Tokens sofort löschen (go-auth puffert bis 60 s). */
+  async function widerrufen(userId) {
+    await ensureSchema();
+    const r = await pool.query(
+      `/* zustellung:widerrufen */ DELETE FROM mqtt_tokens WHERE username LIKE '${BENUTZER}%' AND zustellung LIKE $1`,
+      [`${PRAEFIX}/${Number(userId)}/%`]);
+    return r.rowCount || 0;
+  }
+
+  return { melden, zugang, zeile, widerrufen, ensureSchema };
 }
 
 /**
