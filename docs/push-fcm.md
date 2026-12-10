@@ -1,6 +1,6 @@
 # Push an die Rosenweg-Apps (FCM)
 
-Stand: 09.12.2026. Entscheid Stefan: Push über **Firebase Cloud Messaging**, künftig
+Stand: 10.12.2026. Entscheid Stefan: Push über **Firebase Cloud Messaging**, künftig
 **ein gemeinsames Firebase-Projekt `rosenweg-4303` („Rosenweg“)** für alle Apps (bis 09.12.: je App ein
 eigenes, z. B. `rosenweg-uhr`). Kann FCM nicht zustellen, nehmen die Apps selbst ihre
 **eigene MQTT-Verbindung** (Abschnitt „Zustellung ohne FCM“). Die App-Daten selbst bleiben in unserer
@@ -12,13 +12,66 @@ Datenbank (`app_daten`); über FCM gehen nur Datennachrichten ohne persönliche 
 |---|---|---|
 | Ein Gerät ändert App-Daten (`PUT /api/me/app-daten/<app>`) | alle anderen Geräte der Person für diese App | `{art: "app-daten", app, version}` |
 | Neue Version im Katalog der Anlage (`/api/apps/index.json`, alle 2 min geprüft) | FCM-Thema `apps-katalog` in jedem Projekt | `{art: "katalog", stand, apps}` (`apps` = JSON Paket → version_code) |
+| Neues in einem Fachbereich (Sende-Haken, Tabelle unten) | alle Geräte der betroffenen Personen für diese App, FCM **und** eigene Verbindung | `{art, app, version}` (`version` = Zeitstempel in ms) |
 
-Die App holt danach selbst (Abgleich bzw. Rosenweg Updater). Code: `api/lib/fcm.js`
-(HTTP v1, ohne Firebase-SDK), `api/routes/push-geraete.js`, `api/lib/apps-katalog-melden.js`.
+Die App holt danach selbst (Abgleich, HintergrundAbfrage bzw. Rosenweg Updater). Code: `api/lib/fcm.js`
+(HTTP v1, ohne Firebase-SDK), `api/routes/push-geraete.js`, `api/lib/apps-katalog-melden.js`,
+`api/lib/push-melden.js`.
+
+## Sende-Haken für alle Rosenweg-Apps
+
+Entscheid 10.12.2026: jede Rosenweg-Flutter-App bekommt Push (rosenweg-basis 0.17.0, `RosenwegPush`,
+dort `docs/push.md`). Jede Meldung für die eigene App stösst in der App sofort die
+`HintergrundAbfrage` an; die App holt die Daten wie bisher selbst. Ein Helfer macht beides:
+
+```js
+const pushMelden = require('./lib/push-melden');
+pushMelden.melden({ app: pushMelden.APPS.stweg, art: 'mitteilung', wer: (p) => … });   // ohne await
+```
+
+- Geht zugleich über FCM (`pushGeraete.benachrichtigen`) und die eigene Verbindung
+  (`zustellung.melden`, retained). `version` ist ein streng steigender Zeitstempel, damit die
+  eigene Verbindung alte retained Stände erkennt.
+- Inhalt nur `{art, app, version}`: nie Titel, Namen, Beträge oder Texte.
+- Empfänger: `uids`, `emails` (über `users.email`), `wer(person)` (Rechte-Prüfung je Person,
+  `person = {id, email, groups}`; mit `uids`/`emails` nur diese nachgeprüft, sonst alle aktiven
+  Personen) oder `alle: true`. Inaktive Personen nie; ohne Angabe niemand.
+- `melden()` lehnt nie ab und wird ohne `await` gerufen: Fehler beim Senden landen nur im Log, die
+  Anfrage scheitert nie daran und wartet nicht darauf.
+- Eingerichtet einmal in `server.js` (`pushMelden.einrichten({pool, fcm, benachrichtigen, zustellung})`);
+  vorher (Tests, Skripte) tut `melden()` nichts.
+
+| Bereich | App (`app`) | `art` | Wann | Empfänger (Rechte wie die Route) |
+|---|---|---|---|---|
+| STWEG-Mitteilungen | `ch.rosenweg4303.stweg` | `mitteilung` | `POST`/`PUT /api/stweg/:nr/mitteilungen` | Mitglieder der Gemeinschaft (Kooperation: jeder), die die Sichtbarkeit lesen dürfen (`lib/stweg-app.js` `mitteilungBetrifft`) |
+| Termine | `ch.rosenweg4303.termine` | `termin` | `POST`/`PUT`/`DELETE /api/stweg/:stweg/events` | wer die Termine der STWEG sieht (`lib/termine.js` `termineStwegs`) |
+| ZEV-Rechnungen | `ch.rosenweg4303.zev` | `rechnung` | neue Rechnung aus dem smart-me-Archiv (Poller), `POST /api/zev/rechnung/:id/zuordnen` | Kontakte der Wohnung, die sie sehen dürfen (`zevSichtbareRechnungen`) |
+| | | `rechnung-zuordnen` | neue unzugeordnete Rechnung | Ausschuss/Verwaltung der STWEG, Technik/Präsident (wie `/api/zev/unzugeordnet`) |
+| Reparatur | `ch.rosenweg4303.reparatur` | `meldung` | Status oder Zuweisung geändert (`updateReklamation`), Arbeitsschritt an die meldende Person | meldende Person (`personen.email`), zugewiesenes Technik-Mitglied |
+| | | `meldung-neu` | neue Meldung (Web, Code, WhatsApp, PBX-Voicemail; nach der Auto-Zuweisung) | dazu alle, die sie bearbeiten sehen (`lib/stweg-sicht.js`) |
+| Waschküche | `ch.rosenweg4303.waschkueche` | `reservation` | Reservation angelegt/abgesagt (einzeln, Serie), durch eine Sperrzeit entfallen | die Person der Reservation |
+| Salz | `ch.rosenweg4303.salz` | `vorrat-knapp`, `einfuellen` | Meldelauf (knapp/Erinnerung), Einfüll-Erinnerung | Empfänger der Mail (Hauswart, `SALZ_MELDUNG_AN`) und Verwalter (Technik, Präsident) |
+| Energie-Warnungen | `ch.rosenweg4303.energie` | `warnung` | neue Warnung in `/alerts` (alle 5 min verglichen, erster Lauf still) | wie `/api/energy/warnungen`: eigener Zähler; offline auch voller Zugriff |
+| Vollmachten | `ch.rosenweg4303.vollmachten` | `vollmacht` | `POST /api/vollmachten`, `PUT /:id`, `/:id/sign-digital`, `/activate-paper`, `/upload-signed`, `/revoke` (Middleware, nur 2xx) | wer genau diese Vollmacht sieht (`vmZeilen` mit `id`) |
+| Unterlagen | `ch.rosenweg4303.unterlagen` | `dokument` | Datei hochgeladen/ersetzt, verschoben, aus dem Papierkorb geholt | wer die Datei lesen darf (`docDarf`) |
+| Projekte | `ch.rosenweg4303.projekte` | `projekt` | Projekt angelegt, bearbeitet (Status), Budget, Kommentar | wer das Projekt lesen darf (`projektLesen`) |
+| Mailfreigabe | `ch.rosenweg4303.mailfreigabe` | `mail` | Mail eingestellt (`enqueueVerwaltungMail`), bearbeitet, freigegeben, abgelehnt (Middleware, nur 2xx) | wer sie in der Liste sieht (`mailQueueZugang`) |
+
+Nicht angehängt: Zutritt, Personen, Sicherungen (diese Apps haben keine HintergrundAbfrage und
+melden nichts), Energie-Rechnungen (gibt es nicht, Rechnungen laufen über ZEV). Was ohne die API
+geschieht (Dateien über Samba/Nextcloud), findet weiter nur die regelmässige Abfrage der App.
+
+Eine App, die sowohl App-Daten (`art: app-daten`, `version` = Zähler des Abgleichs) als auch
+Sende-Haken (Zeitstempel) bekäme, teilte sich ein retained Thema: die kleinere App-Daten-Version
+sähe dann alt aus. Heute nutzt nur die Uhr App-Daten, und sie hat keine Haken.
 
 ## Geräte anmelden
 
 - `POST /api/me/push-geraete {app, token, geraet?}` — nach dem Anmelden und bei jedem neuen FCM-Token.
+  Ist für die App kein FCM-Schlüssel da (`fcm.aktiv(app)` false), antwortet der Server **503
+  `{error: "fcm not configured", code: "fcm_not_configured"}`** und meldet nichts an: die App nimmt
+  dann ihre eigene Verbindung (rosenweg-basis `RosenwegPush`, Uhr `UhrPush`: jede Antwort ausser 200
+  = kein FCM). Bis 10.12.2026 kam hier 200, und die App glaubte, FCM gehe.
 - `DELETE /api/me/push-geraete {app, token}` — beim Abmelden (geteiltes Telefon: Person abgemeldet).
 - Beim `PUT` der App-Daten schickt die App ihr Token als `push_token` mit; sie wird dann ausgelassen.
 - Eine Zeile je Token, Person und App: ein fremdes Token kann niemand übernehmen. Höchstens 20 je Person
@@ -58,8 +111,8 @@ commons-rosenweg `zustellung/README.md` (Kotlin) bzw. rosenweg-basis `Zustellung
 | | |
 |---|---|
 | Thema | `zustellung/<user_id>/<paket>` |
-| Inhalt | `{"art":"app-daten","app":"<paket>","version":<n>}`, QoS 1, retained |
-| Wer schreibt | nur die API (Broker-Benutzer `collector`), nach jedem `PUT /api/me/app-daten/<app>`, der etwas geändert hat |
+| Inhalt | `{"art":"app-daten","app":"<paket>","version":<n>}` bzw. `{"art":"<bereich>",…}` der Sende-Haken, QoS 1, retained |
+| Wer schreibt | nur die API (Broker-Benutzer `collector`), nach jedem `PUT /api/me/app-daten/<app>`, der etwas geändert hat, und aus den Sende-Haken (`lib/push-melden.js`) |
 | Zugang der App | `POST /api/me/zustellung {app}` → `{url, username, password, themen, expires_in}`; Benutzer `rwzu-<zufällig>`, 12 h (Karte/Anlage 30 min); `DELETE /api/mqtt/token` widerruft mit |
 | Rechte (`aclcheck`) | `rwzu-…` liest nur `zustellung/<eigene id>/<diese App>` und `sys/crisis` (dazu die für alle offenen `heartbeat`, `display/#`); schreiben nie |
 

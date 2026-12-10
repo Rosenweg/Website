@@ -12,6 +12,7 @@ const kartenAdmin = require('../lib/kartenadmin');
 const { isTechnik, isPraesident } = require('../lib/groups');
 const app = require('../lib/stweg-app');
 const text = require('../lib/mitteilungen-text');
+const push = require('../lib/push-melden');
 
 const router = express.Router();
 const optional = (req, res, next) => (req.headers.authorization ? authMiddleware(req, res, next) : next());
@@ -147,6 +148,9 @@ async function schreibGate(req, res, next) {
   } catch (e) { res.status(500).json({ error: 'Rechte konnten nicht geprüft werden' }); }
 }
 const wer = (req) => req.user?.email || req.user?.name || null;
+// Push an die Rosenweg-STWEG-App aller, die die Mitteilung lesen duerfen (ohne Inhalt)
+const pushMitteilung = (nr, sichtbarkeit) => push.melden({
+  app: push.APPS.stweg, art: 'mitteilung', wer: (p) => app.mitteilungBetrifft(p.groups, nr, sichtbarkeit) });
 const verlauf = (id, req, aktion, r) => pool.query(
   'INSERT INTO stweg_mitteilungen_verlauf (mitteilung_id, wer, aktion, titel, text_md, sichtbarkeit) VALUES ($1,$2,$3,$4,$5,$6)',
   [id, wer(req), aktion, r?.titel ?? null, r?.text_md ?? null, r?.sichtbarkeit ?? null]);
@@ -162,6 +166,7 @@ router.post('/:nr/mitteilungen', authMiddleware, nrPruefen, schreibGate, async (
       [req.nr, w.titel, w.text, w.sichtbarkeit, w.wichtig, w.angeheftet, w.gueltig_bis, wer(req)]);
     await verlauf(r.rows[0].id, req, 'angelegt', r.rows[0]);
     res.status(201).json(zeile(r.rows[0], true));
+    pushMitteilung(req.nr, r.rows[0].sichtbarkeit);
   } catch (e) { console.error('[mitteilungen]', e.message); res.status(500).json({ error: 'Speichern fehlgeschlagen' }); }
 });
 
@@ -181,6 +186,7 @@ router.put('/:nr/mitteilungen/:id', authMiddleware, nrPruefen, schreibGate, asyn
       [id, req.nr, w.titel, w.text, w.sichtbarkeit, w.wichtig, w.angeheftet, w.gueltig_bis, wer(req)]);
     await verlauf(id, req, 'geaendert', r.rows[0]);
     res.json(zeile(r.rows[0], true));
+    pushMitteilung(req.nr, r.rows[0].sichtbarkeit);
   } catch (e) { console.error('[mitteilungen]', e.message); res.status(500).json({ error: 'Speichern fehlgeschlagen' }); }
 });
 

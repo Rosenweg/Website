@@ -11,6 +11,8 @@
 //
 // benachrichtigen(): Datennachricht an alle Geraete der Person fuer diese App,
 // ausser dem ausloesenden. Senden: lib/fcm.js (je App ein Firebase-Projekt).
+// Ohne FCM-Schluessel fuer die App (fcm.aktiv false) antwortet POST 503
+// { code: 'fcm_not_configured' }: die App nimmt dann ihre eigene Verbindung.
 
 const ad = require('../lib/app-daten');
 
@@ -75,7 +77,7 @@ async function benachrichtigen({ pool, fcm, userId, app, daten, ausser = null, l
   return gesendet;
 }
 
-function pushGeraeteRoutes(app, { pool, authMiddleware }) {
+function pushGeraeteRoutes(app, { pool, authMiddleware, fcm = null }) {
   const pruefen = (req, res) => {
     res.set('Cache-Control', 'no-store');
     const b = req.body && typeof req.body === 'object' ? req.body : {};
@@ -90,6 +92,12 @@ function pushGeraeteRoutes(app, { pool, authMiddleware }) {
   app.post('/api/me/push-geraete', authMiddleware, async (req, res) => {
     const p = pruefen(req, res);
     if (!p) return;
+    // Kein FCM-Schluessel fuer diese App: nicht anmelden, die App nimmt ihre eigene
+    // Verbindung (rosenweg-basis RosenwegPush, Messenger store_api nichtEingerichtet,
+    // Uhr UhrPush: 503 = kein FCM). 200 hiesse "FCM geht", die Meldungen kaemen nie an.
+    if (fcm && !fcm.aktiv(p.app)) {
+      return res.status(503).json({ error: 'fcm not configured', code: 'fcm_not_configured' });
+    }
     try {
       await anmelden(pool, p);
       res.json({ ok: true });

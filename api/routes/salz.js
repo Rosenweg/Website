@@ -25,6 +25,7 @@ const { isTechnik, isPraesident, STWEG_GROUPS } = require('../lib/groups');
 const { resolveAncestorGroups } = require('../lib/auth');
 const { HAEUSER, stwegVonHaus } = require('../lib/haeuser');
 const { loggedSendMail, MAIL_FROM } = require('../lib/mail');
+const push = require('../lib/push-melden');
 const {
   verbrauchProWoche, lagerStand, meldeEntscheid, meldungsText, reichtText,
   naechsterSack, inhaltReichtBis, prognoseHinweis, einfuellErinnern, einfuellText, tagText,
@@ -296,6 +297,7 @@ async function meldelauf({ lagerId = null, nurTagsueber = false } = {}) {
       const kurz = l.modus === 'reichweite' ? `reicht noch ${reichtText(l.reichweite_wochen)}` : `noch ${l.bestand_saecke} ${l.bestand_saecke === 1 ? 'Sack' : 'Säcke'}`;
       // An die Technik und den Hauswart dieses Lagers (Entscheid 26.11.2026).
       const an = [...new Set([MELDUNG_AN, ...(l.hauswart_emails || [])].map(e => String(e).trim().toLowerCase()).filter(Boolean))];
+      salzMelden('vorrat-knapp', an);
       try {
         await loggedSendMail({
           from: MAIL_FROM, to: an.join(', '),
@@ -316,6 +318,13 @@ async function meldelauf({ lagerId = null, nurTagsueber = false } = {}) {
   } finally {
     meldelaufAktiv = false;
   }
+}
+
+// Push an Rosenweg Salz (lib/push-melden.js), ohne Inhalt: dieselben Empfänger wie die Mail
+// (Hauswart-Adressen des Lagers, MELDUNG_AN) und die Verwalter (Technik, Präsident).
+function salzMelden(art, adressen) {
+  const an = new Set((adressen || []).map(e => String(e).trim().toLowerCase()).filter(Boolean));
+  return push.melden({ app: push.APPS.salz, art, wer: (p) => an.has(p.email) || istVerwalter(p) });
 }
 
 function meldelaufBald(lagerId) {
@@ -364,6 +373,7 @@ async function einfuelllauf({ jetzt = new Date() } = {}) {
           [l.id, l.einfuellen_gemeldet_fuer, l.einfuellen_gemeldet_am]);
         continue;
       }
+      salzMelden('einfuellen', an);
       if (hauswart.length) {
         webpush.sendToEmails(hauswart, {
           title: `Salz einfüllen – ${l.name}`,
