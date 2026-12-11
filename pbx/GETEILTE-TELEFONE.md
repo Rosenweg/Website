@@ -752,7 +752,19 @@ Entscheide Stefan:
   „⛔ sperren“ auf /smartphones.
 - **Hinweis auf die Weiterleitung:** Wer nur auf einen Anruf wartet (z. B. mit iPhone), kann
   die Rosenweg-Nummer in Rosenweg Mein Telefon aufs eigene Handy weiterleiten. Der Hinweis
-  gehört in die Anleitung der geteilten Telefone.
+  gehört in die Anleitung der geteilten Telefone (`hilfe.html`, Abschnitt Mein Telefon).
+
+Anlage (pbx-api), Geräte-Token wie `/api/telefon/status`, Person = die am Telefon angemeldete
+(sonst 409), Tabelle `telefon_wlan_person`, Passwort mit `PBX_PIN_KEY` verschlüsselt (ohne: 503):
+
+- `GET /api/telefon/wlan/person` → `{wlans: [{ssid, passwort, sicherheit: wpa|offen}]}` – Gerät
+  richtet sie beim Anmelden ein.
+- `POST /api/telefon/wlan/person {ssid, passwort, sicherheit}` – nach erfolgreicher Anmeldung über
+  ein ausser Haus eingetragenes WLAN; gleiche SSID wird ersetzt. Höchstens 10 je Person, SSID
+  1–32 Byte, Passwort leer (offen) oder 8–63 Zeichen, nicht „Rosenweg“.
+- `DELETE /api/telefon/wlan/person?ssid=…`
+- Beim Abmelden entfernt Gerät die WLANs der Person selbst vom Telefon. Wird das Konto gelöscht,
+  gehen sie mit (`PERSON_LOESCHEN_TABELLEN`).
 
 ### Eigene Handys von außen: SIP über TLS (25. November 2026)
 

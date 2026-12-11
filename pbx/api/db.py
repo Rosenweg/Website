@@ -200,6 +200,19 @@ CREATE TABLE IF NOT EXISTS telefon_pin (
     updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Eigene WLANs der Person fuer die geteilten Telefone ausser Haus (Entscheid 11.12.2026,
+-- GETEILTE-TELEFONE.md "WLAN ausser Haus"): Rosenweg Geraet richtet sie bei der Anmeldung ein
+-- und entfernt sie beim Abmelden. Passwort verschluesselt wie die PIN (PBX_PIN_KEY).
+CREATE TABLE IF NOT EXISTS telefon_wlan_person (
+    email        TEXT NOT NULL,
+    ssid         TEXT NOT NULL,
+    sicherheit   TEXT NOT NULL,            -- wpa | offen
+    pw_enc       TEXT NOT NULL DEFAULT '', -- leer bei offenen Netzen
+    ext          TEXT,                     -- von welchem geteilten Telefon zuletzt gemeldet
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (email, ssid)
+);
+
 -- Nextcloud-App-Passwort der Person auf einem geteilten Telefon (Entscheid 24.11.2026):
 -- ausgestellt von nc-token auf CT 104, weitergegeben ueber die Geraete-App an die
 -- Rosenweg-Apps, beim Abmelden widerrufen. Verschluesselt wie die PIN (PBX_PIN_KEY).
