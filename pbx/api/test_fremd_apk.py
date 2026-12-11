@@ -37,7 +37,10 @@ class FremdApk(unittest.TestCase):
                      "VALUES (?, 'WhatsApp', 'apk', 'technik', 300, 1, 10)", (PAKET,))
         conn.commit()
         conn.close()
+        # Laeuft der Test mit anderen in einem Prozess, ist app schon mit deren Pfaden geladen
+        self.ordner = tempfile.mkdtemp()
         self.flicken = [
+            mock.patch.object(pbx, "TELEFON_APPS_DIR", self.ordner),
             mock.patch.object(pbx, "_github_oidc", side_effect=lambda t: dict(self.claims) if t else None),
             mock.patch.object(pbx, "_apk_zertifikat_sha256", side_effect=lambda p: self.zertifikat),
             mock.patch.object(pbx, "_apk_manifest", side_effect=lambda p: self.manifest),
@@ -66,7 +69,7 @@ class FremdApk(unittest.TestCase):
         z = self.zeile()
         self.assertEqual((z["version_code"], z["version_name"], z["groesse"]), (11, "2.0", len(DATEN)))
         self.assertEqual(z["gruppen"], "technik")   # Freigabe bleibt, wie die Technik sie gesetzt hat
-        self.assertTrue(os.path.exists(os.path.join(os.environ["PBX_TELEFON_APPS_DIR"], z["apk_datei"])))
+        self.assertTrue(os.path.exists(os.path.join(self.ordner, z["apk_datei"])))
         self.assertEqual(self.c.get(f"/api/apps/fremd/{PAKET}", headers=KOPF).get_json()["sha256"], KOPF["X-Sha256"])
 
     def test_gleiche_oder_aeltere_fassung_aendert_nichts(self):
@@ -106,8 +109,7 @@ class FremdApk(unittest.TestCase):
     def test_keine_resttempdateien(self):
         self.zertifikat = "falsch"
         self.schicken()
-        d = os.environ["PBX_TELEFON_APPS_DIR"]
-        self.assertEqual([f for f in os.listdir(d) if f.endswith(".tmp")] if os.path.isdir(d) else [], [])
+        self.assertEqual([f for f in os.listdir(self.ordner) if f.endswith(".tmp")], [])
 
 
 if __name__ == "__main__":
