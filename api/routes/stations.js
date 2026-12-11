@@ -1292,15 +1292,10 @@ const ANSCHLUSS_WER = 'Anschluss-Wächter';
 // Agent hat keine und wird unten wie bisher übersprungen.
 const ANSCHLUSS_OHNE = ['laptop', 'chromecast'];
 // VMs ziehen zwischen den Proxmox-Hosts um; deren Uplinks gelten gemeinsam
-// als ihr Anschluss (lib/stationwaechter.js, pveUplinks). Die Hosts werden in
-// den UniFi-Clients gesucht: Hostname/Name nach STATION_PVE_MUSTER (Vorgabe
-// pve1, pve2 …) oder eine der Kennungen in STATION_PVE_HOSTS (MAC, IPv4/IPv6,
-// Hostname; durch Komma oder Leerzeichen getrennt) — für Hosts, die UniFi
-// unter anderem Namen führt.
-const PVE_OPTIONEN = {
-  kennungen: String(process.env.STATION_PVE_HOSTS || '').split(/[\s,]+/).filter(Boolean),
-  muster: new RegExp(process.env.STATION_PVE_MUSTER || '^pve\\d*$', 'i'),
-};
+// als ihr Anschluss (lib/stationwaechter.js, pveUplinks). Die Ports stehen fest
+// in STATION_PVE_PORTS ("<switch-mac>:<port>" …) — nie aus Namen/Adressen in
+// UniFi, die ein Gerät selbst wählt. Leer = keine Ausnahme für VMs.
+const PVE_PORTS = process.env.STATION_PVE_PORTS || '';
 let anschlussStand = { zuletzt: null, ergebnis: null, fehler: null };
 let anschlussLaeuft = null;
 
@@ -1344,7 +1339,7 @@ async function anschlussAbgleichDurchfuehren() {
 }
 
 async function anschlussAbgleichSchreiben(clients, devices) {
-  const pve = waechter.pveUplinks(clients, devices, PVE_OPTIONEN);
+  const pve = waechter.pveUplinks(PVE_PORTS, devices);
   const ergebnis = { geprueft: 0, im_netz: 0, gelernt: [], gesperrt: [], pve_uplinks: pve.map(waechter.anschlussText) };
   // Nur, was fest steht. Windows-Rechner ohne Agent haben kein Inventar mit
   // MACs (sie kommen aus dem AD) und fallen unten heraus; ein Laptop wandert von Raum zu Raum und nach Hause —

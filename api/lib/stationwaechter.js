@@ -11,8 +11,9 @@
  *    — oder ein fremdes Gerät mit ihrer MAC —, fällt so auf.
  *    Ausnahme VMs: eine Station, die als VM auf den Proxmox-Hosts läuft,
  *    zieht mit der VM zwischen den Hosts um und kommt dann über den Uplink
- *    eines anderen Hosts. Die Uplinks aller PVE-Hosts gelten für sie
- *    gemeinsam als ein Anschluss; an jedem anderen Port wird sie gesperrt.
+ *    eines anderen Hosts. Die Uplinks aller PVE-Hosts (fest konfiguriert)
+ *    gelten für sie gemeinsam als ein Anschluss; an jedem anderen Port wird
+ *    sie gesperrt.
  *
  * 2. Doppelte Station: Melden sich zwei Geräte mit demselben Token, sieht
  *    man das an den Lebenszeichen: zwei Absender (Adresse oder Startzeit),
@@ -96,51 +97,22 @@ function istVm(hardware) {
   return stationsMacs(hardware).some((m) => m.startsWith(`${PROXMOX_OUI}:`));
 }
 
-const erstesLabel = (n) => String(n || '').trim().toLowerCase().split('.')[0];
-
 /**
- * Ist dieser UniFi-Client ein PVE-Host? Ja, wenn der Hostname oder der Name
- * in UniFi (erstes Label) zum Muster passt (Vorgabe pve1, pve2 …), oder wenn
- * eine der Kennungen (MAC, IPv4/IPv6, Hostname) zu ihm passt — für Hosts,
- * die UniFi unter anderem Namen führt.
+ * Die Uplink-Ports der PVE-Hosts, fest aus der Konfiguration
+ * (STATION_PVE_PORTS: "<switch-mac>:<port>", durch Komma oder Leerzeichen
+ * getrennt). Bewusst nicht aus Namen oder Adressen in UniFi abgeleitet: die
+ * legt jedes Gerät selbst fest — eines, das sich "pve1" nennt, machte sonst
+ * seinen Büro-Port zum PVE-Uplink. Ein LAG-Partner zählt nur, wenn er
+ * ebenfalls in der Liste steht. Ungültige Einträge fallen weg; leere Liste
+ * = keine Ausnahme für VMs.
  */
-function istPveHost(client, { kennungen = [], muster = /^pve\d*$/i } = {}) {
-  if (!client) return false;
-  const namen = [client.hostname, client.name].filter(Boolean);
-  if (muster && namen.some((n) => muster.test(erstesLabel(n)))) return true;
-  if (!kennungen.length) return false;
-  const eigen = new Set([
-    normMac(client.mac), client.ip, client.last_ip,
-    ...(client.ipv6_addresses || []), ...(client.last_ipv6 || []),
-    ...namen, ...namen.map(erstesLabel),
-  ].filter(Boolean).map((x) => String(x).trim().toLowerCase()));
-  return kennungen.some((k) => eigen.has(String(k).trim().toLowerCase()));
-}
-
-/**
- * Die Uplink-Ports aller PVE-Hosts, als Anschlüsse wie anschlussAus — dazu
- * die übrigen Ports eines LAG (UniFi meldet den Host am ersten Port des
- * Bündels). Ein Host, den der Switch gerade nicht am Port führt (sw_port
- * fehlt), zählt mit seinem letzten Uplink.
- */
-function pveUplinks(clients, devices, optionen) {
+function pveUplinks(konfig, devices) {
   const liste = [];
-  const dazu = (a) => {
-    if (a && !liste.some((x) => anschlussSchluessel(x) === anschlussSchluessel(a))) liste.push(a);
-  };
-  for (const c of clients || []) {
-    if (!c.is_wired || !istPveHost(c, optionen)) continue;
-    const swMac = c.sw_mac || c.last_uplink_mac;
-    const port = c.sw_port ?? c.last_uplink_remote_port;
-    if (!swMac || port == null) continue;
-    const a = anschlussAus({ ...c, is_wired: true, sw_mac: swMac, sw_port: port }, devices);
-    dazu(a);
-    const { geraet } = geraetName(devices, swMac);
-    for (const p of geraet?.port_table || []) {
-      if (Number(p.aggregated_by) === Number(port)) {
-        dazu(anschlussAus({ ...c, is_wired: true, sw_mac: swMac, sw_port: p.port_idx }, devices));
-      }
-    }
+  for (const eintrag of String(konfig || '').split(/[\s,]+/).filter(Boolean)) {
+    const m = /^((?:[0-9a-f]{2}:){5}[0-9a-f]{2}):(\d+)$/i.exec(eintrag.trim());
+    if (!m) continue;
+    const a = anschlussAus({ mac: '', is_wired: true, sw_mac: m[1], sw_port: Number(m[2]) }, devices);
+    if (a && !liste.some((x) => anschlussSchluessel(x) === anschlussSchluessel(a))) liste.push({ ...a, mac: null });
   }
   return liste;
 }
@@ -278,7 +250,7 @@ function quelleText(q) {
 }
 
 module.exports = {
-  stationsMacs, clientFinden, istVm, istPveHost, pveUplinks, PROXMOX_OUI, anschlussAus, anschlussSchluessel, anschlussText, listeText,
+  stationsMacs, clientFinden, istVm, pveUplinks, PROXMOX_OUI, anschlussAus, anschlussSchluessel, anschlussText, listeText,
   anschlussPruefen, uebernehmen, BESTAETIGUNGEN,
   absenderGruppen, doppelteErkennen, quelleText, BOOT_TOLERANZ_MS,
 };

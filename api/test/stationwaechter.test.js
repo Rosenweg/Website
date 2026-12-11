@@ -110,19 +110,8 @@ const pveDevices = [...devices, {
     { port_idx: 26 },                                    // Uplink zu einem weiteren Switch
   ],
 }];
-const pveClients = [
-  // Host A: Hostname passt zum Muster
-  { mac: '00:00:00:00:a0:01', is_wired: true, hostname: 'pve1.example.ch', ip: '10.0.3.20', sw_mac: PSW, sw_port: 1 },
-  // Host B: UniFi kennt ihn unter anderem Namen, gefunden über die IPv6-Kennung
-  { mac: '00:00:00:00:b0:01', is_wired: true, hostname: 'cloud.example.ch', ip: '10.0.3.21',
-    last_ipv6: ['2001:db8:9::21'], sw_mac: PSW, sw_port: 3 },
-  // Host C: Switch führt ihn gerade ohne sw_port, nur mit dem letzten Uplink
-  { mac: '00:00:00:00:c0:01', is_wired: true, hostname: 'pve3.example.ch', name: 'pve3',
-    last_uplink_mac: PSW, last_uplink_remote_port: 5 },
-  // eine VM, die nur "pve" im Namen trägt, ist kein Host
-  { mac: 'bc:24:11:00:00:99', is_wired: true, hostname: 'rtr-pve2', sw_mac: PSW, sw_port: 26 },
-];
-const PVE_OPT = { kennungen: ['2001:db8:9::21'] };
+// fest konfiguriert: Hosts an 1, 3, 5 samt LAG-Partnern 2 und 4 — Port 6 fehlt absichtlich
+const PVE_KONFIG = `${PSW}:1, ${PSW}:2 ${PSW}:3,${PSW}:4  ${PSW}:5 kaputt aa:bb:99`;
 const vmAn = (port, sw = PSW) => w.anschlussAus({ mac: 'bc:24:11:00:00:01', is_wired: true, sw_mac: sw, sw_port: port }, pveDevices);
 
 test('VM erkennen: QEMU/Q35 im Inventar oder Proxmox-MAC', () => {
@@ -132,24 +121,29 @@ test('VM erkennen: QEMU/Q35 im Inventar oder Proxmox-MAC', () => {
   assert.equal(w.istVm(null), false);
 });
 
-test('PVE-Hosts in den UniFi-Clients: Name nach Muster oder Kennung', () => {
-  assert.equal(w.istPveHost(pveClients[0], PVE_OPT), true);
-  assert.equal(w.istPveHost(pveClients[1], PVE_OPT), true);
-  assert.equal(w.istPveHost(pveClients[1], {}), false);           // ohne Kennung unbekannt
-  assert.equal(w.istPveHost(pveClients[2], PVE_OPT), true);
-  assert.equal(w.istPveHost(pveClients[3], PVE_OPT), false);      // rtr-pve2 ist eine VM
-  assert.equal(w.istPveHost({ mac: '00:00:00:00:d0:01', ip: '10.0.3.22' }, { kennungen: ['10.0.3.22'] }), true);
-  assert.equal(w.istPveHost({ mac: '00:00:00:00:d0:01' }, { kennungen: ['00:00:00:00:D0:01'] }), true);
+test('PVE-Uplinks nur aus der festen Liste; LAG-Partner nur, wenn eingetragen; Ungültiges fällt weg', () => {
+  const ports = w.pveUplinks(PVE_KONFIG, pveDevices).map((a) => `${a.geraet_mac}|${a.port}`);
+  assert.deepEqual(ports, [1, 2, 3, 4, 5].map((p) => `${PSW}|${p}`));
+  assert.equal(w.pveUplinks(PVE_KONFIG, pveDevices)[0].geraet_name, 'Server-Switch');
+  assert.equal(w.pveUplinks(`${PSW.toUpperCase()}:7`, pveDevices)[0].geraet_mac, PSW);
+  assert.deepEqual(w.pveUplinks('', pveDevices), []);
+  assert.deepEqual(w.pveUplinks(undefined, pveDevices), []);
 });
 
-test('PVE-Uplinks: Port jedes Hosts samt LAG-Partner, auch über den letzten Uplink', () => {
-  const ports = w.pveUplinks(pveClients, pveDevices, PVE_OPT).map((a) => `${a.geraet_mac}|${a.port}`).sort();
-  assert.deepEqual(ports, [1, 2, 3, 4, 5, 6].map((p) => `${PSW}|${p}`).sort());
-  assert.deepEqual(w.pveUplinks([], pveDevices, PVE_OPT), []);
+test('Keine Liste -> Funktion aus, VM-Umzug wird wie bisher gesperrt', () => {
+  const pve = w.pveUplinks('', pveDevices);
+  const e1 = w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(5), pve });
+  assert.equal(e1.aktion, 'vormerken');
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(3)], kandidat: e1.kandidat, aktuell: vmAn(5), pve }).aktion, 'sperren');
+});
+
+test('LAG-Partner, der nicht in der Liste steht, gilt nicht', () => {
+  const pve = w.pveUplinks(PVE_KONFIG, pveDevices);
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(6), pve }).aktion, 'vormerken');
 });
 
 test('VM zieht auf einen anderen PVE-Host um -> gleich, keine Sperre', () => {
-  const pve = w.pveUplinks(pveClients, pveDevices, PVE_OPT);
+  const pve = w.pveUplinks(PVE_KONFIG, pveDevices);
   const e = w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(5), pve });
   assert.equal(e.aktion, 'gleich');
   assert.equal(e.pve, true);
@@ -158,7 +152,7 @@ test('VM zieht auf einen anderen PVE-Host um -> gleich, keine Sperre', () => {
 });
 
 test('VM an einem Port ausserhalb der PVE-Uplinks -> weiterhin sperren', () => {
-  const pve = w.pveUplinks(pveClients, pveDevices, PVE_OPT);
+  const pve = w.pveUplinks(PVE_KONFIG, pveDevices);
   const e1 = w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(9), pve });
   assert.equal(e1.aktion, 'vormerken');
   const e2 = w.anschlussPruefen({ gelernt: [vmAn(3)], kandidat: e1.kandidat, aktuell: vmAn(9), pve });
@@ -168,7 +162,7 @@ test('VM an einem Port ausserhalb der PVE-Uplinks -> weiterhin sperren', () => {
 });
 
 test('Gelernt an einem Nicht-PVE-Port: Umzug an einen PVE-Uplink bleibt eine Abweichung', () => {
-  const pve = w.pveUplinks(pveClients, pveDevices, PVE_OPT);
+  const pve = w.pveUplinks(PVE_KONFIG, pveDevices);
   assert.equal(w.anschlussPruefen({ gelernt: [vmAn(9)], aktuell: vmAn(3), pve }).aktion, 'vormerken');
 });
 
