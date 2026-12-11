@@ -1,0 +1,15 @@
+[Unit]
+Description=Runner-Freimeldung: Ausgleich eigene/GitHub sofort nach Job-Ende (Webhook ueber die API)
+Documentation=file:/usr/local/bin/rw-runner-freimeldung
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/rw-runner-freimeldung
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

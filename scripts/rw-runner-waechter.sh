@@ -51,6 +51,7 @@
 #     sichergestellt (GRADLE_JVMARGS, KOTLIN_JVMARGS, GRADLE_WORKERS).
 #
 # Aufruf: rw-runner-waechter [--trocken]   (Trockenlauf: nur ausgeben)
+#         FREIMELDUNG='{...}' rw-runner-waechter --ausgleich   (nur Ausgleich, von rw-runner-freimeldung)
 # Fehler -> Exit 1 + Journal; das failed-Unit faellt der Dienstwacht auf.
 set -euo pipefail
 
@@ -59,7 +60,15 @@ KONF=${RW_WAECHTER_KONF:-/etc/rosenweg-runner-waechter.conf}
 # shellcheck disable=SC1090
 . "$KONF"
 export TROCKEN="${TROCKEN:-0}"
-[ "${1:-}" = "--trocken" ] && TROCKEN=1
+export MODUS=voll
+for a in "$@"; do
+  case "$a" in
+    --trocken) TROCKEN=1 ;;
+    # Freimeldung (rw-runner-freimeldung.sh): nur der Ausgleich fuer die Kandidaten in FREIMELDUNG
+    --ausgleich) MODUS=ausgleich ;;
+  esac
+done
+export FREIMELDUNG="${FREIMELDUNG:-}"
 export ORG="${ORG:-Rosenweg}" APP_ID="${APP_ID:-5960072}" APP_KEY="${APP_KEY:-/etc/rosenweg-github-app.pem}"
 export LABEL="${LABEL:-rosenweg}" IDLE_MIN="${IDLE_MIN:-15}" LAST_MAX="${LAST_MAX:-12}"
 export STATE="${STATE:-/var/lib/rw-runner-waechter/state.json}"
@@ -93,11 +102,15 @@ export AKTIV_TAGE="${AKTIV_TAGE:-7}"
 # je Minute, jeder Lauf nur einmal. GITHUB_MAX = gleichzeitige Jobs auf GitHub-Runnern (Gratis: 20).
 export AUSGLEICH="${AUSGLEICH:-0}" AUSGLEICH_WARTE_S="${AUSGLEICH_WARTE_S:-120}" AUSGLEICH_PRO_LAUF="${AUSGLEICH_PRO_LAUF:-1}"
 export GITHUB_MAX="${GITHUB_MAX:-20}"
+# Webhook workflow_job (10.12.2026): die API (BERICHT_BASE) fuehrt den Stand der Jobs. Die volle
+# Abfrage aller Repos laeuft nur noch alle ABGLEICH_MIN Minuten (Abgleich, schickt die offenen Jobs
+# mit) oder wenn der Stand der API veraltet/nicht lesbar ist; dazwischen nur Runner-Liste + Stand.
+export ABGLEICH_MIN="${ABGLEICH_MIN:-10}"
 [ -r "$APP_KEY" ] || { echo "rw-runner-waechter: App-Schluessel $APP_KEY fehlt" >&2; exit 1; }
 mkdir -p "$(dirname "$STATE")"
 
 exec python3 -I - <<'PY'
-import base64, calendar, json, os, re, shlex, subprocess, sys, time, urllib.request, urllib.error, syslog
+import base64, calendar, fcntl, json, os, re, shlex, subprocess, sys, time, urllib.request, urllib.error, syslog
 
 E = os.environ
 TROCKEN = E["TROCKEN"] == "1"
@@ -647,16 +660,40 @@ def jobart(j):
     if any(l.startswith("ubuntu") for l in lab): return "gh-linux"
     return None
 
-def ausgleich(tok, zustand, api_runner, runner):
-    """Abbrechen + spaeter neu starten, wenn eine Seite Leerlauf hat und auf der anderen ein
-    Lauf wartet. Gibt Logzeilen zurueck. Faesst nur Laeufe an, in denen kein Job laeuft."""
-    az = zustand.setdefault("_ausgleich", {"offen": {}, "erledigt": {}})
+AUSGL_STATE = os.path.join(os.path.dirname(E["STATE"]), "ausgleich.json")
+
+def ausgleich(tok, api_runner, runner, lage=None):
+    """Abbrechen + neu starten, wenn eine Seite Leerlauf hat und auf der anderen ein Lauf wartet.
+    Gibt Logzeilen zurueck. Fasst nur Laeufe an, in denen kein Job laeuft. Eigene Zustandsdatei
+    mit Sperre: der minuetliche Lauf und die Freimeldung (--ausgleich) koennen gleichzeitig laufen.
+    lage (Freimeldung): {"gh_platz": bool} ersetzt die Zaehlung aus lauf_jobs fuer GitHub."""
+    with open(AUSGL_STATE + ".lock", "w") as sperre:
+        fcntl.flock(sperre, fcntl.LOCK_EX)
+        try: az = json.load(open(AUSGL_STATE))
+        except Exception: az = {}
+        az.setdefault("offen", {}); az.setdefault("erledigt", {})
+        try:
+            return ausgleich_schritt(tok, az, api_runner, runner, lage)
+        finally:
+            if not TROCKEN:
+                tmp = AUSGL_STATE + ".tmp"
+                json.dump(az, open(tmp, "w")); os.replace(tmp, AUSGL_STATE)
+
+def neu_starten(tok, repo, rid, warten_s):
+    """Wartet bis der abgebrochene Lauf fertig ist (hoechstens warten_s), dann rerun. True = gestartet."""
+    ende = time.time() + warten_s
+    while True:
+        if api("/repos/%s/%s/actions/runs/%s" % (ORG, repo, rid), tok).get("status") == "completed":
+            post_leer("/repos/%s/%s/actions/runs/%s/rerun" % (ORG, repo, rid), tok)
+            return True
+        if time.time() >= ende: return False
+        time.sleep(3)
+
+def ausgleich_schritt(tok, az, api_runner, runner, lage):
     zeilen = []
     # 1. abgebrochene Laeufe neu starten, sobald sie fertig sind (Abbruch braucht Sekunden)
     for rid, z in list(az["offen"].items()):
-        lauf = api("/repos/%s/%s/actions/runs/%s" % (ORG, z["repo"], rid), tok)
-        if lauf.get("status") == "completed":
-            post_leer("/repos/%s/%s/actions/runs/%s/rerun" % (ORG, z["repo"], rid), tok)
+        if neu_starten(tok, z["repo"], rid, 0):
             zeilen.append("Ausgleich: %s Lauf %s neu gestartet" % (z["repo"], rid))
             az["offen"].pop(rid)
         elif now - z["zeit"] > 600:
@@ -674,6 +711,7 @@ def ausgleich(tok, zustand, api_runner, runner):
     leer = {"linux": any(r["online"] and not r["busy"] for r in runner) and zahl("eigen-linux", "queued") == 0,
             "windows": any(r.get("status") == "online" and not r.get("busy") for r in win) and zahl("eigen-windows", "queued") == 0}
     gh_platz = gh_belegt < int(E["GITHUB_MAX"])
+    if lage is not None: gh_platz = bool(lage.get("gh_platz"))
     # 3. Kandidaten: oeffentliches Repo, Lauf mit Runner-Wahl, kein Job laeuft, ein Job wartet
     #    laenger als AUSGLEICH_WARTE_S auf der Seite, deren Gegenseite frei ist
     kand = []
@@ -704,8 +742,12 @@ def ausgleich(tok, zustand, api_runner, runner):
             repo, rid, job, alter, art, grund))
         if TROCKEN: continue
         post_leer("/repos/%s/%s/actions/runs/%s/cancel" % (ORG, repo, rid), tok)
-        az["offen"][str(rid)] = {"repo": repo, "zeit": now}
         az["erledigt"][str(rid)] = now
+        # Abbruch dauert Sekunden: gleich neu starten, sonst im naechsten Lauf
+        if neu_starten(tok, repo, rid, 20):
+            zeilen.append("Ausgleich: %s Lauf %s neu gestartet" % (repo, rid))
+        else:
+            az["offen"][str(rid)] = {"repo": repo, "zeit": now}
     return zeilen
 
 # ── Release-Warteschlange ──
@@ -839,11 +881,48 @@ def release_starten(tok, repo, tag, rel, versuche=0):
     schalten("Release gestartet: %s %s%s" % (repo, tag, " (zweiter Versuch)" if versuche else ""))
     return True
 
+if E["MODUS"] == "ausgleich":
+    # Freimeldung (API, Webhook workflow_job completed): nur die genannten Kandidaten pruefen,
+    # wenige Aufrufe (Runner-Liste, je Kandidat Lauf + Jobs). Schutzregeln wie im vollen Lauf.
+    try:
+        fm = json.loads(E["FREIMELDUNG"] or "{}")
+        tok = app_token()
+        api_runner = {r["name"]: r for r in seiten("/orgs/%s/actions/runners" % ORG, tok, "runners")}
+        for r in runner:
+            info = api_runner.get(r["name"], {})
+            r["online"] = info.get("status") == "online"
+            r["busy"] = bool(info.get("busy")) and r["online"]
+        for k in (fm.get("kandidaten") or [])[:3]:
+            repo, rid = str(k.get("repo", "")), int(k.get("run_id") or 0)
+            if not re.match(r"^[A-Za-z0-9._-]{1,100}$", repo) or rid <= 0: continue
+            lauf = api("/repos/%s/%s/actions/runs/%d" % (ORG, repo, rid), tok)
+            jobs = api("/repos/%s/%s/actions/runs/%d/jobs?filter=latest&per_page=100" % (ORG, repo, rid), tok)["jobs"]
+            lauf_jobs[rid] = (repo, lauf, jobs)
+        zeilen = ausgleich(tok, api_runner, runner, {"gh_platz": bool(fm.get("gh_platz"))})
+        log("Freimeldung %s: %d Kandidat(en)%s" % (fm.get("seite", "?"), len(lauf_jobs), "; " + "; ".join(zeilen) if zeilen else ", nichts zu tun"))
+        sys.exit(0)
+    except SystemExit: raise
+    except Exception as e:
+        log("Freimeldung: %s" % e, err=True)
+        sys.exit(1)
+
 try:
     tok = app_token()
     api_runner = {r["name"]: r for r in seiten("/orgs/%s/actions/runners" % ORG, tok, "runners")}
+    try: zustand = json.load(open(E["STATE"]))
+    except Exception: zustand = {}
+    # Stand aus dem Webhook (API); veraltet, nicht lesbar oder Abgleich faellig -> volle Abfrage
+    live_stand = None
+    if E["BERICHT_BASE"]:
+        try:
+            with urllib.request.urlopen(E["BERICHT_BASE"].rstrip("/") + "/api/github/actions-stand", timeout=10) as f:
+                live_stand = json.load(f)
+        except Exception as e:
+            log("Stand der API nicht lesbar: %s" % e)
+    abgleich_faellig = now - zustand.get("_abgleich", 0) >= int(E["ABGLEICH_MIN"]) * 60
+    voll_abfragen = abgleich_faellig or not (live_stand and live_stand.get("gueltig"))
     repos, aktive, n = [], set(), 1
-    while True:
+    while voll_abfragen:
         d = api("/orgs/%s/repos?per_page=100&page=%d" % (ORG, n), tok)
         repos += [x["name"] for x in d if not x.get("archived")]
         aktive |= {x["name"] for x in d if not x.get("archived") and x.get("pushed_at")
@@ -851,23 +930,40 @@ try:
         if len(d) < 100: break
         n += 1
 
-    try: zustand = json.load(open(E["STATE"]))
-    except Exception: zustand = {}
     dauern = zustand.setdefault("_dauern", {})
     for pfad, (et, daten) in (zustand.get("_etags") or {}).items(): etags[pfad] = (et, daten)
 
-    laeufe = laeufe_lesen(tok, repos, aktive)
-    laufend, wartend_liste = jobs_lesen(tok, laeufe, dauern)
-    eigen_laeufe = set(laeufe_eigen)
-    warteschlange = sorted(wartend_eigen, key=lambda w: -(w.get("wartezeit_s") or 0))[:15]
-    try:
-        letzte_jobs = letzte_pflegen(tok, zustand, laufend)
-    except Exception as e:
-        log("letzte Jobs: %s" % e, err=True); letzte_jobs = []
-    offen = sorted(lauf_zaehler.values(), key=lambda z: -(z["alter_s"] or 0))[:200]
-    wartend = len(wartend_liste)
-    stau = {"wartend": wartend, "lange": sum(1 for w in wartend_liste if (w.get("wartezeit_s") or 0) > int(E["STAU_S"])),
-            "aeltester_s": max([w.get("wartezeit_s") or 0 for w in wartend_liste], default=0)}
+    jobs_bericht, jobs_gelesen = None, None
+    if voll_abfragen:
+        jobs_gelesen = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        laeufe = laeufe_lesen(tok, repos, aktive)
+        laufend, wartend_liste = jobs_lesen(tok, laeufe, dauern)
+        eigen_laeufe = set(laeufe_eigen)
+        warteschlange = sorted(wartend_eigen, key=lambda w: -(w.get("wartezeit_s") or 0))[:15]
+        try:
+            letzte_jobs = letzte_pflegen(tok, zustand, laufend)
+        except Exception as e:
+            log("letzte Jobs: %s" % e, err=True); letzte_jobs = []
+        offen = sorted(lauf_zaehler.values(), key=lambda z: -(z["alter_s"] or 0))[:200]
+        wartend = len(wartend_liste)
+        wartezeiten = [w.get("wartezeit_s") or 0 for w in wartend_liste]
+        # Abgleich fuer die API: alle offenen Jobs der gelesenen Laeufe
+        jobs_bericht = [{"id": j["id"], "run_id": lauf["id"], "repo": repo, "privat": bool((lauf.get("repository") or {}).get("private", True)),
+                         "workflow": lauf.get("name", ""), "name": j.get("name", ""), "branch": lauf.get("head_branch", ""),
+                         "status": j["status"], "labels": j.get("labels", []), "runner": j.get("runner_name") or "",
+                         "url": j.get("html_url"), "erstellt": j.get("created_at"), "seit": j.get("started_at")}
+                        for repo, lauf, jobs in lauf_jobs.values() for j in jobs if j["status"] in ("queued", "in_progress")]
+        if live_stand is not None or abgleich_faellig: zustand["_abgleich"] = now
+        log("Abgleich: volle Abfrage (%s)" % ("faellig" if abgleich_faellig else "Stand der API veraltet/nicht lesbar"))
+    else:
+        # Stand aus dem Webhook: wartende Linux-Jobs fuer die Kaskade, Stau, macOS fuer die Releases
+        laeufe, laufend, eigen_laeufe, warteschlange, letzte_jobs, offen = [], {}, set(), [], [], []
+        el = live_stand.get("eigen_linux") or {}
+        wartend = int(el.get("wartend") or 0)
+        wartezeiten = [int(x) for x in (el.get("wartezeiten_s") or [])]
+        mac_laeuft[0] = int((live_stand.get("gh") or {}).get("mac_laufend") or 0)
+    stau = {"wartend": wartend, "lange": sum(1 for w in wartezeiten if w > int(E["STAU_S"])),
+            "aeltester_s": max(wartezeiten, default=0)}
 
     for r in runner:
         a = ctl(r, "is-active", r["unit"])
@@ -1036,7 +1132,7 @@ try:
         log("Release-Warteschlange: %s" % e, err=True)
 
     try:
-        for z in ausgleich(tok, zustand, api_runner, runner): log(z)
+        for z in ausgleich(tok, api_runner, runner): log(z)
     except Exception as e:
         log("Ausgleich: %s" % e, err=True)
 
@@ -1047,7 +1143,7 @@ try:
 
     # ── Bericht ans NOC: dreimal je Lauf, dazwischen frische Messung ──
     vorher = {}
-    for i in range(int(E["MESSUNGEN"])):
+    for i in range(int(E["MESSUNGEN"]) if voll_abfragen else 1):
         if i:
             time.sleep(int(E["MESS_S"]))
             # nur Jobs der laufenden Laeufe und der Laeufe mit offenen Jobs auf eigenen Runnern neu
@@ -1089,7 +1185,10 @@ try:
                                   "vm": vm})
         bericht_senden({"runner": eintraege, "cts": ctinfo, "wartend": wartend, "warteschlange": warteschlange, "letzte_jobs": letzte_jobs,
                         "trocken": TROCKEN, "letzter_schaltvorgang": letzter, "api_aufrufe": dict(calls),
-                        "release": release, "stau": stau, "offen": offen})
+                        "release": release, "stau": stau, "offen": offen,
+                        # ohne volle Abfrage: offen/letzte Jobs/Warteschlange behaelt die API (Webhook-Stand)
+                        "teil": not voll_abfragen,
+                        **({"jobs": jobs_bericht, "jobs_gelesen": jobs_gelesen} if i == 0 and jobs_bericht is not None else {})})
     log("API-Aufrufe in diesem Lauf: %d (davon 304: %d)" % (calls["gesamt"], calls["304"]))
     if stoerungen:
         # Unit failed -> Dienstwacht (WhatsApp Technik); geschaltet und berichtet ist schon
