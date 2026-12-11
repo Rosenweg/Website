@@ -714,7 +714,10 @@ def ausgleich_schritt(tok, az, api_runner, runner, lage):
     leer = {"linux": any(r["online"] and not r["busy"] for r in runner) and zahl("eigen-linux", "queued") == 0,
             "windows": any(r.get("status") == "online" and not r.get("busy") for r in win) and zahl("eigen-windows", "queued") == 0}
     gh_platz = gh_belegt < int(E["GITHUB_MAX"])
-    if lage is not None: gh_platz = bool(lage.get("gh_platz"))
+    if lage is not None:
+        gh_platz = bool(lage.get("gh_platz"))
+        # Freimeldung: lauf_jobs kennt nur die Kandidaten, die Belegung kommt aus dem API-Stand
+        gh_belegt = int(lage["gh_belegt"]) if lage.get("gh_belegt") is not None else "?"
     # 3. Kandidaten: oeffentliches Repo, Lauf mit Runner-Wahl, kein Job laeuft, ein Job wartet
     #    laenger als AUSGLEICH_WARTE_S auf der Seite, deren Gegenseite frei ist
     kand = []
@@ -739,7 +742,7 @@ def ausgleich_schritt(tok, az, api_runner, runner, lage):
             grund = None
             if art == "gh-linux" and leer["linux"]: grund = "eigener Linux-Runner frei"
             elif art == "gh-windows" and leer["windows"]: grund = "win-runner frei"
-            elif art in ("eigen-linux", "eigen-windows") and gh_platz: grund = "GitHub %d/%s belegt" % (gh_belegt, E["GITHUB_MAX"])
+            elif art in ("eigen-linux", "eigen-windows") and gh_platz: grund = "GitHub %s/%s belegt" % (gh_belegt, E["GITHUB_MAX"])
             if grund:
                 kand.append((alter, rid, repo, j["name"], art, grund)); break
     kand.sort(reverse=True)   # die am laengsten wartenden zuerst
@@ -925,7 +928,13 @@ if E["MODUS"] == "ausgleich":
             lauf = api("/repos/%s/%s/actions/runs/%d" % (ORG, repo, rid), tok)
             jobs = api("/repos/%s/%s/actions/runs/%d/jobs?filter=latest&per_page=100" % (ORG, repo, rid), tok)["jobs"]
             lauf_jobs[rid] = (repo, lauf, jobs)
-        zeilen = ausgleich(tok, api_runner, runner, {"gh_platz": bool(fm.get("gh_platz"))})
+        gh_belegt = None
+        try:
+            with urllib.request.urlopen(E["BERICHT_BASE"].rstrip("/") + "/api/github/actions-stand", timeout=10) as f:
+                gh_belegt = (json.load(f).get("gh") or {}).get("belegt")
+        except Exception as e:
+            log("Freimeldung: Stand der API nicht lesbar (%s), Belegung im Log fehlt" % e)
+        zeilen = ausgleich(tok, api_runner, runner, {"gh_platz": bool(fm.get("gh_platz")), "gh_belegt": gh_belegt})
         log("Freimeldung %s: %d Kandidat(en)%s" % (fm.get("seite", "?"), len(lauf_jobs), "; " + "; ".join(zeilen) if zeilen else ", nichts zu tun"))
         sys.exit(0)
     except SystemExit: raise
