@@ -97,6 +97,86 @@ test('Übernehmen: Kabel ersetzt, WLAN sammelt APs, Artwechsel beginnt neu', () 
   assert.deepEqual(w.uebernehmen(null, kabel(7)), [kabel(7)]);
 });
 
+// ─── VMs auf den PVE-Hosts ───────────────────────────────────────────
+
+const PSW = 'aa:00:00:00:00:09';
+const pveDevices = [...devices, {
+  mac: PSW, name: 'Server-Switch',
+  port_table: [
+    { port_idx: 1 }, { port_idx: 2, aggregated_by: 1 }, // LAG Host A
+    { port_idx: 3 }, { port_idx: 4, aggregated_by: 3 }, // LAG Host B
+    { port_idx: 5 }, { port_idx: 6, aggregated_by: 5 }, // LAG Host C
+    { port_idx: 9 },                                     // irgendein anderer Port
+    { port_idx: 26 },                                    // Uplink zu einem weiteren Switch
+  ],
+}];
+const pveClients = [
+  // Host A: Hostname passt zum Muster
+  { mac: '00:00:00:00:a0:01', is_wired: true, hostname: 'pve1.example.ch', ip: '10.0.3.20', sw_mac: PSW, sw_port: 1 },
+  // Host B: UniFi kennt ihn unter anderem Namen, gefunden über die IPv6-Kennung
+  { mac: '00:00:00:00:b0:01', is_wired: true, hostname: 'cloud.example.ch', ip: '10.0.3.21',
+    last_ipv6: ['2001:db8:9::21'], sw_mac: PSW, sw_port: 3 },
+  // Host C: Switch führt ihn gerade ohne sw_port, nur mit dem letzten Uplink
+  { mac: '00:00:00:00:c0:01', is_wired: true, hostname: 'pve3.example.ch', name: 'pve3',
+    last_uplink_mac: PSW, last_uplink_remote_port: 5 },
+  // eine VM, die nur "pve" im Namen trägt, ist kein Host
+  { mac: 'bc:24:11:00:00:99', is_wired: true, hostname: 'rtr-pve2', sw_mac: PSW, sw_port: 26 },
+];
+const PVE_OPT = { kennungen: ['2001:db8:9::21'] };
+const vmAn = (port, sw = PSW) => w.anschlussAus({ mac: 'bc:24:11:00:00:01', is_wired: true, sw_mac: sw, sw_port: port }, pveDevices);
+
+test('VM erkennen: QEMU/Q35 im Inventar oder Proxmox-MAC', () => {
+  assert.equal(w.istVm({ hersteller: 'QEMU', modell: 'Standard PC (Q35 + ICH9, 2009)', macs: { ens18: 'bc:24:11:36:12:38' } }), true);
+  assert.equal(w.istVm({ macs: { Ethernet: 'BC:24:11:6F:9C:FD' } }), true);   // Windows-Agent: nur MACs
+  assert.equal(w.istVm({ hersteller: 'LENOVO', modell: 'ThinkCentre', macs: { enp1s0: '11:22:33:44:55:66' } }), false);
+  assert.equal(w.istVm(null), false);
+});
+
+test('PVE-Hosts in den UniFi-Clients: Name nach Muster oder Kennung', () => {
+  assert.equal(w.istPveHost(pveClients[0], PVE_OPT), true);
+  assert.equal(w.istPveHost(pveClients[1], PVE_OPT), true);
+  assert.equal(w.istPveHost(pveClients[1], {}), false);           // ohne Kennung unbekannt
+  assert.equal(w.istPveHost(pveClients[2], PVE_OPT), true);
+  assert.equal(w.istPveHost(pveClients[3], PVE_OPT), false);      // rtr-pve2 ist eine VM
+  assert.equal(w.istPveHost({ mac: '00:00:00:00:d0:01', ip: '10.0.3.22' }, { kennungen: ['10.0.3.22'] }), true);
+  assert.equal(w.istPveHost({ mac: '00:00:00:00:d0:01' }, { kennungen: ['00:00:00:00:D0:01'] }), true);
+});
+
+test('PVE-Uplinks: Port jedes Hosts samt LAG-Partner, auch über den letzten Uplink', () => {
+  const ports = w.pveUplinks(pveClients, pveDevices, PVE_OPT).map((a) => `${a.geraet_mac}|${a.port}`).sort();
+  assert.deepEqual(ports, [1, 2, 3, 4, 5, 6].map((p) => `${PSW}|${p}`).sort());
+  assert.deepEqual(w.pveUplinks([], pveDevices, PVE_OPT), []);
+});
+
+test('VM zieht auf einen anderen PVE-Host um -> gleich, keine Sperre', () => {
+  const pve = w.pveUplinks(pveClients, pveDevices, PVE_OPT);
+  const e = w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(5), pve });
+  assert.equal(e.aktion, 'gleich');
+  assert.equal(e.pve, true);
+  // auch über den LAG-Partner und mit offener Abweichung von früher
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(1)], abweichung: vmAn(3), aktuell: vmAn(4), pve }).aktion, 'gleich');
+});
+
+test('VM an einem Port ausserhalb der PVE-Uplinks -> weiterhin sperren', () => {
+  const pve = w.pveUplinks(pveClients, pveDevices, PVE_OPT);
+  const e1 = w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(9), pve });
+  assert.equal(e1.aktion, 'vormerken');
+  const e2 = w.anschlussPruefen({ gelernt: [vmAn(3)], kandidat: e1.kandidat, aktuell: vmAn(9), pve });
+  assert.equal(e2.aktion, 'sperren');
+  // auch an einem anderen Switch, hinter dem weitere VMs hängen
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(26), pve }).aktion, 'vormerken');
+});
+
+test('Gelernt an einem Nicht-PVE-Port: Umzug an einen PVE-Uplink bleibt eine Abweichung', () => {
+  const pve = w.pveUplinks(pveClients, pveDevices, PVE_OPT);
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(9)], aktuell: vmAn(3), pve }).aktion, 'vormerken');
+});
+
+test('Ohne pve (keine VM) zählt nur der gelernte Port', () => {
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(5) }).aktion, 'vormerken');
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(5), pve: null }).aktion, 'vormerken');
+});
+
 // ─── Doppelte Station ───────────────────────────────────────────────
 const T0 = Date.parse('2026-11-26T10:00:00Z');
 const MIN = 60 * 1000;

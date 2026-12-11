@@ -9,6 +9,10 @@
  *    einem anderen auf, wird sie gesperrt, bis Technik den neuen Anschluss
  *    übernimmt. Wer eine Station heimlich ab- und anderswo wieder ansteckt
  *    — oder ein fremdes Gerät mit ihrer MAC —, fällt so auf.
+ *    Ausnahme VMs: eine Station, die als VM auf den Proxmox-Hosts läuft,
+ *    zieht mit der VM zwischen den Hosts um und kommt dann über den Uplink
+ *    eines anderen Hosts. Die Uplinks aller PVE-Hosts gelten für sie
+ *    gemeinsam als ein Anschluss; an jedem anderen Port wird sie gesperrt.
  *
  * 2. Doppelte Station: Melden sich zwei Geräte mit demselben Token, sieht
  *    man das an den Lebenszeichen: zwei Absender (Adresse oder Startzeit),
@@ -75,6 +79,72 @@ function anschlussAus(client, devices) {
   };
 }
 
+// ─── VMs auf den Proxmox-Hosts ───────────────────────────────────────
+
+// Proxmox vergibt VM-MACs aus seinem eigenen Bereich (OUI bc:24:11).
+const PROXMOX_OUI = 'bc:24:11';
+
+/**
+ * Läuft die Station als VM? Aus dem Inventar: Hersteller/Modell, wie sie
+ * der Agent aus DMI liest (QEMU, "Standard PC (Q35 + ICH9)"), oder eine
+ * MAC aus dem Proxmox-Bereich — Windows-Agenten melden nur die MACs.
+ */
+function istVm(hardware) {
+  if (!hardware) return false;
+  const text = `${hardware.hersteller || ''} ${hardware.modell || ''}`;
+  if (/\b(qemu|kvm)\b|q35|i440fx/i.test(text)) return true;
+  return stationsMacs(hardware).some((m) => m.startsWith(`${PROXMOX_OUI}:`));
+}
+
+const erstesLabel = (n) => String(n || '').trim().toLowerCase().split('.')[0];
+
+/**
+ * Ist dieser UniFi-Client ein PVE-Host? Ja, wenn der Hostname oder der Name
+ * in UniFi (erstes Label) zum Muster passt (Vorgabe pve1, pve2 …), oder wenn
+ * eine der Kennungen (MAC, IPv4/IPv6, Hostname) zu ihm passt — für Hosts,
+ * die UniFi unter anderem Namen führt.
+ */
+function istPveHost(client, { kennungen = [], muster = /^pve\d*$/i } = {}) {
+  if (!client) return false;
+  const namen = [client.hostname, client.name].filter(Boolean);
+  if (muster && namen.some((n) => muster.test(erstesLabel(n)))) return true;
+  if (!kennungen.length) return false;
+  const eigen = new Set([
+    normMac(client.mac), client.ip, client.last_ip,
+    ...(client.ipv6_addresses || []), ...(client.last_ipv6 || []),
+    ...namen, ...namen.map(erstesLabel),
+  ].filter(Boolean).map((x) => String(x).trim().toLowerCase()));
+  return kennungen.some((k) => eigen.has(String(k).trim().toLowerCase()));
+}
+
+/**
+ * Die Uplink-Ports aller PVE-Hosts, als Anschlüsse wie anschlussAus — dazu
+ * die übrigen Ports eines LAG (UniFi meldet den Host am ersten Port des
+ * Bündels). Ein Host, den der Switch gerade nicht am Port führt (sw_port
+ * fehlt), zählt mit seinem letzten Uplink.
+ */
+function pveUplinks(clients, devices, optionen) {
+  const liste = [];
+  const dazu = (a) => {
+    if (a && !liste.some((x) => anschlussSchluessel(x) === anschlussSchluessel(a))) liste.push(a);
+  };
+  for (const c of clients || []) {
+    if (!c.is_wired || !istPveHost(c, optionen)) continue;
+    const swMac = c.sw_mac || c.last_uplink_mac;
+    const port = c.sw_port ?? c.last_uplink_remote_port;
+    if (!swMac || port == null) continue;
+    const a = anschlussAus({ ...c, is_wired: true, sw_mac: swMac, sw_port: port }, devices);
+    dazu(a);
+    const { geraet } = geraetName(devices, swMac);
+    for (const p of geraet?.port_table || []) {
+      if (Number(p.aggregated_by) === Number(port)) {
+        dazu(anschlussAus({ ...c, is_wired: true, sw_mac: swMac, sw_port: p.port_idx }, devices));
+      }
+    }
+  }
+  return liste;
+}
+
 const anschlussSchluessel = (a) => (a ? `${a.art}|${normMac(a.geraet_mac)}|${a.port ?? ''}` : '');
 
 function anschlussText(a) {
@@ -97,15 +167,20 @@ const BESTAETIGUNGEN = 2;
  *   kandidat:   {anschluss, mal} — fremder Anschluss, noch nicht bestätigt
  *   abweichung: fremder Anschluss, für den schon gesperrt wurde
  *   aktuell:    wo sie jetzt hängt (anschlussAus), oder null
+ *   pve:        nur bei einer VM: die Uplinks aller PVE-Hosts (pveUplinks).
+ *               Ist sie an einem davon gelernt, gilt jeder davon als gleich
+ *               (pve: true im Ergebnis) — die VM ist nur umgezogen.
  *
  * aktion: 'unbekannt' | 'lernen' | 'gleich' | 'vormerken' | 'sperren' | 'bleibt'
  */
-function anschlussPruefen({ gelernt, kandidat, abweichung, aktuell }) {
+function anschlussPruefen({ gelernt, kandidat, abweichung, aktuell, pve }) {
   if (!aktuell) return { aktion: 'unbekannt' };
   const k = anschlussSchluessel(aktuell);
   const liste = Array.isArray(gelernt) ? gelernt : [];
   if (!liste.length) return { aktion: 'lernen' };
   if (liste.some((g) => anschlussSchluessel(g) === k)) return { aktion: 'gleich' };
+  const pveSet = new Set((pve || []).map(anschlussSchluessel));
+  if (pveSet.has(k) && liste.some((g) => pveSet.has(anschlussSchluessel(g)))) return { aktion: 'gleich', pve: true };
   if (abweichung && anschlussSchluessel(abweichung) === k) return { aktion: 'bleibt' };
   const mal = kandidat && anschlussSchluessel(kandidat.anschluss) === k ? (kandidat.mal || 0) + 1 : 1;
   if (mal >= BESTAETIGUNGEN) {
@@ -203,7 +278,7 @@ function quelleText(q) {
 }
 
 module.exports = {
-  stationsMacs, clientFinden, anschlussAus, anschlussSchluessel, anschlussText, listeText,
+  stationsMacs, clientFinden, istVm, istPveHost, pveUplinks, PROXMOX_OUI, anschlussAus, anschlussSchluessel, anschlussText, listeText,
   anschlussPruefen, uebernehmen, BESTAETIGUNGEN,
   absenderGruppen, doppelteErkennen, quelleText, BOOT_TOLERANZ_MS,
 };

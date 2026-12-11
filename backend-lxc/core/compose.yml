@@ -62,6 +62,12 @@ services:
       # Übergang über den öffentlichen DashCast-Empfänger.
       # CAST_APP_ID: "XXXXXXXX"   (hier oder in .env — hier gesetzt schlüge es .env)
       CAST_WAECHTER_SEKUNDEN: "45"
+      # Anschluss-Wächter: Stations-VMs ziehen zwischen pve1/pve2/pve3 um; die
+      # Uplinks aller PVE-Hosts gelten für sie als ein Anschluss. Die Hosts
+      # sucht die API in den UniFi-Clients per Name (pve1 …, STATION_PVE_MUSTER)
+      # und zusätzlich über diese Kennungen — pve2 führt UniFi unter einem
+      # anderen Hostnamen, deshalb auch die Adressen.
+      STATION_PVE_HOSTS: "100.64.2.20 100.64.2.21 100.64.2.22 2a02:16a:1400:9::20 2a02:16a:1400:9::21 2a02:16a:1400:9::22"
       CAST_FREMD_MINUTEN: "20"
       # Kiosk-Fernseher (Rosenweg/rosenweg-tv-kiosk, role 'kiosk' auf /stationen):
       # STATION_PIN_KEY verschlüsselt die Kiosk-PINs, damit Technik sie auf /stationen
