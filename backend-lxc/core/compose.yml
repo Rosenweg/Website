@@ -62,6 +62,12 @@ services:
       # Übergang über den öffentlichen DashCast-Empfänger.
       # CAST_APP_ID: "XXXXXXXX"   (hier oder in .env — hier gesetzt schlüge es .env)
       CAST_WAECHTER_SEKUNDEN: "45"
+      # Anschluss-Wächter: Stations-VMs ziehen zwischen pve1/pve2/pve3 um; diese
+      # Ports gelten für sie gemeinsam als ein Anschluss ("<switch-mac>:<port>").
+      # Fest eingetragen, nicht aus UniFi-Namen abgeleitet (fälschbar). PoE-Switch1
+      # R9 Heizungsraum: pve1 Port 1+2, pve2 Port 3+4, pve3 Port 5+6 (je LAG).
+      # Leer = keine Ausnahme für VMs.
+      STATION_PVE_PORTS: "ac:8b:a9:bf:37:cd:1 ac:8b:a9:bf:37:cd:2 ac:8b:a9:bf:37:cd:3 ac:8b:a9:bf:37:cd:4 ac:8b:a9:bf:37:cd:5 ac:8b:a9:bf:37:cd:6"
       CAST_FREMD_MINUTEN: "20"
       # Kiosk-Fernseher (Rosenweg/rosenweg-tv-kiosk, role 'kiosk' auf /stationen):
       # STATION_PIN_KEY verschlüsselt die Kiosk-PINs, damit Technik sie auf /stationen

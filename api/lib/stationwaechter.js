@@ -9,6 +9,11 @@
  *    einem anderen auf, wird sie gesperrt, bis Technik den neuen Anschluss
  *    übernimmt. Wer eine Station heimlich ab- und anderswo wieder ansteckt
  *    — oder ein fremdes Gerät mit ihrer MAC —, fällt so auf.
+ *    Ausnahme VMs: eine Station, die als VM auf den Proxmox-Hosts läuft,
+ *    zieht mit der VM zwischen den Hosts um und kommt dann über den Uplink
+ *    eines anderen Hosts. Die Uplinks aller PVE-Hosts (fest konfiguriert)
+ *    gelten für sie gemeinsam als ein Anschluss; an jedem anderen Port wird
+ *    sie gesperrt.
  *
  * 2. Doppelte Station: Melden sich zwei Geräte mit demselben Token, sieht
  *    man das an den Lebenszeichen: zwei Absender (Adresse oder Startzeit),
@@ -75,6 +80,43 @@ function anschlussAus(client, devices) {
   };
 }
 
+// ─── VMs auf den Proxmox-Hosts ───────────────────────────────────────
+
+// Proxmox vergibt VM-MACs aus seinem eigenen Bereich (OUI bc:24:11).
+const PROXMOX_OUI = 'bc:24:11';
+
+/**
+ * Läuft die Station als VM? Aus dem Inventar: Hersteller/Modell, wie sie
+ * der Agent aus DMI liest (QEMU, "Standard PC (Q35 + ICH9)"), oder eine
+ * MAC aus dem Proxmox-Bereich — Windows-Agenten melden nur die MACs.
+ */
+function istVm(hardware) {
+  if (!hardware) return false;
+  const text = `${hardware.hersteller || ''} ${hardware.modell || ''}`;
+  if (/\b(qemu|kvm)\b|q35|i440fx/i.test(text)) return true;
+  return stationsMacs(hardware).some((m) => m.startsWith(`${PROXMOX_OUI}:`));
+}
+
+/**
+ * Die Uplink-Ports der PVE-Hosts, fest aus der Konfiguration
+ * (STATION_PVE_PORTS: "<switch-mac>:<port>", durch Komma oder Leerzeichen
+ * getrennt). Bewusst nicht aus Namen oder Adressen in UniFi abgeleitet: die
+ * legt jedes Gerät selbst fest — eines, das sich "pve1" nennt, machte sonst
+ * seinen Büro-Port zum PVE-Uplink. Ein LAG-Partner zählt nur, wenn er
+ * ebenfalls in der Liste steht. Ungültige Einträge fallen weg; leere Liste
+ * = keine Ausnahme für VMs.
+ */
+function pveUplinks(konfig, devices) {
+  const liste = [];
+  for (const eintrag of String(konfig || '').split(/[\s,]+/).filter(Boolean)) {
+    const m = /^((?:[0-9a-f]{2}:){5}[0-9a-f]{2}):(\d+)$/i.exec(eintrag.trim());
+    if (!m) continue;
+    const a = anschlussAus({ mac: '', is_wired: true, sw_mac: m[1], sw_port: Number(m[2]) }, devices);
+    if (a && !liste.some((x) => anschlussSchluessel(x) === anschlussSchluessel(a))) liste.push({ ...a, mac: null });
+  }
+  return liste;
+}
+
 const anschlussSchluessel = (a) => (a ? `${a.art}|${normMac(a.geraet_mac)}|${a.port ?? ''}` : '');
 
 function anschlussText(a) {
@@ -97,15 +139,20 @@ const BESTAETIGUNGEN = 2;
  *   kandidat:   {anschluss, mal} — fremder Anschluss, noch nicht bestätigt
  *   abweichung: fremder Anschluss, für den schon gesperrt wurde
  *   aktuell:    wo sie jetzt hängt (anschlussAus), oder null
+ *   pve:        nur bei einer VM: die Uplinks aller PVE-Hosts (pveUplinks).
+ *               Ist sie an einem davon gelernt, gilt jeder davon als gleich
+ *               (pve: true im Ergebnis) — die VM ist nur umgezogen.
  *
  * aktion: 'unbekannt' | 'lernen' | 'gleich' | 'vormerken' | 'sperren' | 'bleibt'
  */
-function anschlussPruefen({ gelernt, kandidat, abweichung, aktuell }) {
+function anschlussPruefen({ gelernt, kandidat, abweichung, aktuell, pve }) {
   if (!aktuell) return { aktion: 'unbekannt' };
   const k = anschlussSchluessel(aktuell);
   const liste = Array.isArray(gelernt) ? gelernt : [];
   if (!liste.length) return { aktion: 'lernen' };
   if (liste.some((g) => anschlussSchluessel(g) === k)) return { aktion: 'gleich' };
+  const pveSet = new Set((pve || []).map(anschlussSchluessel));
+  if (pveSet.has(k) && liste.some((g) => pveSet.has(anschlussSchluessel(g)))) return { aktion: 'gleich', pve: true };
   if (abweichung && anschlussSchluessel(abweichung) === k) return { aktion: 'bleibt' };
   const mal = kandidat && anschlussSchluessel(kandidat.anschluss) === k ? (kandidat.mal || 0) + 1 : 1;
   if (mal >= BESTAETIGUNGEN) {
@@ -203,7 +250,7 @@ function quelleText(q) {
 }
 
 module.exports = {
-  stationsMacs, clientFinden, anschlussAus, anschlussSchluessel, anschlussText, listeText,
+  stationsMacs, clientFinden, istVm, pveUplinks, PROXMOX_OUI, anschlussAus, anschlussSchluessel, anschlussText, listeText,
   anschlussPruefen, uebernehmen, BESTAETIGUNGEN,
   absenderGruppen, doppelteErkennen, quelleText, BOOT_TOLERANZ_MS,
 };

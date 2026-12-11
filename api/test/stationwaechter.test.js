@@ -97,6 +97,80 @@ test('Übernehmen: Kabel ersetzt, WLAN sammelt APs, Artwechsel beginnt neu', () 
   assert.deepEqual(w.uebernehmen(null, kabel(7)), [kabel(7)]);
 });
 
+// ─── VMs auf den PVE-Hosts ───────────────────────────────────────────
+
+const PSW = 'aa:00:00:00:00:09';
+const pveDevices = [...devices, {
+  mac: PSW, name: 'Server-Switch',
+  port_table: [
+    { port_idx: 1 }, { port_idx: 2, aggregated_by: 1 }, // LAG Host A
+    { port_idx: 3 }, { port_idx: 4, aggregated_by: 3 }, // LAG Host B
+    { port_idx: 5 }, { port_idx: 6, aggregated_by: 5 }, // LAG Host C
+    { port_idx: 9 },                                     // irgendein anderer Port
+    { port_idx: 26 },                                    // Uplink zu einem weiteren Switch
+  ],
+}];
+// fest konfiguriert: Hosts an 1, 3, 5 samt LAG-Partnern 2 und 4 — Port 6 fehlt absichtlich
+const PVE_KONFIG = `${PSW}:1, ${PSW}:2 ${PSW}:3,${PSW}:4  ${PSW}:5 kaputt aa:bb:99`;
+const vmAn = (port, sw = PSW) => w.anschlussAus({ mac: 'bc:24:11:00:00:01', is_wired: true, sw_mac: sw, sw_port: port }, pveDevices);
+
+test('VM erkennen: QEMU/Q35 im Inventar oder Proxmox-MAC', () => {
+  assert.equal(w.istVm({ hersteller: 'QEMU', modell: 'Standard PC (Q35 + ICH9, 2009)', macs: { ens18: 'bc:24:11:36:12:38' } }), true);
+  assert.equal(w.istVm({ macs: { Ethernet: 'BC:24:11:6F:9C:FD' } }), true);   // Windows-Agent: nur MACs
+  assert.equal(w.istVm({ hersteller: 'LENOVO', modell: 'ThinkCentre', macs: { enp1s0: '11:22:33:44:55:66' } }), false);
+  assert.equal(w.istVm(null), false);
+});
+
+test('PVE-Uplinks nur aus der festen Liste; LAG-Partner nur, wenn eingetragen; Ungültiges fällt weg', () => {
+  const ports = w.pveUplinks(PVE_KONFIG, pveDevices).map((a) => `${a.geraet_mac}|${a.port}`);
+  assert.deepEqual(ports, [1, 2, 3, 4, 5].map((p) => `${PSW}|${p}`));
+  assert.equal(w.pveUplinks(PVE_KONFIG, pveDevices)[0].geraet_name, 'Server-Switch');
+  assert.equal(w.pveUplinks(`${PSW.toUpperCase()}:7`, pveDevices)[0].geraet_mac, PSW);
+  assert.deepEqual(w.pveUplinks('', pveDevices), []);
+  assert.deepEqual(w.pveUplinks(undefined, pveDevices), []);
+});
+
+test('Keine Liste -> Funktion aus, VM-Umzug wird wie bisher gesperrt', () => {
+  const pve = w.pveUplinks('', pveDevices);
+  const e1 = w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(5), pve });
+  assert.equal(e1.aktion, 'vormerken');
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(3)], kandidat: e1.kandidat, aktuell: vmAn(5), pve }).aktion, 'sperren');
+});
+
+test('LAG-Partner, der nicht in der Liste steht, gilt nicht', () => {
+  const pve = w.pveUplinks(PVE_KONFIG, pveDevices);
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(6), pve }).aktion, 'vormerken');
+});
+
+test('VM zieht auf einen anderen PVE-Host um -> gleich, keine Sperre', () => {
+  const pve = w.pveUplinks(PVE_KONFIG, pveDevices);
+  const e = w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(5), pve });
+  assert.equal(e.aktion, 'gleich');
+  assert.equal(e.pve, true);
+  // auch über den LAG-Partner und mit offener Abweichung von früher
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(1)], abweichung: vmAn(3), aktuell: vmAn(4), pve }).aktion, 'gleich');
+});
+
+test('VM an einem Port ausserhalb der PVE-Uplinks -> weiterhin sperren', () => {
+  const pve = w.pveUplinks(PVE_KONFIG, pveDevices);
+  const e1 = w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(9), pve });
+  assert.equal(e1.aktion, 'vormerken');
+  const e2 = w.anschlussPruefen({ gelernt: [vmAn(3)], kandidat: e1.kandidat, aktuell: vmAn(9), pve });
+  assert.equal(e2.aktion, 'sperren');
+  // auch an einem anderen Switch, hinter dem weitere VMs hängen
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(26), pve }).aktion, 'vormerken');
+});
+
+test('Gelernt an einem Nicht-PVE-Port: Umzug an einen PVE-Uplink bleibt eine Abweichung', () => {
+  const pve = w.pveUplinks(PVE_KONFIG, pveDevices);
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(9)], aktuell: vmAn(3), pve }).aktion, 'vormerken');
+});
+
+test('Ohne pve (keine VM) zählt nur der gelernte Port', () => {
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(5) }).aktion, 'vormerken');
+  assert.equal(w.anschlussPruefen({ gelernt: [vmAn(3)], aktuell: vmAn(5), pve: null }).aktion, 'vormerken');
+});
+
 // ─── Doppelte Station ───────────────────────────────────────────────
 const T0 = Date.parse('2026-11-26T10:00:00Z');
 const MIN = 60 * 1000;

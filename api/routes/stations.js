@@ -1291,6 +1291,11 @@ const ANSCHLUSS_WER = 'Anschluss-Wächter';
 // Kabel und WLAN (routes/stationen-v2.js -> hardware.macs); ein PC ohne
 // Agent hat keine und wird unten wie bisher übersprungen.
 const ANSCHLUSS_OHNE = ['laptop', 'chromecast'];
+// VMs ziehen zwischen den Proxmox-Hosts um; deren Uplinks gelten gemeinsam
+// als ihr Anschluss (lib/stationwaechter.js, pveUplinks). Die Ports stehen fest
+// in STATION_PVE_PORTS ("<switch-mac>:<port>" …) — nie aus Namen/Adressen in
+// UniFi, die ein Gerät selbst wählt. Leer = keine Ausnahme für VMs.
+const PVE_PORTS = process.env.STATION_PVE_PORTS || '';
 let anschlussStand = { zuletzt: null, ergebnis: null, fehler: null };
 let anschlussLaeuft = null;
 
@@ -1334,7 +1339,8 @@ async function anschlussAbgleichDurchfuehren() {
 }
 
 async function anschlussAbgleichSchreiben(clients, devices) {
-  const ergebnis = { geprueft: 0, im_netz: 0, gelernt: [], gesperrt: [] };
+  const pve = waechter.pveUplinks(PVE_PORTS, devices);
+  const ergebnis = { geprueft: 0, im_netz: 0, gelernt: [], gesperrt: [], pve_uplinks: pve.map(waechter.anschlussText) };
   // Nur, was fest steht. Windows-Rechner ohne Agent haben kein Inventar mit
   // MACs (sie kommen aus dem AD) und fallen unten heraus; ein Laptop wandert von Raum zu Raum und nach Hause —
   // an einen Anschluss binden hiesse, ihn bei jedem neuen AP zu sperren.
@@ -1350,6 +1356,7 @@ async function anschlussAbgleichSchreiben(clients, devices) {
     ergebnis.im_netz += 1;
     const e = waechter.anschlussPruefen({
       gelernt: st.anschluss, kandidat: st.anschluss_kandidat, abweichung: st.anschluss_abweichung, aktuell,
+      pve: waechter.istVm(st.hardware) ? pve : null,
     });
     const jetzt = JSON.stringify(aktuell);
     if (e.aktion === 'lernen') {
@@ -1366,8 +1373,9 @@ async function anschlussAbgleichSchreiben(clients, devices) {
         `UPDATE stations SET anschluss_kandidat = NULL, anschluss_abweichung = NULL,
                 anschluss_jetzt = $2, anschluss_jetzt_am = NOW() WHERE id = $1`, [st.id, jetzt]);
       if (st.anschluss_abweichung) {
-        await ereignis(st.id, 'anschluss-zurueck', ANSCHLUSS_WER,
-          `wieder am gelernten Anschluss ${waechter.anschlussText(aktuell)}`);
+        await ereignis(st.id, 'anschluss-zurueck', ANSCHLUSS_WER, e.pve
+          ? `VM an PVE-Uplink ${waechter.anschlussText(aktuell)} — gilt als gelernter Anschluss`
+          : `wieder am gelernten Anschluss ${waechter.anschlussText(aktuell)}`);
       }
     } else if (e.aktion === 'vormerken') {
       await pool.query(
