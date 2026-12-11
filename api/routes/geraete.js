@@ -1,9 +1,12 @@
 // ═══════════════════════════════════════════════════════════════════
-// GERÄTE (Rosenweg Anlagen «Geräte») — Shelly schalten, Zeitpläne
+// GERÄTE (Rosenweg Anlagen «Geräte») — Shelly voll, Sensoren, Zeitpläne
 // ═══════════════════════════════════════════════════════════════════
-//   GET    /api/geraete                        sichtbare Geräte mit Stand
-//   GET    /api/geraete/:id                    ein Gerät mit Zeitplänen
-//   POST   /api/geraete/:id/schalten           { an: bool }
+//   GET    /api/geraete                        sichtbare Geräte mit Stand und Komponenten
+//   GET    /api/geraete/:id                    ein Gerät mit Komponenten und Zeitplänen
+//   POST   /api/geraete/:id/schalten           { an: bool }  (Hauptschalter, nur typ schalter)
+//   POST   /api/geraete/:id/komponenten/:key   schalter { an } · licht { an?, helligkeit? }
+//                                              rollladen { aktion: auf|zu|stopp|position, position? }
+//                                              skript { laufen }  (Skripte nur Technik)
 //   GET    /api/geraete/:id/zeitplaene
 //   POST   /api/geraete/:id/zeitplaene          { tage:[1..7], zeit:"HH:MM", aktion:"an"|"aus", aktiv }
 //   PUT    /api/geraete/:id/zeitplaene/:zid
@@ -23,7 +26,8 @@ function geraeteRouter(deps = {}) {
   const register = deps.register || g.ladeRegister();
   const byId = new Map(register.geraete.map(x => [x.id, x]));
   const pool = deps.pool || require('../lib/db').pool;
-  const stand = deps.stand || g.neuerStand();
+  const stand = deps.stand || g.neuerStand({ register });
+  const bedienen = deps.bedienen || ((geraet, komp, body, user) => g.bedienen(geraet, komp, body, user));
   const setzen = deps.setzen || ((geraet, an) => g.setzen(geraet, an));
   const auth = deps.authMiddleware || require('../middleware/auth').authMiddleware;
   const rateLimitGuard = deps.rateLimitGuard || (() => ({ ok: true }));
@@ -85,6 +89,7 @@ function geraeteRouter(deps = {}) {
 
   router.post('/:id/schalten', auth, express.json({ limit: '1kb' }), kartenVermerk, geraetZugriff, grenze('schalten', 120), async (req, res) => {
     const x = req.geraet;
+    if (x.typ !== 'schalter') return res.status(400).json({ error: 'Dieses Gerät hat keinen Schalter.' });
     const an = req.body?.an;
     if (typeof an !== 'boolean') return res.status(400).json({ error: 'an: true oder false' });
     let alt = null;
@@ -101,11 +106,37 @@ function geraeteRouter(deps = {}) {
     res.json({ ok: true, an });
   });
 
+  router.post('/:id/komponenten/:key', auth, express.json({ limit: '1kb' }), kartenVermerk, geraetZugriff, grenze('schalten', 120), async (req, res) => {
+    const x = req.geraet;
+    const key = String(req.params.key || '');
+    if (x.quelle !== 'shelly2' || !require('../lib/geraete-komponenten').KEY_RE.test(key)) return res.status(404).json({ error: 'Komponente nicht gefunden' });
+    let komp;
+    try {
+      komp = g.komponentenFuer(x, await stand.lesen(x), req.user).find(c => c.key === key);
+    } catch (e) { return fehler(res, e, 'komponente'); }
+    if (!komp) return res.status(404).json({ error: 'Komponente nicht gefunden' });
+    const body = req.body || {};
+    const text = () => require('../lib/geraete-komponenten').befehlText(komp, body);
+    let r;
+    try {
+      r = await bedienen(x, komp, body, req.user);
+    } catch (e) {
+      console.error(`[geraete] Bedienen ${x.id} ${key}:`, e.message);
+      await protokollieren(req, { aktion: 'bedienen-fehlgeschlagen', ziel: `${x.id}/${key}`, neu: text(), detail: `${x.name} · ${komp.name}` });
+      return res.status(502).json({ error: 'Das Gerät hat nicht geantwortet.' });
+    }
+    if (r.fehler) return res.status(r.status || 400).json({ error: r.fehler });
+    stand.vergessen(x.id);
+    await protokollieren(req, { aktion: 'bedient', ziel: `${x.id}/${key}`, neu: text(), detail: `${x.name} · ${komp.name}` });
+    res.json({ ok: true });
+  });
+
   router.get('/:id/zeitplaene', auth, geraetZugriff, grenze('lesen', 1200), async (req, res) => {
     try { res.json({ zeitplaene: await zeitplaene(req.geraet.id) }); } catch (e) { fehler(res, e, 'zeitplaene'); }
   });
 
   router.post('/:id/zeitplaene', auth, express.json({ limit: '2kb' }), geraetZugriff, grenze('aendern', 120), async (req, res) => {
+    if (req.geraet.typ !== 'schalter') return res.status(400).json({ error: 'Dieses Gerät hat keinen Schalter.' });
     const p = g.zeitplanPruefen(req.body);
     if (p.fehler) return res.status(400).json({ error: p.fehler });
     try {
