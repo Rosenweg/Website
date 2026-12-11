@@ -3011,6 +3011,115 @@ def apps_release():
     return _apps_einspielen(schluessel, plattform, f"{repo}@{tag}", version_soll=tag_version)
 
 
+# ─── Fremde Apps im Katalog automatisch aktuell halten (Stefan 11.12.2026) ───────────────
+# WhatsApp verweigert alte Fassungen nach einigen Wochen, der Play Store ist auf den geteilten
+# Telefonen gesperrt. Der Workflow .github/workflows/fremd-apk.yml (Rosenweg/Website, taeglich)
+# holt die APK beim Hersteller und schickt sie hierher. Anmeldung wie bei /api/apps/release mit
+# dem OIDC-Token von GitHub Actions, kein Geheimnis. Angenommen wird nur:
+#   - von genau diesem Workflow auf main (Zeitplan oder von Hand gestartet),
+#   - fuer ein Paket aus apk.FREMDE_SIGNATUREN, das die Technik auf /smartphones angelegt hat
+#     (die CI nimmt nie selbst eine App in den Katalog auf; Gruppen und "aktiv" bleiben),
+#   - mit dem Signer-Zertifikat des Herstellers und einer neueren Fassung als der im Katalog.
+FREMD_REPO = "Rosenweg/Website"
+FREMD_WORKFLOW = "Rosenweg/Website/.github/workflows/fremd-apk.yml@refs/heads/main"
+
+
+def _fremd_ci(paket):
+    """None, wenn der Aufrufer der Workflow fremd-apk.yml auf main ist, sonst die Fehlerantwort."""
+    claims = _github_oidc(_bearer() or "")
+    if not claims:
+        return jsonify({"error": "kein gueltiges GitHub-OIDC-Token"}), 401
+    if (claims.get("repository") != FREMD_REPO or claims.get("repository_owner") != "Rosenweg"
+            or claims.get("ref") != "refs/heads/main"
+            or claims.get("job_workflow_ref") != FREMD_WORKFLOW
+            or claims.get("event_name") not in ("schedule", "workflow_dispatch")):
+        app.logger.warning("apps: fremde APK abgewiesen: %s %s %s %s", claims.get("repository"), claims.get("ref"),
+                           claims.get("job_workflow_ref"), claims.get("event_name"))
+        return jsonify({"error": "nur der Workflow fremd-apk.yml auf main"}), 403
+    if paket not in apk.FREMDE_SIGNATUREN:
+        return jsonify({"error": "dieses Paket ist keine zugelassene fremde App"}), 404
+    return None
+
+
+@app.get("/api/apps/fremd/<paket>")
+def apps_fremd_stand(paket):
+    """Stand im Katalog, damit der Workflow eine unveraenderte APK nicht hochlaedt."""
+    deny = _fremd_ci(paket)
+    if deny:
+        return deny
+    conn = db.connect()
+    try:
+        r = conn.execute("SELECT sha256, version_code, version_name FROM telefon_apps WHERE paket = ? AND art = 'apk'",
+                         (paket,)).fetchone()
+    finally:
+        conn.close()
+    if not r:
+        return jsonify({"error": "nicht im Katalog: zuerst auf /smartphones anlegen"}), 404
+    return jsonify({"paket": paket, "sha256": r["sha256"], "version_code": r["version_code"],
+                    "version_name": r["version_name"]})
+
+
+@app.post("/api/apps/fremd/<paket>")
+def apps_fremd_einspielen(paket):
+    """APK des Herstellers (Rohdaten im Body) in den Katalog der geteilten Telefone."""
+    deny = _fremd_ci(paket)
+    if deny:
+        return deny
+    os.makedirs(TELEFON_APPS_DIR, exist_ok=True)
+    tmp = os.path.join(TELEFON_APPS_DIR, f"{paket}-{os.urandom(8).hex()}.tmp")
+    h, n = hashlib.sha256(), 0
+    try:
+        with open(tmp, "wb") as out:
+            while True:
+                stueck = request.stream.read(1024 * 1024)
+                if not stueck:
+                    break
+                n += len(stueck)
+                if n > TELEFON_APK_MAX:
+                    return jsonify({"error": "zu gross"}), 413
+                h.update(stueck)
+                out.write(stueck)
+        sha = h.hexdigest()
+        soll = request.headers.get("X-Sha256", "").lower()
+        if not soll or not hmac.compare_digest(sha, soll):
+            return jsonify({"error": "Pruefsumme (X-Sha256) passt nicht: unvollstaendig uebertragen?"}), 400
+        if _apk_zertifikat_sha256(tmp) != apk.FREMDE_SIGNATUREN[paket]:
+            app.logger.warning("apps: fremde APK %s mit falscher Signatur abgewiesen", paket)
+            return jsonify({"error": "nicht mit dem Schluessel des Herstellers signiert"}), 400
+        p, vcode, vname = _apk_manifest(tmp)
+        if p != paket or not vcode:
+            return jsonify({"error": "Paketname oder Fassung im APK passt nicht"}), 400
+        conn = db.connect()
+        try:
+            r = conn.execute("SELECT apk_datei, sha256, version_code FROM telefon_apps WHERE paket = ? AND art = 'apk'",
+                             (paket,)).fetchone()
+            if not r:
+                return jsonify({"error": "nicht im Katalog: zuerst auf /smartphones anlegen"}), 404
+            if r["sha256"] == sha or (r["version_code"] or 0) >= vcode:
+                # gleich oder aelter: Android nimmt ohnehin keine aeltere Fassung
+                return jsonify({"ok": True, "unveraendert": True, "version_name": vname})
+            datei = f"{paket}-{sha[:12]}.apk"
+            os.replace(tmp, os.path.join(TELEFON_APPS_DIR, datei))
+            conn.execute("UPDATE telefon_apps SET apk_datei=?, sha256=?, groesse=?, version_code=?, version_name=?, "
+                         "updated_at=datetime('now') WHERE paket=?", (datei, sha, n, vcode, vname, paket))
+            conn.commit()
+            if r["apk_datei"] and r["apk_datei"] != datei:
+                try:
+                    os.remove(os.path.join(TELEFON_APPS_DIR, r["apk_datei"]))
+                except OSError:
+                    pass
+        finally:
+            conn.close()
+        app.logger.info("apps: fremde APK %s %s im Katalog", paket, vname)
+        adb_updater.anstossen()
+        return jsonify({"ok": True, "paket": paket, "sha256": sha, "version_name": vname, "version_code": vcode})
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 # ─── Versionsstand der Apps auf den Geraeten (NOC, Stefan 27.11.2026) ─────────────────────
 # Die Updater der Apps (Kotlin: commons-rosenweg updater >= 0.1.6, Flutter-Desktop: rosenweg_basis
 # RosenwegAktualisierung) melden bei jeder Pruefung, welche Rosenweg-Apps in welcher Fassung
@@ -3308,6 +3417,12 @@ def telefon_app_apk_hochladen(paket):
         os.replace(tmp, os.path.join(TELEFON_APPS_DIR, datei))
         # versionCode/-Name aus dem Manifest: der adb-Updater vergleicht danach
         _p, vcode, vname = apk.manifest(os.path.join(TELEFON_APPS_DIR, datei))
+        if paket in apk.FREMDE_SIGNATUREN and (
+                _p != paket or apk.zertifikat_sha256(os.path.join(TELEFON_APPS_DIR, datei)) != apk.FREMDE_SIGNATUREN[paket]):
+            # fremde App (WhatsApp): nur die echte Datei des Herstellers
+            if datei != r["apk_datei"]:
+                os.remove(os.path.join(TELEFON_APPS_DIR, datei))
+            return jsonify({"error": "nicht die APK des Herstellers (Paket oder Signatur passt nicht)"}), 400
         conn.execute("UPDATE telefon_apps SET apk_datei=?, sha256=?, groesse=?, version_code=?, version_name=?, "
                      "updated_at=datetime('now') WHERE paket=?",
                      (datei, sha, len(daten), vcode if _p == paket else None, vname if _p == paket else None, paket))
