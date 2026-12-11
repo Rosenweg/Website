@@ -28,10 +28,9 @@
       ]
     },
     {
-      "id": "licht-elektro-r9",
-      "name": "Licht Elektro Unterverteilung",
+      "id": "warmwasserpumpe-r9",
+      "name": "Warmwasserpumpe",
       "haus": "R9",
-      "ort": "Elektroraum",
       "typ": "schalter",
       "quelle": "shelly2",
       "host": "100.64.90.248",
