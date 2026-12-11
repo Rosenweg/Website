@@ -7,6 +7,18 @@ import hashlib
 # SHA-256 des Rosenweg-Release-Zertifikats (alle Rosenweg-Apps)
 SIGNATUR_SHA256 = "7b3bac26e82b6103546b96861dcf1bb89b3239424ff11fdf684975cf78c5a5ae"
 
+# Fremde Apps im Katalog der geteilten Telefone (Stefan 11.12.2026: WhatsApp fuer die Technik).
+# Paket -> SHA-256 des Signer-Zertifikats des Herstellers. Nur diese fremden Pakete nimmt die
+# Anlage von der CI an (POST /api/apps/fremd/<paket>), und nur mit genau dieser Signatur.
+FREMDE_SIGNATUREN = {
+    "com.whatsapp": "3987d043d10aefaf5a8710b3671418fe57e0e19b653c9df82558feb5ffce5d44",
+}
+
+
+def signatur_soll(paket):
+    """Erwartetes Signer-Zertifikat eines Pakets: Hersteller bei fremden Apps, sonst Rosenweg."""
+    return FREMDE_SIGNATUREN.get(paket, SIGNATUR_SHA256)
+
 
 def zertifikat_sha256(pfad):
     """SHA-256 des ersten Signer-Zertifikats aus dem APK-Signaturblock (v2/v3), sonst None.

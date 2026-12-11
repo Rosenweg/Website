@@ -1,0 +1,60 @@
+# Fremde Apps im Katalog der geteilten Telefone aktuell halten (Stefan 11.12.2026).
+#
+# WhatsApp verweigert alte Fassungen nach einigen Wochen, der Play Store ist auf den geteilten
+# Telefonen gesperrt. Dieser Workflow holt taeglich die APK direkt beim Hersteller und schickt
+# sie an die Anlage (POST /api/apps/fremd/<paket>, pbx/api/app.py). Anmeldung ohne Geheimnis mit
+# dem OIDC-Token von GitHub Actions; die Anlage nimmt nur diesen Workflow auf main an, prueft
+# Paketname und Signatur des Herstellers und uebernimmt nur neuere Fassungen. Die Zeile im
+# Katalog (Gruppen, aktiv) legt die Technik auf /smartphones an; die CI aendert sie nicht.
+#
+# Der Dateiname ist Teil der Pruefung auf der Anlage (FREMD_WORKFLOW): nicht umbenennen.
+name: Fremde APKs
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: fremd-apk
+  cancel-in-progress: false
+
+jobs:
+  whatsapp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PAKET: com.whatsapp
+      QUELLE: https://www.whatsapp.com/android/current/WhatsApp.apk
+      ANLAGE: https://pbx.rosenweg4303.ch
+    steps:
+      - name: APK beim Hersteller holen
+        run: |
+          set -euo pipefail
+          curl -sSfL --retry 3 --max-time 900 -A "Mozilla/5.0 (Linux; Android 13)" -o app.apk "$QUELLE"
+          [ "$(head -c 2 app.apk)" = PK ] || { echo "::error::keine APK erhalten"; exit 1; }
+          echo "SHA=$(sha256sum app.apk | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          ls -l app.apk
+
+      - name: An die Anlage schicken, wenn neu
+        run: |
+          set -euo pipefail
+          antwort=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://pbx.rosenweg4303.ch/api/apps")
+          token=$(printf '%s' "$antwort" | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+          [ -n "$token" ] || { echo "::error::OIDC-Token nicht erhalten"; exit 1; }
+          echo "::add-mask::$token"
+          stand=$(curl -sS --fail-with-body --max-time 60 -H "Authorization: Bearer $token" "$ANLAGE/api/apps/fremd/$PAKET")
+          echo "Katalog: $stand"
+          if printf '%s' "$stand" | grep -q "\"sha256\":[[:space:]]*\"$SHA\""; then
+            echo "Unveraendert, nichts zu tun."; exit 0
+          fi
+          curl -sS --fail-with-body --retry 2 --max-time 1800 \
+            -H "Authorization: Bearer $token" -H "X-Sha256: $SHA" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary @app.apk "$ANLAGE/api/apps/fremd/$PAKET"
+          echo

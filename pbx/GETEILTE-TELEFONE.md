@@ -189,6 +189,28 @@ Im pbx-Admin unter „Geteilte Telefone“:
   funktionsfähig, der Rosenweg Launcher zeigt es nicht. Für alles aus Punkt 1
   und 2 oben.
 
+## Fremde Apps im Katalog: WhatsApp (11.12.2026)
+
+Der Katalog nimmt auch Apps anderer Hersteller. Rosenweg Gerät installiert sie beim Abgleich
+selbst (Prüfsumme aus dem Katalog); der Play Store bleibt gesperrt.
+
+| App | Paket | Gruppen | persönlich | Stand |
+|---|---|---|---|---|
+| WhatsApp | `com.whatsapp` | `technik` | nein | Rosenweg-Nummer, die auch das WhatsApp-Gateway nutzt |
+
+- **Nicht persönlich:** Die Daten bleiben beim Abmelden auf dem Telefon, die App wird nur
+  ausgeblendet. Würde WhatsApp bei jeder Abmeldung gelöscht, müsste die Nummer bei jeder
+  Anmeldung neu registriert werden, und jede neue Registrierung trennt die verknüpften Geräte –
+  also auch das Gateway. Aus demselben Grund die Nummer nur auf **einem** geteilten Telefon
+  einrichten.
+- **Updates:** WhatsApp verweigert alte Fassungen nach einigen Wochen. Der Workflow
+  `.github/workflows/fremd-apk.yml` holt täglich die APK bei `whatsapp.com` und schickt sie an
+  `POST /api/apps/fremd/com.whatsapp`. Die Anlage nimmt sie nur von diesem Workflow auf `main`
+  (OIDC, kein Geheimnis), nur mit dem Signer-Zertifikat des Herstellers
+  (`apk.FREMDE_SIGNATUREN`) und nur als neuere Fassung. Gruppen und «aktiv» ändert die CI nie;
+  eine neue fremde App braucht einen Eintrag in `FREMDE_SIGNATUREN` und eine Zeile auf /smartphones.
+- **Von Hand:** auf /smartphones bei der Zeile «APK» wählen; auch dort gilt die Signaturprüfung.
+
 ## Flutter-Apps aus dem Register im Katalog (27.11.2026)
 
 Apps aus `apps-register.json`, Abschnitt `apps` (Flutter, eigenes Repo), dürfen in den
@@ -727,7 +749,7 @@ Telefon (Rosenweg Gerät, Vpn.java) ──WireGuard UDP 51830──► wg-contro
 - **Freigeschaltet für alle geteilten Telefone seit 11.12.2026** (Stefan): `PBX_VPN_NUR` ist auf
   CT 220 auskommentiert (vorher nur 2103). Draussen getestet ist der Weg noch nicht.
 
-#### WLAN ausser Haus im abgemeldeten Zustand (Entscheide 11.12.2026, noch nicht gebaut)
+#### WLAN ausser Haus im abgemeldeten Zustand (Entscheide 11.12.2026, gebaut in Gerät 1.4-rosenweg.92)
 
 Die geteilten Telefone haben keine SIM. Abgemeldet zeigt der Sperrbildschirm keine WLAN-Auswahl,
 und die Karten-Anmeldung braucht die Anlage. Ausser Haus in einem unbekannten WLAN (oder nach

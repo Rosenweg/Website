@@ -200,15 +200,16 @@ def apk_pruefen(pfad, paket, sha_soll, vcode_soll):
             h.update(stueck)
     if not sha_soll or not hmac.compare_digest(h.hexdigest(), sha_soll.lower()):
         return "SHA-256 passt nicht zum Katalog"
-    if apk.zertifikat_sha256(pfad) != apk.SIGNATUR_SHA256:
-        return "nicht mit dem Rosenweg-Schluessel signiert"
+    signatur = apk.signatur_soll(paket)   # fremde Apps (WhatsApp): Zertifikat des Herstellers
+    if apk.zertifikat_sha256(pfad) != signatur:
+        return "nicht mit dem erwarteten Schluessel signiert"
     p, vcode, _ = apk.manifest(pfad)
     if p != paket or vcode != vcode_soll:
         return f"Manifest passt nicht ({p} {vcode})"
     signer = shutil.which("apksigner")
     if signer:   # kryptografische Pruefung (Debian-Paket apksigner)
         r = subprocess.run([signer, "verify", "--print-certs", pfad], capture_output=True, text=True, timeout=120)
-        if r.returncode != 0 or f"SHA-256 digest: {apk.SIGNATUR_SHA256}" not in r.stdout:
+        if r.returncode != 0 or f"SHA-256 digest: {signatur}" not in r.stdout:
             return "apksigner: Signatur ungueltig"
     return None
 
