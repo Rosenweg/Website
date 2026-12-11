@@ -721,6 +721,12 @@ def ausgleich_schritt(tok, az, api_runner, runner, lage):
         if (lauf.get("head_repository") or {}).get("full_name", "") != (lauf.get("repository") or {}).get("full_name"): continue
         if not any(re.search(r"(^|/ )wahl( /|$)", j["name"]) for j in jobs): continue
         if any(j["status"] == "in_progress" for j in jobs): continue
+        # nur PR-Laeufe (11.12.2026: ein neu gestarteter alter Deploy-Lauf von main baute aeltere
+        # :latest-Images) und nur, solange ausser version/wahl noch nichts gelaufen ist - ein
+        # Neustart wiederholt sonst fertige Arbeit
+        if lauf.get("event") != "pull_request": continue
+        if any(j["status"] == "completed" and j.get("conclusion") != "skipped"
+               and not re.search(r"(^|/ )(wahl|version)( /|$)", j["name"]) for j in jobs): continue
         for j in jobs:
             if j["status"] != "queued" or not j.get("created_at"): continue
             alter = now - iso(j["created_at"])
