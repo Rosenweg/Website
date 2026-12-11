@@ -17,7 +17,33 @@ env:
   ISP_IMAGE: ghcr.io/rosenweg/rosenweg-isp
   STWEG_IMAGE: ghcr.io/rosenweg/rosenweg-stweg
 
+# Nur der neueste Stand von main baut :latest (11.12.2026: ein neu gestarteter alter Lauf
+# ueberschrieb :latest mit aelterem Code). Ein neuer Push bricht den laufenden ab; ein Lauf,
+# dessen Commit nicht mehr HEAD von main ist (Neustart, Nachzuegler), pusht nur :<sha>.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  aktuell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      latest: ${{ steps.p.outputs.latest }}
+    steps:
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/${{ github.repository }}/commits/main" --jq .sha)
+          if [ "$head" = "${{ github.sha }}" ]; then
+            echo "latest=true" >> "$GITHUB_OUTPUT"; echo "${{ github.sha }} ist HEAD von main: :latest"
+          else
+            echo "latest=false" >> "$GITHUB_OUTPUT"; echo "::warning::${{ github.sha }} ist nicht mehr HEAD von main ($head): nur :<sha>, kein :latest"
+          fi
+
   # Runner-Wahl (Rosenweg/rosenweg-basis, runner-wahl.yml): privat immer eigene,
   # oeffentlich eigener frei -> eigene, sonst GitHub mit Platz, sonst kuerzere
   # Warteschlange; Forks nie. macOS bleibt bei GitHub.
@@ -31,7 +57,7 @@ jobs:
     # GitHub-Runner: das API-Image darf nicht hinter den App-Builds auf den
     # eigenen Runnern warten (Sicherheitsfixes muessen sofort raus)
     runs-on: ${{ fromJSON(needs.wahl.outputs.linux) }}
-    needs: wahl
+    needs: [wahl, aktuell]
     permissions:
       contents: read
       packages: write
@@ -52,13 +78,13 @@ jobs:
           file: ./api/Dockerfile
           push: true
           tags: |
-            ${{ env.API_IMAGE }}:latest
+            ${{ needs.aktuell.outputs.latest == 'true' && format('{0}:latest', env.API_IMAGE) || '' }}
             ${{ env.API_IMAGE }}:${{ github.sha }}
 
   build-website:
     # Runner-Wahl: eigener Runner wenn frei, sonst GitHub
     runs-on: ${{ fromJSON(needs.wahl.outputs.linux) }}
-    needs: wahl
+    needs: [wahl, aktuell]
     permissions:
       contents: read
       packages: write
@@ -78,12 +104,12 @@ jobs:
           context: .
           push: true
           tags: |
-            ${{ env.WEBSITE_IMAGE }}:latest
+            ${{ needs.aktuell.outputs.latest == 'true' && format('{0}:latest', env.WEBSITE_IMAGE) || '' }}
             ${{ env.WEBSITE_IMAGE }}:${{ github.sha }}
 
   build-isp:
     runs-on: ${{ fromJSON(needs.wahl.outputs.linux) }}
-    needs: wahl
+    needs: [wahl, aktuell]
     permissions:
       contents: read
       packages: write
@@ -104,12 +130,12 @@ jobs:
           file: ./Dockerfile.isp
           push: true
           tags: |
-            ${{ env.ISP_IMAGE }}:latest
+            ${{ needs.aktuell.outputs.latest == 'true' && format('{0}:latest', env.ISP_IMAGE) || '' }}
             ${{ env.ISP_IMAGE }}:${{ github.sha }}
 
   build-stweg:
     runs-on: ${{ fromJSON(needs.wahl.outputs.linux) }}
-    needs: wahl
+    needs: [wahl, aktuell]
     permissions:
       contents: read
       packages: write
@@ -130,13 +156,13 @@ jobs:
           file: ./Dockerfile.stweg
           push: true
           tags: |
-            ${{ env.STWEG_IMAGE }}:latest
+            ${{ needs.aktuell.outputs.latest == 'true' && format('{0}:latest', env.STWEG_IMAGE) || '' }}
             ${{ env.STWEG_IMAGE }}:${{ github.sha }}
 
   build-energy-collector:
     # Runner-Wahl: eigener Runner wenn frei, sonst GitHub
     runs-on: ${{ fromJSON(needs.wahl.outputs.linux) }}
-    needs: wahl
+    needs: [wahl, aktuell]
     permissions:
       contents: read
       packages: write
@@ -156,12 +182,12 @@ jobs:
           context: ./energy-collector
           push: true
           tags: |
-            ${{ env.ENERGY_IMAGE }}:latest
+            ${{ needs.aktuell.outputs.latest == 'true' && format('{0}:latest', env.ENERGY_IMAGE) || '' }}
             ${{ env.ENERGY_IMAGE }}:${{ github.sha }}
 
   build-syslog-collector:
     runs-on: ${{ fromJSON(needs.wahl.outputs.linux) }}
-    needs: wahl
+    needs: [wahl, aktuell]
     permissions:
       contents: read
       packages: write
@@ -181,12 +207,12 @@ jobs:
           context: ./syslog-collector
           push: true
           tags: |
-            ${{ env.SYSLOG_IMAGE }}:latest
+            ${{ needs.aktuell.outputs.latest == 'true' && format('{0}:latest', env.SYSLOG_IMAGE) || '' }}
             ${{ env.SYSLOG_IMAGE }}:${{ github.sha }}
 
   build-journal-remote:
     runs-on: ${{ fromJSON(needs.wahl.outputs.linux) }}
-    needs: wahl
+    needs: [wahl, aktuell]
     permissions:
       contents: read
       packages: write
@@ -206,12 +232,12 @@ jobs:
           context: ./journal-remote
           push: true
           tags: |
-            ${{ env.JOURNAL_IMAGE }}:latest
+            ${{ needs.aktuell.outputs.latest == 'true' && format('{0}:latest', env.JOURNAL_IMAGE) || '' }}
             ${{ env.JOURNAL_IMAGE }}:${{ github.sha }}
 
   build-whatsapp-bot:
     runs-on: ${{ fromJSON(needs.wahl.outputs.linux) }}
-    needs: wahl
+    needs: [wahl, aktuell]
     permissions:
       contents: read
       packages: write
@@ -232,12 +258,12 @@ jobs:
           file: ./whatsapp-bot/Dockerfile
           push: true
           tags: |
-            ${{ env.WHATSAPP_BOT_IMAGE }}:latest
+            ${{ needs.aktuell.outputs.latest == 'true' && format('{0}:latest', env.WHATSAPP_BOT_IMAGE) || '' }}
             ${{ env.WHATSAPP_BOT_IMAGE }}:${{ github.sha }}
 
   build-shelly-emulator:
     runs-on: ${{ fromJSON(needs.wahl.outputs.linux) }}
-    needs: wahl
+    needs: [wahl, aktuell]
     permissions:
       contents: read
       packages: write
@@ -257,5 +283,5 @@ jobs:
           context: ./shelly-emulator
           push: true
           tags: |
-            ${{ env.SHELLY_EMULATOR_IMAGE }}:latest
+            ${{ needs.aktuell.outputs.latest == 'true' && format('{0}:latest', env.SHELLY_EMULATOR_IMAGE) || '' }}
             ${{ env.SHELLY_EMULATOR_IMAGE }}:${{ github.sha }}
