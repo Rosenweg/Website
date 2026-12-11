@@ -15,6 +15,20 @@
 #   ANDROID_KEY_PASSWORD      Passwort des Schluessels
 # Fehlen sie, endet der Lauf gruen mit einem Hinweis (kein Release).
 #
+# Google Play (play: true, nur fuer die Apps, die Stefan fuer Play freigegeben hat): im selben
+# Gradle-Lauf zusaetzlich das AAB der Play-Fassung (play_aufgabe, bei den Fossify-Forks der Flavor
+# gplay: ohne Rosenweg Updater, Play-heikle Rechte per src/gplay/AndroidManifest.xml entfernt).
+# Apps ohne Flavors (z.B. rosenweg-anmeldung) setzen play_argumente: -ProsenwegPlay=true, dann baut
+# ein eigener Gradle-Lauf das AAB (play_aufgabe :app:bundleRelease, play_ordner .../bundle/release).
+# Geprueft: eine Datei, Rosenweg-Signatur (= Upload-Schluessel, Google signiert mit dem hochgeladenen
+# Rosenweg-Schluessel), Paketname, keine Rechte aus play_verboten, keine Updater-Klasse. Das AAB liegt
+# 30 Tage als Artefakt <repo>-play am Lauf (fuer den ersten Upload von Hand). Der Job play laedt es
+# dann als Entwurf (play_status) in die Spur play_spur hoch, mit dem Dienstkonto aus dem Org-Secret
+#   PLAY_DIENSTKONTO_JSON     Schluessel (JSON) von play-upload@rosenweg.iam.gserviceaccount.com
+# Fehlt das Secret oder gibt es die App in der Play Console noch nicht (bzw. hat das Dienstkonto dort
+# keine Rechte), endet der Job mit einer Warnung statt einem Fehler. Wie das Release selbst nur, wenn
+# sich die Version geaendert hat (neuer Tag).
+#
 # Der Gradle-Build liest die Signatur aus SIGNING_STORE_FILE, SIGNING_STORE_PASSWORD,
 # SIGNING_KEY_ALIAS und SIGNING_KEY_PASSWORD (so in den Fossify-Forks, app/build.gradle.kts).
 # Vorbereitung (JDK, Gradle, Rosenweg-Pakete): die lokale Action .github/actions/vorbereiten
@@ -31,7 +45,7 @@
 #     release:
 #       if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
 #       uses: Rosenweg/Website/.github/workflows/android-release.yml@main
-#       with: { paket: ch.rosenweg4303.calendar }
+#       with: { paket: ch.rosenweg4303.calendar, play: true }
 #       secrets: inherit
 name: Android-Release
 
@@ -64,6 +78,36 @@ on:
         description: Workflow, der ein Release an /apps schickt (leer = keiner)
         type: string
         default: apps.yml
+      play:
+        description: Beim Release zusaetzlich ein AAB fuer Google Play bauen (ohne Rosenweg Updater) und als Entwurf hochladen
+        type: boolean
+        default: false
+      play_aufgabe:
+        description: Gradle-Aufgabe fuer das Play-AAB (Fossify-Forks - Flavor gplay)
+        type: string
+        default: ":app:bundleGplayRelease"
+      play_argumente:
+        description: >-
+          Gradle-Argumente fuer die Play-Fassung (z.B. -ProsenwegPlay=true bei Apps ohne Flavors). Gesetzt =
+          AAB in einem eigenen Gradle-Lauf (die Eigenschaft gilt sonst auch fuer die APK); leer = im selben Lauf
+        type: string
+        default: ""
+      play_ordner:
+        description: Wo das AAB landet
+        type: string
+        default: app/build/outputs/bundle/gplayRelease
+      play_verboten:
+        description: Rechte, die im Play-AAB nicht vorkommen duerfen (Leerzeichen getrennt)
+        type: string
+        default: REQUEST_INSTALL_PACKAGES QUERY_ALL_PACKAGES MANAGE_EXTERNAL_STORAGE
+      play_spur:
+        description: Play-Spur fuer den Upload (internal, alpha, beta, production)
+        type: string
+        default: internal
+      play_status:
+        description: Status des Play-Releases (draft solange die App in Play nie veroeffentlicht wurde, sonst completed)
+        type: string
+        default: draft
 
 permissions:
   contents: write
@@ -88,6 +132,9 @@ jobs:
     runs-on: ${{ fromJSON(needs.wahl.outputs.linux) }}
     needs: wahl
     timeout-minutes: 45
+    outputs:
+      los: ${{ steps.v.outputs.los }}
+      name: ${{ steps.v.outputs.name }}
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
@@ -155,17 +202,26 @@ jobs:
       - uses: ./.github/actions/vorbereiten
         if: steps.v.outputs.los == 'true'
 
-      - name: Release-APK bauen und signieren
+      - name: Release-APK (und Play-AAB) bauen und signieren
         if: steps.v.outputs.los == 'true'
         env:
           AUFGABE: ${{ inputs.aufgabe }}
+          # play: true - AAB im selben Gradle-Lauf (spart einen zweiten Start und die Konfiguration),
+          # mit play_argumente in einem eigenen Lauf
+          PLAY_AUFGABE: ${{ inputs.play && inputs.play_aufgabe || '' }}
+          PLAY_ARGUMENTE: ${{ inputs.play_argumente }}
         run: |
           set -euo pipefail
           ks="$RUNNER_TEMP/rosenweg.jks"
           printf '%s' "$KS_B64" | base64 -d > "$ks"
-          SIGNING_STORE_FILE="$ks" SIGNING_STORE_PASSWORD="$KS_PASS" \
-          SIGNING_KEY_ALIAS="$KEY_ALIAS" SIGNING_KEY_PASSWORD="$KEY_PASS" \
+          export SIGNING_KEY_ALIAS="$KEY_ALIAS" SIGNING_KEY_PASSWORD="$KEY_PASS"
+          export SIGNING_STORE_FILE="$ks" SIGNING_STORE_PASSWORD="$KS_PASS"
+          if [ -n "$PLAY_AUFGABE" ] && [ -n "$PLAY_ARGUMENTE" ]; then
             ./gradlew --no-configuration-cache $AUFGABE
+            ./gradlew --no-configuration-cache $PLAY_ARGUMENTE $PLAY_AUFGABE
+          else
+            ./gradlew --no-configuration-cache $AUFGABE $PLAY_AUFGABE
+          fi
           rm -f "$ks"
 
       - name: APK pruefen (eine Datei, Signatur, Paket, Version)
@@ -188,10 +244,64 @@ jobs:
           [ "$ist" = "$soll" ] || { echo "::error::Signatur passt nicht zum Rosenweg-Schluessel (SHA-256 $ist)"; exit 1; }
           badging=$("$bt/aapt2" dump badging "$apk" | head -n 1)
           echo "$badging"
-          echo "$badging" | grep -q "name='$PAKET'" || { echo "::error::Paketname ist nicht $PAKET"; exit 1; }
-          echo "$badging" | grep -q "versionName='${{ steps.v.outputs.name }}'" || { echo "::error::versionName der APK passt nicht zu ${{ steps.v.outputs.name }}"; exit 1; }
+          grep -q "name='$PAKET'" <<<"$badging" || { echo "::error::Paketname ist nicht $PAKET"; exit 1; }
+          grep -q "versionName='${{ steps.v.outputs.name }}'" <<<"$badging" || { echo "::error::versionName der APK passt nicht zu ${{ steps.v.outputs.name }}"; exit 1; }
           echo "apk=$apk" >> "$GITHUB_OUTPUT"
           sha256sum "$apk"
+
+      - name: Play-AAB pruefen (eine Datei, Signatur, Paket, ohne Updater)
+        if: steps.v.outputs.los == 'true' && inputs.play
+        id: aab
+        env:
+          ORDNER: ${{ inputs.play_ordner }}
+          PAKET: ${{ inputs.paket }}
+          SOLL: ${{ inputs.signatur_sha256 }}
+          VERBOTEN: ${{ inputs.play_verboten }}
+          NAME: ${{ steps.v.outputs.name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          aabs=("$ORDNER"/*.aab)
+          [ ${#aabs[@]} -eq 1 ] || { echo "::error::Erwartet genau ein AAB in $ORDNER, gefunden: ${#aabs[@]} (${aabs[*]:-})"; exit 1; }
+          aab="${aabs[0]}"
+          # AAB = JAR-Signatur (v1); Google signiert die ausgelieferten APKs mit dem hochgeladenen Schluessel
+          kt=keytool; [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/keytool" ] && kt="$JAVA_HOME/bin/keytool"
+          ist=$("$kt" -printcert -jarfile "$aab" | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ': ' | tr 'A-F' 'a-f')
+          soll=$(printf '%s' "$SOLL" | tr -d ': ' | tr 'A-F' 'a-f')
+          [ "$ist" = "$soll" ] || { echo "::error::AAB ist nicht mit dem Rosenweg-Schluessel signiert (SHA-256 '$ist')"; exit 1; }
+          # Manifest und Dex in ein Temp-Verzeichnis entpacken und die Dateien pruefen: kein
+          # "unzip | grep -q" (mit pipefail bricht grep -q beim ersten Treffer ab, unzip bekommt SIGPIPE,
+          # die Pipeline gilt als fehlgeschlagen - ein Treffer wuerde so uebersehen).
+          inhalt="$RUNNER_TEMP/aab-inhalt"; rm -rf "$inhalt"; mkdir -p "$inhalt"
+          unzip -q -o "$aab" 'base/manifest/AndroidManifest.xml' 'base/dex/*.dex' -d "$inhalt"
+          # Manifest im AAB ist Protobuf: Namen stehen als Klartext darin
+          manifest=$(strings "$inhalt/base/manifest/AndroidManifest.xml")
+          grep -qF "$PAKET" <<<"$manifest" || { echo "::error::Paketname ist nicht $PAKET"; exit 1; }
+          grep -qF "$NAME" <<<"$manifest" || { echo "::error::versionName $NAME fehlt im AAB"; exit 1; }
+          fehler=0
+          for recht in $VERBOTEN; do
+            if grep -q "android.permission.$recht" <<<"$manifest"; then
+              echo "::error::$recht im Play-AAB (src/gplay/AndroidManifest.xml: tools:node=\"remove\")"; fehler=1
+            fi
+          done
+          if grep -rlaq 'ch/rosenweg4303/updater/RosenwegUpdater' "$inhalt/base/dex"; then
+            echo "::error::Rosenweg Updater im Play-AAB (Modul ch.rosenweg4303:updater fuer gplay ausschliessen)"; fehler=1
+          fi
+          rm -rf "$inhalt"
+          [ $fehler -eq 0 ] || exit 1
+          ziel="$RUNNER_TEMP/play"; mkdir -p "$ziel"
+          cp "$aab" "$ziel/${GITHUB_REPOSITORY#*/}-$NAME-play.aab"
+          sha256sum "$ziel"/*.aab
+          echo "ordner=$ziel" >> "$GITHUB_OUTPUT"
+
+      # Fuer den Job play und fuer den ersten Upload von Hand in der Play Console
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.v.outputs.los == 'true' && inputs.play
+        with:
+          name: ${{ github.event.repository.name }}-play
+          path: ${{ steps.aab.outputs.ordner }}/*.aab
+          if-no-files-found: error
+          retention-days: 30
 
       - name: GitHub-Release anlegen
         if: steps.v.outputs.los == 'true'
@@ -214,3 +324,73 @@ jobs:
           TAG: ${{ steps.v.outputs.tag }}
           WF: ${{ inputs.apps_workflow }}
         run: gh workflow run "$WF" -R "$GITHUB_REPOSITORY" --ref "$TAG"
+
+  # Google Play (play: true): das AAB als Entwurf in die Spur play_spur hochladen. Laeuft nur nach
+  # einem neuen Release (Version geaendert) und nur kurz auf ubuntu-latest. Vorher pruefen, ob das
+  # Dienstkonto die App in Play sieht: Gibt es sie dort noch nicht (Stefan legt sie in der Play
+  # Console an und macht den ersten Upload von Hand mit dem Artefakt <repo>-play), nur Warnung.
+  # Ohne changesNotSentForReview: die Aenderungen gehen normal in die Pruefung.
+  play:
+    needs: release
+    if: ${{ !cancelled() && inputs.play && needs.release.result == 'success' && needs.release.outputs.los == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Dienstkonto und App in Play pruefen
+        id: konto
+        env:
+          PLAY_DIENSTKONTO_JSON: ${{ secrets.PLAY_DIENSTKONTO_JSON }}
+          PAKET: ${{ inputs.paket }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PLAY_DIENSTKONTO_JSON:-}" ]; then
+            echo "::warning::Kein PLAY_DIENSTKONTO_JSON (Org-Secret fuer dieses Repo freigeben): AAB liegt nur als Artefakt bereit."
+            echo "da=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          umask 077
+          key="$RUNNER_TEMP/play-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$PLAY_DIENSTKONTO_JSON" | jq -r .private_key > "$key"
+          email=$(printf '%s' "$PLAY_DIENSTKONTO_JSON" | jq -r .client_email)
+          b64url() { openssl base64 -e -A | tr '+/' '-_' | tr -d '='; }
+          jetzt=$(date +%s)
+          kopf=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)
+          inhalt=$(jq -cn --arg iss "$email" --argjson iat "$jetzt" \
+            '{iss:$iss,scope:"https://www.googleapis.com/auth/androidpublisher",aud:"https://oauth2.googleapis.com/token",iat:$iat,exp:($iat+600)}' | b64url)
+          sig=$(printf '%s.%s' "$kopf" "$inhalt" | openssl dgst -sha256 -sign "$key" | b64url)
+          token=$(curl -fsS --retry 3 -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
+            --data-urlencode "assertion=$kopf.$inhalt.$sig" https://oauth2.googleapis.com/token | jq -r .access_token)
+          [ -n "$token" ] && [ "$token" != null ] || { echo "::error::Anmeldung des Dienstkontos $email bei Google fehlgeschlagen"; exit 1; }
+          echo "::add-mask::$token"
+          api="https://androidpublisher.googleapis.com/androidpublisher/v3/applications/$PAKET/edits"
+          code=$(curl -sS -o "$RUNNER_TEMP/edit.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Content-Length: 0' "$api")
+          case "$code" in
+            200)
+              # nur Probe: Bearbeitung gleich wieder verwerfen, den Upload macht die Action
+              id=$(jq -r .id "$RUNNER_TEMP/edit.json")
+              curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $token" "$api/$id" || true
+              echo "da=true" >> "$GITHUB_OUTPUT" ;;
+            404|403)
+              echo "::warning::$PAKET: App in der Play Console noch nicht angelegt oder $email hat dort keine Rechte (HTTP $code). Erster Upload von Hand mit dem Artefakt ${GITHUB_REPOSITORY#*/}-play."
+              jq -r '.error.message // empty' "$RUNNER_TEMP/edit.json" || true
+              echo "da=false" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::Play-API antwortet HTTP $code"; cat "$RUNNER_TEMP/edit.json" || true; exit 1 ;;
+          esac
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.konto.outputs.da == 'true'
+        with:
+          name: ${{ github.event.repository.name }}-play
+          path: play
+
+      - uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        if: steps.konto.outputs.da == 'true'
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_DIENSTKONTO_JSON }}
+          packageName: ${{ inputs.paket }}
+          releaseFiles: play/*.aab
+          releaseName: ${{ needs.release.outputs.name }}
+          track: ${{ inputs.play_spur }}
+          status: ${{ inputs.play_status }}
