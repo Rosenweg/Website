@@ -220,7 +220,7 @@ test('Gestellte Uhr: ein Ausreisser bei der Startzeit, gleiche Adressen -> nicht
 test('Ohne Laufzeit (alter Agent) zählt die Adresse allein', () => {
   const a = [0, 5, 10].map((m) => lz(m, '10.9.0.5', null));
   assert.equal(w.doppelteErkennen(a), null);
-  const b = [3].map((m) => lz(m, '10.9.0.6', null));
+  const b = [3, 8].map((m) => lz(m, '10.9.0.6', null));
   assert.ok(w.doppelteErkennen([...a, ...b]));
 });
 
@@ -228,6 +228,43 @@ test('Einzelnes fremdes Lebenszeichen ausserhalb der Spanne -> nichts', () => {
   const a = [5, 10].map((m) => lz(m, '10.9.0.5', 60));
   const b = [0].map((m) => lz(m, '10.9.0.77', 3000));
   assert.equal(w.doppelteErkennen([...a, ...b]), null);
+});
+
+test('IPv4 statt IPv6: gleiche Startzeit und lokale Adresse -> dasselbe Gerät (desktop-test, 03.12.2026)', () => {
+  const V6 = '2001:db8:12::6ed6';
+  const a = [0, 5, 10, 15, 20, 25].map((m) => lz(m, V6, 900, '10.9.0.128'));
+  const b = [7].map((m) => lz(m, '10.9.0.128', 900, '10.9.0.128')); // einmal direkt über IPv4
+  assert.equal(w.doppelteErkennen([...a, ...b]), null);
+  // auch wenn es mehrmals passiert: dasselbe Gerät, ein Absender
+  const c = [7, 17].map((m) => lz(m, '10.9.0.128', 900, '10.9.0.128'));
+  assert.equal(w.doppelteErkennen([...a, ...c]), null);
+  assert.equal(w.absenderGruppen([...a, ...c]).length, 1);
+});
+
+test('Lebenszeichen ohne lokale Adresse passt zum Absender (win11-1, 06.12.2026)', () => {
+  const V6 = '2001:db8:12::4246';
+  const a = [0, 3, 6, 9, 12, 15, 18].map((m) => lz(m, V6, 13000, '10.9.0.67'));
+  const b = [7, 14].map((m) => lz(m, V6, 13000, null));
+  assert.equal(w.doppelteErkennen([...a, ...b]), null);
+  assert.equal(w.absenderGruppen([...a, ...b]).length, 1);
+});
+
+test('Echtes zweites Gerät (andere Startzeit, andere lokale Adresse, gleiche Quelle) -> weiter gemeldet', () => {
+  const Q = '2001:db8:12::1';
+  const a = [0, 5, 10, 15].map((m) => lz(m, Q, 60, '10.9.0.5'));
+  const b = [2, 7, 12].map((m) => lz(m, Q, 3000, '10.9.0.77'));
+  const f = w.doppelteErkennen([...a, ...b]);
+  assert.ok(f);
+  assert.deepEqual(f.quellen.map((q) => q.lokal_ip).sort(), ['10.9.0.5', '10.9.0.77']);
+  // geklont mit gleicher lokaler Adresse, aber anderer Startzeit: auch gemeldet
+  const c = [2, 7, 12].map((m) => lz(m, Q, 3000, '10.9.0.5'));
+  assert.ok(w.doppelteErkennen([...a, ...c]));
+});
+
+test('Zweites Gerät erst ab zwei Lebenszeichen gemeldet', () => {
+  const a = [0, 5, 10, 15].map((m) => lz(m, '10.9.0.5', 60));
+  assert.equal(w.doppelteErkennen([...a, lz(7, '10.9.0.77', 3000)]), null);
+  assert.ok(w.doppelteErkennen([...a, lz(7, '10.9.0.77', 3000), lz(12, '10.9.0.77', 3000)]));
 });
 
 test('Absender als Text', () => {
