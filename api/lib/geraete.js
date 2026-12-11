@@ -9,18 +9,33 @@
 // geschaltet. Rechte: wer in einer der gruppen ist, darf sehen, schalten und Zeitpläne
 // pflegen; Technik darf immer.
 //
-//   quelle 'shelly2'  Shelly Gen2/Pro, lokale RPC (Switch.GetStatus / Switch.Set),
+//   quelle 'shelly2'  Shelly Gen2/Pro, lokale RPC (Shelly.GetStatus/GetConfig, Switch.Set …),
 //                     Digest-Anmeldung (SHA-256, Benutzer admin) mit SHELLY_PASSWORT,
-//                     ohne Passwort, wenn das Gerät keines verlangt.
+//                     ohne Passwort, wenn das Gerät keines verlangt. Alle Komponenten
+//                     (Eingänge, Add-on-Fühler, BTHome, Skripte …) werden selbst erkannt
+//                     (lib/geraete-komponenten.js, Entscheid 11.12.2026 «voll unterstützen»).
+//   quelle 'iobroker' nur lesen aus ioBroker shelly.0 (Feld iobroker = Geräte-Präfix):
+//                     Batteriegeräte (H&T, Tür/Fenster), die schlafen, und Gen1 (Gas).
+//   quelle 'ble'      BLU-Sensor (Feld mac): zuerst als BTHome-Gerät an einem Shelly
+//                     aus dem Register, sonst aus ioBroker shelly.0.ble.<mac>.
+//
+// typ 'schalter' (Hauptschalter = Switch kanal, Zeitpläne) oder 'sensor' (nur Werte).
+// ausblenden: Liste von Komponenten-Schlüsseln (z. B. "script:1"), die nicht gezeigt werden.
 //
 // Zeitpläne liegen in Postgres (geraete_zeitplaene) und laufen hier im Takt (Europe/Zurich).
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const QUELLEN = ['shelly2'];
-const TYPEN = ['schalter'];
+const k = require('./geraete-komponenten');
+
+const QUELLEN = ['shelly2', 'iobroker', 'ble'];
+const TYPEN = ['schalter', 'sensor'];
 const STAND_MS = 3000;
+const CONFIG_MS = 5 * 60 * 1000;
+const IOB_RE = /^shelly\.0\.[A-Za-z0-9#:_-]+(\.[A-Za-z0-9#:_-]+)*$/;
+const MAC_RE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
+const IOBROKER_URL = () => (process.env.IOBROKER_API_URL || 'http://100.64.90.50:8087').replace(/\/+$/, '');
 const ZEITPLAENE_MAX = 20;
 const ZONE = 'Europe/Zurich';
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -45,8 +60,12 @@ function validiere(reg) {
     if (!g.name || !g.haus) f.push(`${w}: name/haus fehlt`);
     if (!TYPEN.includes(g.typ)) f.push(`${w}: typ ungültig`);
     if (!QUELLEN.includes(g.quelle)) f.push(`${w}: quelle ungültig`);
-    if (!HOST_RE.test(String(g.host || ''))) f.push(`${w}: host ungültig`);
-    if (!Number.isInteger(g.kanal) || g.kanal < 0 || g.kanal > 3) f.push(`${w}: kanal ungültig`);
+    if (g.quelle === 'shelly2' && !HOST_RE.test(String(g.host || ''))) f.push(`${w}: host ungültig`);
+    if (g.quelle === 'iobroker' && !IOB_RE.test(String(g.iobroker || ''))) f.push(`${w}: iobroker ungültig`);
+    if (g.quelle === 'ble' && !MAC_RE.test(String(g.mac || ''))) f.push(`${w}: mac ungültig (klein, mit :)`);
+    if (g.typ === 'schalter' && g.quelle !== 'shelly2') f.push(`${w}: schalter nur mit quelle shelly2`);
+    if (g.typ === 'schalter' && (!Number.isInteger(g.kanal) || g.kanal < 0 || g.kanal > 3)) f.push(`${w}: kanal ungültig`);
+    if (g.ausblenden !== undefined && !(Array.isArray(g.ausblenden) && g.ausblenden.every(x => typeof x === 'string'))) f.push(`${w}: ausblenden ungültig`);
     if (!Array.isArray(g.gruppen) || !g.gruppen.length || !g.gruppen.every(x => typeof x === 'string' && x)) f.push(`${w}: gruppen ungültig`);
   }
   return f;
@@ -110,29 +129,98 @@ async function shellyRpc(geraet, methode, params = {}, { fetchFn = fetch, passwo
   return r.json();
 }
 
-async function standHolen(geraet, opt) {
-  const s = await shellyRpc(geraet, 'Switch.GetStatus', { id: geraet.kanal }, opt);
-  return {
-    an: typeof s.output === 'boolean' ? s.output : null,
-    leistung_w: typeof s.apower === 'number' ? Math.round(s.apower * 10) / 10 : null,
-  };
+// Konfiguration (Namen, BTHome-Adressen) ändert selten: 5 min merken.
+const configSpeicher = new Map(); // host -> { zeit, config }
+async function shellyConfig(geraet, opt) {
+  const e = configSpeicher.get(geraet.host);
+  if (e && Date.now() - e.zeit < CONFIG_MS) return e.config;
+  const config = await shellyRpc(geraet, 'Shelly.GetConfig', {}, opt);
+  configSpeicher.set(geraet.host, { zeit: Date.now(), config });
+  return config;
+}
+
+/** Hauptschalter (kanal) aus den Komponenten. */
+function hauptschalter(geraet, komponenten) {
+  if (geraet.typ !== 'schalter') return { an: null, leistung_w: null };
+  const s = komponenten.find(x => x.key === `switch:${geraet.kanal}`);
+  return { an: s ? s.an : null, leistung_w: s ? s.leistung_w : null };
+}
+
+async function holeShelly(geraet, opt) {
+  const [status, config] = await Promise.all([shellyRpc(geraet, 'Shelly.GetStatus', {}, opt), shellyConfig(geraet, opt)]);
+  const komponenten = k.ausShelly(status, config);
+  return { ...hauptschalter(geraet, komponenten), komponenten, ueber: 'shelly' };
+}
+
+async function iobJson(pfad, fetchFn = fetch) {
+  const r = await fetchFn(IOBROKER_URL() + pfad, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!r.ok) throw new Error('ioBroker HTTP ' + r.status);
+  return r.json();
+}
+
+// State-Liste je Präfix 10 min merken (neue States kommen selten dazu).
+const iobListe = new Map(); // praefix -> { zeit, ids }
+async function holeIobroker(praefix, { fetchFn = fetch } = {}) {
+  if (!IOB_RE.test(praefix)) throw new Error('ungültiger ioBroker-Präfix');
+  let e = iobListe.get(praefix);
+  if (!e || Date.now() - e.zeit > 10 * 60 * 1000) {
+    const objekte = await iobJson(`/objects?pattern=${encodeURIComponent(praefix + '.*')}&type=state`, fetchFn);
+    e = { zeit: Date.now(), ids: Object.keys(objekte || {}).filter(id => id.startsWith(praefix + '.')) };
+    iobListe.set(praefix, e);
+  }
+  const rel = (id) => id.slice(praefix.length + 1);
+  const gesucht = e.ids.filter(id => k.ausIobroker({ [rel(id)]: { val: null } }).length);
+  if (!gesucht.length) return { an: null, leistung_w: null, komponenten: [], ueber: 'iobroker' };
+  const bulk = await iobJson('/getBulk/' + gesucht.map(encodeURIComponent).join(','), fetchFn);
+  const states = {};
+  for (const s of Array.isArray(bulk) ? bulk : []) if (s && gesucht.includes(s.id)) states[rel(s.id)] = { val: s.val, ts: s.ts };
+  return { an: null, leistung_w: null, komponenten: k.ausIobroker(states), ueber: 'iobroker' };
+}
+
+/**
+ * Stand eines Geräts. ctx.shellyStaende(): Stände aller Shelly im Register (für BLE über BTHome).
+ */
+async function standHolen(geraet, opt = {}, ctx = {}) {
+  if (geraet.quelle === 'shelly2') return holeShelly(geraet, opt);
+  if (geraet.quelle === 'iobroker') return holeIobroker(geraet.iobroker, opt);
+  // ble: zuerst BTHome an einem Shelly (Entscheid «beides»), sonst ioBroker.
+  const staende = ctx.shellyStaende ? await ctx.shellyStaende() : [];
+  for (const { geraet: shelly, stand } of staende) {
+    const dev = (stand.komponenten || []).find(x => x.art === 'ble-geraet' && x.adresse === geraet.mac);
+    if (!dev) continue;
+    const sensoren = stand.komponenten.filter(x => x.art === 'messwert' && x.ble === geraet.mac);
+    return { an: null, leistung_w: null, komponenten: [dev, ...sensoren], ueber: `bthome:${shelly.id}` };
+  }
+  return holeIobroker(`shelly.0.ble.${geraet.mac}`, opt);
 }
 
 async function setzen(geraet, an, opt) {
   await shellyRpc(geraet, 'Switch.Set', { id: geraet.kanal, on: an ? 'true' : 'false' }, opt);
 }
 
+/** Komponente bedienen (nur shelly2). -> { ok } | { fehler, status } */
+async function bedienen(geraet, komponente, body, user, opt) {
+  const b = k.befehl(komponente, body);
+  if (b.fehler) return { fehler: b.fehler, status: 400 };
+  if (b.nurTechnik && !istTechnik(user)) return { fehler: 'Nur Technik darf Skripte starten oder stoppen.', status: 403 };
+  await shellyRpc(geraet, b.methode, b.params, opt);
+  return { ok: true };
+}
+
 // ─── Stand mit kurzem Zwischenspeicher ──────────────────────────────
 
-function neuerStand({ holen = standHolen, ms = STAND_MS, jetzt = () => Date.now() } = {}) {
+function neuerStand({ holen = standHolen, ms = STAND_MS, jetzt = () => Date.now(), register = null } = {}) {
   const speicher = new Map(); // id -> { zeit, stand, laeuft }
+  const shellyStaende = () => Promise.all((register ? register.geraete : [])
+    .filter(x => x.quelle === 'shelly2')
+    .map(async x => ({ geraet: x, stand: await lesen(x) })));
   async function lesen(geraet) {
     const e = speicher.get(geraet.id);
     if (e && e.stand && jetzt() - e.zeit < ms) return e.stand;
     if (e && e.laeuft) return e.laeuft;
-    const laeuft = holen(geraet)
-      .then(s => ({ ...s, erreichbar: true }))
-      .catch(() => ({ an: null, leistung_w: null, erreichbar: false }))
+    const laeuft = holen(geraet, {}, { shellyStaende })
+      .then(s => ({ komponenten: [], ...s, erreichbar: true }))
+      .catch(() => ({ an: null, leistung_w: null, komponenten: [], erreichbar: false }))
       .then(stand => { speicher.set(geraet.id, { zeit: jetzt(), stand }); return stand; });
     speicher.set(geraet.id, { ...(e || {}), laeuft });
     return laeuft;
@@ -140,11 +228,23 @@ function neuerStand({ holen = standHolen, ms = STAND_MS, jetzt = () => Date.now(
   return { lesen, vergessen: (id) => speicher.delete(id) };
 }
 
+/** Sichtbare Komponenten: ohne ausgeblendete, Skripte nur für Technik; mit bedienbar. */
+function komponentenFuer(geraet, stand, user) {
+  const aus = new Set(geraet.ausblenden || []);
+  const technik = istTechnik(user);
+  const shelly = geraet.quelle === 'shelly2';
+  return (stand.komponenten || [])
+    .filter(x => !aus.has(x.key) && (x.art !== 'skript' || technik))
+    .map(x => ({ ...x, bedienbar: shelly && k.BEDIENBAR.includes(x.art) && (x.art === 'skript' ? technik : darf(geraet, user)) }));
+}
+
 function zeile(geraet, stand, user) {
   return {
     id: geraet.id, name: geraet.name, haus: geraet.haus, ort: geraet.ort || null, typ: geraet.typ,
     an: stand.an, leistung_w: stand.leistung_w, erreichbar: stand.erreichbar,
-    darf_schalten: darf(geraet, user),
+    darf_schalten: geraet.typ === 'schalter' && darf(geraet, user),
+    ueber: stand.ueber || null,
+    komponenten: komponentenFuer(geraet, stand, user),
   };
 }
 
@@ -218,6 +318,6 @@ async function zeitplaeneTakt({ pool, register, setzenFn = setzen, protokoll = a
 
 module.exports = {
   ZEITPLAENE_MAX, SQL_SCHEMA, ID_RE,
-  validiere, ladeRegister, darf, istTechnik, digestKopf, shellyRpc, standHolen, setzen,
-  neuerStand, zeile, zeitplanPruefen, zeitplanAus, zuerichJetzt, zeitplaeneTakt,
+  validiere, ladeRegister, darf, istTechnik, digestKopf, shellyRpc, standHolen, setzen, bedienen,
+  holeIobroker, neuerStand, zeile, komponentenFuer, zeitplanPruefen, zeitplanAus, zuerichJetzt, zeitplaeneTakt,
 };

@@ -90,7 +90,10 @@ function aufbau({ erreichbar = true, setzenFehler = false } = {}) {
 test('Register ist gültig, Shelly-Geräte in R9-Technik und R2', () => {
   assert.deepEqual(g.validiere(register), []);
   assert.ok(register.geraete.length >= 4);
-  assert.ok(register.geraete.every(x => x.quelle === 'shelly2'));
+  assert.ok(register.geraete.filter(x => x.typ === 'schalter').every(x => x.quelle === 'shelly2'));
+  assert.deepEqual(g.validiere({ geraete: [{ id: 'x', name: 'X', haus: 'R9', typ: 'sensor', quelle: 'iobroker', iobroker: 'javascript.0.x', gruppen: ['a'] }] }), ['Gerät x: iobroker ungültig']);
+  assert.deepEqual(g.validiere({ geraete: [{ id: 'x', name: 'X', haus: 'R9', typ: 'sensor', quelle: 'ble', mac: '3C:2E:F5:A8:42:24', gruppen: ['a'] }] }), ['Gerät x: mac ungültig (klein, mit :)']);
+  assert.deepEqual(g.validiere({ geraete: [{ id: 'x', name: 'X', haus: 'R9', typ: 'schalter', quelle: 'ble', mac: '3c:2e:f5:a8:42:24', kanal: 0, gruppen: ['a'] }] }), ['Gerät x: schalter nur mit quelle shelly2']);
   assert.deepEqual(g.validiere({ geraete: [{ id: 'x', name: 'X', haus: 'R9', typ: 'schalter', quelle: 'shelly2', host: 'evil/pfad', kanal: 0, gruppen: ['a'] }] }), ['Gerät x: host ungültig']);
   assert.ok(g.validiere({ geraete: [{ id: 'x', name: 'X', haus: 'R9', typ: 'schalter', quelle: 'shelly2', host: '1.2.3.4', kanal: 0, gruppen: [] }] }).length);
 });
@@ -103,7 +106,8 @@ test('Liste: Anmeldung Pflicht, jede Person sieht nur ihre Geräte, Technik alle
     assert.equal(t.json.geraete.length, register.geraete.length);
     const r9 = await a.rufe('/', { wer: 'r9' });
     assert.ok(r9.json.geraete.length > 0);
-    assert.ok(r9.json.geraete.every(x => x.haus === 'R9' && x.darf_schalten === true));
+    assert.ok(r9.json.geraete.every(x => x.haus === 'R9' && x.darf_schalten === (x.typ === 'schalter')));
+    assert.ok(r9.json.geraete.some(x => x.typ === 'sensor'));
     assert.equal(r9.json.geraete[0].leistung_w, 12.5);
     assert.equal((await a.rufe('/', { wer: 'fremd' })).json.geraete.length, 0);
     // Präsident ist nicht automatisch dabei (nur Technik darf alles)
@@ -208,8 +212,150 @@ test('Shelly-Digest: Antwort nach RFC 7616 (SHA-256), Passwort nur im Hash', asy
     return { status: 200, ok: true, json: async () => ({ output: true, apower: 33.33 }) };
   };
   const geraet = register.geraete[0];
-  assert.deepEqual(await g.standHolen(geraet, { fetchFn, passwort: 'geheim' }), { an: true, leistung_w: 33.3 });
+  assert.deepEqual(await g.shellyRpc(geraet, 'Switch.GetStatus', { id: 0 }, { fetchFn, passwort: 'geheim' }), { output: true, apower: 33.33 });
   assert.equal(aufrufe.length, 2);
-  await assert.rejects(g.standHolen(geraet, { fetchFn, passwort: '' }), /Passwort/);
+  await assert.rejects(g.shellyRpc(geraet, 'Switch.GetStatus', { id: 0 }, { fetchFn, passwort: '' }), /Passwort/);
   await assert.rejects(g.shellyRpc({ ...geraet, host: 'a/b' }, 'Switch.GetStatus', {}, { fetchFn }), /Host/);
+});
+
+// ─── Shelly voll: Komponenten, ioBroker, BLE, Bedienen ─────────────────────
+
+const k = require('../lib/geraete-komponenten');
+
+// Gekürzt nach echtem Stand Heizkessel R9 + Pro1PM R2 (11.12.2026), dazu BTHome und Licht/Rollladen.
+const SHELLY_STATUS = {
+  sys: { uptime: 1 }, wifi: {}, bthome: {},
+  'switch:0': { id: 0, output: false, apower: 0, aenergy: { total: 63271 }, temperature: { tC: 61.6 } },
+  'input:0': { id: 0, state: true },
+  'temperature:100': { id: 100, tC: 53.9 },
+  'temperature:101': { id: 101, tC: 51.3 },
+  'script:1': { id: 1, running: true },
+  'script:2': { id: 2, running: false, errors: ['error'] },
+  'light:0': { id: 0, output: true, brightness: 40 },
+  'cover:0': { id: 0, state: 'stopped', current_pos: 70 },
+  'bthomedevice:200': { id: 200, rssi: -71, battery: 99, last_updated_ts: 1796993340 },
+  'bthomesensor:200': { id: 200, value: 1, last_updated_ts: 1796993340 },
+  'bthomesensor:201': { id: 201, value: 22.94, last_updated_ts: 1796993340 },
+};
+const SHELLY_CONFIG = {
+  'switch:0': { name: 'Heizkessel' }, 'temperature:100': { name: 'Heizkessel oben' }, 'temperature:101': { name: 'Heizkessel unten' },
+  'script:1': { name: 'iobroker-ble' }, 'script:2': { name: 'Tür Süd' },
+  'bthomedevice:200': { name: 'Tür Keller', addr: '3C:2E:F5:A8:42:24' },
+  'bthomesensor:200': { name: 'Fenster', addr: '3c:2e:f5:a8:42:24', obj_id: 0x2d },
+  'bthomesensor:201': { addr: '3c:2e:f5:a8:42:24', obj_id: 0x02 },
+};
+
+test('Komponenten: Shelly-Stand wird vollständig erkannt (Schalter, Eingang, Add-on, Licht, Rollladen, BTHome, Skripte)', () => {
+  const l = k.ausShelly(SHELLY_STATUS, SHELLY_CONFIG);
+  const by = Object.fromEntries(l.map(x => [x.key, x]));
+  assert.deepEqual(by['switch:0'], { key: 'switch:0', name: 'Heizkessel', art: 'schalter', an: false, leistung_w: 0, energie_kwh: 63.271, temperatur_c: 61.6 });
+  assert.equal(by['input:0'].art, 'eingang');
+  assert.equal(by['input:0'].zustand, true);
+  assert.equal(by['input:0'].name, 'Eingang 0');
+  assert.deepEqual([by['temperature:100'].name, by['temperature:100'].wert, by['temperature:100'].einheit], ['Heizkessel oben', 53.9, '°C']);
+  assert.equal(by['light:0'].helligkeit, 40);
+  assert.equal(by['cover:0'].position, 70);
+  assert.equal(by['bthomedevice:200'].adresse, '3c:2e:f5:a8:42:24');
+  assert.equal(by['bthomesensor:200'].groesse, 'fenster');
+  assert.equal(by['bthomesensor:200'].ble_geraet, 'bthomedevice:200');
+  assert.equal(by['bthomesensor:201'].groesse, 'temperatur');
+  assert.equal(by['script:2'].fehler, 'error');
+  assert.ok(!('sys' in by) && !('bthome' in by));
+  assert.equal(l[0].art, 'schalter'); // Reihenfolge: Bedienbares zuerst
+  assert.equal(l[l.length - 1].art, 'skript');
+});
+
+test('Komponenten: Skripte nur für Technik, ausblenden wirkt, bedienbar je Recht', () => {
+  const geraet = { ...register.geraete.find(x => x.id === 'heizkessel-r9'), ausblenden: ['cover:0'] };
+  const stand = { an: false, leistung_w: 0, erreichbar: true, komponenten: k.ausShelly(SHELLY_STATUS, SHELLY_CONFIG) };
+  const r9 = g.zeile(geraet, stand, PERSONEN.r9).komponenten;
+  assert.ok(!r9.some(x => x.art === 'skript'));
+  assert.ok(!r9.some(x => x.key === 'cover:0'));
+  assert.equal(r9.find(x => x.key === 'switch:0').bedienbar, true);
+  assert.equal(r9.find(x => x.key === 'input:0').bedienbar, false);
+  const t = g.zeile(geraet, stand, PERSONEN.technik).komponenten;
+  assert.equal(t.find(x => x.key === 'script:1').bedienbar, true);
+});
+
+test('Komponenten: Befehle je Art, ungültige Werte abgelehnt', () => {
+  assert.deepEqual(k.befehl({ key: 'switch:1', art: 'schalter' }, { an: true }), { methode: 'Switch.Set', params: { id: 1, on: true } });
+  assert.deepEqual(k.befehl({ key: 'light:0', art: 'licht' }, { helligkeit: 30 }), { methode: 'Light.Set', params: { id: 0, brightness: 30 } });
+  assert.ok(k.befehl({ key: 'light:0', art: 'licht' }, { helligkeit: 300 }).fehler);
+  assert.deepEqual(k.befehl({ key: 'cover:0', art: 'rollladen' }, { aktion: 'position', position: 20 }), { methode: 'Cover.GoToPosition', params: { id: 0, pos: 20 } });
+  assert.ok(k.befehl({ key: 'cover:0', art: 'rollladen' }, { aktion: 'weg' }).fehler);
+  assert.equal(k.befehl({ key: 'script:1', art: 'skript' }, { laufen: false }).methode, 'Script.Stop');
+  assert.ok(k.befehl({ key: 'input:0', art: 'eingang' }, {}).fehler);
+});
+
+test('ioBroker: nur bekannte Messwerte des Geräts, Präfix geprüft', async () => {
+  const P = 'shelly.0.ble.0c:ef:f6:02:eb:ba';
+  const urls = [];
+  const fetchFn = async (url) => {
+    urls.push(url);
+    if (url.includes('/objects?')) return { ok: true, json: async () => ({ [`${P}.battery`]: {}, [`${P}.temperature`]: {}, [`${P}.rssi`]: {}, [`${P}.humidity`]: {} }) };
+    return { ok: true, json: async () => [
+      { id: `${P}.battery`, val: 100, ts: 1796993340000 }, { id: `${P}.temperature`, val: 23, ts: 1796993340000 },
+      { id: `${P}.humidity`, val: 35, ts: 1796993340000 }, { id: 'shelly.0.fremd.x', val: 1 }] };
+  };
+  const s = await g.holeIobroker(P, { fetchFn });
+  assert.deepEqual(s.komponenten.map(x => [x.groesse, x.wert]), [['batterie', 100], ['feuchte', 35], ['temperatur', 23]]);
+  assert.ok(!urls[1].includes('rssi'));
+  await assert.rejects(g.holeIobroker('system.adapter.admin', { fetchFn }), /Präfix/);
+  const gas = k.ausIobroker({ 'Gas.AlarmState': { val: 'none' }, 'Gas.Concentration': { val: 0 }, 'Sys.lat': { val: 47.5 } });
+  assert.deepEqual(gas.map(x => x.groesse), ['gas_alarm', 'gas']);
+  assert.equal(k.ausIobroker({ window: { val: 1 } })[0].wert, true);
+  const ht = k.ausIobroker({ 'DevicePower0.BatteryPercent': { val: 0 }, 'DevicePower0.ExternalPower': { val: true }, 'Temperature0.Celsius': { val: 23.4 } });
+  assert.deepEqual(ht.map(x => x.groesse), ['netzbetrieb', 'temperatur']);
+});
+
+test('BLE: zuerst BTHome an einem Shelly, sonst ioBroker', async () => {
+  const ble = register.geraete.find(x => x.quelle === 'ble' && x.mac === '3c:2e:f5:a8:42:24');
+  const shelly = register.geraete.find(x => x.id === 'licht-elektro-r2');
+  const mitBthome = { komponenten: k.ausShelly(SHELLY_STATUS, SHELLY_CONFIG) };
+  const s = await g.standHolen(ble, {}, { shellyStaende: async () => [{ geraet: shelly, stand: mitBthome }] });
+  assert.equal(s.ueber, 'bthome:licht-elektro-r2');
+  assert.deepEqual(s.komponenten.map(x => x.key), ['bthomedevice:200', 'bthomesensor:200', 'bthomesensor:201']);
+  const urls = [];
+  const fetchFn = async (url) => { urls.push(url); return { ok: true, json: async () => (url.includes('/objects?') ? {} : []) }; };
+  const r = await g.standHolen(ble, { fetchFn }, { shellyStaende: async () => [{ geraet: shelly, stand: { komponenten: [] } }] });
+  assert.equal(r.ueber, 'iobroker');
+  assert.ok(decodeURIComponent(urls[0]).includes('shelly.0.ble.3c:2e:f5:a8:42:24.*'));
+});
+
+test('Komponenten bedienen: Recht, Skripte nur Technik, Sensor ohne Schalter, Protokoll', async () => {
+  const bedient = [];
+  const protokoll = [];
+  const stand = g.neuerStand({ register, holen: async (x) => (x.quelle === 'shelly2'
+    ? { an: false, leistung_w: 0, komponenten: k.ausShelly(SHELLY_STATUS, SHELLY_CONFIG) }
+    : { an: null, leistung_w: null, komponenten: [] }) });
+  const app = express();
+  app.use('/api/geraete', geraeteRouter({
+    register, pool: poolAttrappe(), stand, authMiddleware: authAttrappe, kartenVermerk: (req, res, next) => next(),
+    bedienen: async (x, komp, body, user) => {
+      const b = k.befehl(komp, body);
+      if (b.fehler) return { fehler: b.fehler, status: 400 };
+      if (b.nurTechnik && !g.istTechnik(user)) return { fehler: 'nur Technik', status: 403 };
+      bedient.push([x.id, b.methode, b.params]);
+      return { ok: true };
+    },
+    protokoll: async (req, e) => { protokoll.push(e); },
+  }));
+  const server = app.listen(0);
+  const basis = `http://127.0.0.1:${server.address().port}/api/geraete`;
+  const post = async (pfad, wer, body) => (await fetch(basis + pfad, { method: 'POST', headers: { Authorization: `Bearer ${wer}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).status;
+  try {
+    assert.equal(await post('/heizkessel-r9/komponenten/light:0', 'r9', { helligkeit: 10 }), 200);
+    assert.deepEqual(bedient[0], ['heizkessel-r9', 'Light.Set', { id: 0, brightness: 10 }]);
+    assert.equal(protokoll[0].aktion, 'bedient');
+    assert.equal(protokoll[0].ziel, 'heizkessel-r9/light:0');
+    assert.equal(await post('/heizkessel-r9/komponenten/script:1', 'r9', { laufen: false }), 404); // Skript für Bewohner unsichtbar
+    assert.equal(await post('/heizkessel-r9/komponenten/script:1', 'technik', { laufen: false }), 200);
+    assert.equal(await post('/heizkessel-r9/komponenten/input:0', 'r9', {}), 400);
+    assert.equal(await post('/heizkessel-r9/komponenten/light:0', 'fremd', { an: true }), 404);
+    assert.equal(await post('/heizkessel-r9/komponenten/..%2Fx', 'technik', { an: true }), 404);
+    assert.equal(await post('/klima-heizungsraum-r9/komponenten/switch:0', 'technik', { an: true }), 404);
+    assert.equal(await post('/klima-heizungsraum-r9/schalten', 'technik', { an: true }), 400);
+    assert.equal(await post('/klima-heizungsraum-r9/zeitplaene', 'technik', { tage: [1], zeit: '06:00', aktion: 'an' }), 400);
+    assert.equal(bedient.length, 2);
+  } finally { server.close(); }
 });

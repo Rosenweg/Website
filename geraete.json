@@ -1,5 +1,5 @@
 {
-  "_hinweis": "Register der schaltbaren Geräte (lib/geraete.js, GET /api/geraete). Nur was hier steht, wird abgefragt und geschaltet. gruppen = wer sehen, schalten und Zeitpläne pflegen darf; Technik darf immer. Entscheide Stefan 11.12.2026.",
+  "_hinweis": "Register der Geräte (lib/geraete.js, GET /api/geraete). Nur was hier steht, wird abgefragt und bedient. gruppen = wer sehen und bedienen darf; Technik darf immer; Skripte nur Technik. Komponenten (Eingänge, Add-on, BTHome, Skripte) erkennt die API selbst; ausblenden = Komponenten-Schlüssel, die nicht gezeigt werden. quelle shelly2 (host), iobroker (Präfix shelly.0.…, nur lesen), ble (mac: BTHome am Shelly, sonst ioBroker). Entscheide Stefan 11.12.2026.",
   "geraete": [
     {
       "id": "luefter-heizungsraum-r9",
@@ -10,7 +10,9 @@
       "quelle": "shelly2",
       "host": "100.64.90.242",
       "kanal": 0,
-      "gruppen": ["r9-bewohner"]
+      "gruppen": [
+        "r9-bewohner"
+      ]
     },
     {
       "id": "heizkessel-r9",
@@ -21,7 +23,9 @@
       "quelle": "shelly2",
       "host": "100.64.90.185",
       "kanal": 0,
-      "gruppen": ["r9-bewohner"]
+      "gruppen": [
+        "r9-bewohner"
+      ]
     },
     {
       "id": "licht-elektro-r9",
@@ -32,7 +36,9 @@
       "quelle": "shelly2",
       "host": "100.64.90.248",
       "kanal": 0,
-      "gruppen": ["r9-bewohner"]
+      "gruppen": [
+        "r9-bewohner"
+      ]
     },
     {
       "id": "licht-elektro-r2",
@@ -43,7 +49,77 @@
       "quelle": "shelly2",
       "host": "100.64.20.60",
       "kanal": 0,
-      "gruppen": ["technik"]
+      "gruppen": [
+        "technik"
+      ]
+    },
+    {
+      "id": "klima-heizungsraum-r9",
+      "name": "Klima Heizungsraum",
+      "haus": "R9",
+      "ort": "Heizungsraum",
+      "typ": "sensor",
+      "quelle": "iobroker",
+      "iobroker": "shelly.0.shellyplusht#08b61fccf7a0#1",
+      "gruppen": [
+        "r9-bewohner"
+      ]
+    },
+    {
+      "id": "gasmelder-heizungsraum-r9",
+      "name": "Gasmelder Heizungsraum",
+      "haus": "R9",
+      "ort": "Heizungsraum",
+      "typ": "sensor",
+      "quelle": "iobroker",
+      "iobroker": "shelly.0.SHGS-1#3C6105F68C94#1",
+      "gruppen": [
+        "r9-bewohner"
+      ]
+    },
+    {
+      "id": "blu-fenster-3c2e",
+      "name": "BLU Tür/Fenster 3c:2e",
+      "haus": "Rosenweg",
+      "typ": "sensor",
+      "quelle": "ble",
+      "mac": "3c:2e:f5:a8:42:24",
+      "gruppen": [
+        "technik"
+      ]
+    },
+    {
+      "id": "blu-ht-0cef",
+      "name": "BLU H&T 0c:ef",
+      "haus": "Rosenweg",
+      "typ": "sensor",
+      "quelle": "ble",
+      "mac": "0c:ef:f6:02:eb:ba",
+      "gruppen": [
+        "technik"
+      ]
+    },
+    {
+      "id": "blu-taster-22b3",
+      "name": "BLU Taster 22:b3",
+      "haus": "Rosenweg",
+      "typ": "sensor",
+      "quelle": "ble",
+      "mac": "7c:c6:b6:22:b3:f5",
+      "gruppen": [
+        "technik"
+      ]
+    },
+    {
+      "id": "blu-taster-59a5",
+      "name": "BLU Taster 59:a5",
+      "haus": "Rosenweg",
+      "typ": "sensor",
+      "quelle": "ble",
+      "mac": "7c:c6:b6:76:59:a5",
+      "gruppen": [
+        "technik"
+      ]
     }
   ]
 }
