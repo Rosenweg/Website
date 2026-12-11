@@ -275,6 +275,8 @@ test('Komponenten: Skripte nur für Technik, ausblenden wirkt, bedienbar je Rech
   assert.equal(r9.find(x => x.key === 'input:0').bedienbar, false);
   const t = g.zeile(geraet, stand, PERSONEN.technik).komponenten;
   assert.equal(t.find(x => x.key === 'script:1').bedienbar, true);
+  assert.equal(g.zeile(geraet, stand, PERSONEN.r9).hauptschalter, 'switch:0');
+  assert.equal(g.zeile(register.geraete.find(x => x.typ === 'sensor'), stand, PERSONEN.technik).hauptschalter, null);
 });
 
 test('Komponenten: Befehle je Art, ungültige Werte abgelehnt', () => {

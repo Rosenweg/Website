@@ -243,6 +243,8 @@ function zeile(geraet, stand, user) {
     id: geraet.id, name: geraet.name, haus: geraet.haus, ort: geraet.ort || null, typ: geraet.typ,
     an: stand.an, leistung_w: stand.leistung_w, erreichbar: stand.erreichbar,
     darf_schalten: geraet.typ === 'schalter' && darf(geraet, user),
+    // Komponente des Hauptschalters (an/leistung_w oben), damit die App sie nicht doppelt zeigt
+    hauptschalter: geraet.typ === 'schalter' ? `switch:${geraet.kanal}` : null,
     ueber: stand.ueber || null,
     komponenten: komponentenFuer(geraet, stand, user),
   };
