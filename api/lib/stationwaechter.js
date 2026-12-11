@@ -190,8 +190,13 @@ const ms = (t) => (t instanceof Date ? t.getTime() : (typeof t === 'number' ? t 
 
 /**
  * Lebenszeichen nach Absender gruppieren. Ein Absender ist: dieselbe
- * Quelladresse, dieselbe lokale Adresse und dieselbe Startzeit (±30 s).
- * Eintrag: {zeit, quelle_ip, lokal_ip, boot} — boot darf fehlen.
+ * lokale Adresse und dieselbe Startzeit (±30 s) — dann zählt die
+ * Quelladresse nicht, denn ein Gerät mit IPv4 und IPv6 meldet sich mal über
+ * die eine, mal über die andere (desktop-test, 03.12.2026). Ohne Startzeit
+ * (alter Agent) muss zusätzlich die Quelladresse gleich sein. Fehlt die
+ * Startzeit oder die lokale Adresse, passt sie zu jedem Absender — der
+ * Windows-Agent meldet die lokale Adresse nicht immer (win11-1, 06.12.2026).
+ * Eintrag: {zeit, quelle_ip, lokal_ip, boot} — boot und lokal_ip dürfen fehlen.
  */
 function absenderGruppen(lebenszeichen) {
   const gruppen = [];
@@ -199,38 +204,47 @@ function absenderGruppen(lebenszeichen) {
   for (const z of sortiert) {
     const t = ms(z.zeit);
     const boot = z.boot == null ? null : ms(z.boot);
-    const g = gruppen.find((x) => x.quelle_ip === (z.quelle_ip || null)
-      && x.lokal_ip === (z.lokal_ip || null)
-      && (x.boot == null || boot == null || Math.abs(x.boot - boot) <= BOOT_TOLERANZ_MS));
+    const quelle = z.quelle_ip || null;
+    const lokal = z.lokal_ip || null;
+    const g = gruppen.find((x) => {
+      const lokalOk = x.lokal_ip == null || lokal == null || x.lokal_ip === lokal;
+      const beideBoot = x.boot != null && boot != null;
+      const bootGleich = beideBoot && Math.abs(x.boot - boot) <= BOOT_TOLERANZ_MS;
+      const bootOk = !beideBoot || bootGleich;
+      return lokalOk && bootOk && (bootGleich || x.quelle_ip === quelle);
+    });
     if (g) {
       g.bis = t; g.anzahl += 1;
       if (g.boot == null) g.boot = boot;
+      if (g.lokal_ip == null) g.lokal_ip = lokal;
+      if (g.quelle_ip == null) g.quelle_ip = quelle;
     } else {
-      gruppen.push({ quelle_ip: z.quelle_ip || null, lokal_ip: z.lokal_ip || null, boot, von: t, bis: t, anzahl: 1 });
+      gruppen.push({ quelle_ip: quelle, lokal_ip: lokal, boot, von: t, bis: t, anzahl: 1 });
     }
   }
   return gruppen;
 }
 
+// Ein einzelnes Lebenszeichen ist kein zweites Gerät — eine gestellte Uhr
+// (Zeitabgleich in einer VM verschiebt Jetzt minus Laufzeit) oder ein
+// Aussetzer im Agenten. Gemeldet wird erst, wenn beide Absender so oft im
+// Fenster kommen.
+const DOPPELT_MIN_ANZAHL = 2;
+
 /**
  * Melden sich gerade zwei Geräte als dieselbe Station? Ja, wenn sich zwei
  * Absender zeitlich überlappen: der eine meldet sich, dann der andere, dann
- * wieder der erste. Ein Neustart oder eine neue Adresse ergibt zwei
- * Absender nacheinander, ohne Überlappung.
+ * wieder der erste — und jeder mindestens zweimal. Ein Neustart oder eine
+ * neue Adresse ergibt zwei Absender nacheinander, ohne Überlappung.
  *
  * Rückgabe: null oder {quellen: [Gruppen, die sich überlappen]}.
  */
 function doppelteErkennen(lebenszeichen) {
-  const gruppen = absenderGruppen(lebenszeichen);
+  const gruppen = absenderGruppen(lebenszeichen).filter((g) => g.anzahl >= DOPPELT_MIN_ANZAHL);
   const beteiligt = new Set();
   for (let i = 0; i < gruppen.length; i += 1) {
     for (let j = i + 1; j < gruppen.length; j += 1) {
       const a = gruppen[i]; const b = gruppen[j];
-      // Gleiche Adressen, nur die Startzeit weicht ab: ein einzelner Ausreisser ist
-      // eine gestellte Uhr (Zeitabgleich in einer VM verschiebt Jetzt minus Laufzeit),
-      // kein zweites Gerät. Gemeldet wird erst, wenn beide Absender mehrmals kommen.
-      const nurStartzeit = a.quelle_ip === b.quelle_ip && a.lokal_ip === b.lokal_ip;
-      if (nurStartzeit && (a.anzahl < 2 || b.anzahl < 2)) continue;
       if (a.von < b.bis && b.von < a.bis) { beteiligt.add(a); beteiligt.add(b); }
     }
   }
@@ -252,5 +266,5 @@ function quelleText(q) {
 module.exports = {
   stationsMacs, clientFinden, istVm, pveUplinks, PROXMOX_OUI, anschlussAus, anschlussSchluessel, anschlussText, listeText,
   anschlussPruefen, uebernehmen, BESTAETIGUNGEN,
-  absenderGruppen, doppelteErkennen, quelleText, BOOT_TOLERANZ_MS,
+  absenderGruppen, doppelteErkennen, quelleText, BOOT_TOLERANZ_MS, DOPPELT_MIN_ANZAHL,
 };
