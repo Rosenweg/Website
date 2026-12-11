@@ -68,6 +68,8 @@ app.use('/api/pbx/voicemail', ausweisVorBody('audio/wav', (req, res, next) => re
 // Brief-Foto als Base64 (bis 15 MB Bild = rund 20 MB JSON); sonst griffe die
 // 15-MB-Grenze in routes/briefe.js nie (globale Grenze unten 10 MB).
 app.use('/api/briefe/upload', ausweisVorBody('application/json', (req, res, next) => authMiddleware(req, res, next)), express.json({ limit: '21mb' }));
+// Webhook workflow_job (routes/actionswebhook.js): roh, die Signatur geht ueber genau diese Bytes
+app.use('/api/github/actions-webhook', express.raw({ type: '*/*', limit: '2mb' }));
 app.use(express.json({ limit: '10mb' }));
 // Bestätigungslinks aus der Karten-Mail (api/lib/kartenadmin.js) sind Formular-POSTs
 // auf derselben Seite, geschützt durch das einmalige Token im Pfad. Wegen
@@ -23902,6 +23904,11 @@ app.get('/api/isp/noc/public/wetter', (req, res) => {
 app.get('/api/isp/noc/wetter', authMiddleware, requireTechnikOrPraesident, nocWetterHandler);
 
 app.post('/api/isp/noc/runner', nocRunner.annehmen);
+// Actions live per Webhook (10.12.2026): Empfang, Stand fuer die Runner-Wahl, Freimeldung fuer den Waechter
+const actionsWebhook = require('./routes/actionswebhook');
+app.post('/api/github/actions-webhook', actionsWebhook.webhook);
+app.get('/api/github/actions-stand', actionsWebhook.standLesen);
+app.get('/api/isp/noc/runner/freimeldung', actionsWebhook.freimeldungWarten);
 app.get('/api/isp/noc/public/runner', (req, res) => {
   const zugang = checkNocToken(req, res);
   if (!zugang) return;

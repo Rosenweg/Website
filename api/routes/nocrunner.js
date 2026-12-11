@@ -10,6 +10,8 @@
 // Kachel hoechstens eine Minute "nie", dann kommt der naechste Lauf.
 const { geheimnisGleich } = require('../lib/utils');
 const nr = require('../lib/nocrunner');
+const live = require('../lib/actionslive');
+const aw = require('./actionswebhook');
 const { loggedSendMail } = require('../lib/mail');
 const { queueWhatsappMessage, resolveTechnikWhatsappGroupId } = require('../lib/whatsapp');
 
@@ -47,7 +49,15 @@ function annehmen(req, res) {
   }
   const e = nr.eingabePruefen(req.body);
   if (e.fehler) return res.status(400).json({ error: e.fehler });
+  // Teilbericht (Waechter ohne volle Abfrage): Laeufe, letzte Jobs und Warteschlange vom letzten
+  // vollen Bericht behalten, der Webhook-Stand ueberlagert sie ohnehin
+  if (req.body.teil && letzter) {
+    for (const k of ['offen', 'letzte_jobs', 'warteschlange']) e.bericht[k] = letzter.bericht[k];
+  }
   letzter = { bericht: e.bericht, zeit: Date.now() };
+  // Abgleich des Webhook-Stands (lib/actionslive.js): nur in Laeufen mit voller Abfrage
+  const gelesen = Date.parse(req.body.jobs_gelesen || '');
+  if (Array.isArray(req.body.jobs) && Number.isFinite(gelesen) && !e.bericht.trocken) live.abgleich(aw.st, req.body.jobs, gelesen);
   res.json({ ok: true });
   // Stau-Alarm (nicht im Trockenlauf des Waechters)
   if (!e.bericht.trocken) {
@@ -61,8 +71,11 @@ function annehmen(req, res) {
   }
 }
 
+// Webhook-Stand (Start, Runner, Ende sofort) ueber den letzten Bericht legen
+const mitLive = (z) => live.nocUeberlagern(z, aw.st);
+
 function lesen(req, res) {
-  const z = nr.zusammenfassung(letzter?.bericht || null, letzter?.zeit || 0);
+  const z = mitLive(nr.zusammenfassung(letzter?.bericht || null, letzter?.zeit || 0));
   res.json(req.nocOffen ? nr.oeffentlich(z) : z);
 }
 
@@ -70,7 +83,7 @@ function lesen(req, res) {
 // eigener GitHub-Aufruf. Die Antwort traegt ein ETag (Express): ein Abruf ohne neuen Bericht
 // kommt als 304 zurueck.
 function lesenActions(req, res) {
-  const z = nr.zusammenfassung(letzter?.bericht || null, letzter?.zeit || 0);
+  const z = mitLive(nr.zusammenfassung(letzter?.bericht || null, letzter?.zeit || 0));
   res.set('Cache-Control', 'no-cache');
   res.json(nr.actionsSicht(req.nocOffen ? nr.oeffentlich(z) : z));
 }

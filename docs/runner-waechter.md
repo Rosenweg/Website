@@ -42,8 +42,9 @@ viele Runner tragen, wie Arbeit da ist.
 | win-runner aufräumen (03.12.2026) | alle `WIN_AUFR_MIN` (5) Minuten, nur ohne laufenden Job (API und `Runner.Worker` in der VM): beendet per `qm guest exec` Reste abgebrochener Jobs, und zwar nur Prozesse von `gh-runner` mit Programm unter `C:\actions-runner\_work`, älter als 10 Minuten. Desktop-Sitzung, `C:\msys64` und Git bleiben unberührt, gelöscht wird nichts. Jede Aktion steht im Journal |
 | Gradle-Grenzen (02.12.2026) | `~/.gradle-<runner>/gradle.properties`: `org.gradle.jvmargs` (`GRADLE_JVMARGS`, Standard `-Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC`), `kotlin.daemon.jvmargs` (`KOTLIN_JVMARGS`, `-Xmx1536m`), `org.gradle.workers.max` (`GRADLE_WORKERS`, 4); stündlich (`GRADLE_PRUEF_MIN`) und nach jedem Aufräumen für alle Runner der Tabelle sichergestellt, fremde Zeilen bleiben; Lesen und Schreiben als Benutzer `runner` (runuser), Symlinks werden abgelehnt und gemeldet, Datei atomar per mktemp + mv. Neue Runner bekommen sie so ohne Handarbeit |
 | Thin-Pool | `lvs pve/data` je Knoten ≥ `POOL_MAX` (85) % → Exit 1 |
+| Ausgleich (10.12.2026) | erst mit `AUSGLEICH=1`. Ein Lauf eines öffentlichen Repos mit Runner-Wahl (Job `wahl`, `runner-wahl.yml` in rosenweg-basis), in dem **kein Job läuft** und ein Job länger als `AUSGLEICH_WARTE_S` (120) s wartet, wird abgebrochen und nach dem Abbruch (nächster Lauf) komplett neu gestartet, damit die Wahl neu entscheidet: wartet er auf GitHub (`ubuntu-*`/`windows-*`), während ein eigener Linux-Runner bzw. der win-runner frei ist und eigene keine Jobs warten; oder wartet er auf eigene, während GitHub Platz hat (laufende+wartende Jobs auf GitHub-Runnern < `GITHUB_MAX`, 20, macOS zählt mit). Höchstens `AUSGLEICH_PRO_LAUF` (1) je Minute, jeder Lauf nur einmal in 24 h, Forks und private Repos nie; vor dem Abbruch werden die Jobs nochmals gelesen. Neustart nach 10 Min ohne Abbruch aufgegeben. Journal: `Ausgleich: …` |
 
-Schwellen in der Konfiguration: `IDLE_MIN`, `LAST_MAX`, `LABEL`, `TROCKEN=1`, `TOT_MIN`,
+Schwellen in der Konfiguration: `ABGLEICH_MIN`, `AUSGLEICH`, `AUSGLEICH_WARTE_S`, `AUSGLEICH_PRO_LAUF`, `GITHUB_MAX`, `IDLE_MIN`, `LAST_MAX`, `LABEL`, `TROCKEN=1`, `TOT_MIN`,
 `AUFRAEUMEN_AB`, `AUFRAEUMEN_TAGE`, `NOT_AB`, `POOL_MAX`, `DAEMON_MAX_MIN`, `MEM_MAX`,
 `FSTRIM_SPERRE_MIN`, `FSTRIM_TIMEOUT_S`, `GRADLE_JVMARGS`, `KOTLIN_JVMARGS`, `GRADLE_WORKERS`, `GRADLE_PRUEF_MIN`.
 
@@ -65,6 +66,45 @@ ssh root@100.64.2.21 'systemctl enable --now rw-runner-waechter.timer'
 ```
 
 Voraussetzung: pve2 erreicht pve3 per SSH ohne Passwort.
+
+## Webhook workflow_job: Live-Stand, Freimeldung, weniger Abfragen (10.12.2026)
+
+Die GitHub-App „Rosenweg Automatik“ (ID 5960072) schickt jedes Ereignis `workflow_job`
+(`queued`, `in_progress` mit Runner, `completed`) an die API. Das ist jetzt die Hauptquelle:
+
+- **NOC**: Start, Job, Runner und Ende erscheinen sofort (`lib/actionslive.js` überlagert den letzten
+  Wächter-Bericht: Runner-Karten, Warteschlange, letzte Jobs). Öffentlich wie bisher Namen, keine Links.
+- **Runner-Wahl** (`runner-wahl.yml` in rosenweg-basis) liest `GET /api/github/actions-stand` (nur Zahlen
+  je Seite) statt selbst alle Repos abzufragen; Rückfall auf die eigene Abfrage, wenn der Stand veraltet
+  oder nicht erreichbar ist.
+- **Freimeldung**: Ist ein Job fertig und wartet auf seiner Seite nichts, meldet die API die ältesten
+  wartenden Läufe öffentlicher Repos der anderen Seite. `rw-runner-freimeldung` (pve2, Dienst) holt sie
+  per Long-Poll ab (`GET /api/isp/noc/runner/freimeldung`, X-Runner-Token + Absender-IP, nur ausgehend)
+  und startet sofort `rw-runner-waechter --ausgleich`. Entschieden und ausgeführt wird nur im Wächter
+  (`ausgleich()`, eine Stelle, alle Schutzregeln); die API sammelt nur Fakten und hat keinen App-Schlüssel.
+- **Abgleich**: Der Wächter fragt alle Repos nur noch alle `ABGLEICH_MIN` (10) Minuten ab (oder sofort,
+  wenn der Stand der API veraltet/nicht lesbar ist) und schickt dabei die offenen Jobs mit (`jobs`); die
+  API übernimmt sie, neuere Webhook-Meldungen bleiben. Ohne Abgleich in 20 Minuten gilt der Stand als
+  veraltet (z. B. nach einem API-Neustart). Dazwischen: Runner-Liste + Stand, ein Bericht je Minute
+  (`teil`: Läufe/letzte Jobs der API bleiben).
+
+GitHub-Aufrufe grob: vorher je Minute ~110 Lauflisten (meist 304) + Jobs je offenem Lauf, drei Messungen;
+nachher je Minute 1 (Runner-Liste), alle 10 Minuten der volle Abgleich. Runner-Wahl: vorher bis
+2 Aufrufe je aktivem Repo + 1 je offenem Lauf, nachher 1 (Runner-Liste) + 1 Abruf bei der API.
+
+### Einrichten (einmalig, Stefan)
+
+1. Geheimnis erzeugen: `openssl rand -hex 32`.
+2. CT 128 `/opt/rosenweg-core/.env`: `GITHUB_ACTIONS_WEBHOOK_SECRET=<Geheimnis>`, API neu starten.
+3. GitHub → Organisation Rosenweg → Settings → Developer settings → GitHub Apps → „Rosenweg Automatik“ →
+   General → Webhook: **Active**, URL `https://www.rosenweg4303.ch/api/github/actions-webhook`,
+   Secret = Geheimnis, SSL-Prüfung an. Permissions & events → Subscribe to events: **Workflow job**
+   (Repository-Berechtigung Actions: Read ist schon da). Unter Advanced → Recent Deliveries prüfen (200).
+4. pve2: `install -m755 scripts/rw-runner-freimeldung.sh /usr/local/bin/rw-runner-freimeldung`,
+   `install -m644 scripts/rw-runner-freimeldung.service /etc/systemd/system/`,
+   `systemctl daemon-reload && systemctl enable --now rw-runner-freimeldung`.
+
+Gültig ist der Stand erst, wenn seit dem API-Start ein Webhook ankam und der letzte Abgleich jünger als 20 Minuten ist. Solange der Webhook nicht eingerichtet ist, läuft also alles wie vorher (volle Abfrage jede Minute).
 
 ## NOC-Kachel „Runner · GitHub Actions“
 
