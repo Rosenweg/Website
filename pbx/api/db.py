@@ -571,6 +571,11 @@ def init_db():
             conn.execute("ALTER TABLE telefon_nextcloud ADD COLUMN abgemeldet_at TEXT")
         if "immer" not in [r[1] for r in conn.execute("PRAGMA table_info(telefon_apps)")]:
             conn.execute("ALTER TABLE telefon_apps ADD COLUMN immer INTEGER NOT NULL DEFAULT 0")
+        # hintergrund=1 (Stefan 11.12.2026, WhatsApp der Gateway-Nummer auf 2101): App laeuft immer
+        # weiter (nie ausgeblendet, Daten bleiben); wer nicht in den Gruppen ist, sieht weder Symbol
+        # noch Benachrichtigungen. Ausblenden wuerde die App stilllegen wie deinstalliert.
+        if "hintergrund" not in [r[1] for r in conn.execute("PRAGMA table_info(telefon_apps)")]:
+            conn.execute("ALTER TABLE telefon_apps ADD COLUMN hintergrund INTEGER NOT NULL DEFAULT 0")
         # Version der APK (fuer die Downloads auf der Apps-Seite und den Updater der Apps)
         spalten = [r[1] for r in conn.execute("PRAGMA table_info(telefon_apps)")]
         if "version_code" not in spalten:

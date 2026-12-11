@@ -169,6 +169,7 @@
                         <label class="block">Einstellungen (JSON)<input id="a_konfig" class="feld" value="{}"></label>
                         <label class="block">Persönlich<select id="a_pers" class="feld"><option value="1">ja – beim Abmelden löschen</option><option value="0">nein</option></select></label>
                         <label class="block">Immer verfügbar<select id="a_immer" class="feld"><option value="0">nein – nur angemeldet</option><option value="1">ja – Werkzeug (Tastatur, Browser)</option></select></label>
+                        <label class="block">Im Hintergrund<select id="a_hgrund" class="feld"><option value="0">nein – ausblenden, wenn nicht freigegeben</option><option value="1">ja – läuft immer, Symbol und Meldungen nur für die Gruppen, Daten bleiben (z. B. WhatsApp)</option></select></label>
                         <label class="block">Aktiv<select id="a_aktiv" class="feld"><option value="1">ja</option><option value="0">nein</option></select></label>
                     </div>
                     <button class="knopf mt-3" style="background:#1e3a8a;color:#fff" onclick="speichereApp()">Speichern</button>
@@ -401,7 +402,7 @@ async function ladeKatalog() {
     $('katalog').innerHTML = katalog.map((a, i) => `<tr>
         <td class="py-2 pr-2"><div class="font-medium">${esc(a.name)}</div><div class="text-xs text-slate-500 font-mono">${esc(a.paket)}</div></td>
         <td class="pr-2 text-xs">${a.art === 'web' ? 'Web-App' : (a.sha256 ? esc(a.version_name || '') + '<div class="text-slate-500 font-mono">' + esc(a.sha256.slice(0, 10)) + '… · ' + mb(a.groesse) + '</div>' : '<span class="text-slate-400">keine APK</span>')}</td>
-        <td class="pr-2 text-xs">${a.immer ? 'immer' : esc(a.gruppen || 'alle')}${a.persoenlich ? '<div class="text-slate-500">persönlich</div>' : ''}</td>
+        <td class="pr-2 text-xs">${a.immer ? 'immer' : esc(a.gruppen || 'alle')}${a.persoenlich ? '<div class="text-slate-500">persönlich</div>' : ''}${a.hintergrund ? '<div class="text-slate-500">im Hintergrund</div>' : ''}</td>
         <td class="pr-2">${a.aktiv ? '✅' : '<span class="text-slate-400">aus</span>'}</td>
         <td class="text-right"><div class="flex flex-wrap gap-1 justify-end">
             <button class="knopf" onclick="bearbeiteApp(${i})">Bearbeiten</button>
@@ -413,7 +414,7 @@ function bearbeiteApp(i) {
     const a = katalog[i];
     $('a_paket').value = a.paket; $('a_name').value = a.name; $('a_url').value = a.url || '';
     $('a_gruppen').value = a.gruppen || ''; $('a_reihe').value = a.reihenfolge; $('a_konfig').value = a.konfig || '{}';
-    $('a_pers').value = a.persoenlich ? '1' : '0'; $('a_aktiv').value = a.aktiv ? '1' : '0'; $('a_immer').value = a.immer ? '1' : '0';
+    $('a_pers').value = a.persoenlich ? '1' : '0'; $('a_aktiv').value = a.aktiv ? '1' : '0'; $('a_immer').value = a.immer ? '1' : '0'; $('a_hgrund').value = a.hintergrund ? '1' : '0';
     $('katalogForm').open = true;
     $('a_paket').scrollIntoView({behavior: 'smooth', block: 'center'});
 }
@@ -423,7 +424,7 @@ async function speichereApp() {
     let konfig; try { konfig = JSON.parse($('a_konfig').value || '{}'); } catch (e) { melde('Einstellungen sind kein gültiges JSON.', true); return; }
     const body = {name: $('a_name').value.trim(), url: $('a_url').value.trim(), gruppen: $('a_gruppen').value.trim(),
         reihenfolge: Number($('a_reihe').value || 100), konfig, persoenlich: $('a_pers').value === '1',
-        aktiv: $('a_aktiv').value === '1', immer: $('a_immer').value === '1'};
+        aktiv: $('a_aktiv').value === '1', immer: $('a_immer').value === '1', hintergrund: $('a_hgrund').value === '1'};
     const r = await api('/api/pbx/telefon-apps/' + encodeURIComponent(paket),
         {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     if (!r.ok) { melde((await json(r)).error || 'Speichern fehlgeschlagen.', true); return; }
