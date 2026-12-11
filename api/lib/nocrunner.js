@@ -198,6 +198,7 @@ const REL_FELDER = ['repo', 'tag', 'seit', 'ergebnis', 'versuche'];
 const JOB_FELDER = ['repo', 'workflow', 'job', 'branch', 'pr', 'seit', 'schritt', 'schritte_fertig', 'schritte_gesamt',
   'laufzeit_s', 'prozent', 'rest_s'];
 const WARTE_FELDER = ['repo', 'workflow', 'job', 'branch', 'pr', 'erstellt', 'wartezeit_s'];
+const GH_FELDER = ['repo', 'workflow', 'job', 'branch', 'os', 'runner', 'seit', 'laufzeit_s'];
 const LETZTE_FELDER = ['repo', 'workflow', 'job', 'branch', 'pr', 'runner', 'seit', 'ende', 'dauer_s', 'ergebnis'];
 const offenOeffentlich = (o) => nur(o, OFFEN_FELDER);
 const relEintragOeffentlich = (x) => (x && typeof x === 'object' ? nur(x, REL_FELDER) : null);
@@ -208,7 +209,8 @@ function oeffentlich(z) {
   const job = (j) => (j ? nur(j, JOB_FELDER) : null);
   return { ...z, warnungen: z.warnungen.map(() => 'Warnung'), runner: z.runner.map((r) => ({ ...r, job: job(r.job) })),
     warteschlange: (z.warteschlange || []).map((w) => nur(w, WARTE_FELDER)),
-    letzte_jobs: (z.letzte_jobs || []).map((x) => nur(x, LETZTE_FELDER)), offen: (z.offen || []).map(offenOeffentlich), release: relOeffentlich(z.release), letzter_schaltvorgang: z.letzter_schaltvorgang ? { zeit: z.letzter_schaltvorgang.zeit, text: '' } : null };
+    letzte_jobs: (z.letzte_jobs || []).map((x) => nur(x, LETZTE_FELDER)),
+    ...(z.github ? { github: { ...z.github, laufend: (z.github.laufend || []).map((x) => nur(x, GH_FELDER)) } } : {}), offen: (z.offen || []).map(offenOeffentlich), release: relOeffentlich(z.release), letzter_schaltvorgang: z.letzter_schaltvorgang ? { zeit: z.letzter_schaltvorgang.zeit, text: '' } : null };
 }
 
 // Unterseite "Actions-Laeufe" (noc-actions.html): nur was die Seite braucht, laufende und

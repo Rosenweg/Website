@@ -307,6 +307,7 @@
       <span class="text-[10px] text-slate-500 font-mono" data-el="runner-fehler"></span>
     </div>
     <div data-el="runner-liste" class="noc-stationen"><div class="text-xs text-slate-500 font-mono">lade…</div></div>
+    <div data-el="runner-github" class="mt-2"></div>
     <div class="text-[10px] text-slate-500 font-mono mt-1 whitespace-pre-line" data-el="runner-fuss"></div>
     <div class="grid gap-2 md:grid-cols-2 text-[10px] font-mono mt-1">
       <div data-el="runner-warten"></div>
@@ -921,7 +922,40 @@
       </div>`;
     }
 
+    // GitHub-gehostete Runner (Stefan 11.12.2026): eine Kachel je Platz der GitHub-Grenze,
+    // belegt mit dem laufenden Job oder frei. Ohne Live-Stand (Webhook) nur die Zahl aus "offen".
+    const OS_NAME = { linux: 'Ubuntu', windows: 'Windows', macos: 'macOS' };
+    function malGithub(d) {
+      const g = d.github;
+      const of = d.offen || [];
+      const laufend = g ? g.laufend || [] : [];
+      const ohneDetail = g ? 0 : of.reduce((s, o) => s + (o.github || 0) + (o.mac || 0), 0);
+      const max = (g && g.max) || 20;
+      const belegt = laufend.length + ohneDetail;
+      const wartend = g ? g.wartend : null;
+      const kopf = '<div class="noc-label flex justify-between gap-2"><span>GitHub-Runner · ' + belegt + '/' + max + ' belegt'
+        + (wartend ? ' · <span class="text-amber-400">' + wartend + ' wartend' + (g.aeltester_wartend_s ? ' (ältester ' + esc(fmtDauer(g.aeltester_wartend_s)) + ')' : '') + '</span>' : '')
+        + '</span><span class="text-slate-500 normal-case">' + (g ? 'live' : 'ohne Live-Stand') + '</span></div>';
+      const kachel = (j) => {
+        const name = [j.repo ? j.repo.replace(/^rosenweg-/, '') : '', j.workflow].filter(Boolean).join(' · ');
+        return `<div class="noc-st st-gruen" title="${esc(j.runner || 'GitHub')}">
+          <div class="noc-st-kopf"><span class="noc-led ${LED.gruen}"></span>
+            <span class="noc-st-name">${esc(OS_NAME[j.os] || 'GitHub')}</span><span class="noc-st-zeit">${esc(fmtDauer(j.laufzeit_s))}</span></div>
+          <div class="noc-st-was">${j.url ? `<a href="${esc(j.url)}" target="_blank" rel="noopener" class="underline">${esc(name || 'Job')}</a>` : esc(name || 'Job')}</div>
+          ${j.job ? `<div class="noc-st-was">${esc(j.job)}</div>` : ''}
+          ${j.branch ? `<div class="noc-st-was">${esc(j.branch)}</div>` : ''}
+        </div>`;
+      };
+      const leer = (text) => `<div class="noc-st st-grau"><div class="noc-st-kopf"><span class="noc-led ${LED.grau}"></span>
+          <span class="noc-st-name">GitHub</span><span class="noc-st-zeit">${text}</span></div></div>`;
+      const kacheln = laufend.map(kachel).join('')
+        + Array.from({ length: ohneDetail }, () => leer('Job')).join('')
+        + Array.from({ length: Math.max(0, max - belegt) }, () => leer('frei')).join('');
+      el('runner-github').innerHTML = kopf + '<div class="noc-stationen">' + kacheln + '</div>';
+    }
+
     function malRunner(d) {
+      sicher(() => malGithub(d), 'runner-github');
       sicher(() => {
         setz('runner-fehler', (d.warnungen || []).join(' · '));
         el('led-runner').className = 'noc-led ' + (LED[d.ampel] || 'led-grau');

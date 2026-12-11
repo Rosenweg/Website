@@ -115,3 +115,23 @@ test('Webhook: Signatur', () => {
   assert.equal(aw.signaturOk(roh, sig.replace(/.$/, '0')), false);
   assert.equal(aw.signaturOk(roh, undefined), false);
 });
+
+test('NOC: GitHub-Runner-Kacheln (laufende GitHub-Jobs, Grenze, wartend), öffentlich ohne Links', () => {
+  const nr = require('../lib/nocrunner');
+  const st = gueltig();
+  live.ereignis(st, ev('in_progress', { id: 1, labels: ['ubuntu-latest'], runner: 'GitHub Actions 7', name: 'test' }));
+  live.ereignis(st, ev('in_progress', { id: 2, labels: ['macos-14'], runner: 'GitHub Actions 8', name: 'ios' }));
+  live.ereignis(st, ev('queued', { id: 3, labels: ['windows-latest'] }));
+  live.ereignis(st, ev('in_progress', { id: 4, labels: EIG, runner: 'rosenweg-runner-1' }));
+  const o = live.nocUeberlagern({ runner: [], letzte_jobs: [], warteschlange: [] }, st, Date.now(), 20);
+  assert.equal(o.github.max, 20);
+  assert.equal(o.github.laufend.length, 2);
+  assert.deepEqual(o.github.laufend.map((j) => j.os).sort(), ['linux', 'macos']);
+  assert.equal(o.github.wartend, 1);
+  assert.ok(o.github.laufend[0].url);
+  const z = nr.zusammenfassung(null, 0);
+  const pub = nr.oeffentlich({ ...z, github: o.github });
+  assert.equal(pub.github.laufend.length, 2);
+  assert.ok(pub.github.laufend.every((j) => !('url' in j)));
+  assert.equal(pub.github.laufend.find((j) => j.os === 'macos').runner, 'GitHub Actions 8');
+});
