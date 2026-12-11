@@ -12622,6 +12622,11 @@ app.use('/api/salz', salz.salzRouter({ rateLimitGuard }));
 const anlagenRoute = require('./routes/anlagen');
 app.use('/api/anlagen', anlagenRoute.anlagenRouter({ rateLimitGuard }));
 
+// GERÄTE (Rosenweg Anlagen «Geräte»: Shelly schalten, Zeitpläne) -> routes/geraete.js, Register geraete.json
+const geraeteRoute = require('./routes/geraete');
+app.use('/api/geraete', geraeteRoute.geraeteRouter({ rateLimitGuard }));
+if (process.env.NODE_ENV !== 'test') geraeteRoute.zeitplaeneStarten();
+
 // SICHERUNGEN: PBS-Übersicht und PC-Sicherungen per Netzstart -> routes/sicherungen.js (sicherungen.html)
 const sicherungen = require('./routes/sicherungen');
 app.use('/api/sicherungen', sicherungen.sicherungenRouter({ pveAPI }));
