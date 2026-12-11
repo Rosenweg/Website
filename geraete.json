@@ -1,0 +1,49 @@
+{
+  "_hinweis": "Register der schaltbaren Geräte (lib/geraete.js, GET /api/geraete). Nur was hier steht, wird abgefragt und geschaltet. gruppen = wer sehen, schalten und Zeitpläne pflegen darf; Technik darf immer. Entscheide Stefan 11.12.2026.",
+  "geraete": [
+    {
+      "id": "luefter-heizungsraum-r9",
+      "name": "Lüfter Heizungsraum",
+      "haus": "R9",
+      "ort": "Heizungsraum",
+      "typ": "schalter",
+      "quelle": "shelly2",
+      "host": "100.64.90.242",
+      "kanal": 0,
+      "gruppen": ["r9-bewohner"]
+    },
+    {
+      "id": "heizkessel-r9",
+      "name": "Heizkessel",
+      "haus": "R9",
+      "ort": "Heizungsraum",
+      "typ": "schalter",
+      "quelle": "shelly2",
+      "host": "100.64.90.185",
+      "kanal": 0,
+      "gruppen": ["r9-bewohner"]
+    },
+    {
+      "id": "licht-elektro-r9",
+      "name": "Licht Elektro Unterverteilung",
+      "haus": "R9",
+      "ort": "Elektroraum",
+      "typ": "schalter",
+      "quelle": "shelly2",
+      "host": "100.64.90.248",
+      "kanal": 0,
+      "gruppen": ["r9-bewohner"]
+    },
+    {
+      "id": "licht-elektro-r2",
+      "name": "Licht Elektro UV",
+      "haus": "R2",
+      "ort": "Elektroraum",
+      "typ": "schalter",
+      "quelle": "shelly2",
+      "host": "100.64.20.60",
+      "kanal": 0,
+      "gruppen": ["technik"]
+    }
+  ]
+}
