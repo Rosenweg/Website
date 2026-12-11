@@ -3792,7 +3792,7 @@ def telefon_hintergrund():
 # Zahlen bleiben fuer die Statistik). Jeder Schritt einzeln: scheitert einer, wird er protokolliert
 # und der Rest laeuft weiter. Nicht angefasst: telefon_fernwartung (Konten der Technik).
 GELOESCHT = "gelöscht"
-PERSON_LOESCHEN_TABELLEN = ("telefon_einstellungen", "telefon_pin", "telefon_ausweise")
+PERSON_LOESCHEN_TABELLEN = ("telefon_einstellungen", "telefon_pin", "telefon_ausweise", "telefon_wlan_person")
 
 
 def _loeschen_sitzungen(conn, email, k):
@@ -4044,6 +4044,73 @@ def telefon_pin():
                      (email, f.encrypt(pin.encode()).decode()))
         conn.commit()
         app.logger.info("PIN gesetzt (Nebenstelle %s)", ext)
+        return jsonify({"ok": True})
+    finally:
+        conn.close()
+
+
+WLAN_PERSON_MAX = 10
+
+
+@app.route("/api/telefon/wlan/person", methods=["GET", "POST", "DELETE"])
+def telefon_wlan_person():
+    """Eigene WLANs der Person, die an diesem geteilten Telefon angemeldet ist (Geraetezugang,
+    Entscheid 11.12.2026: WLAN ausser Haus gehoert der Person).
+    GET -> {wlans: [{ssid, passwort, sicherheit}]}; POST {ssid, passwort, sicherheit: wpa|offen}
+    legt an oder ersetzt (gleiche SSID); DELETE ?ssid=... entfernt. Passwoerter nie loggen."""
+    ext, deny = _geraet()
+    if deny:
+        return deny
+    f = _pin_fernet()
+    if f is None:
+        return jsonify({"error": "WLAN-Speicher nicht eingerichtet"}), 503
+    conn = db.connect()
+    try:
+        email, _ = _person_der_nebenstelle(conn, ext)
+        if not email:
+            return jsonify({"error": "Niemand angemeldet"}), 409
+        email = email.lower()
+        if request.method == "GET":
+            wlans = []
+            for r in conn.execute("SELECT ssid, sicherheit, pw_enc FROM telefon_wlan_person WHERE email = ? "
+                                  "ORDER BY updated_at DESC", (email,)):
+                pw = f.decrypt(r["pw_enc"].encode()).decode() if r["pw_enc"] else ""
+                wlans.append({"ssid": r["ssid"], "passwort": pw, "sicherheit": r["sicherheit"]})
+            res = jsonify({"wlans": wlans})
+            res.headers["Cache-Control"] = "no-store"
+            return res
+        if request.method == "DELETE":
+            ssid = str(request.args.get("ssid") or "")
+            conn.execute("DELETE FROM telefon_wlan_person WHERE email = ? AND ssid = ?", (email, ssid))
+            conn.commit()
+            app.logger.info("WLAN der Person entfernt (Nebenstelle %s)", ext)
+            return jsonify({"ok": True})
+        d = request.get_json(silent=True) or {}
+        ssid = str(d.get("ssid") or "")
+        pw = str(d.get("passwort") or "")
+        sicherheit = str(d.get("sicherheit") or ("wpa" if pw else "offen"))
+        if not 1 <= len(ssid.encode()) <= 32:
+            return jsonify({"error": "Der WLAN-Name braucht 1 bis 32 Zeichen."}), 400
+        if sicherheit not in ("wpa", "offen"):
+            return jsonify({"error": "Sicherheit muss wpa oder offen sein."}), 400
+        if sicherheit == "offen" and pw:
+            return jsonify({"error": "Ein offenes WLAN hat kein Passwort."}), 400
+        if sicherheit == "wpa" and not 8 <= len(pw) <= 63:
+            return jsonify({"error": "Das WLAN-Passwort braucht 8 bis 63 Zeichen."}), 400
+        if ssid == TELEFON_WLAN_SSID:
+            return jsonify({"error": "Das WLAN Rosenweg richtet das Telefon selbst ein."}), 400
+        vorhanden = conn.execute("SELECT 1 FROM telefon_wlan_person WHERE email = ? AND ssid = ?",
+                                 (email, ssid)).fetchone()
+        anzahl = conn.execute("SELECT count(*) FROM telefon_wlan_person WHERE email = ?", (email,)).fetchone()[0]
+        if not vorhanden and anzahl >= WLAN_PERSON_MAX:
+            return jsonify({"error": f"Höchstens {WLAN_PERSON_MAX} WLANs je Person."}), 400
+        conn.execute("INSERT INTO telefon_wlan_person (email, ssid, sicherheit, pw_enc, ext, updated_at) "
+                     "VALUES (?,?,?,?,?, datetime('now')) ON CONFLICT(email, ssid) DO UPDATE SET "
+                     "sicherheit = excluded.sicherheit, pw_enc = excluded.pw_enc, ext = excluded.ext, "
+                     "updated_at = excluded.updated_at",
+                     (email, ssid, sicherheit, f.encrypt(pw.encode()).decode() if pw else "", ext))
+        conn.commit()
+        app.logger.info("WLAN der Person gespeichert (Nebenstelle %s)", ext)
         return jsonify({"ok": True})
     finally:
         conn.close()

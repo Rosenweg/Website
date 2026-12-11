@@ -287,7 +287,7 @@ class PersonLoeschenTest(_Basis):
         self.assertEqual([n["nummer"] for n in gemeldet], ["302021"])
         # 6. Einstellungen, PIN, Anmelde-QR, Hintergrund
         self.assertEqual(st["daten"], {"ok": True, "telefon_einstellungen": 1, "telefon_pin": 1,
-                                       "telefon_ausweise": 1, "hintergrund": True})
+                                       "telefon_ausweise": 1, "telefon_wlan_person": 0, "hintergrund": True})
         self.assertTrue(d["hintergrund"])
         for t in ("telefon_einstellungen", "telefon_pin", "telefon_ausweise", "telefon_hintergrund"):
             self.assertIsNone(self.eins(f"SELECT 1 FROM {t} WHERE lower(email) = ?", ANNA), t)

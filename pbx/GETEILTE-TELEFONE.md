@@ -724,6 +724,47 @@ Telefon (Rosenweg Gerät, Vpn.java) ──WireGuard UDP 51830──► wg-contro
 - Einrichten: `PBX_WG_CONTROL_URL=http://100.64.2.34:3001` und `PBX_WG_CONTROL_TOKEN` in
   `/etc/default/pbx-api` (CT 220), wg-control mit `PATCH /peers/:id`. Ohne diese Angaben nennt der
   Status kein VPN, und die Telefone tun nichts.
+- **Freigeschaltet für alle geteilten Telefone seit 11.12.2026** (Stefan): `PBX_VPN_NUR` ist auf
+  CT 220 auskommentiert (vorher nur 2103). Draussen getestet ist der Weg noch nicht.
+
+#### WLAN ausser Haus im abgemeldeten Zustand (Entscheide 11.12.2026, noch nicht gebaut)
+
+Die geteilten Telefone haben keine SIM. Abgemeldet zeigt der Sperrbildschirm keine WLAN-Auswahl,
+und die Karten-Anmeldung braucht die Anlage. Ausser Haus in einem unbekannten WLAN (oder nach
+einem Neustart, der abmeldet) kommt man deshalb heute nicht ins Netz und nicht zur Anmeldung.
+Angemeldet sind die WLAN-Einstellungen offen (`Sperre.GEFAEHRLICH` sperrt WLAN nicht).
+
+Entscheide Stefan:
+
+- **Eigene WLAN-Liste in Rosenweg Gerät**, nicht das WLAN-Fenster von Android (dessen Links wie
+  „Weitere Einstellungen“ führen aus dem Kiosk). Netz wählen, Passwort eingeben; Gerät richtet
+  es als Device Owner ein.
+- **Knopf nur ausser Haus:** sichtbar, wenn das Telefon kein Netz hat oder die Haus-Erkennung
+  (`location.`, wie beim VPN) „nicht im Haus“ sagt. Im Haus sieht ihn niemand.
+- **Das WLAN gehört der Person:** Nach der ersten Anmeldung über dieses WLAN gehört es der
+  angemeldeten Person. Beim Abmelden entfernt Gerät es, bei ihrer nächsten Anmeldung an
+  irgendeinem geteilten Telefon richtet es es wieder ein (Passwort nur auf Anlage und Telefon,
+  nie im Protokoll).
+- **WLANs mit Anmeldeseite (Hotel, Zug, Café):** werden unterstützt. Abgemeldet darf jeder die
+  Anmeldeseite öffnen, aber nur diese: eigenes Fenster in Gerät, keine Adressleiste, kein Wechsel
+  auf andere Seiten, keine Downloads; das Fenster schliesst, sobald das Netz frei ist.
+- **Kein Selbst-Abmelden** nach einer Zeit ohne Verbindung zur Anlage. Bei Verlust bleibt
+  „⛔ sperren“ auf /smartphones.
+- **Hinweis auf die Weiterleitung:** Wer nur auf einen Anruf wartet (z. B. mit iPhone), kann
+  die Rosenweg-Nummer in Rosenweg Mein Telefon aufs eigene Handy weiterleiten. Der Hinweis
+  gehört in die Anleitung der geteilten Telefone (`hilfe.html`, Abschnitt Mein Telefon).
+
+Anlage (pbx-api), Geräte-Token wie `/api/telefon/status`, Person = die am Telefon angemeldete
+(sonst 409), Tabelle `telefon_wlan_person`, Passwort mit `PBX_PIN_KEY` verschlüsselt (ohne: 503):
+
+- `GET /api/telefon/wlan/person` → `{wlans: [{ssid, passwort, sicherheit: wpa|offen}]}` – Gerät
+  richtet sie beim Anmelden ein.
+- `POST /api/telefon/wlan/person {ssid, passwort, sicherheit}` – nach erfolgreicher Anmeldung über
+  ein ausser Haus eingetragenes WLAN; gleiche SSID wird ersetzt. Höchstens 10 je Person, SSID
+  1–32 Byte, Passwort leer (offen) oder 8–63 Zeichen, nicht „Rosenweg“.
+- `DELETE /api/telefon/wlan/person?ssid=…`
+- Beim Abmelden entfernt Gerät die WLANs der Person selbst vom Telefon. Wird das Konto gelöscht,
+  gehen sie mit (`PERSON_LOESCHEN_TABELLEN`).
 
 ### Eigene Handys von außen: SIP über TLS (25. November 2026)
 
