@@ -70,4 +70,4 @@ function freimeldungWarten(req, res) {
   req.on('close', () => { if (!fertig) { fertig = true; wartende.delete(antwort); clearTimeout(t); } });
 }
 
-module.exports = { webhook, standLesen, freimeldungWarten, st, signaturOk };
+module.exports = { webhook, standLesen, freimeldungWarten, st, signaturOk, GH_MAX };

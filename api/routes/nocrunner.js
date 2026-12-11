@@ -72,7 +72,7 @@ function annehmen(req, res) {
 }
 
 // Webhook-Stand (Start, Runner, Ende sofort) ueber den letzten Bericht legen
-const mitLive = (z) => live.nocUeberlagern(z, aw.st);
+const mitLive = (z) => live.nocUeberlagern(z, aw.st, Date.now(), aw.GH_MAX);
 
 function lesen(req, res) {
   const z = mitLive(nr.zusammenfassung(letzter?.bericht || null, letzter?.zeit || 0));

@@ -144,8 +144,19 @@ function freimeldung(st, job, ghMax = 20) {
   return fm;
 }
 
+// GitHub-gehostete Runner fuers NOC (Kacheln, Stefan 11.12.2026): je laufender Job eine Kachel,
+// dazu die Grenze (Plaetze) und wie viele Jobs dort warten.
+function githubSicht(st, jetzt = Date.now(), ghMax = 20) {
+  const laufend = offen(st, 'gh', 'in_progress').sort((a, b) => String(a.seit || '').localeCompare(String(b.seit || '')))
+    .map((j) => ({ repo: j.repo, workflow: j.workflow, job: j.job, branch: j.branch, os: j.os, runner: j.runner, url: j.url,
+      seit: j.seit, laufzeit_s: j.seit ? Math.max(0, Math.round((jetzt - Date.parse(j.seit)) / 1000)) : null }));
+  const wartend = offen(st, 'gh', 'queued');
+  return { max: ghMax, laufend, wartend: wartend.length,
+    aeltester_wartend_s: wartend.reduce((m, j) => Math.max(m, j.erstellt ? Math.round((jetzt - Date.parse(j.erstellt)) / 1000) : 0), 0) || null };
+}
+
 // NOC: Runner-Karten, Warteschlange und letzte Jobs aus dem Live-Stand ueberlagern, wenn er gilt.
-function nocUeberlagern(z, st, jetzt = Date.now()) {
+function nocUeberlagern(z, st, jetzt = Date.now(), ghMax = 20) {
   if (!z || !gueltig(st, jetzt)) return z;
   const jobs = [...st.jobs.values()];
   const eigen = (j) => j.seite === 'eigen-linux' || j.seite === 'eigen-windows';
@@ -172,7 +183,8 @@ function nocUeberlagern(z, st, jetzt = Date.now()) {
   const bekannt = new Set(neueFertig.map((x) => x.url));
   const letzte_jobs = [...neueFertig, ...(z.letzte_jobs || []).filter((x) => !bekannt.has(x.url))]
     .sort((a, b) => String(b.ende || '').localeCompare(String(a.ende || ''))).slice(0, 15);
-  return { ...z, runner, warteschlange, wartend: wartend.length, letzte_jobs, live: { ereignis_vor_s: stand(st, jetzt).ereignis_vor_s } };
+  return { ...z, runner, warteschlange, wartend: wartend.length, letzte_jobs, github: githubSicht(st, jetzt, ghMax),
+    live: { ereignis_vor_s: stand(st, jetzt).ereignis_vor_s } };
 }
 
-module.exports = { GUELTIG_MS, neuerStand, ereignis, abgleich, stand, freimeldung, nocUeberlagern, seite, gueltig };
+module.exports = { GUELTIG_MS, neuerStand, ereignis, abgleich, stand, freimeldung, nocUeberlagern, githubSicht, seite, gueltig };
