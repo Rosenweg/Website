@@ -8,7 +8,7 @@ Robolectric `nativeruntime-dist-compat-1.0.18.jar`, 159 MB, commons-rosenweg PR 
 | | |
 |---|---|
 | Knoten | pve2 (`100.64.2.21`), CT 151, Debian 13, unprivilegiert |
-| Adresse | `100.64.2.71`, `2a02:16a:1400:9::71` (vmbr2) |
+| Adresse | `http://pakete.rosenweg4303.ch` (nur internes DNS der UDM: A `100.64.2.71`, AAAA `2a02:16a:1400:9::71`), vmbr2 |
 | Ressourcen | 2 Kerne, 1 GB RAM, 1 GB Swap, 40 GB auf Ceph `lxcs` |
 | Zugriff | nur `100.64.0.0/10` und `2a02:16a:1400::/48` (nftables im CT), Port 80 und 22 |
 | Software | Reposilite 3.6.9 (OpenJDK 25) hinter nginx 1.26 |
@@ -21,7 +21,7 @@ Robolectric `nativeruntime-dist-compat-1.0.18.jar`, 159 MB, commons-rosenweg PR 
 | `/google` | `https://dl.google.com/dl/android/maven2` | dito |
 | `/gradle-plugins` | `https://plugins.gradle.org/m2` | dito |
 | `/jitpack` | `https://jitpack.io` (Lese-Timeout 300 s, baut bei Bedarf) | dito |
-| `/pub` | `https://pub.dev` (`PUB_HOSTED_URL=http://100.64.2.71/pub`) | nginx: JSON 10 min, Archive 365 Tage, `archive_url` umgeschrieben |
+| `/pub` | `https://pub.dev` (`PUB_HOSTED_URL=http://pakete.rosenweg4303.ch/pub`) | nginx: JSON 10 min, Archive 365 Tage, `archive_url` umgeschrieben |
 | `/gesund` | – | Lebenszeichen für die CI |
 
 Nur GET/HEAD (nginx `limit_except`): Anmelden, Hochladen und die Verwaltung von
@@ -62,8 +62,8 @@ geprüft), Daten unter `/var/lib/reposilite`, nginx-Cache unter `/var/cache/ngin
 
 ```bash
 ssh stefan.mueller@100.64.2.21 'sudo pct exec 151 -- systemctl status reposilite nginx nftables'
-curl http://100.64.2.71/gesund                                   # aus dem Servernetz
-curl -sI http://100.64.2.71/pub/api/archives/path-1.9.1.tar.gz | grep X-Cache
+curl http://pakete.rosenweg4303.ch/gesund                                   # aus dem Servernetz
+curl -sI http://pakete.rosenweg4303.ch/pub/api/archives/path-1.9.1.tar.gz | grep X-Cache
 sudo pct exec 151 -- du -sh /var/lib/reposilite /var/cache/nginx/pub
 ```
 
@@ -79,8 +79,5 @@ fallen von selbst auf direkt zurück), dann `pct stop 151 && pct destroy 151`.
 
 ## Offen
 
-- **DNS-Name** (z. B. `pakete.dienste.rosenweg4303.ch`, A und AAAA) im internen
-  DNS der UDM. Dafür fehlt ein gültiger UniFi-API-Schlüssel: Der in CT 128
-  `/opt/rosenweg-core/.env` (`UNIFI_API_KEY`) gibt am 12.12.2026 überall 401.
-  Danach in beiden CI-Actions `http://100.64.2.71` durch den Namen ersetzen.
 - Windows-Runner (VM 142): pub dort noch direkt.
+- In den Docker-Containern der Flutter-Jobs (`debian:13`) gibt es nur IPv4 (Docker-Netz ohne IPv6).
