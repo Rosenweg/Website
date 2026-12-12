@@ -101,6 +101,20 @@ http:
         certResolver: cf
         domains:
           - main: pwa.rosenweg4303.ch
+    # Passwortmanager passwort.rosenweg4303.ch -> CT 147 (100.64.2.65:3000),
+    # Repo Rosenweg/rosenweg-passwort, betrieb/AUSROLLEN.md. Oeffentlich
+    # (CF-CNAME passwort -> kooperation, proxied); intern UDM-DNS -> .40.
+    # KEINE Header-Middleware: CSP und die uebrigen Sicherheits-Header setzt der
+    # Server selbst. Nur Rate-Limit je echter Client-IP (X-Real-Ip aus echteip).
+    passwort-rw4303:
+      entryPoints: [websecure]
+      rule: Host(`passwort.rosenweg4303.ch`)
+      service: passwort-lxc-svc
+      middlewares: [passwort-ratelimit]
+      tls:
+        certResolver: cf
+        domains:
+          - main: passwort.rosenweg4303.ch
     # speedtest.rosenweg4303.ch -> LibreSpeed (CT 146, 100.64.2.64) fuer die Rosenweg-Internet-App.
     # NUR intern: Name existiert nur im internen DNS (nicht in Cloudflare) + ipAllowList 100.64.0.0/10.
     speedtest-rw4303:
@@ -313,6 +327,13 @@ http:
         domains:
           - main: testtelefon.rosenweg4303.ch
   middlewares:
+    passwort-ratelimit:
+      rateLimit:
+        average: 20
+        burst: 60
+        period: 1s
+        sourceCriterion:
+          requestHeaderName: X-Real-Ip
     testtelefon-nur-intern:
       ipAllowList:
         sourceRange:
@@ -386,6 +407,11 @@ http:
         passHostHeader: true
         servers:
           - url: http://100.64.2.64
+    passwort-lxc-svc:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: http://100.64.2.65:3000
     pwa-lxc-svc:
       loadBalancer:
         passHostHeader: true
