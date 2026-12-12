@@ -7,7 +7,7 @@ Wants=network-online.target
 User=reposilite
 Group=reposilite
 WorkingDirectory=/var/lib/reposilite
-ExecStart=/usr/bin/java -Djava.net.preferIPv6Addresses=true -Xmx512m -XX:+UseSerialGC -jar /opt/reposilite/reposilite.jar --working-directory=/var/lib/reposilite --hostname=127.0.0.1 --port=8080 --shared-configuration=/etc/reposilite/shared.json $REPOSILITE_EXTRA
+ExecStart=/usr/bin/java --enable-native-access=ALL-UNNAMED -Djava.net.preferIPv6Addresses=true -Xmx512m -XX:+UseSerialGC -jar /opt/reposilite/reposilite.jar --working-directory=/var/lib/reposilite --hostname=127.0.0.1 --port=8080 --shared-configuration=/etc/reposilite/shared.json $REPOSILITE_EXTRA
 EnvironmentFile=-/etc/default/reposilite
 Restart=on-failure
 RestartSec=5
