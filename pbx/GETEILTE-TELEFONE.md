@@ -199,27 +199,35 @@ Im pbx-Admin unter „Geteilte Telefone“:
   funktionsfähig, der Rosenweg Launcher zeigt es nicht. Für alles aus Punkt 1
   und 2 oben.
 
-## Fremde Apps im Katalog: WhatsApp (11.12.2026)
+## Fremde Apps im Katalog: WhatsApp Business (12.12.2026)
 
-Der Katalog nimmt auch Apps anderer Hersteller. Rosenweg Gerät installiert sie beim Abgleich
-selbst (Prüfsumme aus dem Katalog); der Play Store bleibt gesperrt.
+Der Katalog nimmt auch Apps anderer Hersteller. Hat eine Zeile eine APK, installiert Rosenweg Gerät
+sie beim Abgleich selbst, mit der Prüfsumme aus dem Katalog. Der Play Store bleibt gesperrt. Eine
+Zeile **ohne APK** gibt nur eine App frei, die schon auf dem Telefon ist: Gerät installiert sie
+nirgends, regelt aber, wer sie sieht.
 
-| App | Paket | Gruppen | persönlich | Stand |
-|---|---|---|---|---|
-| WhatsApp | `com.whatsapp` | `technik` | nein | Rosenweg-Nummer, die auch das WhatsApp-Gateway nutzt |
+| App | Paket | Gruppen | persönlich | weiterlaufen | Stand |
+|---|---|---|---|---|---|
+| WhatsApp Business | `com.whatsapp.w4b` | `technik,präsident,praesident` | nein | ja | ohne APK; von Hand auf dem Haupttelefon 2104, Rosenweg-Nummer, auch für das WhatsApp-Gateway |
 
-- **Nicht persönlich:** Die Daten bleiben beim Abmelden auf dem Telefon, die App wird nur
-  ausgeblendet. Würde WhatsApp bei jeder Abmeldung gelöscht, müsste die Nummer bei jeder
-  Anmeldung neu registriert werden, und jede neue Registrierung trennt die verknüpften Geräte –
-  also auch das Gateway. Aus demselben Grund die Nummer nur auf **einem** geteilten Telefon
-  einrichten.
-- **Updates:** WhatsApp verweigert alte Fassungen nach einigen Wochen. Der Workflow
-  `.github/workflows/fremd-apk.yml` holt täglich die APK bei `whatsapp.com` und schickt sie an
-  `POST /api/apps/fremd/com.whatsapp`. Die Anlage nimmt sie nur von diesem Workflow auf `main`
-  (OIDC, kein Geheimnis), nur mit dem Signer-Zertifikat des Herstellers
-  (`apk.FREMDE_SIGNATUREN`) und nur als neuere Fassung. Gruppen und «aktiv» ändert die CI nie;
-  eine neue fremde App braucht einen Eintrag in `FREMDE_SIGNATUREN` und eine Zeile auf /smartphones.
-- **Von Hand:** auf /smartphones bei der Zeile «APK» wählen; auch dort gilt die Signaturprüfung.
+- **Nicht persönlich:** Beim Abmelden bleiben die Daten auf dem Telefon. Würde die App gelöscht,
+  müsste die Nummer bei jeder Anmeldung neu registriert werden. Jede neue Registrierung trennt die
+  verknüpften Geräte, also auch das Gateway. Deshalb die Nummer nur auf **einem** Telefon einrichten.
+- **Läuft abgemeldet weiter:** Siehe oben. Wer die App nicht nutzen darf, kann sie nicht öffnen.
+  Sie bleibt aber am Netz, damit WhatsApp das Gateway nicht nach rund 14 Tagen trennt.
+- **Updates:** Von Hand. Der Play Store ist gesperrt, und WhatsApp Business gibt es beim Hersteller
+  nicht als APK zum Herunterladen. WhatsApp verweigert alte Fassungen nach einigen Wochen, also auf
+  2104 im Auge behalten.
+
+**WhatsApp (`com.whatsapp`)** stand vom 11. bis 12.12.2026 für `technik` im Katalog, mit
+täglichem Update durch den Workflow `fremd-apk.yml`. Am 12.12.2026 entschied Stefan: „WhatsApp muss
+noch von den Telefonen weg.“
+- Die Zeile ist gelöscht, Gerät deinstalliert die App bei den Telefonen, auf denen es sie selbst
+  installiert hat.
+- Der Workflow ist entfernt, `apk.FREMDE_SIGNATUREN` ist leer.
+- Der Weg `POST /api/apps/fremd/<paket>` bleibt für spätere fremde Apps: einen Eintrag in
+  `FREMDE_SIGNATUREN`, einen Workflow `fremd-apk.yml` auf `main` (der Name ist Teil der Prüfung) und
+  eine Zeile auf /smartphones.
 
 ## Flutter-Apps aus dem Register im Katalog (27.11.2026)
 

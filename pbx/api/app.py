@@ -3012,9 +3012,10 @@ def apps_release():
 
 
 # ─── Fremde Apps im Katalog automatisch aktuell halten (Stefan 11.12.2026) ───────────────
-# WhatsApp verweigert alte Fassungen nach einigen Wochen, der Play Store ist auf den geteilten
-# Telefonen gesperrt. Der Workflow .github/workflows/fremd-apk.yml (Rosenweg/Website, taeglich)
-# holt die APK beim Hersteller und schickt sie hierher. Anmeldung wie bei /api/apps/release mit
+# Fuer Apps anderer Hersteller, die alte Fassungen verweigern (der Play Store ist auf den geteilten
+# Telefonen gesperrt): ein Workflow .github/workflows/fremd-apk.yml (Rosenweg/Website, taeglich)
+# holt die APK beim Hersteller und schickt sie hierher. Ruht seit 12.12.2026: WhatsApp ist aus dem
+# Katalog, der Workflow entfernt, apk.FREMDE_SIGNATUREN leer (alles wird abgewiesen). Anmeldung wie bei /api/apps/release mit
 # dem OIDC-Token von GitHub Actions, kein Geheimnis. Angenommen wird nur:
 #   - von genau diesem Workflow auf main (Zeitplan oder von Hand gestartet),
 #   - fuer ein Paket aus apk.FREMDE_SIGNATUREN, das die Technik auf /smartphones angelegt hat
