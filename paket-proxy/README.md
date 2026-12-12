@@ -44,6 +44,12 @@ den Proxy. Die sha256 der Lockdatei bleiben, `--enforce-lockfile` prüft also
 weiter. Ist der Proxy nicht erreichbar, gibt es eine Warnung, und die CI lädt
 direkt.
 
+**IPv6 auf den Runnern:** Java nimmt sonst IPv4 zuerst. In den vier
+Runner-`.env` (CT 140/145, `/home/runner/actions-runner*/.env`) steht deshalb
+`JAVA_TOOL_OPTIONS=-Djava.net.preferIPv6Addresses=system` (seit 12.12.2026,
+Sicherung `.env.vor-ipv6-20261212`). Java-Prozesse melden das mit
+«Picked up JAVA_TOOL_OPTIONS».
+
 ## Dateien hier → im CT
 
 | Datei | Ziel |
