@@ -2257,7 +2257,7 @@ _PAKET = re.compile(r"(web\.[a-z0-9_]{1,40}|[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Z
 
 def _app_json(r, mit_intern=False):
     d = {"paket": r["paket"], "name": r["name"], "art": r["art"], "persoenlich": bool(r["persoenlich"]),
-         "immer": bool(r["immer"]), "reihenfolge": r["reihenfolge"]}
+         "immer": bool(r["immer"]), "weiterlaufen": bool(r["weiterlaufen"]), "reihenfolge": r["reihenfolge"]}
     if r["art"] == "web":
         d["url"] = r["url"]
     else:
@@ -3378,14 +3378,21 @@ def telefon_app_speichern(paket):
         return jsonify({"error": "reihenfolge muss eine Zahl sein"}), 400
     conn = db.connect()
     try:
+        # weiterlaufen: fehlt die Angabe (aeltere Seite im Browser), bleibt der gespeicherte Wert
+        alt = conn.execute("SELECT weiterlaufen FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
+        weiterlaufen = bool(b["weiterlaufen"]) if "weiterlaufen" in b else bool(alt and alt["weiterlaufen"])
+        if weiterlaufen and (art != "apk" or b.get("immer", False)):
+            return jsonify({"error": "weiterlaufen: nur fuer APK-Apps, nicht zusammen mit immer"}), 400
         conn.execute(
-            "INSERT INTO telefon_apps (paket, name, art, url, gruppen, persoenlich, konfig, reihenfolge, aktiv, immer) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(paket) DO UPDATE SET name=excluded.name, url=excluded.url, "
+            "INSERT INTO telefon_apps (paket, name, art, url, gruppen, persoenlich, konfig, reihenfolge, aktiv, immer, "
+            "weiterlaufen) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(paket) DO UPDATE SET name=excluded.name, url=excluded.url, "
             "gruppen=excluded.gruppen, persoenlich=excluded.persoenlich, konfig=excluded.konfig, "
-            "reihenfolge=excluded.reihenfolge, aktiv=excluded.aktiv, immer=excluded.immer, updated_at=datetime('now')",
+            "reihenfolge=excluded.reihenfolge, aktiv=excluded.aktiv, immer=excluded.immer, "
+            "weiterlaufen=excluded.weiterlaufen, updated_at=datetime('now')",
             (paket, name, art, url, gruppen, 1 if b.get("persoenlich", True) else 0,
              json.dumps(konfig, ensure_ascii=False), reihenfolge, 1 if b.get("aktiv", True) else 0,
-             1 if b.get("immer", False) else 0))
+             1 if b.get("immer", False) else 0, 1 if weiterlaufen else 0))
         conn.commit()
         r = conn.execute("SELECT * FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
         return jsonify({"app": _app_json(r, True)})
