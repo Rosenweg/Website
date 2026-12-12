@@ -9,9 +9,14 @@ appId: ch.rosenweg4303.telefon
 - tapOn: "Mit Rosenweg-Konto anmelden"
 # Authentik beginnt beim Benutzernamen - oder gleich beim Passwort, wenn die Anmeldeseite von
 # einem abgebrochenen Versuch das Konto noch kennt ("Nicht Sie?").
+# Der WebView meldet die Felder von Authentik (Web-Komponenten) nicht immer an die Bedienhilfe:
+# 12.12.2026 stand "Email or Username" sichtbar auf dem Schirm, im Baum aber nur der Titel
+# "Bei Rosenweg anmelden - Rosenweg" und "Anmelden". Darum genügt auch der Titel.
 - extendedWaitUntil:
-    visible: "Email or Username|E-Mail oder Benutzername|Nicht Sie.*|Not you.*"
+    visible: "Email or Username|E-Mail oder Benutzername|Nicht Sie.*|Not you.*|Bei Rosenweg anmelden.*"
     timeout: 60000
+- waitForAnimationToEnd:
+    timeout: 5000
 - runFlow:
     when:
       visible: "Email or Username|E-Mail oder Benutzername"
@@ -19,11 +24,23 @@ appId: ch.rosenweg4303.telefon
       - tapOn: "Email or Username|E-Mail oder Benutzername"
       - inputText: ${BENUTZER}
       - pressKey: Enter
+# Rückfall: Seite da, aber weder Benutzerfeld noch "Nicht Sie?" im Baum. Das Benutzerfeld steht
+# unter "Log in to continue ..." auf etwa 82 % der Höhe (720x1600, Schirmbild 12.12.2026).
+- runFlow:
+    when:
+      notVisible: "Email or Username|E-Mail oder Benutzername|Nicht Sie.*|Not you.*"
+    commands:
+      - tapOn:
+          point: "50%,82%"
+      - inputText: ${BENUTZER}
+      - pressKey: Enter
 # Passwortseite: Authentik zeigt das Konto mit "Nicht Sie?" und setzt die Eingabe ins Passwortfeld.
-# Die Tastatur verdeckt dabei oft die Beschriftung "Passwort" - darum nicht darauf warten.
+# Die Tastatur verdeckt dabei oft die Beschriftung "Passwort" - darum nicht darauf warten. Fehlt
+# "Nicht Sie?" im Baum (siehe oben), nach 30 s trotzdem weiter: der Fokus steht im Passwortfeld.
 - extendedWaitUntil:
     visible: "Nicht Sie.*|Not you.*"
     timeout: 30000
+    optional: true
 - tapOn:
     text: "Password|Passwort"
     optional: true

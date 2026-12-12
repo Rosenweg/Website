@@ -1,0 +1,26 @@
+# Rosenweg Galerie (ch.rosenweg4303.gallery) auf dem geteilten Test-Telefon: startet in der
+# Nextcloud-Ansicht ("Nextcloud · Kamera"). apptest hat seit 12.12.2026 ein leeres Nextcloud-Konto,
+# also steht dort "Noch keine Fotos in deiner Nextcloud" - oder Fotos, falls einmal welche
+# hochgeladen wurden. Kommt stattdessen der Anmeldeschirm, ist der Nextcloud-Zugang der geteilten
+# Telefone kaputt: rot (hier wird nicht angemeldet, das macht Rosenweg Gerät).
+# Geprüft: App startet, Nextcloud verbunden, keine Fehlermeldung.
+appId: ch.rosenweg4303.gallery
+---
+- launchApp
+- waitForAnimationToEnd:
+    timeout: 10000
+- runFlow:
+    file: erlauben.yaml
+    env:
+      APP: ch.rosenweg4303.gallery
+- extendedWaitUntil:
+    visible: "Nextcloud.*|Mit Rosenweg-Konto anmelden"
+    timeout: 30000
+- waitForAnimationToEnd:
+    timeout: 10000
+- assertNotVisible: "Mit Rosenweg-Konto anmelden"
+- assertVisible: "Nextcloud.*"
+- runFlow:
+    file: keine-fehler.yaml
+    env:
+      APP: ch.rosenweg4303.gallery
