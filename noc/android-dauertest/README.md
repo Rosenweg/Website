@@ -62,6 +62,35 @@ am Telefon geht:
   ausser der Fernwartungs-Tunnel des Telefons ist bestätigt (ab Gerät .87; für 2103 ist er es,
   /smartphones). Ohne bestätigten Tunnel verliert Maestro nach der Anmeldung das Gerät.
 
+### Nextcloud-Konto `apptest` (12.12.2026, Entscheid Stefan)
+
+Damit Dateien, Galerie, Notizen, Kalender und Kontakte die Rosenweg-Nextcloud erreichen, hat
+`apptest` ein **lokales** Nextcloud-Konto auf CT 104 (Backend `Database`, nicht `user_oidc`):
+
+- Benutzer `apptest`, Anzeigename „apptest (Android-Dauertest)“, E-Mail = E-Mail des
+  Authentik-Kontos (darüber findet `nc-token` das Konto), Nextcloud-Gruppe nur `apptest`.
+- Leer: keine Freigaben, keine Einbindung (alle `files_external`-Einbindungen hängen an Gruppen,
+  `apptest` ist in keiner; `skeletondirectory` ist leer). Kein AD-Konto, also kein Ordner
+  „Persönlich“ (der ist nur für bewohner/eigentuemer/ausschuss/verwaltung eingebunden).
+- Warum lokal: Die Authentik-Anwendung `nextcloud` sperrt die Gruppe `apptest` ausdrücklich
+  (einzige Bindung: Gruppe `apptest`, verneint). Ohne OIDC-Anmeldung legt `user_oidc` kein Konto
+  an. Die Sperre bleibt; `apptest` meldet sich nie per OIDC an der Nextcloud an.
+- Login-Passwort: zufällig erzeugt und nicht aufbewahrt. Die Apps brauchen es nicht; die Anlage
+  stellt beim Anmelden an 2103 über `nc-token` das App-Passwort „Rosenweg Geraet 2103“ aus und
+  widerruft es beim Abmelden. Falls doch nötig: `occ user:resetpassword apptest`.
+- Geprüft 12.12.2026 von CT 220 aus: `nc-token /ausstellen` → 200, WebDAV-PROPFIND auf
+  `/remote.php/dav/files/apptest/` → 207 mit 0 Einträgen, Prüf-Passwort danach widerrufen.
+
+Rückweg (CT 104, `cd /var/www/nextcloud`):
+
+```bash
+sudo -u www-data php occ user:delete apptest
+sudo -u www-data php occ group:delete apptest
+```
+
+Die Anlage meldet danach „Kein Nextcloud-Konto mit dieser E-Mail“ (404), die Apps zeigen
+wieder den Anmeldeknopf.
+
 Die Apps kennen das Konto vom Telefon; `flows/anmelden.yaml` greift nur, wenn eine App trotzdem
 ihren Anmeldeschirm zeigt.
 
