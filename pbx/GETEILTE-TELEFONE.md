@@ -64,7 +64,7 @@ Downloads, Dokumente und Musik werden geleert.
 | 7 | **Bildschirmsperre pro Person** nur als PIN/Passwort, kein Muster, keine Biometrie | `resetPasswordWithToken` kennt nur PIN/Passwort; Biometrie gilt fürs ganze Gerät | persönliche PIN (24.11.2026): liegt verschlüsselt auf der Anlage (`/api/telefon/pin`, Fernet mit `PBX_PIN_KEY`), die Geräte-App setzt sie nach der Anmeldung per `resetPasswordWithToken` und entfernt sie beim Abmelden und direkt nach einem Neustart (`BootEntsperren`, vor dem ersten Entsperren) |
 | 8 | **Device Owner** nur auf Gerät ohne Konten, Entfernen nur per Werksreset | Android-Sicherheitsregel | einmalig beim Einrichten; Updates nur mit dem Rosenweg-Release-Schlüssel |
 | 9 | **Installationsverbot gilt auch für den Device Owner** | `DISALLOW_INSTALL_APPS` | Geräte-App hebt es für eigene Katalog-Installationen kurz auf; Wartung per adb (`ADB_INSTALLATION`) |
-| 10 | **Chrome-Updates** nur über den Play Store | Play Store ist ausgeblendet und gesperrt | Chrome bleibt (Cromite verworfen, Stefan 24.11.2026); seine Daten löscht die Geräte-App beim Abmelden (Verlauf, Cookies, Anmeldungen) |
+| 10 | **Chrome-Updates** nur über den Play Store | Play Store ist ausgeblendet und gesperrt, ausser in einer Sitzung von Technik oder Präsident (ab Gerät 1.4-rosenweg.94) | Chrome bleibt (Cromite verworfen, Stefan 24.11.2026); seine Daten löscht die Geräte-App beim Abmelden (Verlauf, Cookies, Anmeldungen) |
 | 11 | **Root** löst Samsung Knox dauerhaft aus | eFuse | kein Root |
 
 ## Was der Device Owner nicht selbst darf (heute einmalig per adb)
@@ -118,6 +118,16 @@ ausgeblendete App (`setApplicationHidden`) wie deinstalliert und vergisst dabei 
 Akku-Ausnahme; `clearApplicationUserData` ebenso. Apps, die solche adb-Rechte brauchen, stehen
 darum im Katalog auf **„immer“** (bleiben sichtbar) und löschen die Daten der Person selbst
 (siehe „Rosenweg Messenger auf geteilten Telefonen“).
+
+**Katalog „Läuft abgemeldet weiter“** (`weiterlaufen`, ab Gerät 1.4-rosenweg.95, Android 7 und neuer):
+für Apps, die auch dann am Netz bleiben müssen, wenn niemand oder jemand ohne Recht angemeldet ist.
+Anlass ist WhatsApp Business mit der Rosenweg-Nummer auf dem Haupttelefon 2104: Meldet sich das
+Haupttelefon rund 14 Tage nicht, trennt WhatsApp das Gateway. Eine ausgeblendete App läuft nicht.
+Gerät blendet eine solche App darum nie aus, sondern **hält sie an** (`setPackagesSuspended`): Sie
+läuft im Hintergrund, lässt sich aber nicht öffnen, zeigt keine Benachrichtigungen und fehlt in der
+Übersicht. Beim Launcher steht sie zusätzlich auf „nur unsichtbar“. Wer zur Gruppe der App gehört,
+bekommt sie beim Anmelden normal. Die Daten bleiben immer, auch wenn „Persönlich“ gesetzt ist. Lässt
+sich die App nicht anhalten, wird sie wie jede andere ausgeblendet. Nicht zusammen mit „immer“.
 
 Samsung Knox (kostenlose Knox-Platform-Schnittstelle) kann einige dieser
 Punkte vermutlich lösen — vor dem Bau der QR-Einrichtung prüfen.
