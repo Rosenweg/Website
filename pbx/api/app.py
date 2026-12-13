@@ -2272,11 +2272,16 @@ def _karten_protokoll_im_hintergrund():
 _PAKET = re.compile(r"(web\.[a-z0-9_]{1,40}|[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){1,10})")
 
 
+# Zeichen der Web-Apps, die das Telefon eingebaut hat (android-sip-rosenweg RosenwegActivity.webSymbol)
+WEB_SYMBOLE = ("portal", "mail", "dateien", "messenger", "webseite", "rosenweg")
+
+
 def _app_json(r, mit_intern=False):
     d = {"paket": r["paket"], "name": r["name"], "art": r["art"], "persoenlich": bool(r["persoenlich"]),
          "immer": bool(r["immer"]), "weiterlaufen": bool(r["weiterlaufen"]), "reihenfolge": r["reihenfolge"]}
     if r["art"] == "web":
         d["url"] = r["url"]
+        d["symbol"] = r["symbol"] or ""
     else:
         d.update({"sha256": r["sha256"], "groesse": r["groesse"],
                   "download": f"/api/telefon/apk/{r['paket']}" if r["apk_datei"] else None})
@@ -3379,6 +3384,9 @@ def telefon_app_speichern(paket):
     url = str(b.get("url") or "").strip() if art == "web" else None
     if art == "web" and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^\s]*)?", url or ""):
         return jsonify({"error": "url muss mit https:// beginnen"}), 400
+    symbol = str(b.get("symbol") or "").strip() if art == "web" else ""   # fehlt: gespeicherter Wert, unten
+    if symbol and symbol not in WEB_SYMBOLE:
+        return jsonify({"error": "symbol: eines von " + ", ".join(WEB_SYMBOLE) + " oder leer"}), 400
     gruppen = str(b.get("gruppen") or "").strip()
     if not re.fullmatch(r"[\w äöüÄÖÜ,.-]{0,300}", gruppen):
         return jsonify({"error": "gruppen: Namen durch Komma getrennt"}), 400
@@ -3397,20 +3405,23 @@ def telefon_app_speichern(paket):
     conn = db.connect()
     try:
         # weiterlaufen: fehlt die Angabe (aeltere Seite im Browser), bleibt der gespeicherte Wert
-        alt = conn.execute("SELECT weiterlaufen FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
+        alt = conn.execute("SELECT weiterlaufen, symbol FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
+        if art == "web" and "symbol" not in b and alt:
+            symbol = alt["symbol"] or ""
         weiterlaufen = bool(b["weiterlaufen"]) if "weiterlaufen" in b else bool(alt and alt["weiterlaufen"])
         if weiterlaufen and (art != "apk" or b.get("immer", False)):
             return jsonify({"error": "weiterlaufen: nur fuer APK-Apps, nicht zusammen mit immer"}), 400
         conn.execute(
             "INSERT INTO telefon_apps (paket, name, art, url, gruppen, persoenlich, konfig, reihenfolge, aktiv, immer, "
-            "weiterlaufen) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(paket) DO UPDATE SET name=excluded.name, url=excluded.url, "
+            "weiterlaufen, symbol) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(paket) DO UPDATE SET name=excluded.name, url=excluded.url, "
+            "symbol=excluded.symbol, "
             "gruppen=excluded.gruppen, persoenlich=excluded.persoenlich, konfig=excluded.konfig, "
             "reihenfolge=excluded.reihenfolge, aktiv=excluded.aktiv, immer=excluded.immer, "
             "weiterlaufen=excluded.weiterlaufen, updated_at=datetime('now')",
             (paket, name, art, url, gruppen, 1 if b.get("persoenlich", True) else 0,
              json.dumps(konfig, ensure_ascii=False), reihenfolge, 1 if b.get("aktiv", True) else 0,
-             1 if b.get("immer", False) else 0, 1 if weiterlaufen else 0))
+             1 if b.get("immer", False) else 0, 1 if weiterlaufen else 0, symbol))
         conn.commit()
         r = conn.execute("SELECT * FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
         return jsonify({"app": _app_json(r, True)})

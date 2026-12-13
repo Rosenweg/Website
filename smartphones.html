@@ -164,6 +164,7 @@
                         <label class="block">Paket<input id="a_paket" class="feld" placeholder="web.portal / ch.rosenweg4303.app"></label>
                         <label class="block">Name<input id="a_name" class="feld"></label>
                         <label class="block">URL (nur Web-Apps)<input id="a_url" class="feld" placeholder="https://…rosenweg4303.ch/"></label>
+                        <label class="block">Symbol (nur Web-Apps)<select id="a_symbol" class="feld"><option value="">automatisch (nach Paket)</option><option value="portal">Häuser (Portal)</option><option value="mail">Brief (Mail)</option><option value="dateien">Ordner (Dateien)</option><option value="messenger">Sprechblase (Messenger)</option><option value="webseite">Globus (Webseite)</option><option value="rosenweg">nur Wappen</option></select></label>
                         <label class="block">Gruppen<input id="a_gruppen" class="feld" placeholder="leer = alle"></label>
                         <label class="block">Reihenfolge<input id="a_reihe" class="feld" type="number" value="100"></label>
                         <label class="block">Einstellungen (JSON)<input id="a_konfig" class="feld" value="{}"></label>
@@ -427,7 +428,7 @@ async function ladeKatalog() {
 }
 function bearbeiteApp(i) {
     const a = katalog[i];
-    $('a_paket').value = a.paket; $('a_name').value = a.name; $('a_url').value = a.url || '';
+    $('a_paket').value = a.paket; $('a_name').value = a.name; $('a_url').value = a.url || ''; $('a_symbol').value = a.symbol || '';
     $('a_gruppen').value = a.gruppen || ''; $('a_reihe').value = a.reihenfolge; $('a_konfig').value = a.konfig || '{}';
     $('a_pers').value = a.persoenlich ? '1' : '0'; $('a_aktiv').value = a.aktiv ? '1' : '0'; $('a_immer').value = a.immer ? '1' : '0';
     $('a_weiter').value = a.weiterlaufen ? '1' : '0';
@@ -438,14 +439,14 @@ async function speichereApp() {
     const paket = $('a_paket').value.trim();
     if (!paket) { melde('Paket fehlt.', true); return; }
     let konfig; try { konfig = JSON.parse($('a_konfig').value || '{}'); } catch (e) { melde('Einstellungen sind kein gültiges JSON.', true); return; }
-    const body = {name: $('a_name').value.trim(), url: $('a_url').value.trim(), gruppen: $('a_gruppen').value.trim(),
+    const body = {name: $('a_name').value.trim(), url: $('a_url').value.trim(), symbol: $('a_symbol').value, gruppen: $('a_gruppen').value.trim(),
         reihenfolge: Number($('a_reihe').value || 100), konfig, persoenlich: $('a_pers').value === '1',
         aktiv: $('a_aktiv').value === '1', immer: $('a_immer').value === '1',
         weiterlaufen: $('a_weiter').value === '1'};
     const r = await api('/api/pbx/telefon-apps/' + encodeURIComponent(paket),
         {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     if (!r.ok) { melde((await json(r)).error || 'Speichern fehlgeschlagen.', true); return; }
-    ['a_paket', 'a_name', 'a_url', 'a_gruppen'].forEach(id => $(id).value = ''); $('a_konfig').value = '{}';
+    ['a_paket', 'a_name', 'a_url', 'a_gruppen'].forEach(id => $(id).value = ''); $('a_konfig').value = '{}'; $('a_symbol').value = '';
     melde(paket + ' gespeichert.');
     ladeKatalog();
 }

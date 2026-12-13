@@ -594,6 +594,10 @@ def init_db():
             conn.execute("ALTER TABLE telefon_apps ADD COLUMN weiterlaufen INTEGER NOT NULL DEFAULT 0")
         # Version der APK (fuer die Downloads auf der Apps-Seite und den Updater der Apps)
         spalten = [r[1] for r in conn.execute("PRAGMA table_info(telefon_apps)")]
+        # Symbol einer Web-App auf dem Telefon (Rosenweg-Stil, Zeichen ins Geraet eingebaut):
+        # portal, mail, dateien, messenger, webseite, rosenweg; leer = nach Paket (13.12.2026)
+        if "symbol" not in spalten:
+            conn.execute("ALTER TABLE telefon_apps ADD COLUMN symbol TEXT NOT NULL DEFAULT ''")
         if "version_code" not in spalten:
             conn.execute("ALTER TABLE telefon_apps ADD COLUMN version_code INTEGER")
         if "version_name" not in spalten:
