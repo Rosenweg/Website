@@ -10,9 +10,9 @@ kennt, kennt ihre Adressen überall, ohne irgendwo nachzuschlagen.
 
 | Ebene | IPv4 | IPv6 |
 |---|---|---|
-| Hausnetz (Geräte, VRF-Interface, WG-Endpunkt) | `100.64.<VLAN>.<n·10>` – `.<n·10+9>` | `2a02:16a:1400:<HH><n>0::/64` |
+| Hausnetz (`.n0` Usernetz-Router/VRF-Interface, `.n1`–`.n9` frei) | `100.64.<VLAN>.<n·10>` – `.<n·10+9>` | `2a02:16a:1400:<HH><n>0::/64` |
 | Usernetz hinter dem Router | `192.168.<VLAN>.<n·16>/28` | `2a02:16a:1400:<HH><n>1::/64` |
-| WireGuard | aus dem Hausblock | `2a02:16a:1400:<HH><n>2::/64` |
+| WireGuard | über die UDM auf `.n0` (kein eigener IPv4) | `2a02:16a:1400:<HH><n>2::/64` |
 | frei für Weiteres | — | 13 weitere `/64` im `/60` |
 
 In IPv6 geht die Idee ohne Kompromiss auf: die Einheit bekommt ein `/60`,
@@ -174,9 +174,12 @@ Das Gastnetz und das Tunnelnetz von wg-control (CT 113) heissen beide
 
 ## Grenzen, die man kennen muss
 
-**Zehn IPv4-Adressen je Einheit sind knapp**, wenn jede Person eigene
-WireGuard-Endpunkte bekommt: VRF-Interface, feste Geräte und Peers teilen
-sich den Block. In IPv6 stellt sich die Frage nicht — dort hat jede Ebene
+**Rollen im Block (13.12.2026, Stefan):** `.n0` ist die Schnittstelle des
+Usernetz-Routers für die Einheit und wird von der Technik vorgegeben. Der
+WireGuard-Zugang ins Usernetz kommt von aussen über die UDM auf `.n0` und
+braucht keine eigene Adresse. `.n1`–`.n9` reservieren die Bewohner selbst
+(ISP › Mein Zugang). Frühere Fassung: `.n1` WireGuard, `.n2` WAN eigener
+Router — verworfen. In IPv6 stellt sich die Frage nicht — dort hat jede Ebene
 ihr eigenes `/64`.
 
 **Einheit 10 bis 14 heissen in IPv6 `a` bis `e`.** Eine Hexstelle hat

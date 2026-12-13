@@ -14,11 +14,11 @@ test('Beispiel aus der Doku: Haus 9, Einheit 9 = 100.64.99.90-99', () => {
   assert.equal(b.adressen[9].ip, '100.64.99.99');
 });
 
-test('Rollen: .n0 Usernetz-Router, .n1 reserviert (Technik), Rest frei', () => {
+test('Rollen: nur .n0 Usernetz-Router (Technik), ab .n1 frei', () => {
   const a = blockBerechnen(1, 1).adressen;
-  assert.deepEqual(a.slice(0, 2).map(x => x.zweck), ['Usernetz-Router (Einheit) – von der Technik vorgegeben', 'reserviert – Technik']);
-  assert.ok(a.slice(0, 2).every(x => x.technik));
-  assert.ok(a.slice(2).every(x => x.zweck === null && !x.technik));
+  assert.equal(a[0].zweck, 'Usernetz-Router (Einheit) – von der Technik vorgegeben');
+  assert.ok(a[0].technik);
+  assert.ok(a.slice(1).every(x => x.zweck === null && !x.technik));
 });
 
 test('Grenzen: Einheit 1 und 14, Haus 0 und 24', () => {
@@ -56,8 +56,8 @@ test('ipImBlock prueft strikt', () => {
 test('reservierungsFehler: Technik-Adressen, fremde Bloecke, Kein-Block', () => {
   const b = blockBerechnen(9, 9);
   assert.match(reservierungsFehler(b, '100.64.99.90'), /Technik/);
-  assert.match(reservierungsFehler(b, '100.64.99.91'), /Technik/);
-  assert.equal(reservierungsFehler(b, '100.64.99.92'), null);   // .n2 frei
+  assert.equal(reservierungsFehler(b, '100.64.99.91'), null);   // .n1 frei (WireGuard laeuft ueber .n0)
+  assert.equal(reservierungsFehler(b, '100.64.99.92'), null);
   assert.equal(reservierungsFehler(b, '100.64.99.93'), null);
   assert.equal(reservierungsFehler(b, '100.64.99.99'), null);
   assert.match(reservierungsFehler(b, '100.64.99.80'), /nicht in deinem/);
@@ -77,6 +77,6 @@ test('belegungBerechnen: Client, Reservierung, eigene Reservierung, frei', () =>
   assert.deepEqual([r[5].belegt, r[5].name, r[5].eigene_reservierung_id], [true, 'NAS', 7]);
   assert.equal(r[6].belegt, false);   // use_fixedip false zaehlt nicht
   assert.equal(r[3].belegt, false);
-  assert.deepEqual([r[1].belegt, r[1].quelle, r[2].quelle], [true, 'technik', null]);   // nie als frei
+  assert.deepEqual([r[1].belegt, r[1].quelle, r[2].quelle], [false, null, null]);   // .n1 ist frei
   assert.deepEqual(belegungBerechnen(null, [], [], []), []);
 });

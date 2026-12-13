@@ -19,8 +19,10 @@ const BLOCKGROESSE = 10;
 //       .9) fuer diese Einheit (VRF, dahinter 192.168.<VLAN>.<n*16>/28).
 //   .n1 ist noch ungeklaert (WireGuard-Endpunkt?) — vorerst nur reserviert.
 const ROLLEN = {
+  // .n0 traegt auch den WireGuard-Zugang ins Usernetz: der kommt von aussen
+  // ueber die UDM (Portweiterleitung auf .n0), eine eigene Adresse braucht
+  // er nicht (Stefan, 13.12.2026). Darum ist ab .n1 alles frei.
   0: { zweck: 'Usernetz-Router (Einheit) – von der Technik vorgegeben', technik: true },
-  1: { zweck: 'reserviert – Technik', technik: true },
 };
 
 function ganzzahl(v) {
