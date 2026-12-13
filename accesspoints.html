@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Access Points - Rosenweg</title>
+    <link rel="icon" href="/logo-rosenweg.png">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/js/authentik-auth.js?v=6"></script>
+    <script src="/js/nav.js?v=3"></script>
+    <style>
+        .knopf { padding:.35rem .7rem; border-radius:.5rem; font-size:.85rem; background:#e2e8f0; white-space:nowrap; }
+        .knopf:hover { background:#cbd5e1; }
+        .knopf.rot { background:#fee2e2; color:#991b1b; }
+        .knopf.haupt { background:#1e3a8a; color:#fff; }
+        .feld { display:block; width:100%; margin-top:.2rem; padding:.4rem .5rem; border:1px solid #cbd5e1; border-radius:.5rem; background:#fff; }
+        .marke { display:inline-block; padding:.1rem .5rem; border-radius:999px; font-size:.78rem; font-weight:600; }
+        .code { font-family:ui-monospace, monospace; font-size:1.8rem; letter-spacing:.08em; font-weight:700; }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800">
+<nav id="main-nav" class="bg-white shadow-lg sticky top-0 z-50"></nav>
+<script>RosenwegNav.init({ active: 'accesspoints' });</script>
+
+<main class="max-w-5xl mx-auto px-4 py-6 space-y-5">
+    <div>
+        <h1 class="text-2xl font-bold">Access Points</h1>
+        <p class="text-sm text-slate-600 mt-1">Rosenweg-Access-Points mit OpenWrt: senden «Rosenweg» mit denselben Passwörtern wie die Anlage – in der Siedlung an einem Anschluss mit VLANs, ausserhalb über einen Tunnel.</p>
+    </div>
+
+    <div id="gate" class="hidden bg-white rounded-xl shadow p-6 text-center">
+        <p class="mb-3">Diese Seite ist nur für die Technik. Bitte anmelden.</p>
+        <button class="knopf haupt" onclick="AuthentikAuth.login(location.pathname)">Anmelden</button>
+    </div>
+    <div id="keinrecht" class="hidden bg-white rounded-xl shadow p-6 text-center text-slate-600">Diese Seite ist nur für die Technik.</div>
+
+    <div id="inhalt" class="hidden space-y-5">
+        <div id="meldung" class="hidden"></div>
+
+        <section id="codekasten" class="hidden bg-amber-50 border border-amber-300 rounded-xl p-5">
+            <h2 class="font-semibold">Einmal-Code für «<span id="codename"></span>»</h2>
+            <p class="code my-2" id="codetext"></p>
+            <p class="text-sm text-slate-700">Gültig bis <b id="codebis"></b>, nur einmal verwendbar. Auf dem Access Point in der Oberfläche unter «Am Rosenweg anmelden» eingeben. Der Code wird hier nicht noch einmal angezeigt.</p>
+            <button class="knopf mt-3" onclick="document.getElementById('codekasten').classList.add('hidden')">Schliessen</button>
+        </section>
+
+        <section class="bg-white rounded-xl shadow p-5">
+            <h2 class="font-semibold mb-3">Angemeldete und wartende Access Points</h2>
+            <div class="overflow-x-auto">
+                <table class="w-full text-sm">
+                    <thead><tr class="text-left text-slate-500 border-b">
+                        <th class="py-2 pr-2">Name</th><th class="pr-2">Betriebsart</th><th class="pr-2">Stand</th><th class="pr-2">Netze</th><th class="pr-2">Letzter Abgleich</th><th></th>
+                    </tr></thead>
+                    <tbody id="liste"></tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="bg-white rounded-xl shadow p-5">
+            <h2 class="font-semibold mb-3">Neuen Access Point anlegen</h2>
+            <form id="neu" class="grid sm:grid-cols-3 gap-3 items-end">
+                <label class="text-sm">Name
+                    <input id="n_name" class="feld" required minlength="3" maxlength="60" placeholder="z. B. Keller Haus 9">
+                </label>
+                <label class="text-sm">Betriebsart
+                    <select id="n_modus" class="feld">
+                        <option value="tunnel">Ausserhalb der Siedlung (Tunnel)</option>
+                        <option value="siedlung">In der Siedlung (VLANs am Anschluss)</option>
+                    </select>
+                </label>
+                <label class="text-sm hidden" id="n_anschluss_feld">Anschluss mit den VLANs
+                    <input id="n_anschluss" class="feld" maxlength="15" value="eth0" pattern="[a-zA-Z0-9]{2,15}">
+                </label>
+                <div><button class="knopf haupt">Anlegen und Code zeigen</button></div>
+            </form>
+            <p class="text-xs text-slate-500 mt-3">Ein angemeldeter Access Point kennt alle WLAN-Passwörter seiner Netze. Geht er verloren: sofort sperren – und die Passwörter in UniFi ändern, denn die bisherigen bleiben gültig.</p>
+        </section>
+    </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const zeit = t => t ? new Date(t).toLocaleString('de-CH', {day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit'}) : '–';
+const MODUS = { tunnel: 'Ausserhalb (Tunnel)', siedlung: 'In der Siedlung' };
+const STAND = {
+    wartet: ['wartet auf Anmeldung', 'bg-amber-100 text-amber-800'],
+    aktiv: ['angemeldet', 'bg-green-100 text-green-800'],
+    gesperrt: ['gesperrt', 'bg-red-100 text-red-800'],
+};
+
+function melde(text, fehler) {
+    const m = $('meldung');
+    m.textContent = text;
+    m.className = 'rounded-lg px-4 py-3 text-sm ' + (fehler ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800');
+}
+async function api(pfad, opts) {
+    const r = await AuthentikAuth.apiFetch('/api/accesspoints' + pfad, opts);
+    if (r.status === 401) { $('inhalt').classList.add('hidden'); $('gate').classList.remove('hidden'); throw new Error('auth'); }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || 'Fehler ' + r.status);
+    return d;
+}
+const senden = (pfad, methode, body) => api(pfad, { method: methode, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+
+function zeigeCode(d) {
+    $('codename').textContent = d.accesspoint.name;
+    $('codetext').textContent = d.code;
+    $('codebis').textContent = zeit(d.gueltig_bis);
+    $('codekasten').classList.remove('hidden');
+    $('codekasten').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+async function laden() {
+    const d = await api('/');
+    $('liste').innerHTML = (d.accesspoints || []).map(a => {
+        const [text, farbe] = STAND[a.status] || [a.status, 'bg-slate-200'];
+        const code = a.code_offen_bis ? `<div class="text-xs text-slate-500">Code offen bis ${esc(zeit(a.code_offen_bis))}</div>` : '';
+        const knoepfe = a.status === 'gesperrt'
+            ? `<button class="knopf rot" data-tat="entfernen" data-id="${Number(a.id)}" data-name="${esc(a.name)}">Entfernen</button>`
+            : `<button class="knopf" data-tat="code" data-id="${Number(a.id)}" data-name="${esc(a.name)}">Neuer Code</button>
+               <button class="knopf rot" data-tat="sperren" data-id="${Number(a.id)}" data-name="${esc(a.name)}">Sperren</button>`;
+        return `<tr class="border-b last:border-0 align-top">
+            <td class="py-2 pr-2 font-medium">${esc(a.name)}<div class="text-xs text-slate-500 font-normal">angelegt ${esc(zeit(a.erstellt_am))}${a.erstellt_von ? ' von ' + esc(a.erstellt_von) : ''}</div></td>
+            <td class="pr-2 py-2">${esc(MODUS[a.modus] || a.modus)}${a.anschluss ? `<div class="text-xs text-slate-500">Anschluss ${esc(a.anschluss)}</div>` : ''}</td>
+            <td class="pr-2 py-2"><span class="marke ${farbe}">${esc(text)}</span>${code}</td>
+            <td class="pr-2 py-2">${a.netze && a.netze.length ? a.netze.length + ' VLANs' : (a.modus === 'siedlung' && a.status === 'aktiv' ? 'alle mit Passwort' : '–')}</td>
+            <td class="pr-2 py-2">${esc(zeit(a.letzter_abgleich_am))}${a.letzte_ip ? `<div class="text-xs text-slate-500">von ${esc(a.letzte_ip)}</div>` : ''}</td>
+            <td class="py-2 text-right space-x-1 whitespace-nowrap">${knoepfe}</td></tr>`;
+    }).join('') || '<tr><td class="py-3 text-slate-500" colspan="6">Noch keine Access Points.</td></tr>';
+}
+
+$('liste').addEventListener('click', async e => {
+    const k = e.target.closest('button[data-tat]'); if (!k) return;
+    const { tat, id, name } = k.dataset;
+    try {
+        if (tat === 'code') {
+            if (!confirm(`Neuen Einmal-Code für «${name}» ausstellen?\n\nMeldet sich das Gerät damit an, werden sein bisheriger Tunnel und sein bisheriges Token ungültig.`)) return;
+            zeigeCode(await senden(`/${id}/code`, 'POST'));
+        } else if (tat === 'sperren') {
+            if (!confirm(`«${name}» sperren?\n\nDas Gerät bekommt keine Passwörter mehr, sein Tunnel wird entfernt. Die Passwörter, die es schon kennt, bleiben gültig, bis sie in UniFi geändert werden.`)) return;
+            const d = await senden(`/${id}/sperren`, 'POST');
+            melde(d.tunnel_entfernt ? `«${name}» ist gesperrt. ${d.hinweis}` : `«${name}» ist gesperrt, aber der Tunnel konnte nicht entfernt werden – bitte später «Entfernen» versuchen.`, !d.tunnel_entfernt);
+        } else if (tat === 'entfernen') {
+            if (!confirm(`«${name}» endgültig aus der Liste entfernen?`)) return;
+            await senden(`/${id}`, 'DELETE');
+            melde(`«${name}» ist entfernt.`);
+        }
+        await laden();
+    } catch (err) { if (err.message !== 'auth') melde(err.message, true); }
+});
+
+$('n_modus').addEventListener('change', () => $('n_anschluss_feld').classList.toggle('hidden', $('n_modus').value !== 'siedlung'));
+$('neu').addEventListener('submit', async e => {
+    e.preventDefault();
+    const body = { name: $('n_name').value.trim(), modus: $('n_modus').value };
+    if (body.modus === 'siedlung') body.anschluss = $('n_anschluss').value.trim();
+    try {
+        const d = await senden('/', 'POST', body);
+        $('n_name').value = '';
+        zeigeCode(d);
+        await laden();
+    } catch (err) { if (err.message !== 'auth') melde(err.message, true); }
+});
+
+(async () => {
+    AuthentikAuth.handleCallback();
+    if (AuthentikAuth.ready) await AuthentikAuth.ready;
+    if (!AuthentikAuth.isLoggedIn()) { $('gate').classList.remove('hidden'); return; }
+    try {
+        $('inhalt').classList.remove('hidden');
+        await laden();
+    } catch (err) {
+        if (err.message === 'auth') return;
+        $('inhalt').classList.add('hidden');
+        // 403 kommt von der API: sie entscheidet über das Recht, nicht diese Seite.
+        if (/Nur für die Technik/.test(err.message)) $('keinrecht').classList.remove('hidden');
+        else { $('inhalt').classList.remove('hidden'); melde(err.message, true); }
+    }
+})();
+</script>
+</body>
+</html>

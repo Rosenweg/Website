@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#b91c1c">
+<title>Rosenweg-Testrouter</title>
+<script>if (location.protocol !== 'https:') location.replace('https://router.rosenweg/rosenweg/');</script>
+<style>
+:root { --rot:#b91c1c; --rot-hell:#fee2e2; --text:#1e293b; --grau:#64748b; --linie:#e2e8f0; --flaeche:#f8fafc; --gut:#15803d; --warn:#b45309; }
+* { box-sizing:border-box; }
+body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--text); background:var(--flaeche); font-size:16px; line-height:1.45; }
+header { background:var(--rot); color:#fff; padding:10px 18px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+header img { display:block; }
+header h1 { margin:0; font-size:1.25rem; }
+header span { opacity:.85; font-size:.9rem; }
+header button { margin-left:auto; background:transparent; color:#fff; border:1px solid rgba(255,255,255,.6); }
+main { max-width:860px; margin:0 auto; padding:14px; display:grid; gap:14px; }
+section { background:#fff; border:1px solid var(--linie); border-radius:10px; padding:14px 16px; }
+h2 { margin:0 0 10px; font-size:1.05rem; }
+dl { display:grid; grid-template-columns:minmax(120px,max-content) 1fr; gap:4px 14px; margin:0; }
+dt { color:var(--grau); } dd { margin:0; }
+.gut { color:var(--gut); font-weight:600; } .schlecht { color:var(--rot); font-weight:600; } .warn { color:var(--warn); font-weight:600; }
+table { width:100%; border-collapse:collapse; font-size:.93rem; }
+th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--linie); }
+th { color:var(--grau); font-weight:600; }
+.rollen { overflow-x:auto; }
+button { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--rot); background:var(--rot); color:#fff; cursor:pointer; }
+button.neben { background:#fff; color:var(--rot); }
+button:disabled { opacity:.5; cursor:default; }
+input,select { font:inherit; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; width:100%; max-width:340px; }
+label { display:block; margin:10px 0 4px; color:var(--grau); font-size:.9rem; }
+.zeile { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; align-items:center; }
+.hinweis { background:var(--rot-hell); border-radius:8px; padding:8px 12px; margin-top:10px; font-size:.92rem; }
+.klein { color:var(--grau); font-size:.88rem; }
+#anmeldung { max-width:380px; margin:10vh auto; }
+[hidden] { display:none !important; }
+:root { --reihe1:#257de0; --reihe2:#f47230; --gitter:#e2e8f0; }
+.kacheln { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; }
+.kachel { background:#fff; border:1px solid var(--linie); border-radius:10px; padding:10px 14px; }
+.kachel b { display:block; font-size:1.45rem; font-weight:650; line-height:1.2; }
+.kachel span { color:var(--grau); font-size:.86rem; }
+.grafiken { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:18px 22px; }
+.grafik { position:relative; min-width:0; }
+.grafik h3 { margin:0; font-size:.95rem; font-weight:600; }
+.grafik .einheit { color:var(--grau); font-weight:400; }
+.legende { display:flex; gap:14px; flex-wrap:wrap; font-size:.86rem; margin:2px 0; min-height:1.3em; }
+.legende i { display:inline-block; width:14px; height:3px; border-radius:2px; vertical-align:middle; margin-right:5px; }
+.grafik svg { display:block; width:100%; height:150px; overflow:visible; }
+.grafik text { fill:var(--grau); font-size:11px; }
+.tipp { position:absolute; pointer-events:none; background:#fff; border:1px solid #cbd5e1; border-radius:8px; padding:5px 9px; font-size:.84rem; box-shadow:0 2px 8px rgba(15,23,42,.12); white-space:nowrap; z-index:2; }
+.tipp i { display:inline-block; width:10px; height:3px; border-radius:2px; vertical-align:middle; margin-right:5px; }
+.wahl { display:flex; gap:6px; margin-left:auto; }
+.wahl button { padding:3px 11px; font-size:.86rem; background:#fff; color:var(--text); border-color:#cbd5e1; }
+.wahl button.aktiv { background:var(--text); color:#fff; border-color:var(--text); }
+.titelzeile { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+.titelzeile h2 { margin:0; }
+button.stift { padding:0 6px; border:0; background:transparent; color:var(--grau); font-size:1rem; }
+button.stift:hover { color:var(--rot); }
+details { margin-top:12px; } summary { cursor:pointer; color:var(--grau); font-size:.9rem; }
+</style>
+</head>
+<body>
+<header>
+  <img src="logo-technik.png" alt="Rosenweg Technik" width="44" height="45">
+  <h1>Rosenweg-Testrouter</h1><span id="kopf"></span>
+  <button id="abmelden" hidden>Abmelden</button>
+</header>
+
+<main id="anmeldung" hidden>
+  <section>
+    <img src="logo-technik.png" alt="" width="109" height="112" style="display:block;margin:0 auto 10px">
+    <h2>Anmelden</h2>
+    <form id="anmeldeform">
+      <label for="pw">Router-Passwort (Benutzer root)</label>
+      <input id="pw" type="password" autocomplete="current-password" required>
+      <div class="zeile"><button>Anmelden</button></div>
+      <div id="anmeldefehler" class="hinweis" hidden></div>
+    </form>
+  </section>
+</main>
+
+<main id="erststart" hidden style="max-width:420px;margin:8vh auto">
+  <section>
+    <img src="logo-technik.png" alt="" width="109" height="112" style="display:block;margin:0 auto 10px">
+    <h2>Passwort festlegen</h2>
+    <p class="klein">Dieser Access Point hat noch kein Passwort. Lege jetzt eines fest – es schützt diese Oberfläche.</p>
+    <form id="erstform">
+      <label for="erst1">Neues Passwort (mindestens 12 Zeichen)</label>
+      <input id="erst1" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+      <label for="erst2">Wiederholen</label>
+      <input id="erst2" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+      <div class="zeile"><button>Festlegen</button></div>
+      <div id="erstfehler" class="hinweis" hidden></div>
+    </form>
+  </section>
+</main>
+
+<main id="seite" hidden>
+  <div class="hinweis" id="keinuplink" hidden><b>Kein Uplink.</b> Der Access Point hat weder Kabel noch WLAN-Uplink und erreicht den Rosenweg nicht. Richte unten unter «Uplink über WLAN» ein Netz ein oder steck das Kabel an.</div>
+  <div class="kacheln" id="kacheln"></div>
+
+  <section>
+    <div class="titelzeile"><h2>Verlauf</h2><span class="klein" id="verlaufstand"></span>
+      <div class="wahl" id="zeitwahl"><button data-min="60" class="aktiv">1 h</button><button data-min="360">6 h</button><button data-min="720">12 h</button></div></div>
+    <div class="grafiken">
+      <div class="grafik" id="g-tunnel"></div>
+      <div class="grafik" id="g-uplink"></div>
+      <div class="grafik" id="g-geraete"></div>
+      <div class="grafik" id="g-speicher"></div>
+      <div class="grafik" id="g-last"></div>
+    </div>
+    <details><summary>Als Tabelle (letzte 30 Minuten)</summary><div class="rollen"><table id="verlaufstabelle"><thead><tr><th>Zeit</th><th>Tunnel ↓</th><th>Tunnel ↑</th><th>Uplink ↓</th><th>Uplink ↑</th><th>Geräte</th><th>Speicher frei</th><th>Auslastung</th></tr></thead><tbody></tbody></table></div></details>
+  </section>
+
+  <section>
+    <h2>Verbindung zum Rosenweg</h2>
+    <dl id="verbindung"></dl>
+    <div class="zeile"><button class="neben" id="pruefen">Haus-Erkennung prüfen</button><span id="pruefergebnis"></span></div>
+  </section>
+
+  <section>
+    <h2>Uplink über WLAN</h2>
+    <div id="uplinkstand" class="klein"></div>
+    <div class="zeile">
+      <select id="band" style="max-width:130px"><option value="5">5 GHz</option><option value="2.4">2,4 GHz</option></select>
+      <button class="neben" id="suchen">Netze suchen</button>
+      <button class="neben" id="uplinkweg" hidden>Uplink entfernen</button>
+    </div>
+    <div class="rollen"><table id="netze" hidden><thead><tr><th>Netz</th><th>Empfang</th><th>Kanal</th><th>Schutz</th><th></th></tr></thead><tbody></tbody></table></div>
+    <form id="uplinkform" hidden>
+      <label>Passwort für «<span id="wahlname"></span>»</label>
+      <input id="uplinkpw" type="password" autocomplete="off" minlength="8" maxlength="63">
+      <div class="zeile"><button>Verbinden</button><button type="button" class="neben" id="abbrechen">Abbrechen</button></div>
+      <div class="hinweis" id="wahlhinweis"></div>
+    </form>
+    <div id="uplinkmeldung" class="hinweis" hidden></div>
+  </section>
+
+  <section>
+    <h2>WLAN «Rosenweg»</h2>
+    <dl id="funk"></dl>
+    <div class="zeile"><button class="neben" id="funkschalter"></button></div>
+  </section>
+
+  <section>
+    <h2>Verbundene Geräte <span class="klein" id="anzahl"></span></h2>
+    <div class="rollen"><table id="geraete"><thead><tr><th>Gerät</th><th>VLAN</th><th>Adresse</th><th>Band</th><th>Empfang</th><th>Seit</th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section>
+    <h2>Router</h2>
+    <dl id="system"></dl>
+    <div class="zeile"><button class="neben" id="neustart">Router neu starten</button></div>
+    <details><summary>Passwort ändern</summary>
+      <form id="pwform">
+        <label for="pwalt">Bisheriges Passwort</label>
+        <input id="pwalt" type="password" autocomplete="current-password" required>
+        <label for="pwneu1">Neues Passwort (mindestens 12 Zeichen)</label>
+        <input id="pwneu1" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+        <label for="pwneu2">Wiederholen</label>
+        <input id="pwneu2" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+        <div class="zeile"><button>Passwort ändern</button></div>
+        <div id="pwmeldung" class="hinweis" hidden></div>
+      </form>
+    </details>
+  </section>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const LEER = '00000000000000000000000000000000';
+let sid = sessionStorage.getItem('rw-sid') || LEER, nr = 1, takt = null, wahl = null, funkAus = false;
+
+async function ubus(objekt, methode, args) {
+  const r = await fetch('/ubus', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ jsonrpc:'2.0', id:nr++, method:'call', params:[sid, objekt, methode, args || {}] }) });
+  const j = await r.json();
+  if (j.error) throw new Error(j.error.code === -32002 ? 'abgemeldet' : j.error.message);
+  if (j.result[0] !== 0) throw new Error(j.result[0] === 6 ? 'abgemeldet' : 'Fehler ' + j.result[0]);
+  return j.result[1] || {};
+}
+const rw = (m, a) => ubus('rosenweg', m, a);
+
+function el(tag, text, klasse) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (klasse) e.className = klasse; return e; }
+function dl(ziel, paare) { ziel.replaceChildren(); for (const [k, v, kl] of paare) { ziel.append(el('dt', k), el('dd', v, kl)); } }
+function dauer(s) { if (s == null) return '–'; s = Math.round(s); if (s < 90) return s + ' s'; if (s < 5400) return Math.round(s/60) + ' min'; if (s < 172800) return Math.round(s/3600) + ' h'; return Math.round(s/86400) + ' Tage'; }
+function menge(b) { return b > 1048576 ? (b/1048576).toFixed(1) + ' MB' : Math.round(b/1024) + ' kB'; }
+
+function zeigeAnmeldung(text) {
+  clearInterval(takt); clearInterval(verlaufTakt); sid = LEER; sessionStorage.removeItem('rw-sid');
+  $('seite').hidden = true; $('erststart').hidden = true; $('abmelden').hidden = true; $('anmeldung').hidden = false;
+  $('anmeldefehler').hidden = !text; $('anmeldefehler').textContent = text || ''; $('pw').focus();
+}
+
+$('anmeldeform').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    sid = LEER;
+    const r = await ubus('session', 'login', { username:'root', password:$('pw').value, timeout:1800 });
+    sid = r.ubus_rpc_session; sessionStorage.setItem('rw-sid', sid); $('pw').value = '';
+    start();
+  } catch (err) { zeigeAnmeldung('Anmeldung fehlgeschlagen.'); }
+});
+$('abmelden').addEventListener('click', async () => { try { await ubus('session', 'destroy', {}); } catch (e) {} zeigeAnmeldung(); });
+
+async function laden() {
+  let s;
+  try { s = await rw('status'); }
+  catch (err) { if (err.message === 'abgemeldet') zeigeAnmeldung('Bitte neu anmelden.'); else $('kopf').textContent = 'Router antwortet nicht …'; return; }
+  $('kopf').textContent = (s.modell || '') + ' · OpenWrt ' + (s.version || '');
+
+  const t = s.tunnel || {}, k = s.kabel, f = s.funk_zuleitung;
+  const tunnelGut = t.handschlag != null && t.handschlag < 180;
+  dl($('verbindung'), [
+    ['Tunnel zur Anlage', tunnelGut ? 'verbunden (letzter Kontakt vor ' + dauer(t.handschlag) + ')' : (t.handschlag == null ? 'nicht verbunden' : 'unterbrochen seit ' + dauer(t.handschlag)), tunnelGut ? 'gut' : 'schlecht'],
+    ['Daten im Tunnel', menge(t.empfangen || 0) + ' empfangen, ' + menge(t.gesendet || 0) + ' gesendet'],
+    ['Uplink Kabel', k && k.aktiv ? 'verbunden, ' + k.adresse : 'nicht verbunden', k && k.aktiv ? 'gut' : ''],
+    ['Uplink WLAN', f && f.aktiv ? 'verbunden, ' + f.adresse : (s.uplink ? 'eingerichtet, nicht verbunden' : 'nicht eingerichtet'), f && f.aktiv ? 'gut' : (s.uplink ? 'warn' : '')]
+  ]);
+
+  const u = s.uplink;
+  $('uplinkstand').textContent = u ? 'Eingerichtet: «' + u.ssid + '»' + (u.verbunden ? ', verbunden' + (u.signal ? ' (' + u.signal + ' dBm, Kanal ' + u.kanal + ')' : '') : ', im Moment nicht verbunden') : 'Kein WLAN-Uplink eingerichtet. Der Router nutzt das Kabel.';
+  $('uplinkweg').hidden = !u;
+
+  funkAus = (s.funk || []).every(r => r.aus);
+  dl($('funk'), (s.funk || []).map(r => [r.band.replace('.', ',') + ' GHz', r.aus ? 'ausgeschaltet' : (r.laeuft && r.kanal ? 'sendet auf Kanal ' + r.kanal : 'startet …'), r.aus ? 'schlecht' : (r.laeuft ? 'gut' : 'warn')]));
+  $('funkschalter').textContent = funkAus ? 'WLAN einschalten' : 'WLAN ausschalten';
+
+  const tb = $('geraete').tBodies[0]; tb.replaceChildren();
+  const g = (s.geraete || []).sort((a, b) => (a.vlan || 0) - (b.vlan || 0));
+  for (const d of g) {
+    const tr = el('tr');
+    const zelle = el('td', d.name || d.mac), stift = el('button', '✎', 'stift');
+    stift.title = 'Namen geben'; stift.setAttribute('aria-label', 'Namen geben für ' + (d.name || d.mac));
+    stift.addEventListener('click', async () => {
+      const name = prompt('Name für dieses Gerät (' + d.mac + ').\nLeer lassen, um wieder den Namen zu zeigen, den das Gerät selbst meldet.', d.benannt ? d.name : '');
+      if (name === null) return;
+      try { const r = await rw('geraet_benennen', { mac: d.mac, name: name }); if (r.fehler) alert(r.fehler); else laden(); } catch (e) { alert('Der Name konnte nicht gespeichert werden.'); }
+    });
+    zelle.append(' ', stift); zelle.title = d.mac;
+    tr.append(zelle, el('td', d.vlan == null ? '–' : d.vlan), el('td', d.adresse || '–'), el('td', d.band.replace('.', ',') + ' GHz'), el('td', d.signal + ' dBm'), el('td', dauer(d.seit)));
+    tb.append(tr);
+  }
+  if (!g.length) { const tr = el('tr'); const td = el('td', 'Kein Gerät verbunden.', 'klein'); td.colSpan = 6; tr.append(td); tb.append(tr); }
+  $('anzahl').textContent = g.length ? '(' + g.length + ')' : '';
+
+  $('keinuplink').hidden = !(s.umleitung || !((k && k.aktiv) || (f && f.aktiv)));
+  const kacheln = [
+    [g.length, 'Geräte verbunden'],
+    [tunnelGut ? 'verbunden' : 'getrennt', 'Tunnel zur Anlage'],
+    [(k && k.aktiv ? 'Kabel' : '') + (k && k.aktiv && f && f.aktiv ? ' + ' : '') + (f && f.aktiv ? 'WLAN' : '') || 'keiner', 'Uplink'],
+    [s.speicher_frei ? (s.speicher_frei / 1048576).toFixed(0) + ' MB' : '–', 'Speicher frei'],
+    [(s.last || 0).toFixed(2), 'Auslastung'],
+    [dauer(s.laufzeit), 'Läuft seit']
+  ];
+  $('kacheln').replaceChildren(...kacheln.map(([wert, name]) => { const d = el('div', null, 'kachel'); d.append(el('b', wert), el('span', name)); return d; }));
+
+  dl($('system'), [
+    ['Name', s.name || '–'], ['Läuft seit', dauer(s.laufzeit)], ['Auslastung', (s.last || 0).toFixed(2)],
+    ['Speicher frei', s.speicher_frei ? menge(s.speicher_frei) + ' von ' + menge(s.speicher_total) : '–', s.speicher_frei && s.speicher_frei < 8388608 ? 'warn' : '']
+  ]);
+}
+
+// ---------- Verlauf und Grafiken ----------
+const SVG = 'http://www.w3.org/2000/svg';
+const FARBE = ['var(--reihe1)', 'var(--reihe2)'];
+let verlauf = null, minuten = 60, verlaufTakt = null;
+function svg(tag, attr) { const e = document.createElementNS(SVG, tag); for (const k in attr) e.setAttribute(k, attr[k]); return e; }
+function uhr(t) { const d = new Date(t * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+function zahl(v, stellen) { return v == null ? '–' : v.toLocaleString('de-CH', { maximumFractionDigits: stellen == null ? (v < 10 ? 1 : 0) : stellen }); }
+function rund(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const m of [1, 2, 5, 10]) if (v <= m * p) return m * p; return 10 * p; }
+// Zählerstände -> kbit/s; Lücken und Zähler-Neustarts ergeben keinen Wert
+function rate(t, z) { return z.map((v, i) => { if (!i) return null; const dt = t[i] - t[i - 1], d = v - z[i - 1]; return dt > 0 && dt < 200 && d >= 0 ? d * 8 / dt / 1000 : null; }); }
+
+function zeichne(ziel, titel, einheit, reihen, t, opt) {
+  opt = opt || {};
+  ziel.replaceChildren();
+  const h3 = el('h3', titel + ' '); h3.append(el('span', einheit, 'einheit')); ziel.append(h3);
+  const leg = el('div', null, 'legende'); ziel.append(leg);
+  const letzte = r => { for (let i = r.werte.length - 1; i >= 0; i--) if (r.werte[i] != null) return r.werte[i]; return null; };
+  reihen.forEach((r, n) => {
+    const s = el('span'); if (reihen.length > 1) { const i = el('i'); i.style.background = FARBE[n]; s.append(i); }
+    s.append(((reihen.length > 1 ? r.name + ': ' : 'aktuell ') + zahl(letzte(r), opt.stellen) + ' ' + einheit).trim()); leg.append(s);
+  });
+  const B = Math.max(ziel.clientWidth, 260), H = 150, L = 38, R = 8, O = 8, U = 20;
+  const bild = svg('svg', { viewBox: `0 0 ${B} ${H}`, role: 'img', 'aria-label': titel });
+  ziel.append(bild);
+  if (t.length < 2) { const tx = svg('text', { x: B / 2, y: H / 2, 'text-anchor': 'middle' }); tx.textContent = 'Noch zu wenig Messwerte – jede Minute kommt einer dazu.'; bild.append(tx); return; }
+  let max = 0; for (const r of reihen) for (const v of r.werte) if (v != null && v > max) max = v;
+  max = opt.max || (opt.stufen ? Math.max(2, 2 * Math.ceil(max / 2)) : rund(max));
+  const t0 = t[0], t1 = t[t.length - 1], x = v => L + (v - t0) / (t1 - t0 || 1) * (B - L - R), y = v => O + (1 - v / max) * (H - O - U);
+  for (const anteil of [0, .5, 1]) {
+    const yy = y(max * anteil);
+    bild.append(svg('line', { x1: L, x2: B - R, y1: yy, y2: yy, stroke: 'var(--gitter)', 'stroke-width': 1 }));
+    const tx = svg('text', { x: L - 6, y: yy + 4, 'text-anchor': 'end' }); tx.textContent = zahl(max * anteil, max < 10 ? 1 : 0); bild.append(tx);
+  }
+  for (const [tt, anker] of [[t0, 'start'], [(t0 + t1) / 2, 'middle'], [t1, 'end']]) { const tx = svg('text', { x: x(tt), y: H - 4, 'text-anchor': anker }); tx.textContent = uhr(tt); bild.append(tx); }
+  reihen.forEach((r, n) => {
+    let d = '', offen = false, vorher = null;
+    r.werte.forEach((v, i) => {
+      if (v == null) { offen = false; return; }
+      const px = x(t[i]).toFixed(1), py = y(Math.min(v, max)).toFixed(1);
+      if (!offen) d += `M${px} ${py}`; else d += opt.stufen ? `H${px}V${py}` : `L${px} ${py}`;
+      offen = true; vorher = py;
+    });
+    bild.append(svg('path', { d, fill: 'none', stroke: FARBE[n], 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  });
+  // Zeiger: senkrechte Linie, Punkte und Werte am nächsten Messpunkt
+  const linie = svg('line', { y1: O, y2: H - U, stroke: '#94a3b8', 'stroke-width': 1, visibility: 'hidden' }); bild.append(linie);
+  const punkte = reihen.map((r, n) => { const c = svg('circle', { r: 4, fill: FARBE[n], stroke: '#fff', 'stroke-width': 2, visibility: 'hidden' }); bild.append(c); return c; });
+  const tipp = el('div', null, 'tipp'); tipp.hidden = true; ziel.append(tipp);
+  const flaeche = svg('rect', { x: L, y: 0, width: B - L - R, height: H, fill: 'transparent' }); bild.append(flaeche);
+  const weg = () => { linie.setAttribute('visibility', 'hidden'); punkte.forEach(p => p.setAttribute('visibility', 'hidden')); tipp.hidden = true; };
+  const zeig = ev => {
+    const kasten = bild.getBoundingClientRect(), mx = ((ev.touches ? ev.touches[0].clientX : ev.clientX) - kasten.left) / kasten.width * B;
+    const ziel_t = t0 + (mx - L) / (B - L - R) * (t1 - t0);
+    let i = 0, best = Infinity; t.forEach((tt, n) => { const a = Math.abs(tt - ziel_t); if (a < best) { best = a; i = n; } });
+    const px = x(t[i]); linie.setAttribute('x1', px); linie.setAttribute('x2', px); linie.setAttribute('visibility', 'visible');
+    tipp.replaceChildren(el('div', uhr(t[i]), 'klein'));
+    reihen.forEach((r, n) => {
+      const v = r.werte[i];
+      if (v == null) punkte[n].setAttribute('visibility', 'hidden');
+      else { punkte[n].setAttribute('cx', px); punkte[n].setAttribute('cy', y(Math.min(v, max))); punkte[n].setAttribute('visibility', 'visible'); }
+      const z = el('div'), f = el('i'); f.style.background = FARBE[n]; z.append(f, r.name + ': ' + zahl(v, opt.stellen) + ' ' + einheit); tipp.append(z);
+    });
+    tipp.hidden = false;
+    const links = px / B * kasten.width; tipp.style.top = (bild.offsetTop + 4) + 'px';
+    if (links > kasten.width / 2) { tipp.style.left = ''; tipp.style.right = (kasten.width - links + 10) + 'px'; } else { tipp.style.right = ''; tipp.style.left = (links + 10) + 'px'; }
+  };
+  flaeche.addEventListener('mousemove', zeig); flaeche.addEventListener('touchstart', zeig, { passive: true }); flaeche.addEventListener('touchmove', zeig, { passive: true });
+  flaeche.addEventListener('mouseleave', weg); flaeche.addEventListener('touchend', weg);
+}
+
+function zeichneAlles() {
+  const v = verlauf; if (!v) return;
+  const ab = (v.t[v.t.length - 1] || 0) - minuten * 60, von = Math.max(0, v.t.findIndex(tt => tt >= ab));
+  const t = v.t.slice(von), schnitt = a => a.slice(von);
+  const tr = schnitt(rate(v.t, v.tun_rx)), tt = schnitt(rate(v.t, v.tun_tx)), ur = schnitt(rate(v.t, v.up_rx)), ut = schnitt(rate(v.t, v.up_tx));
+  const frei = schnitt(v.frei).map(k => k / 1024);
+  zeichne($('g-tunnel'), 'Daten im Tunnel', 'kbit/s', [{ name: 'Empfangen', werte: tr }, { name: 'Gesendet', werte: tt }], t);
+  zeichne($('g-uplink'), 'Daten über den Uplink', 'kbit/s', [{ name: 'Empfangen', werte: ur }, { name: 'Gesendet', werte: ut }], t);
+  zeichne($('g-geraete'), 'Verbundene Geräte', '', [{ name: 'Geräte', werte: schnitt(v.geraete) }], t, { stufen: true, stellen: 0 });
+  zeichne($('g-speicher'), 'Speicher frei', 'MB', [{ name: 'Frei', werte: frei }], t, { stellen: 1 });
+  zeichne($('g-last'), 'Auslastung', '', [{ name: 'Last', werte: schnitt(v.last) }], t, { stellen: 2 });
+  $('verlaufstand').textContent = t.length ? t.length + ' Messwerte, jede Minute einer' : '';
+  const tb = $('verlaufstabelle').tBodies[0]; tb.replaceChildren();
+  for (let i = t.length - 1; i >= Math.max(0, t.length - 30); i--) {
+    const z = el('tr');
+    z.append(el('td', uhr(t[i])), el('td', zahl(tr[i]) + ' kbit/s'), el('td', zahl(tt[i]) + ' kbit/s'), el('td', zahl(ur[i]) + ' kbit/s'), el('td', zahl(ut[i]) + ' kbit/s'), el('td', zahl(v.geraete[von + i], 0)), el('td', zahl(frei[i], 1) + ' MB'), el('td', zahl(v.last[von + i], 2)));
+    tb.append(z);
+  }
+}
+async function ladeVerlauf() { try { verlauf = await rw('verlauf'); zeichneAlles(); } catch (e) {} }
+$('zeitwahl').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  minuten = +b.dataset.min; for (const x of $('zeitwahl').children) x.classList.toggle('aktiv', x === b); zeichneAlles();
+});
+let breiteTakt = null; window.addEventListener('resize', () => { clearTimeout(breiteTakt); breiteTakt = setTimeout(zeichneAlles, 200); });
+
+function start() {
+  $('anmeldung').hidden = true; $('seite').hidden = false; $('abmelden').hidden = false;
+  laden(); clearInterval(takt); takt = setInterval(laden, 10000);
+  ladeVerlauf(); clearInterval(verlaufTakt); verlaufTakt = setInterval(ladeVerlauf, 60000);
+}
+
+$('pruefen').addEventListener('click', async () => {
+  $('pruefergebnis').textContent = 'prüfe …'; $('pruefergebnis').className = '';
+  try {
+    const r = await rw('pruefen');
+    const gut = r.kennung && r.anlage_ms != null;
+    $('pruefergebnis').textContent = (r.kennung ? 'Kennung «' + r.kennung + '»' : 'keine Haus-Kennung') + ', ' + (r.anlage_ms != null ? 'Anlage antwortet in ' + Math.round(r.anlage_ms) + ' ms' : 'Anlage nicht erreichbar');
+    $('pruefergebnis').className = gut ? 'gut' : 'schlecht';
+  } catch (e) { $('pruefergebnis').textContent = 'Prüfung fehlgeschlagen.'; }
+});
+
+function meldung(text) { $('uplinkmeldung').hidden = !text; $('uplinkmeldung').textContent = text || ''; }
+
+$('suchen').addEventListener('click', async () => {
+  const knopf = $('suchen'); knopf.disabled = true; knopf.textContent = 'suche …'; meldung(''); $('uplinkform').hidden = true;
+  try {
+    const r = await rw('suchen', { band: $('band').value });
+    const tb = $('netze').tBodies[0]; tb.replaceChildren();
+    if (r.fehler) { meldung(r.fehler); $('netze').hidden = true; }
+    else {
+      for (const n of r.netze) {
+        const tr = el('tr'), td = el('td'), b = el('button', 'Wählen', 'neben');
+        b.disabled = !n.art; b.addEventListener('click', () => waehle(n)); td.append(b);
+        tr.append(el('td', n.ssid), el('td', n.signal + ' dBm'), el('td', n.kanal + (n.radar ? ' (Radar)' : '')), el('td', n.schutz), td);
+        tb.append(tr);
+      }
+      $('netze').hidden = false;
+      if (!r.netze.length) meldung('Keine Netze gefunden.');
+    }
+  } catch (e) { meldung('Suche fehlgeschlagen.'); }
+  knopf.disabled = false; knopf.textContent = 'Netze suchen';
+});
+
+function waehle(n) {
+  wahl = n; $('wahlname').textContent = n.ssid; $('uplinkform').hidden = false;
+  $('uplinkpw').hidden = n.art === 'none'; $('uplinkpw').required = n.art !== 'none'; $('uplinkpw').value = '';
+  $('wahlhinweis').textContent = '«Rosenweg» wechselt auf ' + n.band.replace('.', ',') + ' GHz zu Kanal ' + n.kanal + ' und ist beim Umstellen kurz weg.' + (n.radar ? ' Achtung: Radar-Kanal – «Rosenweg» startet auf diesem Band unter Umständen erst nach einer Minute oder gar nicht.' : '');
+  if (n.art !== 'none') $('uplinkpw').focus();
+}
+$('abbrechen').addEventListener('click', () => { $('uplinkform').hidden = true; wahl = null; });
+
+$('uplinkform').addEventListener('submit', async e => {
+  e.preventDefault(); if (!wahl) return;
+  try {
+    const r = await rw('uplink_setzen', { ssid: wahl.ssid, schluessel: $('uplinkpw').value, band: wahl.band, kanal: wahl.kanal, art: wahl.art });
+    $('uplinkpw').value = '';
+    if (r.fehler) { meldung(r.fehler); return; }
+    $('uplinkform').hidden = true; $('netze').hidden = true;
+    meldung('Gespeichert. Der Router stellt um – das dauert bis zu zwei Minuten.');
+  } catch (err) { meldung('Speichern fehlgeschlagen.'); }
+});
+
+$('uplinkweg').addEventListener('click', async () => {
+  if (!confirm('WLAN-Uplink entfernen? Der Router nutzt danach nur noch das Kabel.')) return;
+  try { await rw('uplink_entfernen'); meldung('Entfernt. Der Router stellt um.'); } catch (e) { meldung('Entfernen fehlgeschlagen.'); }
+});
+
+$('funkschalter').addEventListener('click', async () => {
+  if (!funkAus && !confirm('WLAN «Rosenweg» ausschalten? Alle Geräte verlieren die Verbindung.')) return;
+  try { await rw('funk_schalten', { ein: funkAus }); setTimeout(laden, 4000); } catch (e) {}
+});
+
+$('neustart').addEventListener('click', async () => {
+  if (!confirm('Router neu starten? Das dauert etwa fünf Minuten.')) return;
+  try { await rw('neustart'); $('kopf').textContent = 'startet neu …'; } catch (e) {}
+});
+
+// ---------- Passwort ----------
+async function anmeldungMit(passwort) {
+  const alt = sid; sid = LEER;
+  try { return (await ubus('session', 'login', { username: 'root', password: passwort, timeout: 1800 })).ubus_rpc_session; }
+  finally { sid = alt; }
+}
+
+$('erstform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const zeig = t => { $('erstfehler').hidden = !t; $('erstfehler').textContent = t || ''; };
+  if ($('erst1').value !== $('erst2').value) return zeig('Die beiden Eingaben stimmen nicht überein.');
+  try {
+    const r = await rw('passwort_setzen', { neu: $('erst1').value });
+    if (r.fehler) return zeig(r.fehler);
+    try { await ubus('session', 'destroy', {}); } catch (err) {}
+    $('erst1').value = $('erst2').value = '';
+    zeigeAnmeldung('Passwort festgelegt. Bitte jetzt damit anmelden.');
+  } catch (err) { zeig('Das Passwort konnte nicht gesetzt werden.'); }
+});
+
+$('pwform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const zeig = t => { $('pwmeldung').hidden = !t; $('pwmeldung').textContent = t || ''; };
+  if ($('pwneu1').value !== $('pwneu2').value) return zeig('Die beiden neuen Eingaben stimmen nicht überein.');
+  let probe;
+  try { probe = await anmeldungMit($('pwalt').value); } catch (err) { return zeig('Das bisherige Passwort stimmt nicht.'); }
+  try {
+    const r = await rw('passwort_setzen', { neu: $('pwneu1').value });
+    // Die Prüf-Sitzung wieder schliessen
+    const meine = sid; sid = probe; try { await ubus('session', 'destroy', {}); } catch (err) {} sid = meine;
+    if (r.fehler) return zeig(r.fehler);
+    $('pwalt').value = $('pwneu1').value = $('pwneu2').value = '';
+    zeig('Passwort geändert. Es gilt ab der nächsten Anmeldung.');
+  } catch (err) { zeig('Das Passwort konnte nicht geändert werden.'); }
+});
+
+// Start: Hat der Access Point noch kein Passwort (Anmeldung mit leerem Passwort gelingt), zuerst eines festlegen.
+async function beginne() {
+  if (sid !== LEER) return start();
+  try {
+    sid = await anmeldungMit('');
+    $('anmeldung').hidden = true; $('seite').hidden = true; $('erststart').hidden = false; $('erst1').focus();
+  } catch (err) { zeigeAnmeldung(); }
+}
+beginne();
+</script>
+</body>
+</html>

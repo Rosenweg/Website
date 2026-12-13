@@ -96,6 +96,82 @@ Blocks bekommen.
 | — davon Usernetz | `2a02:16a:1400:1331::/64` |
 | — davon WireGuard | `2a02:16a:1400:1332::/64` |
 
+## Access Points ausser Haus: `100.65.<VLAN>.0/24`
+
+Reserviert am 13. Dezember 2026 für Rosenweg-Access-Points im Tunnelbetrieb
+(«Spezialrouter», z. B. der Testrouter – siehe `wg-control/testrouter/`).
+
+| Bereich | Zweck |
+|---|---|
+| `100.65.0.0/24` | ausgenommen: `100.65.0.1` steht bei einigen UniFi-Geräten als zweiter Namensdienst. Ein Netz dazu gibt es in UniFi nicht (siehe unten) |
+| `100.65.<VLAN>.0/24` | Netz dieses VLANs **hinter** einem Access Point ausser Haus, VLAN 1–254 |
+| `100.65.<VLAN>.1` | der Access Point selbst: Gateway, DHCP, Namensdienst, Oberfläche `router.rosenweg` |
+
+Dieselbe VLAN-Nummer wie im Hausnetz: wer in der Siedlung in `100.64.99.0/24`
+landet, landet am Access Point ausser Haus in `100.65.99.0/24`.
+
+* **Alle solchen Access Points benutzen dieselben Netze.** Sie setzen jedes VLAN
+  auf eine eigene Tunneladresse um (`192.168.2.x`, von wg-control vergeben); in
+  der Siedlung ist `100.65.<VLAN>.x` nie zu sehen und wird dort nicht geroutet.
+* **Bewusst nicht in `100.64.0.0/16`:** das ist das Hausnetz, genau das routen
+  die Tunnel, und daran lesen Telefone und Laptops «im Haus» ab.
+* **In der Siedlung selbst kommen in `100.65.0.0/16` keine Client-Netze dazu**
+  (Stefan, 13. Dezember 2026) – nur so bleibt der Bereich an der Adresse erkennbar.
+* Die Telefon-App erkennt einen solchen Access Point genau daran: Gateway
+  `100.65.<VLAN>.1`, das zugleich Namensdienst ist.
+* Access Points **in** der Siedlung (Betrieb «siedlung») brauchen nichts davon:
+  sie reichen die VLANs durch, die Geräte bekommen ihre Hausnetz-Adresse.
+
+## Was es in UniFi wirklich gibt
+
+Am 13. Dezember 2026 über die UniFi-API abgefragt (`rest/networkconf`,
+35 Einträge; `rest/routing`: keine statischen Routen).
+
+| VLAN | Name | Netz | Art |
+|---|---|---|---|
+| — | Inter-Building Network | `100.64.0.0/24` | Corporate |
+| 2 | RK-Dienste | `100.64.2.0/24` | Corporate |
+| 3 | RK-Technik | `100.64.3.0/24` | Corporate |
+| 4 | Proxmox Sync | — | nur VLAN |
+| 5 | Ceph Sync | — | nur VLAN |
+| 6 | RK-OSPF | `100.64.6.0/26` | Corporate |
+| 7 | RK-BGP | `100.64.6.64/26` | Corporate |
+| 8 | Rosenweg-Guest | `192.168.2.0/24` | Guest |
+| 9 | RK-Clients | `100.64.9.0/24` | Corporate |
+| 19 | RW1-Clients | `100.64.19.0/24` | Corporate |
+| 20 | RW2-Technik | `100.64.20.0/24` | Corporate |
+| 29 | RW2-Clients | `100.64.29.0/24` | Corporate |
+| 49 | RW4-Clients | `100.64.49.0/24` | Corporate |
+| 59 | RW5-Clients | `100.64.59.0/24` | Corporate |
+| 69 | RW6-Clients | `100.64.69.0/24` | Corporate |
+| 89 | RW8-Clients | `100.64.89.0/24` | Corporate |
+| 90 | RW9-Technik | `100.64.90.0/24` | Corporate |
+| 91 | RW9-Dienste | `100.64.91.0/24` | Corporate |
+| 92 | RW9-Kameras | `100.64.92.0/24` | Corporate |
+| 99 | RW9-Clients | `100.64.99.0/24` | Corporate |
+| 109 | RW10-Clients | `100.64.109.0/24` | Corporate |
+| 129 | RW12-Clients | `100.64.129.0/24` | Corporate |
+| 139 | RW13-Clients | `100.64.139.0/24` | Corporate |
+| 149 | RW14-Clients | `100.64.149.0/24` | Corporate |
+| 169 | RW16-Clients | `100.64.169.0/24` | Corporate |
+| 179 | RW17-Clients | `100.64.179.0/24` | Corporate |
+| 189 | RW18-Clients | `100.64.189.0/24` | Corporate |
+| 901 | Test-Mueller | — | nur VLAN |
+| 911 | MUELLER-911 | — | nur VLAN |
+| 912 | MUELLER-912 | — | nur VLAN |
+| 1301 | Test-Mueller-2 | — | nur VLAN |
+| — | Rosenweg Wireguard Client | `192.168.9.0/24` | VPN der UDM |
+| — | One-Click VPN | `192.168.14.0/24` | VPN der UDM |
+
+Dazu die beiden WAN-Anschlüsse (Internet 1, Internet 2).
+
+**Alle Netze der Anlage liegen in `100.64.0.0/16`.** In `100.65.0.0/16` und im
+Rest von `100.64.0.0/10` kennt UniFi kein Netz und keine Route. Nicht geprüft
+ist, was die Router hinter RK-OSPF und RK-BGP selbst ankündigen.
+
+Das Gastnetz und das Tunnelnetz von wg-control (CT 113) heissen beide
+`192.168.2.0/24`; siehe dazu `unifi.md`.
+
 ## Grenzen, die man kennen muss
 
 **Zehn IPv4-Adressen je Einheit sind knapp**, wenn jede Person eigene

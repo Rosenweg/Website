@@ -1,0 +1,15 @@
+{
+	"rosenweg": {
+		"description": "Rosenweg-Testrouter: Weboberfläche",
+		"read": {
+			"ubus": {
+				"rosenweg": [ "status", "verlauf", "pruefen", "suchen" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"rosenweg": [ "uplink_setzen", "uplink_entfernen", "funk_schalten", "geraet_benennen", "passwort_setzen", "neustart" ]
+			}
+		}
+	}
+}
