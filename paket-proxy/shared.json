@@ -1,0 +1,130 @@
+{
+  "maven": {
+    "repositories": [
+      {
+        "id": "central",
+        "visibility": "PUBLIC",
+        "redeployment": false,
+        "preserveSnapshots": false,
+        "storageProvider": {
+          "type": "fs",
+          "quota": "100%",
+          "mount": "",
+          "filePermissions": "600"
+        },
+        "storagePolicy": "PRIORITIZE_UPSTREAM_METADATA",
+        "metadataMaxAge": 600,
+        "resolutionCacheMaxEntries": 4096,
+        "parallelMetadataLookup": false,
+        "resolutionCacheLevel": "NEGATIVE_CACHING",
+        "resolutionCacheMissTtl": 600,
+        "proxied": [
+          {
+            "reference": "https://repo.maven.apache.org/maven2",
+            "store": true,
+            "allowedGroups": [],
+            "blockedGroups": [],
+            "allowedExtensions": [],
+            "connectTimeout": 10,
+            "readTimeout": 60,
+            "httpProxy": "",
+            "authenticatedFetchingOnly": false
+          }
+        ]
+      },
+      {
+        "id": "google",
+        "visibility": "PUBLIC",
+        "redeployment": false,
+        "preserveSnapshots": false,
+        "storageProvider": {
+          "type": "fs",
+          "quota": "100%",
+          "mount": "",
+          "filePermissions": "600"
+        },
+        "storagePolicy": "PRIORITIZE_UPSTREAM_METADATA",
+        "metadataMaxAge": 600,
+        "resolutionCacheMaxEntries": 2048,
+        "parallelMetadataLookup": false,
+        "resolutionCacheLevel": "NEGATIVE_CACHING",
+        "resolutionCacheMissTtl": 600,
+        "proxied": [
+          {
+            "reference": "https://dl.google.com/dl/android/maven2",
+            "store": true,
+            "allowedGroups": [],
+            "blockedGroups": [],
+            "allowedExtensions": [],
+            "connectTimeout": 10,
+            "readTimeout": 60,
+            "httpProxy": "",
+            "authenticatedFetchingOnly": false
+          }
+        ]
+      },
+      {
+        "id": "gradle-plugins",
+        "visibility": "PUBLIC",
+        "redeployment": false,
+        "preserveSnapshots": false,
+        "storageProvider": {
+          "type": "fs",
+          "quota": "100%",
+          "mount": "",
+          "filePermissions": "600"
+        },
+        "storagePolicy": "PRIORITIZE_UPSTREAM_METADATA",
+        "metadataMaxAge": 600,
+        "resolutionCacheMaxEntries": 1024,
+        "parallelMetadataLookup": false,
+        "resolutionCacheLevel": "NEGATIVE_CACHING",
+        "resolutionCacheMissTtl": 600,
+        "proxied": [
+          {
+            "reference": "https://plugins.gradle.org/m2",
+            "store": true,
+            "allowedGroups": [],
+            "blockedGroups": [],
+            "allowedExtensions": [],
+            "connectTimeout": 10,
+            "readTimeout": 60,
+            "httpProxy": "",
+            "authenticatedFetchingOnly": false
+          }
+        ]
+      },
+      {
+        "id": "jitpack",
+        "visibility": "PUBLIC",
+        "redeployment": false,
+        "preserveSnapshots": false,
+        "storageProvider": {
+          "type": "fs",
+          "quota": "100%",
+          "mount": "",
+          "filePermissions": "600"
+        },
+        "storagePolicy": "PRIORITIZE_UPSTREAM_METADATA",
+        "metadataMaxAge": 600,
+        "resolutionCacheMaxEntries": 512,
+        "parallelMetadataLookup": false,
+        "resolutionCacheLevel": "NEGATIVE_CACHING",
+        "resolutionCacheMissTtl": 600,
+        "proxied": [
+          {
+            "reference": "https://jitpack.io",
+            "store": true,
+            "allowedGroups": [],
+            "blockedGroups": [],
+            "allowedExtensions": [],
+            "connectTimeout": 10,
+            "readTimeout": 300,
+            "httpProxy": "",
+            "authenticatedFetchingOnly": false
+          }
+        ]
+      }
+    ]
+  }
+}
