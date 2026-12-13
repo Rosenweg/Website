@@ -115,56 +115,19 @@ function belegungBerechnen(block, clients, users, eigene) {
   });
 }
 
-// Darf diese MAC ueber diesen Anschluss eine Adresse bekommen?
-//   sub: { vlan, switch_name, switch_port }
-//   client: UniFi stat/sta-Eintrag der MAC oder undefined (nicht verbunden)
-//   switchNamen: Map mac(klein) -> Switch-Name(klein), aus stat/device
-//   hausVlanWert: VLAN des Hausnetzes dieses Blocks
-//   vlanEindeutig: true, wenn kein anderer Anschluss dasselbe VLAN hat
-// Liefert { ok, weg } oder { ok:false, code, grund }. weg sagt dem Server,
-// was ausser der DHCP-Reservierung noch zu tun ist:
-//   'port'          MAC auf die Freigabeliste des eigenen Switch-Ports setzen
-//   'vlan'          eigenes VLAN, nichts weiter
-//   'wlan_hausnetz' WLAN-Uplink im Hausnetz, nichts weiter
+// Was ausser der DHCP-Reservierung noch zu tun ist:
+//   'port'  MAC auf die Freigabeliste des eigenen Switch-Ports setzen
+//   'keiner' nichts weiter (Anschluss ohne Port-Zuordnung, WLAN-Uplink ...)
 //
-// Warum keine Verbindungspflicht (Stefan, 13.12.2026): an der Netzwerkdose
-// der Wohnung koennen mehrere Geraete haengen, ins Netz kommen aber nur MACs
-// auf der Freigabeliste des Ports. Ein neues Geraet ist vor der Reservierung
-// also gar nicht verbunden -- die Reservierung selbst schaltet es frei. Eine
-// fremde MAC kaeme so nur an die eigene Dose, an die Switches kommt niemand
-// heran (Netzwerkschraenke abgeschlossen).
-const HINWEIS_ANDERE_DOSE = 'Das Gerät hängt gerade an einer anderen Netzwerkdose. Reservieren geht nur für Geräte deiner Wohnung.';
-function geraetAmAnschluss(sub, client, switchNamen, hausVlanWert, vlanEindeutig) {
-  const name = sub && sub.switch_name ? String(sub.switch_name).trim().toLowerCase() : '';
-  const port = sub && sub.switch_port ? String(sub.switch_port) : '';
-  // WLAN-Uplink ins Hausnetz (z. B. r9-clients): dort entscheidet kein Port.
-  // Stefan (13.12.2026): spielt keine Rolle, weil die Blockadressen ausserhalb
-  // des DHCP-Bereichs (.200-.254) liegen -- eine Reservierung nimmt niemandem
-  // seine DHCP-Adresse weg, das Geraet bleibt im selben Netz. Bewusst
-  // hingenommen: ein fremdes WLAN-Geraet im Hausnetz koennte so eine Adresse
-  // aus diesem Block bekommen.
-  if (client && client.is_wired === false && hausVlanWert != null
-      && (Number(client.vlan || 0) === Number(hausVlanWert) || (client.vlan == null && client.hausnetz === true))) {
-    return { ok: true, weg: 'wlan_hausnetz' };
-  }
-  const portDaten = !!(name && port);
-  const vlanTaugt = !!(sub && sub.vlan) && Number(sub.vlan) !== Number(hausVlanWert) && !!vlanEindeutig;
-  // Haengt die MAC gerade per Kabel an einem fremden Port, gehoert sie
-  // offensichtlich nicht hierher.
-  const amKabel = client && client.is_wired !== false && client.sw_mac && client.sw_port != null;
-  const amEigenenPort = amKabel && portDaten && String(client.sw_port) === port
-    && switchNamen && switchNamen.get(String(client.sw_mac).toLowerCase()) === name;
-  if (portDaten) {
-    if (amKabel && !amEigenenPort) return { ok: false, code: 'andere_dose', grund: HINWEIS_ANDERE_DOSE };
-    return { ok: true, weg: 'port' };
-  }
-  if (vlanTaugt) {
-    if (client && client.vlan != null && Number(client.vlan) !== Number(sub.vlan)) {
-      return { ok: false, code: 'andere_dose', grund: HINWEIS_ANDERE_DOSE };
-    }
-    return { ok: true, weg: 'vlan' };
-  }
-  return { ok: false, code: 'ohne_port', grund: 'Anschluss ohne Port-Zuordnung – Technik melden' };
+// Bewusst KEINE Pruefung, ob das Geraet zur Wohnung gehoert (Stefan,
+// 13.12.2026): sie bringt keine echte Sicherheit und verhindert WLAN-Uplinks.
+// Die Blockadressen liegen ausserhalb des DHCP-Bereichs; wer damit Unfug
+// treibt, muss eine tiefe Adresse fest vergeben, und solche Geraete sperrt
+// die Technik in UniFi. Eine fremde MAC kaeme auf der Freigabeliste nur an
+// die eigene Dose -- an die Switches kommt niemand heran.
+function geraetAmAnschluss(sub) {
+  const portDaten = !!(sub && sub.switch_name && String(sub.switch_name).trim() && sub.switch_port);
+  return { ok: true, weg: portDaten ? 'port' : 'keiner' };
 }
 
 module.exports = { geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };

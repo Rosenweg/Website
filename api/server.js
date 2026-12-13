@@ -25322,25 +25322,15 @@ app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (re
     // Frei? Frisch aus UniFi lesen (nicht aus dem 20-s-Cache): Client mit dieser
     // IP oder Reservierung dort/in der DB. Bei Ausfall von UniFi lieber ablehnen
     // als blind reservieren.
-    let users, stas, netze, geraete;
+    let users, stas, netze;
     try {
-      [users, stas, netze, geraete] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze(), unifiGet('stat/device', 8000)]);
+      [users, stas, netze] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze()]);
     } catch (e) { return res.status(503).json({ error: 'UniFi ist gerade nicht erreichbar — bitte später nochmal' }); }
-    users = users.data || []; stas = stas.data || []; geraete = geraete.data || [];
-    // Das Geraet muss JETZT verbunden sein und am eigenen Anschluss haengen
-    // (lib/adressblock.js geraetAmAnschluss) — auch eine UniFi-unbekannte MAC
-    // bekommt keinen Freipass. Sicherheitspruefung 13.12.2026.
-    const switchName = new Map(geraete.filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
-    const gleichesVlan = sub.vlan ? await pool.query('SELECT COUNT(*)::int AS n FROM isp_subscribers WHERE vlan = $1 AND id <> $2', [sub.vlan, id]) : { rows: [{ n: 0 }] };
-    // UniFi nennt beim WLAN-Client nicht immer ein VLAN, wohl aber die
-    // network_id; daran erkennt geraetAmAnschluss das Hausnetz.
-    const hausNetzIds = new Set(netze.filter(n => Number(n.vlan) === block.vlan
-      || String(n.ip_subnet || '').startsWith(block.praefix + '.')).map(n => String(n._id)));
-    const client = stas.find(c => String(c.mac || '').toLowerCase() === mac);
-    const amPort = adressblock.geraetAmAnschluss(sub,
-      client ? { ...client, hausnetz: hausNetzIds.has(String(client.network_id || '')) } : undefined,
-      switchName, block.vlan, gleichesVlan.rows[0].n === 0);
-    if (!amPort.ok) return res.status(409).json({ error: amPort.grund });
+    users = users.data || []; stas = stas.data || [];
+    // Keine Zugehoerigkeitspruefung des Geraets (Stefan, 13.12.2026, siehe
+    // lib/adressblock.js geraetAmAnschluss): nur, ob danach die Dose
+    // freizuschalten ist.
+    const amPort = adressblock.geraetAmAnschluss(sub);
     if (stas.some(c => String(c.ip) === ip)) return res.status(409).json({ error: 'Die Adresse wird gerade von einem Gerät benutzt' });
     if (users.some(u => u.use_fixedip && String(u.fixed_ip) === ip)) return res.status(409).json({ error: 'Die Adresse ist schon reserviert' });
     const andere = users.find(u => String(u.mac || '').toLowerCase() === mac && u.use_fixedip && u.fixed_ip);
