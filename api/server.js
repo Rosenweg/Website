@@ -25011,7 +25011,7 @@ app.get('/api/isp/wohnungen-options', authMiddleware, async (req, res) => {
 
 // UniFi: Port-Konfiguration (Port-Security MAC, Native-VLAN, Port-Profile)
 // auf einem Switch-Port aendern oder zuruecksetzen.
-async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileId } = {}) {
+async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileId, zusatzMacs } = {}) {
   if (!switchName || !portIdx) return { skipped: 'no_switch_or_port' };
   const idx = parseInt(portIdx, 10);
   if (!Number.isInteger(idx) || idx < 1) throw new Error('port_idx ungueltig');
@@ -25023,9 +25023,15 @@ async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileI
   if (!entry) { entry = { port_idx: idx }; overrides.push(entry); }
 
   // MAC-Bindung (Port-Security)
+  // Weitere MACs kommen aus den Selbst-Reservierungen der Wohnung: an der Dose
+  // koennen mehrere Geraete haengen, ins Netz kommt nur, wer auf der Liste
+  // steht. Nur zusammen mit der Haupt-MAC -- ohne sie ist der Port offen, und
+  // eine Liste nur aus Reservierungen wuerde den Hauptanschluss aussperren.
   if (mac && /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac)) {
+    const liste = [mac, ...(Array.isArray(zusatzMacs) ? zusatzMacs : [])]
+      .map(m => String(m || '').toLowerCase()).filter(m => /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(m));
     entry.port_security_enabled = true;
-    entry.port_security_mac_address = [mac.toLowerCase()];
+    entry.port_security_mac_address = [...new Set(liste)];
   } else {
     entry.port_security_enabled = false;
     entry.port_security_mac_address = [];
@@ -25076,6 +25082,27 @@ async function unifiSetStaticDhcp(mac, fixedIp, networkconfId, name) {
 // Hilfs-Wrapper: vergleicht alten + neuen Sub-Eintrag und propagiert Aenderungen
 // an UniFi. Liefert pro Schritt OK/Error zurueck damit der Handler entscheiden
 // kann ob status='aktiv' wirklich gerechtfertigt ist.
+// MACs aus den Selbst-Reservierungen eines Anschlusses (fuer die Freigabeliste
+// des Ports). Ohne die Tabelle (frische DB) einfach keine.
+async function reservierteMacs(subscriberId) {
+  try {
+    const r = await pool.query('SELECT LOWER(mac) AS mac FROM isp_adress_reservierungen WHERE subscriber_id = $1', [subscriberId]);
+    return r.rows.map(x => x.mac);
+  } catch (e) { if (e.code === '42P01') return []; throw e; }
+}
+
+// Freigabeliste des eigenen Ports neu setzen (Haupt-MAC + Reservierungen).
+// Ohne Haupt-MAC ist der Port offen, dann ist nichts zu tun.
+async function portFreigabeNachziehen(subscriberId) {
+  const r = await pool.query('SELECT id, switch_name, switch_port, mac_dot1x, vlan, port_profile_id FROM isp_subscribers WHERE id = $1', [subscriberId]);
+  const s = r.rows[0];
+  if (!s || !s.switch_name || !s.switch_port) return { skipped: 'ohne_port' };
+  if (!s.mac_dot1x) return { skipped: 'port_offen' };
+  await unifiSetPortConfig(s.switch_name, s.switch_port, {
+    mac: s.mac_dot1x, vlan: s.vlan, portProfileId: s.port_profile_id, zusatzMacs: await reservierteMacs(s.id) });
+  return { ok: true };
+}
+
 async function syncSubscriberToUnifi(oldRow, newRow) {
   const result = { ok: true, steps: [], errors: [] };
   try {
@@ -25092,7 +25119,8 @@ async function syncSubscriberToUnifi(oldRow, newRow) {
     }
     if (newSw && newPort) {
       try {
-        await unifiSetPortConfig(newSw, newPort, { mac: newMac, vlan: newVlan, portProfileId: newProfile });
+        const zusatzMacs = newRow?.id ? await reservierteMacs(newRow.id) : [];
+        await unifiSetPortConfig(newSw, newPort, { mac: newMac, vlan: newVlan, portProfileId: newProfile, zusatzMacs });
         result.steps.push('port_config');
       } catch (e) { result.errors.push({ step: 'port_config', error: e.message }); }
     }
@@ -25343,6 +25371,18 @@ app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (re
       console.warn('[isp] Reservierung UniFi:', e.message);
       return res.status(502).json({ error: 'UniFi hat die Reservierung nicht angenommen' });
     }
+    // Die Reservierung schaltet das Geraet an der Dose der Wohnung frei
+    // (lib/adressblock.js geraetAmAnschluss, weg 'port').
+    if (amPort.weg === 'port') {
+      try { await portFreigabeNachziehen(id); }
+      catch (e) {
+        console.warn('[isp] Port-Freigabe:', e.message);
+        await unifiSetStaticDhcp(mac, null, null).catch(() => {});
+        await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [angelegt]);
+        angelegt = null;
+        return res.status(502).json({ error: 'UniFi hat die Freigabe an der Netzwerkdose nicht angenommen' });
+      }
+    }
     console.log(`[isp] Adresse ${ip} fuer ${mac} an Anschluss ${id} reserviert durch ${req.user.email}`);
     res.json({ ok: true, id: angelegt, ip, mac, bezeichnung: bez });
     unifiSichtCache.at = 0;
@@ -25365,6 +25405,9 @@ app.delete('/api/isp/subscribers/me/:id/reservierungen/:rid', authMiddleware, as
     try { await unifiSetStaticDhcp(r.rows[0].mac, null, null); }
     catch (e) { console.warn('[isp] Reservierung loesen UniFi:', e.message); return res.status(502).json({ error: 'UniFi hat das Lösen nicht angenommen' }); }
     await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [rid]);
+    // MAC auch von der Freigabeliste der Dose nehmen.
+    try { await portFreigabeNachziehen(id); }
+    catch (e) { console.warn('[isp] Port-Freigabe beim Loesen:', e.message); }
     console.log(`[isp] Reservierung ${r.rows[0].ip} an Anschluss ${id} geloest durch ${req.user.email}`);
     unifiSichtCache.at = 0;
     res.json({ ok: true });

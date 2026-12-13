@@ -115,21 +115,25 @@ function belegungBerechnen(block, clients, users, eigene) {
   });
 }
 
-// Haengt das Geraet JETZT am eigenen Anschluss? Pflicht fuer jede Selbst-
-// Reservierung: sonst koennte jemand die MAC eines Nachbargeraets eintragen
-// und ihm eine Adresse aus dem eigenen Block aufzwingen.
+// Darf diese MAC ueber diesen Anschluss eine Adresse bekommen?
 //   sub: { vlan, switch_name, switch_port }
 //   client: UniFi stat/sta-Eintrag der MAC oder undefined (nicht verbunden)
 //   switchNamen: Map mac(klein) -> Switch-Name(klein), aus stat/device
 //   hausVlanWert: VLAN des Hausnetzes dieses Blocks
 //   vlanEindeutig: true, wenn kein anderer Anschluss dasselbe VLAN hat
-// Der Switch-Port ist das Kriterium. Das VLAN zaehlt nur, wenn es nicht das
-// gemeinsame Hausnetz ist (dort sitzen alle Einheiten) und dem Anschluss
-// allein gehoert. Liefert { ok } oder { ok:false, code, grund }.
-// Bewohner kommen an die Switches nicht heran (Netzwerkschraenke abgeschlossen,
-// Stefan 13.12.2026). Ihr Anschluss ist die Netzwerkdose in der Wohnung, die
-// fest auf einen Switch-Port gepatcht ist -- darauf zielt der Hinweis.
-const HINWEIS_EINSTECKEN = 'Das Gerät ist gerade nicht über die Netzwerkdose deiner Wohnung verbunden. Bitte dort anschliessen, einschalten und nochmal versuchen.';
+// Liefert { ok, weg } oder { ok:false, code, grund }. weg sagt dem Server,
+// was ausser der DHCP-Reservierung noch zu tun ist:
+//   'port'          MAC auf die Freigabeliste des eigenen Switch-Ports setzen
+//   'vlan'          eigenes VLAN, nichts weiter
+//   'wlan_hausnetz' WLAN-Uplink im Hausnetz, nichts weiter
+//
+// Warum keine Verbindungspflicht (Stefan, 13.12.2026): an der Netzwerkdose
+// der Wohnung koennen mehrere Geraete haengen, ins Netz kommen aber nur MACs
+// auf der Freigabeliste des Ports. Ein neues Geraet ist vor der Reservierung
+// also gar nicht verbunden -- die Reservierung selbst schaltet es frei. Eine
+// fremde MAC kaeme so nur an die eigene Dose, an die Switches kommt niemand
+// heran (Netzwerkschraenke abgeschlossen).
+const HINWEIS_ANDERE_DOSE = 'Das Gerät hängt gerade an einer anderen Netzwerkdose. Reservieren geht nur für Geräte deiner Wohnung.';
 function geraetAmAnschluss(sub, client, switchNamen, hausVlanWert, vlanEindeutig) {
   const name = sub && sub.switch_name ? String(sub.switch_name).trim().toLowerCase() : '';
   const port = sub && sub.switch_port ? String(sub.switch_port) : '';
@@ -141,18 +145,26 @@ function geraetAmAnschluss(sub, client, switchNamen, hausVlanWert, vlanEindeutig
   // aus diesem Block bekommen.
   if (client && client.is_wired === false && hausVlanWert != null
       && (Number(client.vlan || 0) === Number(hausVlanWert) || (client.vlan == null && client.hausnetz === true))) {
-    return { ok: true, code: 'wlan_hausnetz' };
+    return { ok: true, weg: 'wlan_hausnetz' };
   }
   const portDaten = !!(name && port);
   const vlanTaugt = !!(sub && sub.vlan) && Number(sub.vlan) !== Number(hausVlanWert) && !!vlanEindeutig;
-  if (!portDaten && !vlanTaugt) {
-    return { ok: false, code: 'ohne_port', grund: 'Anschluss ohne Port-Zuordnung – Technik melden' };
+  // Haengt die MAC gerade per Kabel an einem fremden Port, gehoert sie
+  // offensichtlich nicht hierher.
+  const amKabel = client && client.is_wired !== false && client.sw_mac && client.sw_port != null;
+  const amEigenenPort = amKabel && portDaten && String(client.sw_port) === port
+    && switchNamen && switchNamen.get(String(client.sw_mac).toLowerCase()) === name;
+  if (portDaten) {
+    if (amKabel && !amEigenenPort) return { ok: false, code: 'andere_dose', grund: HINWEIS_ANDERE_DOSE };
+    return { ok: true, weg: 'port' };
   }
-  if (!client) return { ok: false, code: 'nicht_verbunden', grund: HINWEIS_EINSTECKEN };
-  if (portDaten && String(client.sw_port) === port
-      && switchNamen && switchNamen.get(String(client.sw_mac || '').toLowerCase()) === name) return { ok: true };
-  if (vlanTaugt && Number(client.vlan) === Number(sub.vlan)) return { ok: true };
-  return { ok: false, code: 'nicht_am_anschluss', grund: HINWEIS_EINSTECKEN };
+  if (vlanTaugt) {
+    if (client && client.vlan != null && Number(client.vlan) !== Number(sub.vlan)) {
+      return { ok: false, code: 'andere_dose', grund: HINWEIS_ANDERE_DOSE };
+    }
+    return { ok: true, weg: 'vlan' };
+  }
+  return { ok: false, code: 'ohne_port', grund: 'Anschluss ohne Port-Zuordnung – Technik melden' };
 }
 
 module.exports = { geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };

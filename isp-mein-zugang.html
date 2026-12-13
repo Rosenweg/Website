@@ -214,7 +214,7 @@
     return `<details class="mt-3">
       <summary class="cursor-pointer text-sm text-blue-700">Adressblock ${esc(b.adressen[0].ip)} – ${esc(b.adressen[b.adressen.length - 1].ip)} (Einheit ${esc(b.einheit_nr)}, ${esc(b.netz)})</summary>
       <table class="w-full text-xs mt-2">${zeilen}</table>
-      <p class="text-xs text-gray-500 mt-2">Freie Adressen kannst du für ein Gerät reservieren (MAC + Bezeichnung). Die Adressen ganz oben im Block gibt die Technik vor.</p>
+      <p class="text-xs text-gray-500 mt-2">Freie Adressen kannst du für ein Gerät reservieren (MAC + Bezeichnung). Damit wird das Gerät auch an der Netzwerkdose deiner Wohnung freigeschaltet; Lösen nimmt beides zurück. Die erste Adresse im Block gibt die Technik vor.</p>
     </details>`;
   }
 
