@@ -44,6 +44,31 @@ Zugang in ein anderes Heim-VLAN: Schlüssel, Adresse und Tunnel bleiben, nur die
 `conntrack -D`, falls das Werkzeug installiert ist (auf CT 113 am 6.12.2026 nicht); ohne es laufen
 sie ins Leere, weil die Antwort-Übersetzung nicht mehr zum neuen Ausgang passt.
 
+**Sondergerät: ein Tunnel in mehrere Client-Netze (seit 13.12.2026).** `POST /peers` mit
+`{name, vlans, public_key}` legt einen Zugang an, der je VLAN eine eigene Tunneladresse bekommt.
+`vlans` ist eine Liste aus der VLAN-Tabelle des Dienstes oder `"alle"`. Jede Adresse bekommt ihre
+eigene Regel `from <adresse> table <vlan>`; die Antwort nennt sie unter `netze`. Gedacht für einen
+Router, der das WLAN „Rosenweg“ ausser Haus ausstrahlt (Testplatz der geteilten Telefone): Er
+ordnet jedem WLAN-Passwort (PPSK) ein internes Netz zu und schickt dessen Verkehr mit der Adresse
+des passenden VLANs los. Ein Telefon, das beim Anmelden das Passwort wechselt, wechselt so auch
+hier das VLAN, und über den Zugriff entscheidet wie im Haus die Firewall jedes VLANs.
+
+Regeln dazu:
+
+- **Nur mit `public_key`.** Ein solcher Zugang ist so mächtig wie ein Zugangspunkt des Hauses.
+  Sein privater Schlüssel entsteht auf dem Gerät und liegt nie in `state.json`.
+- **Kein Wechsel des VLANs.** `PATCH /peers/:id` antwortet `409`; löschen und neu anlegen.
+- **Kein Weg über die Website.** Weder der ISP-Bereich noch die Anlage rufen das auf. Angelegt wird
+  von Technik direkt auf CT 113 (Token aus der Umgebung des Dienstes, nie auf die Kommandozeile):
+
+  ```bash
+  curl -s -H "Authorization: Bearer $WG_CONTROL_TOKEN" -H 'Content-Type: application/json' \
+    -d '{"name":"Test-Router","vlans":"alle","public_key":"<vom Gerät>","allowed_ips":"100.64.0.0/16"}' \
+    http://100.64.2.34:3001/peers
+  ```
+- **Widerruf:** `DELETE /peers/:id` nimmt alle Adressen und Regeln weg.
+- Bewohner-VLANs (z. B. 911) kennt der Dienst nicht; sie sind nicht dabei.
+
 **Schlüssel.** Bringt der Aufrufer `public_key` mit, erzeugt wg-control keinen
 privaten Schlüssel; `GET /peers/:id/config` und `/qr` antworten dann 409. Der
 ISP-Weg reicht den Schlüssel seit 28.11.2026 weiter (`schluessel_ort = 'geraet'`);
@@ -73,6 +98,7 @@ darin hätte eigene `[Peer]`-Blöcke einschleusen können. Darum:
 | `email` | `^[^@\s]{1,64}@[^@\s]{1,190}$` | `400 email ungueltig` |
 | `allowed_ips` | nur `0-9 A-F a-f : . / ,` und Leerzeichen, höchstens 200 Zeichen | `400 allowed_ips ungueltig` |
 | `vlan` | muss in der VLAN-Tabelle des Dienstes stehen | `400 unknown vlan <n>` |
+| `vlans` | Liste von VLANs aus der Tabelle oder `"alle"`, jedes nur einmal, nur zusammen mit `public_key` | `400 vlans: …`, `400 unknown vlan <n>` |
 
 Der Token (`Authorization: Bearer <WG_CONTROL_TOKEN>`) wird zeitkonstant
 verglichen. Ohne gesetzten Token startet der Dienst nicht

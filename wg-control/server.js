@@ -4,6 +4,8 @@
 // Endpoints (Authorization: Bearer <WG_CONTROL_TOKEN>):
 //   GET    /health                 ohne Auth
 //   POST   /peers                  body: {name, email, vlan}
+//                                  oder {name, vlans: [..]|"alle", public_key} — Sondergeraet,
+//                                  ein Tunnel in mehrere Client-Netze (siehe README)
 //   GET    /peers
 //   GET    /peers/:id
 //   GET    /peers/:id/config       text/plain
@@ -96,8 +98,19 @@ function wgGenKey()  { return execSync('wg genkey', { encoding: 'utf8' }).trim()
 function wgPubKey(priv) { return execFileSync('wg', ['pubkey'], { input: priv, encoding: 'utf8' }).trim(); }
 function wgPresharedKey() { return execSync('wg genpsk', { encoding: 'utf8' }).trim(); }
 
-function nextFreeIp() {
-  const used = new Set(state.peers.map(p => p.assigned_ip));
+// Alle Tunneladressen eines Zugangs mit ihrem VLAN. Ein gewoehnlicher Zugang
+// hat genau eine (assigned_ip, vlan). Ein Sondergeraet (peer.netze) hat je
+// Client-Netz eine weitere: ein Router, der das WLAN "Rosenweg" ausser Haus
+// ausstrahlt, schickt den Verkehr jedes WLAN-Passworts mit der Adresse des
+// passenden VLANs los. So entscheidet weiterhin die Firewall jedes VLANs,
+// und es braucht nur einen Tunnel und einen Schluessel.
+function peerAdressen(p) {
+  return [{ ip: p.assigned_ip, vlan: p.vlan }, ...(Array.isArray(p.netze) ? p.netze : [])];
+}
+
+function nextFreeIp(vergeben = []) {
+  const used = new Set(vergeben);
+  for (const p of state.peers) for (const a of peerAdressen(p)) used.add(a.ip);
   for (let i = WG_PEER_START; i <= WG_PEER_END; i++) {
     const ip = `192.168.2.${i}`;
     if (!used.has(ip)) return ip;
@@ -135,7 +148,7 @@ function renderWgConf() {
     lines.push('[Peer]');
     lines.push(`PublicKey = ${p.public_key}`);
     if (p.preshared_key) lines.push(`PresharedKey = ${p.preshared_key}`);
-    lines.push(`AllowedIPs = ${p.assigned_ip}/32`);
+    lines.push(`AllowedIPs = ${peerAdressen(p).map((a) => `${a.ip}/32`).join(', ')}`);
     lines.push('');
   }
   return lines.join('\n');
@@ -215,8 +228,8 @@ function clearAllPeerRules() {
 // sondern damit die Firewall des VLANs darueber entscheidet. Ein Peer
 // soll behandelt werden wie ein Geraet in seiner Wohnung, sonst waere
 // der Tunnel eine Tuer an der Hausordnung vorbei.
-function addPeerRule(peer)  { sh(`ip rule add from ${peer.assigned_ip} table ${peer.vlan}`); }
-function delPeerRule(peer)  { try { sh(`ip rule del from ${peer.assigned_ip} table ${peer.vlan}`); } catch {} }
+function addPeerRule(peer)  { for (const a of peerAdressen(peer)) sh(`ip rule add from ${a.ip} table ${a.vlan}`); }
+function delPeerRule(peer)  { for (const a of peerAdressen(peer)) { try { sh(`ip rule del from ${a.ip} table ${a.vlan}`); } catch {} } }
 
 // ----------------------------------- Live-Status ----------------------------
 
@@ -244,6 +257,8 @@ function peerWithStatus(p, dump) {
     id: p.id, name: p.name, email: p.email, vlan: p.vlan,
     assigned_ip: p.assigned_ip, public_key: p.public_key,
     created_at: p.created_at,
+    // nur beim Sondergeraet: alle Adressen mit ihrem VLAN (die erste ist assigned_ip/vlan)
+    ...(Array.isArray(p.netze) && p.netze.length ? { netze: peerAdressen(p) } : {}),
     endpoint: live?.endpoint || null,
     latest_handshake: live?.latest_handshake || null,
     rx_bytes: live?.rx_bytes || 0,
@@ -282,7 +297,7 @@ function renderClientConf(peer) {
   return [
     '[Interface]',
     `PrivateKey = ${peer.private_key || PRIVATKEY_PLATZHALTER}`,
-    `Address = ${peer.assigned_ip}/32`,
+    `Address = ${peerAdressen(peer).map((a) => `${a.ip}/32`).join(', ')}`,
     `DNS = ${CLIENT_DNS}`,
     '',
     '[Peer]',
@@ -395,7 +410,23 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'POST' && req.url === '/peers') {
       const body = JSON.parse((await readBody(req)) || '{}');
-      const { name, email, vlan, allowed_ips, public_key } = body;
+      const { name, email, allowed_ips, public_key } = body;
+      let { vlan } = body;
+      // Sondergeraet: mehrere Client-Netze durch einen Tunnel. "alle" = jedes VLAN, das dieser
+      // Dienst kennt. Das erste VLAN der Liste wird das gewoehnliche (vlan/assigned_ip).
+      let mehr = [];
+      if (body.vlans !== undefined) {
+        const liste = body.vlans === 'alle' ? ALL_VLANS
+          : Array.isArray(body.vlans) ? body.vlans.map((v) => parseInt(v, 10)) : null;
+        if (!liste || !liste.length || liste.length > ALL_VLANS.length) return send(res, 400, { error: 'vlans: Liste von VLANs oder "alle"' });
+        const unbekannt = liste.find((v) => !VLAN_TO_IFACE[v]);
+        if (unbekannt !== undefined) return send(res, 400, { error: `unknown vlan ${unbekannt}` });
+        if (new Set(liste).size !== liste.length) return send(res, 400, { error: 'vlans: jedes VLAN nur einmal' });
+        // Ein Zugang in viele Netze ist so maechtig wie ein Zugangspunkt des Hauses. Sein
+        // privater Schluessel entsteht auf dem Geraet und liegt nie hier (vgl. unten).
+        if (!public_key) return send(res, 400, { error: 'vlans: nur mit public_key (Schluessel entsteht auf dem Geraet)' });
+        [vlan, ...mehr] = liste;
+      }
       const nameSauber = sauberName(name);
       if (!nameSauber) return send(res, 400, { error: 'name required' });
       if (email && !/^[^@\s]{1,64}@[^@\s]{1,190}$/.test(String(email))) return send(res, 400, { error: 'email ungueltig' });
@@ -431,12 +462,16 @@ const server = createServer(async (req, res) => {
         pub = wgPubKey(priv);
       }
 
+      const erste = nextFreeIp();
+      const netze = [];
+      for (const v of mehr) netze.push({ ip: nextFreeIp([erste, ...netze.map((n) => n.ip)]), vlan: v });
       const peer = {
         id: randomUUID(),
         name: nameSauber,
         email: email ? String(email).toLowerCase() : null,
         vlan: parseInt(vlan, 10),
-        assigned_ip: nextFreeIp(),
+        assigned_ip: erste,
+        ...(netze.length ? { netze } : {}),
         public_key: pub,
         private_key: priv,
         preshared_key: wgPresharedKey(),
@@ -463,6 +498,8 @@ const server = createServer(async (req, res) => {
     if ((m = routeMatch(req, 'PATCH', '/peers/:id'))) {
       const peer = state.peers.find(x => x.id === m[0]);
       if (!peer) return send(res, 404, { error: 'not found' });
+      // Ein Sondergeraet ist in mehreren Netzen zugleich: da gibt es kein Heim-VLAN zu wechseln.
+      if (Array.isArray(peer.netze) && peer.netze.length) return send(res, 409, { error: 'Sondergeraet: VLANs stehen fest (loeschen und neu anlegen)' });
       const body = JSON.parse((await readBody(req)) || '{}');
       const vlan = parseInt(body.vlan, 10);
       if (!VLAN_TO_IFACE[vlan]) return send(res, 400, { error: `unknown vlan ${body.vlan}` });
