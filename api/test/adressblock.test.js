@@ -1,7 +1,7 @@
 // node --test api/test/adressblock.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { apHausAusName, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler } = require('../lib/adressblock');
+const { apHaeuserAusGruppen, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler } = require('../lib/adressblock');
 
 test('Beispiel aus der Doku: Haus 9, Einheit 9 = 100.64.99.90-99', () => {
   const b = blockBerechnen(9, 9);
@@ -81,16 +81,20 @@ test('belegungBerechnen: Client, Reservierung, eigene Reservierung, frei', () =>
   assert.deepEqual(belegungBerechnen(null, [], [], []), []);
 });
 
-test('apHausAusName: Hausnummer aus dem AP-Namen', () => {
-  assert.equal(apHausAusName('WLAN-AP R9 Dach'), 9);
-  assert.equal(apHausAusName('WLAN-AP Kooperation R2 Keller'), 2);
-  assert.equal(apHausAusName('WLAN-AP R13-Heizungsraum'), 13);
-  assert.equal(apHausAusName('WLAN-AP Zentrale'), null);
+test('apHaeuserAusGruppen: nur Gruppen «Rosenweg <Nr>»', () => {
+  const m = apHaeuserAusGruppen([
+    { name: 'All APs', device_macs: ['AA:00:00:00:00:01', 'aa:00:00:00:00:02'] },
+    { name: 'Rosenweg 9', device_macs: ['AA:00:00:00:00:01'] },
+    { name: 'Rosenweg 13', device_macs: ['aa:00:00:00:00:01'] },
+  ]);
+  assert.deepEqual([...m.get('aa:00:00:00:00:01')].sort(), [13, 9]);
+  assert.equal(m.has('aa:00:00:00:00:02'), false);
+  assert.equal(apHaeuserAusGruppen(null).size, 0);
 });
 
 test('geraetAmAnschluss: Kabel nur an eigener Dose, WLAN nur ueber AP im eigenen Haus', () => {
   const namen = new Map([['aa:aa:aa:aa:aa:01', 'sw-9']]);
-  const aps = new Map([['bb:bb:bb:bb:bb:09', 9], ['bb:bb:bb:bb:bb:13', 13]]);
+  const aps = new Map([['bb:bb:bb:bb:bb:09', new Set([9])], ['bb:bb:bb:bb:bb:13', new Set([13])]]);
   const sub = { switch_name: 'SW-9', switch_port: 12 };
   // neu, noch nicht verbunden: schaltet frei
   assert.deepEqual(geraetAmAnschluss(sub, undefined, namen, aps, 9), { ok: true, weg: 'port' });

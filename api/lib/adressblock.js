@@ -115,19 +115,29 @@ function belegungBerechnen(block, clients, users, eigene) {
   });
 }
 
-// Haus eines WLAN-APs aus seinem UniFi-Namen: "WLAN-AP R9 Dach" -> 9,
-// "WLAN-AP Kooperation R2 Keller" -> 2. Die APs sind so benannt; ohne
-// Hausnummer im Namen zaehlt der AP fuer kein Haus.
-function apHausAusName(name) {
-  const m = /(?:^|[^A-Za-z0-9])R(\d{1,2})(?![0-9])/i.exec(String(name || ''));
-  return m ? Number(m[1]) : null;
+// Haeuser je AP aus den UniFi-AP-Gruppen «Rosenweg <Nr>» (Stefan,
+// 13.12.2026: Zuordnung ueber die Gruppen, nicht ueber den AP-Namen). Ein AP
+// kann in mehreren Hausgruppen stecken; andere Gruppen (z. B. «All APs»)
+// zaehlen nicht. Liefert Map AP-mac(klein) -> Set(Hausnummern).
+function apHaeuserAusGruppen(gruppen) {
+  const m = new Map();
+  for (const g of Array.isArray(gruppen) ? gruppen : []) {
+    const t = /^\s*Rosenweg\s+(\d{1,2})\s*$/i.exec(String(g && g.name || ''));
+    if (!t) continue;
+    for (const mac of g.device_macs || []) {
+      const k = String(mac).toLowerCase();
+      if (!m.has(k)) m.set(k, new Set());
+      m.get(k).add(Number(t[1]));
+    }
+  }
+  return m;
 }
 
 // Darf diese MAC ueber diesen Anschluss eine Adresse bekommen?
 //   sub: { switch_name, switch_port }
 //   client: UniFi stat/sta-Eintrag der MAC oder undefined (nicht verbunden)
 //   switchNamen: Map mac(klein) -> Switch-Name(klein), aus stat/device
-//   apHaeuser: Map AP-mac(klein) -> Hausnummer (apHausAusName)
+//   apHaeuser: Map AP-mac(klein) -> Set(Hausnummern) (apHaeuserAusGruppen)
 //   haus: Hausnummer des Blocks
 // Liefert { ok, weg } oder { ok:false, code, grund }. weg:
 //   'port'   MAC auf die Freigabeliste des eigenen Switch-Ports setzen
@@ -147,8 +157,8 @@ function geraetAmAnschluss(sub, client, switchNamen, apHaeuser, haus) {
   const weg = portDaten ? 'port' : 'keiner';
   if (!client) return { ok: true, weg };
   if (client.is_wired === false) {
-    const apHaus = apHaeuser ? apHaeuser.get(String(client.ap_mac || '').toLowerCase()) : undefined;
-    if (apHaus == null || Number(apHaus) !== Number(haus)) {
+    const haeuser = apHaeuser ? apHaeuser.get(String(client.ap_mac || '').toLowerCase()) : undefined;
+    if (!haeuser || !haeuser.has(Number(haus))) {
       return { ok: false, code: 'fremder_ap', grund: `Per WLAN geht das nur über einen Access Point in Rosenweg ${haus}.` };
     }
     return { ok: true, weg };
@@ -163,4 +173,4 @@ function geraetAmAnschluss(sub, client, switchNamen, apHaeuser, haus) {
   return { ok: true, weg };
 }
 
-module.exports = { apHausAusName, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };
+module.exports = { apHaeuserAusGruppen, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };

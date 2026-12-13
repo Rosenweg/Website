@@ -24358,6 +24358,17 @@ async function unifiGet(path, timeoutMs = 4000) {
   return r.json();
 }
 
+// AP-Gruppen gibt es nur ueber die v2-API (anderer Pfad als unifiGet).
+async function unifiApGruppen(timeoutMs = 8000) {
+  const r = await fetch(`${UNIFI_HOST}/proxy/network/v2/api/site/default/apgroups`, {
+    headers: { 'X-API-Key': UNIFI_API_KEY },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!r.ok) throw new Error(`unifi v2 apgroups -> ${r.status}`);
+  const j = await r.json();
+  return Array.isArray(j) ? j : (j.data || []);
+}
+
 async function unifiCall(method, path, body, timeoutMs = 8000) {
   const opts = {
     method,
@@ -25322,16 +25333,16 @@ app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (re
     // Frei? Frisch aus UniFi lesen (nicht aus dem 20-s-Cache): Client mit dieser
     // IP oder Reservierung dort/in der DB. Bei Ausfall von UniFi lieber ablehnen
     // als blind reservieren.
-    let users, stas, netze, geraete;
+    let users, stas, netze, geraete, apGruppen;
     try {
-      [users, stas, netze, geraete] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze(), unifiGet('stat/device', 8000)]);
+      [users, stas, netze, geraete, apGruppen] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze(),
+        unifiGet('stat/device', 8000), unifiApGruppen()]);
     } catch (e) { return res.status(503).json({ error: 'UniFi ist gerade nicht erreichbar — bitte später nochmal' }); }
     users = users.data || []; stas = stas.data || []; geraete = geraete.data || [];
-    // Kabel: nicht an fremder Dose; WLAN: nur ueber einen AP im eigenen Haus
+    // Kabel: nicht an fremder Dose; WLAN: nur ueber einen AP der Gruppe «Rosenweg <Haus>»
     // (lib/adressblock.js geraetAmAnschluss, Entscheid Stefan 13.12.2026).
     const switchNamen = new Map(geraete.filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
-    const apHaeuser = new Map(geraete.filter(d => d.type === 'uap' && d.mac)
-      .map(d => [String(d.mac).toLowerCase(), adressblock.apHausAusName(d.name)]).filter(([, h]) => h != null));
+    const apHaeuser = adressblock.apHaeuserAusGruppen(apGruppen);
     const client = stas.find(c => String(c.mac || '').toLowerCase() === mac);
     const amPort = adressblock.geraetAmAnschluss(sub, client, switchNamen, apHaeuser, block.haus);
     if (!amPort.ok) return res.status(409).json({ error: amPort.grund });
