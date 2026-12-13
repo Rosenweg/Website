@@ -1,0 +1,36 @@
+# Rosenweg Telefon (ch.rosenweg4303.phone) auf dem GETEILTEN Test-Telefon: volle Integration.
+# lauf.sh prüft vorher die Rolle Standard-Telefon-App (apps.json "rollen"). Der Ablauf: Start,
+# drei Reiter, Wähltastenfeld öffnen und schliessen, keine Fehlermeldung. Kein Anruf (Nebenstelle
+# 2103 ist echt), Notruf nie.
+appId: ch.rosenweg4303.phone
+---
+- launchApp
+- runFlow:
+    file: erlauben.yaml
+    env:
+      APP: ch.rosenweg4303.phone
+- extendedWaitUntil:
+    visible: "Kontakte|Contacts"
+    timeout: 30000
+- runFlow:
+    file: keine-fehler.yaml
+    env:
+      APP: ch.rosenweg4303.phone
+- tapOn: "Favoriten|Favorites"
+- tapOn: "Anrufliste|Call history"
+- runFlow:
+    file: keine-fehler.yaml
+    env:
+      APP: ch.rosenweg4303.phone
+- tapOn: "Kontakte|Contacts"
+- tapOn:
+    id: ".*:id/main_dialpad_button"
+- extendedWaitUntil:
+    visible:
+      id: ".*:id/dialpad_1_holder"
+    timeout: 15000
+- back
+- runFlow:
+    file: keine-fehler.yaml
+    env:
+      APP: ch.rosenweg4303.phone

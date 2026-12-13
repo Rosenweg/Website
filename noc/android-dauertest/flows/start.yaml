@@ -1,0 +1,19 @@
+# Allgemeiner Ablauf für Apps ohne eigenen Ablauf: starten, System-Abfragen wegtippen, bei
+# Anmeldeschirm mit apptest anmelden, kurz warten, keine Fehlermeldung auf dem Schirm.
+# APP gibt lauf.sh mit -e. Danach prüft lauf.sh, dass die App noch vorne ist ("vorne"),
+# und das Log des Pakets (Absturz, ANR, Fehlerzeilen).
+appId: ${APP}
+---
+- launchApp
+- waitForAnimationToEnd:
+    timeout: 10000
+- runFlow:
+    file: erlauben.yaml
+- runFlow:
+    when:
+      visible: "Mit Rosenweg-Konto anmelden"
+    file: anmelden.yaml
+- waitForAnimationToEnd:
+    timeout: 10000
+- runFlow:
+    file: keine-fehler.yaml

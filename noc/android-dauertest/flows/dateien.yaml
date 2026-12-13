@@ -1,0 +1,25 @@
+# Rosenweg Dateien (ch.rosenweg4303.filemanager) auf dem geteilten Test-Telefon: springt direkt in
+# die Nextcloud-Ansicht (NextcloudActivity). apptest hat seit 12.12.2026 ein leeres Nextcloud-Konto,
+# Rosenweg Gerät holt den Zugang über die Anlage (nc-token) - die Ansicht zeigt dann als Titel
+# "Nextcloud" oder "Persönlich" und "Dieser Ordner ist leer" (beides gesehen 12.12.2026).
+# Steht stattdessen "Mit Rosenweg-Konto anmelden", ist der Nextcloud-Zugang
+# der geteilten Telefone kaputt: rot. Der Knopf startet den Nextcloud-Login im Browser und wird hier
+# NIE angetippt (sonst ist danach Chrome vorne, Lauf 12.12.2026).
+# Geprüft: App startet, Nextcloud verbunden (kein Anmeldeknopf), keine Fehlermeldung.
+appId: ch.rosenweg4303.filemanager
+---
+- launchApp
+- runFlow:
+    file: erlauben.yaml
+    env:
+      APP: ch.rosenweg4303.filemanager
+- extendedWaitUntil:
+    visible: "Nextcloud.*|Persönlich.*|Dieser Ordner ist leer|Mit Rosenweg-Konto anmelden"
+    timeout: 45000
+- waitForAnimationToEnd:
+    timeout: 10000
+- assertNotVisible: "Mit Rosenweg-Konto anmelden"
+- runFlow:
+    file: keine-fehler.yaml
+    env:
+      APP: ch.rosenweg4303.filemanager

@@ -9,5 +9,6 @@ Type=oneshot
 User=android
 ExecStart=/home/android/dauertest/lauf.sh
 # lauf.sh wartet bis 3 h, wenn jemand am Telefon angemeldet ist; der Lauf selbst dauert Minuten.
-TimeoutStartSec=4h
+# bis 3 h warten, bis das Telefon frei ist, dann ~1-2 h fuer alle Apps
+TimeoutStartSec=6h
 Nice=10

@@ -1,0 +1,29 @@
+# Rosenweg Messenger (ch.rosenweg4303.messages) mit Konto apptest: Start, Verbindung zum
+# message-store steht ("Verbinde …" verschwindet, kein Band "Keine Verbindung"/"Kein Zugang"),
+# Chatliste sichtbar, keine Fehlermeldung. Schreibt nichts.
+appId: ch.rosenweg4303.messages
+---
+- launchApp
+- runFlow:
+    file: erlauben.yaml
+    env:
+      APP: ch.rosenweg4303.messages
+- extendedWaitUntil:
+    visible: "Mit Rosenweg-Konto anmelden|Rosenweg Messenger"
+    timeout: 30000
+- runFlow:
+    when:
+      visible: "Mit Rosenweg-Konto anmelden"
+    file: anmelden.yaml
+    env:
+      APP: ch.rosenweg4303.messages
+- extendedWaitUntil:
+    visible: "Rosenweg Messenger"
+    timeout: 30000
+- extendedWaitUntil:
+    notVisible: "Verbinde …"
+    timeout: 45000
+- runFlow:
+    file: keine-fehler.yaml
+    env:
+      APP: ch.rosenweg4303.messages
