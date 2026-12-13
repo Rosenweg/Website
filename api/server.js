@@ -25247,7 +25247,7 @@ app.put('/api/isp/subscribers/me/:id/mac', authMiddleware, async (req, res) => {
 async function wohnAnschluss(req, id) {
   const email = (req.user.email || '').toLowerCase();
   const r = await pool.query(
-    `SELECT s.id, s.wohnung_id, w.haus, w.einheit_nr FROM isp_subscribers s
+    `SELECT s.id, s.wohnung_id, s.vlan, s.switch_name, s.switch_port, w.haus, w.einheit_nr FROM isp_subscribers s
        JOIN wohnungen w ON w.id = s.wohnung_id
       WHERE s.id = $1 AND s.wohnung_id IN (
         SELECT k.wohnung_id FROM wohnungen_kontakte k JOIN personen p ON p.id = k.person_id
@@ -25284,11 +25284,27 @@ app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (re
     // Frei? Frisch aus UniFi lesen (nicht aus dem 20-s-Cache): Client mit dieser
     // IP oder Reservierung dort/in der DB. Bei Ausfall von UniFi lieber ablehnen
     // als blind reservieren.
-    let users, stas, netze;
+    let users, stas, netze, geraete;
     try {
-      [users, stas, netze] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze()]);
+      [users, stas, netze, geraete] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze(), unifiGet('stat/device', 8000)]);
     } catch (e) { return res.status(503).json({ error: 'UniFi ist gerade nicht erreichbar — bitte später nochmal' }); }
-    users = users.data || []; stas = stas.data || [];
+    users = users.data || []; stas = stas.data || []; geraete = geraete.data || [];
+    // Kennt UniFi die MAC schon, muss das Geraet nachweislich am eigenen
+    // Anschluss haengen (eigenes VLAN oder eigener Switch-Port). Sonst koennte
+    // jemand die MAC eines Nachbargeraets eintragen und ihm eine Adresse aus
+    // dem eigenen Block aufzwingen (Sicherheitspruefung 13.12.2026). Eine MAC,
+    // die UniFi noch nie gesehen hat, gehoert niemandem und bleibt erlaubt.
+    if (users.some(u => String(u.mac || '').toLowerCase() === mac)) {
+      const switchName = new Map(geraete.filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).toLowerCase()]));
+      const jetzt = stas.find(c => String(c.mac || '').toLowerCase() === mac);
+      const amEigenenPort = jetzt && (
+        (sub.vlan && Number(jetzt.vlan) === Number(sub.vlan)) ||
+        (sub.switch_name && sub.switch_port && String(jetzt.sw_port) === String(sub.switch_port)
+          && switchName.get(String(jetzt.sw_mac || '').toLowerCase()) === String(sub.switch_name).toLowerCase()));
+      if (!amEigenenPort) {
+        return res.status(409).json({ error: 'Dieses Gerät ist bekannt, hängt aber gerade nicht an deinem Anschluss — bitte am eigenen Anschluss einstecken und nochmal versuchen' });
+      }
+    }
     if (stas.some(c => String(c.ip) === ip)) return res.status(409).json({ error: 'Die Adresse wird gerade von einem Gerät benutzt' });
     if (users.some(u => u.use_fixedip && String(u.fixed_ip) === ip)) return res.status(409).json({ error: 'Die Adresse ist schon reserviert' });
     const andere = users.find(u => String(u.mac || '').toLowerCase() === mac && u.use_fixedip && u.fixed_ip);
