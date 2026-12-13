@@ -1,0 +1,57 @@
+#!/bin/sh
+# Rosenweg-Access-Point: Hintergrunddienst der Weboberfläche.
+#
+# 1. Jede Minute Kennzahlen für die Grafiken notieren. Sie liegen im Arbeitsspeicher (/tmp), damit der
+#    Flash nicht beschrieben wird; nach einem Neustart beginnt der Verlauf neu.
+#    Zeile: zeit last speicher_frei_kB tunnel_rx tunnel_tx uplink_rx uplink_tx geraete
+# 2. Alle 15 Sekunden prüfen, ob es einen Uplink gibt. Ohne Uplink (kein Kabel, kein WLAN-Uplink) beantwortet
+#    der Access Point jede Namensanfrage mit seiner eigenen Adresse: Telefone und Laptops im WLAN «Rosenweg»
+#    zeigen dann «Im Netzwerk anmelden» und landen auf der Oberfläche, wo sich der Uplink einrichten lässt.
+#    Sobald ein Uplink da ist, verschwindet die Umleitung wieder.
+DATEI=/tmp/rosenweg-verlauf
+PORTAL=/tmp/rosenweg-portal
+zahl() { cat "$1" 2>/dev/null || echo 0; }
+
+portal_pruefen() {
+	# Adresse der Oberfläche: der Eintrag «router.rosenweg» (setzt rosenweg-ap-einrichten im Tunnelbetrieb).
+	adr=$(uci -q get dhcp.@dnsmasq[0].address | tr ' ' '\n' | sed -n 's|^/router\.rosenweg/||p' | head -n 1)
+	verz=$(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | head -n 1)
+	[ -n "$adr" ] && [ -n "$verz" ] || return 0	# Siedlungsbetrieb: keine eigenen Client-Netze, keine Umleitung
+	if ip route show default 2>/dev/null | grep -q .; then soll=aus; else soll=ein; fi
+	[ "$soll" = "$(cat $PORTAL 2>/dev/null || echo aus)" ] && return 0
+	if [ "$soll" = ein ]; then
+		echo "address=/#/$adr" > "$verz/rosenweg-portal.conf"
+	else
+		rm -f "$verz/rosenweg-portal.conf"
+	fi
+	echo "$soll" > $PORTAL
+	logger -t rosenweg "Umleitung auf die Oberfläche: $soll"
+	/etc/init.d/dnsmasq restart
+	# Der Tunnel hat seinen Endpunkt vielleicht während der Umleitung aufgelöst: neu aufbauen.
+	[ "$soll" = aus ] && ifup rw 2>/dev/null
+	return 0
+}
+
+messen() {
+	urx=0; utx=0
+	for d in eth0.1 $(ls /sys/class/net | grep -E '^phy[0-9]+-sta[0-9]+$'); do
+		urx=$((urx + $(zahl /sys/class/net/$d/statistics/rx_bytes)))
+		utx=$((utx + $(zahl /sys/class/net/$d/statistics/tx_bytes)))
+	done
+	n=0
+	for d in $(ls /sys/class/net | grep -E '^phy[0-9]+-ap[0-9]+'); do
+		n=$((n + $(iw dev $d station dump 2>/dev/null | grep -c '^Station')))
+	done
+	echo "$(date +%s) $(cut -d' ' -f1 /proc/loadavg) $(awk '/MemAvailable/ {print $2}' /proc/meminfo) $(zahl /sys/class/net/rw/statistics/rx_bytes) $(zahl /sys/class/net/rw/statistics/tx_bytes) $urx $utx $n" >> $DATEI
+	if [ "$(wc -l < $DATEI)" -gt 800 ]; then tail -n 720 $DATEI > $DATEI.neu && mv $DATEI.neu $DATEI; fi
+}
+
+rm -f $PORTAL
+i=0
+while :; do
+	[ $((i % 4)) -eq 0 ] && messen
+	# Direkt nach dem Start gibt es noch keinen Uplink: erst nach einer Minute umleiten.
+	[ $i -ge 4 ] && portal_pruefen
+	i=$((i + 1))
+	sleep 15
+done

@@ -1,0 +1,72 @@
+# Rosenweg-Testrouter
+
+Kleiner Reiserouter (TP-Link TL-WR902AC v3, OpenWrt 25.12), der ausserhalb der Siedlung das WLAN «Rosenweg»
+mit denselben Passwörtern und VLANs ausstrahlt. Er hängt als «Sondergerät» am wg-control (siehe `../README.md`)
+und hat in jedem Client-VLAN eine Tunnel-Adresse. Gedacht zum Testen der geteilten Telefone.
+
+## Weboberfläche
+
+`https://<adresse-des-routers>/` (selbst ausgestelltes Zertifikat), Anmeldung mit dem root-Passwort des Routers.
+Erreichbar aus dem Uplink-Netz und – im Tunnelbetrieb – aus dem eigenen WLAN «Rosenweg» unter `https://router.rosenweg/`
+(alle VLANs, Entscheid Stefan 13.12.2026): so lässt sich der Uplink auch ohne Kabel einrichten. Die Anmeldung von rpcd
+kennt keine Sperre nach Fehlversuchen – das root-Passwort muss lang sein.
+
+- `index.html` – die Seite (`/www/rosenweg/`)
+- `rosenweg.uc` – Hintergrundmodul für rpcd (`/usr/share/rpcd/ucode/rosenweg`), ubus-Objekt `rosenweg`
+- `rosenweg-acl.json` – Rechte (`/usr/share/rpcd/acl.d/rosenweg.json`)
+- `rosenweg-stats`, `rosenweg-stats.init` – Hintergrunddienst: Kennzahlen für die Grafiken (jede Minute eine Zeile nach
+  `/tmp/rosenweg-verlauf`, nur im Arbeitsspeicher, 12 Stunden) und die Umleitung ohne Uplink
+- `start.html`, `umleitung.cgi` – Startseite (`/www/index.html`) und Umleitung für unbekannte Adressen
+- `logo-technik.png` – verkleinertes Logo (das Original ist für 8 MB Flash zu gross)
+- `einspielen.sh <adresse>` – kopiert alles auf den Router
+
+Funktionen: Kennzahlen und Verlaufsgrafiken, Stand von Tunnel, Uplink und WLAN, verbundene Geräte mit VLAN, Haus-Erkennung prüfen,
+Uplink über ein fremdes WLAN einrichten oder entfernen, WLAN ein/aus, Neustart.
+
+## Ohne Uplink und Passwort
+
+- **Ohne Uplink** (kein Kabel, kein WLAN-Uplink) beantwortet der Access Point im Tunnelbetrieb jede Namensanfrage mit seiner
+  eigenen Adresse, und der unverschlüsselte Port leitet jede Adresse auf `https://router.rosenweg/` um (`umleitung.cgi`).
+  Telefone im WLAN «Rosenweg» zeigen dann «Im Netzwerk anmelden» und landen auf der Oberfläche. Den Zustand schaltet
+  `rosenweg-stats` alle 15 Sekunden (Merker `/tmp/rosenweg-portal`).
+- **Passwort:** Hat root noch keines, verlangt die Seite zuerst eines (mindestens 12 Zeichen). Ändern geht unter «Router».
+
+## Einrichten aus einer Vorgabe
+
+`rosenweg-ap-einrichten` baut Netze und Funk aus `/etc/rosenweg/vorgabe.json` (nur für root lesbar, enthält die
+WLAN-Passwörter) und kann zwei Betriebsarten:
+
+- `"modus": "tunnel"` – ausserhalb der Siedlung, wie der Testrouter: pro VLAN ein Netz 10.254.<vlan>.0/24 mit DHCP,
+  das über den WireGuard-Tunnel mit der Tunnel-Adresse dieses VLANs hinausgeht.
+- `"modus": "siedlung"` – in der Siedlung: reine Brücken zwischen Funk und dem getaggten Anschluss (`siedlung.anschluss`,
+  z. B. `eth0` → `eth0.<vlan>`), kein DHCP, kein NAT, kein Tunnel. **Noch auf keinem Gerät im Betrieb geprüft**; auf Geräten
+  mit DSA-Switch braucht es statt `eth0.<vlan>` eine Brücke mit VLAN-Filter.
+
+Mit `--nach <verzeichnis>` schreibt das Skript in eine Kopie von `/etc/config` statt ins laufende System (zum Prüfen).
+Woher die Vorgabe kommt, steht unter «Anmeldung über die Rosenweg-API».
+
+Felder: `name`, `modus`, `ssid`, `land`, `netze` (`vlan`, im Tunnelbetrieb `tunnel_ip`), `ppsk` (`vlan`, `passwort`),
+`tunnel` (`schluessel_datei`, `server_schluessel`, `vorab_schluessel`, `endpunkt`, `port`, `erlaubt`, `dns`, `mtu`),
+`siedlung` (`anschluss`).
+
+## Anmeldung über die Rosenweg-API
+
+Die Vorgabe soll nicht von Hand entstehen: Die Technik legt den Access Point unter `/accesspoints.html` an und bekommt einen
+Einmal-Code (30 Minuten gültig). Das Gerät meldet sich damit an (`POST /api/accesspoints/anmelden`), im Tunnelbetrieb mit
+seinem öffentlichen WireGuard-Schlüssel – der private entsteht auf dem Gerät und verlässt es nie. Es bekommt ein
+Geräte-Token und die Vorgabe und holt sie danach regelmässig neu (`GET /api/accesspoints/vorgabe`), damit geänderte
+WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben Seite. Details: `api/lib/accesspoints.js`.
+
+**Stand:** Die API und die Technik-Seite sind gebaut. Auf dem Gerät fehlen noch die Eingabe des Codes in der Oberfläche und
+der regelmässige Abgleich; bis dahin wird `/etc/rosenweg/vorgabe.json` von Hand angelegt.
+
+## Eigenheiten
+
+- LuCI ist im Abbild enthalten, aber abgeschaltet (Einstiegspunkte unter `/www` entfernt). Die Pakete nicht mit `apk del` entfernen:
+  daran hängen `rpcd-mod-ucode` und weitere Teile, die diese Oberfläche braucht.
+- Das Modul darf keine ubus-Aufrufe machen: im rpcd blockieren sie bis zum Zeitlimit. Alles läuft über Befehle und Dateien.
+- WLAN-Uplink: Ein Funkmodul kann nur einen Kanal. «Rosenweg» zieht auf dem gewählten Band auf den Kanal des Uplinks um.
+- `/etc/init.d/wlanschutz`: Liegt beim Start `/etc/wlan-probe`, wird der Funk ausgeschaltet. Die Oberfläche legt die Datei vor
+  jeder Funk-Umstellung an und entfernt sie nach 90 Sekunden – stürzt der Router dabei ab, kommt er ohne Funk wieder hoch.
+- Die WLAN-Passwörter (PPSK) stehen nur auf dem Router in `/etc/config/wireless`, nicht in diesem Verzeichnis.
+- 8 MB Flash: keine weiteren Pakete nachinstallieren, das Abbild wurde eigens zusammengestellt.

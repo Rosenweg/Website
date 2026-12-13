@@ -1,0 +1,10 @@
+#!/bin/sh /etc/rc.common
+# Nach einem Absturz waehrend eines WLAN-Versuchs: Funk beim naechsten Start aus.
+START=18
+boot() {
+	[ -f /etc/wlan-probe ] || return 0
+	rm -f /etc/wlan-probe
+	uci set wireless.radio0.disabled=1
+	uci set wireless.radio1.disabled=1
+	uci commit wireless
+}

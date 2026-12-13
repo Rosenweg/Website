@@ -178,3 +178,9 @@ Die beim Rollout am 17.11.2026 ersetzte `server.js` liegt als
 `/opt/wg-control/server.js.vor-sicherheit-2026-11-17` daneben; zurückkopieren,
 `systemctl restart wg-control`. `WG_CONTROL_BIND` aus `/etc/wg-control/env`
 entfernen, falls die API den Dienst nicht mehr erreicht.
+
+## Access Points
+
+Ein Rosenweg-Access-Point ausserhalb der Siedlung ist ein «Sondergerät»: Die Haupt-API legt ihn bei der Anmeldung des
+Geräts selbst an (`POST /peers` mit `public_key` und `vlans: "alle"`) und entfernt ihn beim Sperren wieder. Was auf dem
+Gerät läuft, steht in `testrouter/README.md`.

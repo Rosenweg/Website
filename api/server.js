@@ -12622,6 +12622,29 @@ app.use('/api/salz', salz.salzRouter({ rateLimitGuard }));
 const anlagenRoute = require('./routes/anlagen');
 app.use('/api/anlagen', anlagenRoute.anlagenRouter({ rateLimitGuard }));
 
+// ROSENWEG-ACCESS-POINTS (OpenWrt: Anmeldung mit Einmal-Code, Vorgabe mit den WLAN-Passwörtern) -> routes/accesspoints.js
+// Die Passwörter kommen frisch aus UniFi (5 Minuten gemerkt). Ist UniFi nicht lesbar oder die Liste leer,
+// gibt es einen Fehler statt einer leeren Liste: ein Access Point soll dann seinen Stand behalten.
+let apPpskGemerkt = { zeit: 0, liste: null };
+async function apPpskLaden() {
+  if (apPpskGemerkt.liste && Date.now() - apPpskGemerkt.zeit < 5 * 60 * 1000) return apPpskGemerkt.liste;
+  const stationWlan = require('./lib/stationwlan');
+  if (!stationWlan.unifiBereit()) throw new Error('UNIFI_API_KEY fehlt');
+  const [netzconf, wlanconf] = await Promise.all([stationWlan.unifiHolen('rest/networkconf'), stationWlan.unifiHolen('rest/wlanconf')]);
+  const liste = require('./lib/accesspoints').ppskAusUnifi(netzconf, wlanconf);
+  if (!liste.length) throw new Error('UniFi liefert keine PPSK für «Rosenweg»');
+  apPpskGemerkt = { zeit: Date.now(), liste };
+  return liste;
+}
+app.use('/api/accesspoints', require('./routes/accesspoints').accesspointsRouter({
+  rateLimitGuard,
+  ppskLaden: apPpskLaden,
+  wgControl: async (methode, pfad, body) => {
+    if (!WG_CONTROL_TOKEN) throw new Error('WG_CONTROL_TOKEN fehlt');
+    return wgControl(methode, pfad, body).then((r) => r.json().catch(() => ({})));
+  },
+}));
+
 // GERÄTE (Rosenweg Anlagen «Geräte»: Shelly schalten, Zeitpläne) -> routes/geraete.js, Register geraete.json
 const geraeteRoute = require('./routes/geraete');
 app.use('/api/geraete', geraeteRoute.geraeteRouter({ rateLimitGuard }));
