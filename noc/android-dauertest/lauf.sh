@@ -113,6 +113,29 @@ wecken() {   # Bildschirm an, Android-Sperre (Wischen) weg: sonst sieht Maestro 
   adb shell wm dismiss-keyguard >/dev/null 2>&1 </dev/null
   sleep 2
 }
+pin_spaeter() {   # PIN-Seite von Rosenweg Gerät nach der Anmeldung: "Später" tippen. apptest hat keine
+  # PIN; bis jemand wählt, wartet die Anmeldung und der Sperrbildschirm bleibt vorne (13.12.2026: alle Apps
+  # rot, "Deine PIN für die geteilten Telefone" auf jedem Schirmbild). @return 0, wenn getippt
+  local xml xy
+  xml=$(adb shell 'uiautomator dump /sdcard/pin.xml >/dev/null 2>&1; cat /sdcard/pin.xml' </dev/null 2>/dev/null)
+  grep -q 'text="PIN festlegen"' <<<"$xml" || return 1
+  # Tastatur zu (sie kann "Später" verdecken), dann neu lesen: die Lage des Knopfs ändert sich
+  if adb shell dumpsys input_method 2>/dev/null </dev/null | grep -q 'mInputShown=true'; then
+    adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 </dev/null; sleep 1
+    xml=$(adb shell 'uiautomator dump /sdcard/pin.xml >/dev/null 2>&1; cat /sdcard/pin.xml' </dev/null 2>/dev/null)
+  fi
+  xy=$(python3 -c '
+import re, sys
+for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
+    if re.search(r"text=\"Sp(ä|&#228;)ter\"", n):
+        b = list(map(int, re.findall(r"\d+", re.search(r"bounds=\"([^\"]*)\"", n).group(1))))
+        print((b[0] + b[2]) // 2, (b[1] + b[3]) // 2); break
+' <<<"$xml")
+  [ -n "$xy" ] || return 1
+  echo "PIN-Seite nach der Anmeldung: Später"
+  adb shell input tap $xy >/dev/null 2>&1 </dev/null
+  sleep 3
+}
 freigabe() {   # Installationsverbot fuer 10 Minuten aufheben (Maestro installiert seinen Treiber je Aufruf)
   adb shell am broadcast -a "$GERAET.ADB_INSTALLATION" $FREIGABE >/dev/null 2>&1 </dev/null; sleep 1
 }
@@ -137,12 +160,22 @@ anmelden() {
     maestro_lauf "$HIER/flows/telefon-anmelden.yaml" "$ERG/telefon-anmelden.log"
     # Beim Entsperren kann adbd kurz neu starten: erst wieder auf adb warten, dann schauen, was oben ist
     warte_adb 30 || return 1
-    for i in $(seq 1 20); do
+    for i in $(seq 1 30); do
       o=$(oben)
-      case "$o" in "" | "$GERAET"/*) sleep 3 ;; *) ANGEMELDET=1; return 0 ;; esac
+      case "$o" in
+        "") sleep 3 ;;
+        "$GERAET"/*) pin_spaeter || sleep 3 ;;
+        *) ANGEMELDET=1; return 0 ;;
+      esac
     done
-    # Die Anmeldung kann durchgehen, obwohl der Ablauf scheiterte (5.12.2026: Bildschirm war aus)
-    sitzung && { ANGEMELDET=1; return 0; }
+    # Die Anmeldung kann durchgehen, obwohl der Ablauf scheiterte (5.12.2026: Bildschirm war aus).
+    # Dann aber nur weiter, wenn der Sperrbildschirm auch weg ist - sonst sind alle Apps rot.
+    if sitzung; then
+      ANGEMELDET=1
+      for i in $(seq 1 10); do gesperrt || return 0; pin_spaeter || sleep 3; done
+      echo "angemeldet, aber der Sperrbildschirm bleibt vorne ($(oben))"
+      return 1
+    fi
     # Spur behalten (Maestro-Ordner wird gelöscht): Bildschirmtexte und Schirmbild des Fehlversuchs
     adb exec-out screencap -p >"$ERG/telefon-anmelden-$versuch.png" 2>/dev/null </dev/null || true
     cp "$ERG/telefon-anmelden.log" "$ERG/telefon-anmelden-$versuch.log" 2>/dev/null || true
