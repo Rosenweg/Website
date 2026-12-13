@@ -1,7 +1,7 @@
 // node --test api/test/adressblock.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler } = require('../lib/adressblock');
+const { geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler } = require('../lib/adressblock');
 
 test('Beispiel aus der Doku: Haus 9, Einheit 9 = 100.64.99.90-99', () => {
   const b = blockBerechnen(9, 9);
@@ -79,4 +79,29 @@ test('belegungBerechnen: Client, Reservierung, eigene Reservierung, frei', () =>
   assert.equal(r[3].belegt, false);
   assert.deepEqual([r[1].belegt, r[1].quelle, r[2].quelle], [false, null, null]);   // .n1 ist frei
   assert.deepEqual(belegungBerechnen(null, [], [], []), []);
+});
+
+test('geraetAmAnschluss: Port ist das Kriterium, VLAN nur wenn es taugt', () => {
+  const namen = new Map([['aa:aa:aa:aa:aa:01', 'sw-9'], ['aa:aa:aa:aa:aa:02', 'sw-andere']]);
+  const sub = { vlan: 99, switch_name: 'SW-9', switch_port: 12 };
+  const am = { mac: 'x', sw_mac: 'AA:AA:AA:AA:AA:01', sw_port: 12, vlan: 99 };
+  assert.equal(geraetAmAnschluss(sub, am, namen, 99, true).ok, true);
+  // Hausnetz-VLAN zaehlt nie: anderer Port, gleiches VLAN = abgelehnt
+  const nachbar = { mac: 'y', sw_mac: 'AA:AA:AA:AA:AA:01', sw_port: 13, vlan: 99 };
+  assert.equal(geraetAmAnschluss(sub, nachbar, namen, 99, true).code, 'nicht_am_anschluss');
+  // gleicher Port, aber anderer Switch
+  assert.equal(geraetAmAnschluss(sub, { ...am, sw_mac: 'aa:aa:aa:aa:aa:02' }, namen, 99, true).ok, false);
+  // nicht verbunden
+  assert.equal(geraetAmAnschluss(sub, undefined, namen, 99, true).code, 'nicht_verbunden');
+  // eigenes VLAN, eindeutig: genuegt auch ohne Port-Treffer
+  const eigen = { vlan: 150, switch_name: 'sw-9', switch_port: 12 };
+  assert.equal(geraetAmAnschluss(eigen, { sw_mac: 'zz', sw_port: 1, vlan: 150 }, namen, 99, true).ok, true);
+  // eigenes VLAN, aber geteilt: zaehlt nicht
+  assert.equal(geraetAmAnschluss(eigen, { sw_mac: 'zz', sw_port: 1, vlan: 150 }, namen, 99, false).ok, false);
+  // keine Port-Daten und VLAN taugt nicht
+  const leer = { vlan: 99, switch_name: null, switch_port: null };
+  assert.equal(geraetAmAnschluss(leer, am, namen, 99, true).code, 'ohne_port');
+  assert.match(geraetAmAnschluss(leer, am, namen, 99, true).grund, /Technik melden/);
+  // keine Port-Daten, aber taugliches VLAN
+  assert.equal(geraetAmAnschluss({ vlan: 150 }, { vlan: 150 }, namen, 99, true).ok, true);
 });

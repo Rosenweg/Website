@@ -127,6 +127,7 @@
       subs = (await r.json()).subscribers || [];
     } catch { return; }
     meineAnschluesse = subs;
+    renderVlan();   // bestehende Reservierungen stehen in der Antragsliste
     if (subs.length === 0) { box.classList.add('hidden'); return; }
     box.classList.remove('hidden');
     const farbe = { aktiv: ['bg-emerald-50 border-emerald-300', 'bg-emerald-500', 'In Betrieb'],
@@ -567,8 +568,23 @@
   }
   function renderVlan() {
     const wrap = document.getElementById('vlan-list');
-    if (vlanRequests.length === 0) { wrap.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Anträge.</p>'; return; }
-    wrap.innerHTML = vlanRequests.map(v => {
+    const reservierungenHtml = meineAnschluesse.flatMap(a => (a.adressblock ? a.adressblock.adressen : [])
+      .filter(x => x.eigene_reservierung_id)
+      .map(x => `<div class="border rounded p-3 bg-gray-50">
+        <div class="flex items-start justify-between flex-wrap gap-2">
+          <div><span class="text-xs bg-green-100 text-green-800 px-2 py-0.5 rounded">Reservierung</span>
+            <strong class="ml-2 text-sm">${esc(x.name || 'ohne Bezeichnung')}</strong></div>
+          <button onclick="reservierungLoesen(${a.id}, ${x.eigene_reservierung_id})" class="text-xs text-red-600 hover:underline">lösen</button>
+        </div>
+        <div class="text-xs text-gray-600 mt-1 flex items-center gap-2 flex-wrap">
+          <span class="font-mono">${esc(x.ip)}</span>${x.mac ? ` · <span class="font-mono">${esc(x.mac)}</span>` : ''} · ${esc(a.label)}
+          ${einstellungenHtml(a.adressblock.angaben ? [['IP-Adresse', x.ip], ['Subnetzmaske', a.adressblock.angaben.maske ? a.adressblock.angaben.maske + ' (/' + a.adressblock.angaben.praefix + ')' : null],
+            ['Gateway', a.adressblock.angaben.gateway], ['DNS', (a.adressblock.angaben.dns || []).join(', ')]] : null,
+            'Wer sein Gerät von Hand einrichtet statt per DHCP, trägt das hier ein. Per DHCP bekommt das Gerät diese Adresse automatisch.')}
+        </div>
+      </div>`));
+    if (vlanRequests.length === 0 && reservierungenHtml.length === 0) { wrap.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Anträge.</p>'; return; }
+    wrap.innerHTML = reservierungenHtml.join('') + vlanRequests.map(v => {
       const mits = Array.isArray(v.mitnutzer_emails) ? v.mitnutzer_emails : [];
       const sharedBadge = v.is_mitnutzer && !v.is_owner
         ? '<span class="ml-2 text-[10px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded">Mitnutzer</span>'
@@ -587,12 +603,35 @@
         <div class="text-xs text-gray-600">
           ${v.vlan_id ? `<span class="font-mono">VLAN ${esc(v.vlan_id)}</span>` : ''}
           ${v.subnet_v4 ? ` · <span class="font-mono">${esc(v.subnet_v4)}</span>` : ''}
+          ${v.einstellungen ? einstellungenHtml([
+            ['IP-Bereich', v.einstellungen.dhcp_von && v.einstellungen.dhcp_bis ? v.einstellungen.dhcp_von + ' – ' + v.einstellungen.dhcp_bis : null],
+            ['Netz', v.einstellungen.subnet],
+            ['Subnetzmaske', v.einstellungen.maske],
+            ['Gateway', v.einstellungen.gateway],
+            ['DNS', (v.einstellungen.dns || []).join(', ')],
+            ['VLAN', v.einstellungen.vlan],
+          ], 'Das sind die Werte deines Netzes. Per DHCP bekommen die Geräte sie automatisch.') : ''}
           ${v.ablehnung_grund ? ` · <span class="text-red-700">Ablehnung: ${esc(v.ablehnung_grund)}</span>` : ''}
         </div>
         ${mits.length > 0 ? `<div class="text-xs text-gray-500 mt-1">Mitnutzer: ${mits.map(e => `<span class="font-mono">${esc(e)}</span>`).join(', ')}</div>` : ''}
         ${v.is_owner && v.status === 'pending' ? `<div class="mt-2"><button onclick="editVlanMitnutzer(${v.id})" class="text-xs text-blue-600 hover:underline">✎ Mitnutzer bearbeiten</button></div>` : ''}
       </div>`;
     }).join('');
+  }
+  // (i)-Aufklapper wie beim Anschluss. Zeilen ohne Wert fallen weg: es steht
+  // nur da, was es wirklich gibt — nichts wird geraten. Ohne jede Zeile
+  // erscheint gar kein Aufklapper.
+  function einstellungenHtml(zeilen, hinweis) {
+    const echt = (zeilen || []).filter(([, w]) => w !== null && w !== undefined && String(w) !== '');
+    if (!echt.length) return '';
+    return `<details class="inline">
+      <summary class="cursor-pointer list-none inline-flex items-center justify-center w-4 h-4 rounded-full border border-gray-400 text-gray-500 text-[10px] font-sans" title="Fertige Einstellungen">i</summary>
+      <div class="mt-2 p-3 bg-white border rounded text-xs font-sans">
+        <dl class="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-1 font-mono">
+          ${echt.map(([k, w]) => `<dt class="text-gray-500 font-sans">${esc(k)}</dt><dd>${esc(w)}</dd>`).join('')}
+        </dl>
+        ${hinweis ? `<p class="text-gray-500 mt-2">${esc(hinweis)}</p>` : ''}
+      </div></details>`;
   }
   async function editVlanMitnutzer(id) {
     const v = vlanRequests.find(x => x.id === id);
@@ -629,6 +668,15 @@
     const html = `<div data-modal="vlan-antrag" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Netzwerk beantragen</h2>
+        <div class="mb-3 text-sm">
+          <label class="block text-xs font-medium text-gray-700">Was möchtest du?</label>
+          <select id="vl-art" class="w-full border rounded px-2 py-1" onchange="vlArtChange()">
+            <option value="netz">Eigenes Netz beantragen</option>
+            <option value="adresse">Adresse reservieren (sofort, ohne Freigabe)</option>
+          </select>
+        </div>
+        <div id="vl-res-felder" class="space-y-3 text-sm hidden">${reservierFelderHtml()}</div>
+        <div id="vl-netz-teil">
         <div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs">
           <p class="font-semibold text-blue-900 mb-1">📋 Numerierungs-Schema</p>
           <p class="text-blue-800">User-VLANs nach <code class="bg-white px-1 rounded">&lt;HausNr&gt;&lt;NN&gt;</code>:</p>
@@ -667,17 +715,79 @@
             <p class="text-xs text-gray-500 mt-0.5">Kommagetrennte Emails. Mitnutzer sehen das Netz und können's zurückziehen.</p>
           </div>
         </div>
+        </div>
+        <p id="vl-res-hinweis" class="text-xs mt-2 text-red-600"></p>
         <div class="flex justify-end gap-2 mt-3">
           <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
-          <button onclick="saveVlan()" class="px-3 py-1.5 bg-blue-600 text-white rounded text-sm">Antrag stellen</button>
+          <button id="vl-absenden" onclick="saveVlan()" class="px-3 py-1.5 bg-blue-600 text-white rounded text-sm">Antrag stellen</button>
         </div>
       </div></div>`;
     document.body.insertAdjacentHTML('beforeend', html);
   }
+  // Felder der Art "Adresse reservieren". Nur Anschluesse mit zugeteiltem Block;
+  // die Liste bietet nur freie, nicht technikverwaltete Adressen an — die
+  // Regeln selbst prueft der Server (derselbe Weg wie der Knopf im Adressblock).
+  function reservierFelderHtml() {
+    const mitBlock = meineAnschluesse.filter(a => a.adressblock);
+    if (!mitBlock.length) {
+      return '<p class="text-xs text-amber-700">Für deinen Anschluss ist noch kein Adressblock zugeteilt — Reservieren geht erst danach.</p>';
+    }
+    return `<div><label class="block text-xs font-medium text-gray-700">Anschluss</label>
+        <select id="vr-anschluss" class="w-full border rounded px-2 py-1" onchange="vrAdressen()">
+          ${mitBlock.map(a => `<option value="${Number(a.id)}">${esc(a.label)}</option>`).join('')}
+        </select></div>
+      <div><label class="block text-xs font-medium text-gray-700">Freie Adresse</label>
+        <select id="vr-ip" class="w-full border rounded px-2 py-1 font-mono"></select></div>
+      <div><label class="block text-xs font-medium text-gray-700">MAC-Adresse des Geräts</label>
+        <input id="vr-mac" autocomplete="off" spellcheck="false" placeholder="00:00:00:00:00:00" maxlength="17" class="w-full border rounded px-2 py-1 font-mono" oninput="vrMac(this)">
+        <p class="text-xs text-gray-500 mt-0.5">Das Gerät muss jetzt an deinem Anschluss eingesteckt sein.</p></div>
+      <div><label class="block text-xs font-medium text-gray-700">Bezeichnung</label>
+        <input id="vr-bez" maxlength="80" placeholder="z. B. Drucker Büro" class="w-full border rounded px-2 py-1"></div>`;
+  }
+  function vrAdressen() {
+    const sel = document.getElementById('vr-anschluss'), ip = document.getElementById('vr-ip');
+    if (!sel || !ip) return;
+    const a = meineAnschluesse.find(x => x.id === Number(sel.value));
+    const frei = a && a.adressblock ? a.adressblock.adressen.filter(x => !x.technik && !x.belegt) : [];
+    ip.innerHTML = frei.length ? frei.map(x => `<option>${esc(x.ip)}</option>`).join('') : '<option value="">keine freie Adresse</option>';
+  }
+  function vrMac(el) {
+    const hex = el.value.replace(/[^0-9a-fA-F]/g, '').toLowerCase().slice(0, 12);
+    el.value = (hex.match(/.{1,2}/g) || []).join(':');
+  }
+  function vlArtChange() {
+    const adresse = document.getElementById('vl-art').value === 'adresse';
+    document.getElementById('vl-res-felder').classList.toggle('hidden', !adresse);
+    document.getElementById('vl-netz-teil').classList.toggle('hidden', adresse);
+    document.getElementById('vl-absenden').textContent = adresse ? 'Reservieren' : 'Antrag stellen';
+    document.getElementById('vl-res-hinweis').textContent = '';
+    if (adresse) vrAdressen();
+  }
   function vlKindChange() {
     // Heute nur Hinweistext — kann später konditionale Felder ein/ausblenden.
   }
+  // Reservieren ueber den Antragsdialog: derselbe Server-Weg wie im
+  // Adressblock, gleiche Pruefungen, sofort wirksam (kein Freigabeschritt).
+  async function reservierenAusAntrag() {
+    const hinweis = document.getElementById('vl-res-hinweis');
+    const id = parseInt(document.getElementById('vr-anschluss')?.value, 10);
+    const ip = document.getElementById('vr-ip')?.value;
+    if (!id || !ip) { hinweis.textContent = 'Bitte Anschluss und freie Adresse wählen.'; return; }
+    const knopf = document.getElementById('vl-absenden');
+    knopf.disabled = true;
+    try {
+      const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/reservierungen`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip, mac: document.getElementById('vr-mac').value, bezeichnung: document.getElementById('vr-bez').value.trim() }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { hinweis.textContent = d.error || `Fehler (HTTP ${r.status})`; knopf.disabled = false; return; }
+      document.querySelector('[data-modal="vlan-antrag"]')?.remove();
+      ladeAnschluss();
+    } catch (e) { hinweis.textContent = 'Fehler: ' + e.message; knopf.disabled = false; }
+  }
   async function saveVlan() {
+    if (document.getElementById('vl-art')?.value === 'adresse') return reservierenAusAntrag();
     // Aus dem aktuell sichtbaren Modal lesen, nicht global.
     const modal = document.querySelector('[data-modal="vlan-antrag"]') || document;
     const get = id => modal.querySelector('#' + id);

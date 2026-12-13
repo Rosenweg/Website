@@ -115,4 +115,31 @@ function belegungBerechnen(block, clients, users, eigene) {
   });
 }
 
-module.exports = { belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };
+// Haengt das Geraet JETZT am eigenen Anschluss? Pflicht fuer jede Selbst-
+// Reservierung: sonst koennte jemand die MAC eines Nachbargeraets eintragen
+// und ihm eine Adresse aus dem eigenen Block aufzwingen.
+//   sub: { vlan, switch_name, switch_port }
+//   client: UniFi stat/sta-Eintrag der MAC oder undefined (nicht verbunden)
+//   switchNamen: Map mac(klein) -> Switch-Name(klein), aus stat/device
+//   hausVlanWert: VLAN des Hausnetzes dieses Blocks
+//   vlanEindeutig: true, wenn kein anderer Anschluss dasselbe VLAN hat
+// Der Switch-Port ist das Kriterium. Das VLAN zaehlt nur, wenn es nicht das
+// gemeinsame Hausnetz ist (dort sitzen alle Einheiten) und dem Anschluss
+// allein gehoert. Liefert { ok } oder { ok:false, code, grund }.
+const HINWEIS_EINSTECKEN = 'Gerät bitte am eigenen Anschluss einstecken und nochmal versuchen';
+function geraetAmAnschluss(sub, client, switchNamen, hausVlanWert, vlanEindeutig) {
+  const name = sub && sub.switch_name ? String(sub.switch_name).trim().toLowerCase() : '';
+  const port = sub && sub.switch_port ? String(sub.switch_port) : '';
+  const portDaten = !!(name && port);
+  const vlanTaugt = !!(sub && sub.vlan) && Number(sub.vlan) !== Number(hausVlanWert) && !!vlanEindeutig;
+  if (!portDaten && !vlanTaugt) {
+    return { ok: false, code: 'ohne_port', grund: 'Anschluss ohne Port-Zuordnung – Technik melden' };
+  }
+  if (!client) return { ok: false, code: 'nicht_verbunden', grund: HINWEIS_EINSTECKEN };
+  if (portDaten && String(client.sw_port) === port
+      && switchNamen && switchNamen.get(String(client.sw_mac || '').toLowerCase()) === name) return { ok: true };
+  if (vlanTaugt && Number(client.vlan) === Number(sub.vlan)) return { ok: true };
+  return { ok: false, code: 'nicht_am_anschluss', grund: HINWEIS_EINSTECKEN };
+}
+
+module.exports = { geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };

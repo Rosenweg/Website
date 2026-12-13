@@ -24214,6 +24214,23 @@ function maskeAusPraefix(p) {
   return b.join('.');
 }
 
+// Einrichtungsangaben aus einem UniFi-Netz (networkconf): Maske, Gateway, DNS.
+// Ein Helfer fuer Anschluss, Hausnetz-Reservierung und Netzwerk-Antraege, damit
+// ueberall dieselben Werte stehen. Ohne eigenen DNS im Netz verteilt UniFi den
+// Gateway — dann steht der hier auch. null, wenn es das Netz nicht gibt.
+function netzAngaben(netz, ip) {
+  if (!netz || !netz.ip_subnet) return null;
+  const [gw, pr] = String(netz.ip_subnet).split('/');
+  const dns = netz.dhcpd_dns_enabled
+    ? [netz.dhcpd_dns_1, netz.dhcpd_dns_2, netz.dhcpd_dns_3, netz.dhcpd_dns_4].filter(Boolean)
+    : [gw];
+  return {
+    ip: ip || null, praefix: parseInt(pr, 10) || null,
+    maske: maskeAusPraefix(parseInt(pr, 10)), gateway: gw, dns,
+    domain: netz.domain_name || null, netz: netz.name,
+  };
+}
+
 // opt.statisch: nur fuer die eigene Sicht — Gateway, Maske und DNS sind
 // Angaben, die man zum Einrichten braucht, nicht fuers Wandbild.
 // Adressblock der Einheit mit Belegung — nur in der eigenen Sicht. Ohne
@@ -24222,9 +24239,13 @@ function adressblockFuer(sub, sicht, opt) {
   const block = adressblock.blockBerechnen(sub.haus, sub.einheit_nr);
   if (!block) return { adressblock: null, adressblock_hinweis: 'Adressblock noch nicht zugeteilt' };
   const eigene = (opt.eigene && opt.eigene.get(sub.id)) || [];
+  // Einrichtungsangaben des Hausnetzes (fuer reservierte Adressen von Hand).
+  const hausNetz = ((sicht && sicht.networks) || []).find(n => Number(n.vlan) === block.vlan)
+    || ((sicht && sicht.networks) || []).find(n => String(n.ip_subnet || '').startsWith(block.praefix + '.'));
   return {
     adressblock: {
       haus: block.haus, einheit_nr: block.einheit_nr, vlan: block.vlan, netz: block.netz,
+      angaben: netzAngaben(hausNetz, null),
       adressen: adressblock.belegungBerechnen(block, sicht && sicht.clients, sicht && sicht.users, eigene),
     },
   };
@@ -24257,18 +24278,7 @@ function bewerteAnschluesse(subs, sicht, opt) {
     const netz = sub.vlan ? netzeNachVlan.get(Number(sub.vlan)) : null;
     // Was man braucht, um das Geraet von Hand einzurichten. Ohne eigenen
     // DNS im Netz verteilt UniFi den Gateway — dann steht der hier auch.
-    let statischeAngaben = null;
-    if (netz && netz.ip_subnet) {
-      const [gw, pr] = String(netz.ip_subnet).split('/');
-      const dns = netz.dhcpd_dns_enabled
-        ? [netz.dhcpd_dns_1, netz.dhcpd_dns_2, netz.dhcpd_dns_3, netz.dhcpd_dns_4].filter(Boolean)
-        : [gw];
-      statischeAngaben = {
-        ip: sub.fixed_ip || null, praefix: parseInt(pr, 10) || null,
-        maske: maskeAusPraefix(parseInt(pr, 10)), gateway: gw, dns,
-        domain: netz.domain_name || null, netz: netz.name,
-      };
-    }
+    const statischeAngaben = netzAngaben(netz, sub.fixed_ip);
     const meins = mac ? vonMac.get(mac) : null;
     const aufIp = sub.fixed_ip ? vonIp.get(String(sub.fixed_ip)) : null;
     let zustand, grund;
@@ -25289,22 +25299,14 @@ app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (re
       [users, stas, netze, geraete] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze(), unifiGet('stat/device', 8000)]);
     } catch (e) { return res.status(503).json({ error: 'UniFi ist gerade nicht erreichbar — bitte später nochmal' }); }
     users = users.data || []; stas = stas.data || []; geraete = geraete.data || [];
-    // Kennt UniFi die MAC schon, muss das Geraet nachweislich am eigenen
-    // Anschluss haengen (eigenes VLAN oder eigener Switch-Port). Sonst koennte
-    // jemand die MAC eines Nachbargeraets eintragen und ihm eine Adresse aus
-    // dem eigenen Block aufzwingen (Sicherheitspruefung 13.12.2026). Eine MAC,
-    // die UniFi noch nie gesehen hat, gehoert niemandem und bleibt erlaubt.
-    if (users.some(u => String(u.mac || '').toLowerCase() === mac)) {
-      const switchName = new Map(geraete.filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).toLowerCase()]));
-      const jetzt = stas.find(c => String(c.mac || '').toLowerCase() === mac);
-      const amEigenenPort = jetzt && (
-        (sub.vlan && Number(jetzt.vlan) === Number(sub.vlan)) ||
-        (sub.switch_name && sub.switch_port && String(jetzt.sw_port) === String(sub.switch_port)
-          && switchName.get(String(jetzt.sw_mac || '').toLowerCase()) === String(sub.switch_name).toLowerCase()));
-      if (!amEigenenPort) {
-        return res.status(409).json({ error: 'Dieses Gerät ist bekannt, hängt aber gerade nicht an deinem Anschluss — bitte am eigenen Anschluss einstecken und nochmal versuchen' });
-      }
-    }
+    // Das Geraet muss JETZT verbunden sein und am eigenen Anschluss haengen
+    // (lib/adressblock.js geraetAmAnschluss) — auch eine UniFi-unbekannte MAC
+    // bekommt keinen Freipass. Sicherheitspruefung 13.12.2026.
+    const switchName = new Map(geraete.filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
+    const gleichesVlan = sub.vlan ? await pool.query('SELECT COUNT(*)::int AS n FROM isp_subscribers WHERE vlan = $1 AND id <> $2', [sub.vlan, id]) : { rows: [{ n: 0 }] };
+    const amPort = adressblock.geraetAmAnschluss(sub, stas.find(c => String(c.mac || '').toLowerCase() === mac),
+      switchName, block.vlan, gleichesVlan.rows[0].n === 0);
+    if (!amPort.ok) return res.status(409).json({ error: amPort.grund });
     if (stas.some(c => String(c.ip) === ip)) return res.status(409).json({ error: 'Die Adresse wird gerade von einem Gerät benutzt' });
     if (users.some(u => u.use_fixedip && String(u.fixed_ip) === ip)) return res.status(409).json({ error: 'Die Adresse ist schon reserviert' });
     const andere = users.find(u => String(u.mac || '').toLowerCase() === mac && u.use_fixedip && u.fixed_ip);
@@ -26397,13 +26399,31 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
                            WHERE LOWER(v.antragsteller_email) = $1
                               OR $1 = ANY(COALESCE(v.mitnutzer_emails, ARRAY[]::TEXT[]))
                            ORDER BY v.created_at DESC`, [email]);
+    // Fertige Einstellungen nur fuer genehmigte/ausgerollte Netze mit Subnetz,
+    // und nur aus dem, was wirklich in Antrag bzw. UniFi steht — nichts geraten.
+    const fertig = r.rows.some(v => ['approved', 'deployed'].includes(v.status) && v.subnet_v4);
+    const unifiNetzListe = fertig ? await unifiNetze() : [];
     const rows = r.rows.map(v => {
       const isOwner = (v.antragsteller_email || '').toLowerCase() === email;
       const isMitnutzer = (v.mitnutzer_emails || []).map(x => String(x).toLowerCase()).includes(email);
       // WLAN-Passwort eines fremden privaten Netzes steht nicht in der Liste: die Technik
       // holt es einzeln (GET …/:id/wlan-passwort), das steht dann im Protokoll (Befund R4).
       const pw = (isOwner || isMitnutzer) ? {} : { wlan_password: null };
-      return { ...v, ...pw, has_wlan_password: !!v.wlan_password, is_owner: isOwner, is_mitnutzer: isMitnutzer };
+      let einstellungen = null;
+      if (['approved', 'deployed'].includes(v.status) && v.subnet_v4) {
+        const un = v.unifi_network_id ? unifiNetzListe.find(n => n._id === v.unifi_network_id) : null;
+        const ua = netzAngaben(un, null);
+        const pr = parseInt(String(v.subnet_v4).split('/')[1], 10);
+        einstellungen = {
+          vlan: v.vlan_id || null, subnet: v.subnet_v4,
+          maske: maskeAusPraefix(pr),
+          gateway: v.dhcp_gateway ? String(v.dhcp_gateway).split('/')[0] : (ua ? ua.gateway : null),
+          dhcp_von: v.dhcp_range_from ? String(v.dhcp_range_from).split('/')[0] : null,
+          dhcp_bis: v.dhcp_range_to ? String(v.dhcp_range_to).split('/')[0] : null,
+          dns: ua ? ua.dns : null,
+        };
+      }
+      return { ...v, ...pw, einstellungen, has_wlan_password: !!v.wlan_password, is_owner: isOwner, is_mitnutzer: isMitnutzer };
     });
     res.json({ vlan_requests: rows, is_admin: istAdmin, nur_meine: istAdmin && !admin });
   } catch (err) { res.status(500).json({ error: err.message }); }
