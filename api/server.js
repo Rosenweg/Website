@@ -24358,6 +24358,17 @@ async function unifiGet(path, timeoutMs = 4000) {
   return r.json();
 }
 
+// AP-Gruppen gibt es nur ueber die v2-API (anderer Pfad als unifiGet).
+async function unifiApGruppen(timeoutMs = 8000) {
+  const r = await fetch(`${UNIFI_HOST}/proxy/network/v2/api/site/default/apgroups`, {
+    headers: { 'X-API-Key': UNIFI_API_KEY },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!r.ok) throw new Error(`unifi v2 apgroups -> ${r.status}`);
+  const j = await r.json();
+  return Array.isArray(j) ? j : (j.data || []);
+}
+
 async function unifiCall(method, path, body, timeoutMs = 8000) {
   const opts = {
     method,
@@ -25322,24 +25333,18 @@ app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (re
     // Frei? Frisch aus UniFi lesen (nicht aus dem 20-s-Cache): Client mit dieser
     // IP oder Reservierung dort/in der DB. Bei Ausfall von UniFi lieber ablehnen
     // als blind reservieren.
-    let users, stas, netze, geraete;
+    let users, stas, netze, geraete, apGruppen;
     try {
-      [users, stas, netze, geraete] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze(), unifiGet('stat/device', 8000)]);
+      [users, stas, netze, geraete, apGruppen] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze(),
+        unifiGet('stat/device', 8000), unifiApGruppen()]);
     } catch (e) { return res.status(503).json({ error: 'UniFi ist gerade nicht erreichbar — bitte später nochmal' }); }
     users = users.data || []; stas = stas.data || []; geraete = geraete.data || [];
-    // Das Geraet muss JETZT verbunden sein und am eigenen Anschluss haengen
-    // (lib/adressblock.js geraetAmAnschluss) — auch eine UniFi-unbekannte MAC
-    // bekommt keinen Freipass. Sicherheitspruefung 13.12.2026.
-    const switchName = new Map(geraete.filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
-    const gleichesVlan = sub.vlan ? await pool.query('SELECT COUNT(*)::int AS n FROM isp_subscribers WHERE vlan = $1 AND id <> $2', [sub.vlan, id]) : { rows: [{ n: 0 }] };
-    // UniFi nennt beim WLAN-Client nicht immer ein VLAN, wohl aber die
-    // network_id; daran erkennt geraetAmAnschluss das Hausnetz.
-    const hausNetzIds = new Set(netze.filter(n => Number(n.vlan) === block.vlan
-      || String(n.ip_subnet || '').startsWith(block.praefix + '.')).map(n => String(n._id)));
+    // Kabel: nicht an fremder Dose; WLAN: nur ueber einen AP der Gruppe «Rosenweg <Haus>»
+    // (lib/adressblock.js geraetAmAnschluss, Entscheid Stefan 13.12.2026).
+    const switchNamen = new Map(geraete.filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
+    const apHaeuser = adressblock.apHaeuserAusGruppen(apGruppen);
     const client = stas.find(c => String(c.mac || '').toLowerCase() === mac);
-    const amPort = adressblock.geraetAmAnschluss(sub,
-      client ? { ...client, hausnetz: hausNetzIds.has(String(client.network_id || '')) } : undefined,
-      switchName, block.vlan, gleichesVlan.rows[0].n === 0);
+    const amPort = adressblock.geraetAmAnschluss(sub, client, switchNamen, apHaeuser, block.haus);
     if (!amPort.ok) return res.status(409).json({ error: amPort.grund });
     if (stas.some(c => String(c.ip) === ip)) return res.status(409).json({ error: 'Die Adresse wird gerade von einem Gerät benutzt' });
     if (users.some(u => u.use_fixedip && String(u.fixed_ip) === ip)) return res.status(409).json({ error: 'Die Adresse ist schon reserviert' });
