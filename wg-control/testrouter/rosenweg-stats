@@ -17,7 +17,10 @@ portal_pruefen() {
 	adr=$(uci -q get dhcp.@dnsmasq[0].address | tr ' ' '\n' | sed -n 's|^/router\.rosenweg/||p' | head -n 1)
 	verz=$(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | head -n 1)
 	[ -n "$adr" ] && [ -n "$verz" ] || return 0	# Siedlungsbetrieb: keine eigenen Client-Netze, keine Umleitung
-	if ip route show default 2>/dev/null | grep -q .; then soll=aus; else soll=ein; fi
+	# Einschalten erst, wenn der Uplink eine Minute lang fehlt (vier Prüfungen): beim Umstellen des Uplinks
+	# oder Neustart des Funks ist er kurz weg, ohne dass jemand etwas einrichten müsste. Ausschalten sofort.
+	if ip route show default 2>/dev/null | grep -q .; then ohne=0; soll=aus; else ohne=$((ohne + 1)); soll=ein; fi
+	[ "$soll" = ein ] && [ "$ohne" -lt 4 ] && return 0
 	[ "$soll" = "$(cat $PORTAL 2>/dev/null || echo aus)" ] && return 0
 	if [ "$soll" = ein ]; then
 		echo "address=/#/$adr" > "$verz/rosenweg-portal.conf"
@@ -47,6 +50,7 @@ messen() {
 }
 
 rm -f $PORTAL
+ohne=0
 i=0
 while :; do
 	[ $((i % 4)) -eq 0 ] && messen
