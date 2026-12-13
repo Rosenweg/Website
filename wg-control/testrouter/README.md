@@ -36,7 +36,7 @@ Uplink über ein fremdes WLAN einrichten oder entfernen, WLAN ein/aus, Neustart.
 `rosenweg-ap-einrichten` baut Netze und Funk aus `/etc/rosenweg/vorgabe.json` (nur für root lesbar, enthält die
 WLAN-Passwörter) und kann zwei Betriebsarten:
 
-- `"modus": "tunnel"` – ausserhalb der Siedlung, wie der Testrouter: pro VLAN ein Netz 10.254.<vlan>.0/24 mit DHCP,
+- `"modus": "tunnel"` – ausserhalb der Siedlung, wie der Testrouter: pro VLAN ein Netz 100.65.<vlan>.0/24 (Netzplan: docs/ip-zuordnung.md) mit DHCP,
   das über den WireGuard-Tunnel mit der Tunnel-Adresse dieses VLANs hinausgeht.
 - `"modus": "siedlung"` – in der Siedlung: reine Brücken zwischen Funk und dem getaggten Anschluss (`siedlung.anschluss`,
   z. B. `eth0` → `eth0.<vlan>`), kein DHCP, kein NAT, kein Tunnel. **Noch auf keinem Gerät im Betrieb geprüft**; auf Geräten

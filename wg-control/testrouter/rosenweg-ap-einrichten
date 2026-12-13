@@ -19,6 +19,11 @@
 import { readfile, writefile } from 'fs';
 import { cursor } from 'uci';
 
+// Netze der Access Points im Tunnelbetrieb, laut Netzplan (docs/ip-zuordnung.md):
+// 100.65.<vlan>.0/24, der Access Point ist .1. 100.65.0.0/24 ist anderweitig belegt -
+// VLAN 0 gibt es hier nicht.
+const AP_NETZ = '100.65';
+
 let vorgabe_datei = '/etc/rosenweg/vorgabe.json', ziel = null, nur_schreiben = false;
 for (let i = 0; i < length(ARGV); i++) {
 	if (ARGV[i] == '--vorgabe') vorgabe_datei = ARGV[++i];
@@ -49,7 +54,7 @@ for (let n in (v.netze ?? [])) {
 		abbruch(`Ungültiges VLAN: ${n.vlan}`);
 	if (modus == 'tunnel' && !match(n.tunnel_ip ?? '', /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/))
 		abbruch(`VLAN ${vlan}: Tunnel-Adresse fehlt.`);
-	// 10.254.<vlan>.0/24 geht nur bis 254; darüber gibt es im Tunnelbetrieb kein eigenes Netz.
+	// 100.65.<vlan>.0/24 geht nur bis 254; darüber gibt es im Tunnelbetrieb kein eigenes Netz.
 	if (modus == 'tunnel' && vlan > 254)
 		abbruch(`VLAN ${vlan}: im Tunnelbetrieb sind nur VLANs bis 254 möglich.`);
 	push(netze, { vlan, tunnel_ip: n.tunnel_ip });
@@ -134,11 +139,11 @@ if (modus == 'tunnel') {
 	for (let n in netze) {
 		let c = `c${n.vlan}`;
 		satz('network', `dev${c}`, 'device', { name: `br-${c}`, type: 'bridge', bridge_empty: 1 });
-		satz('network', c, 'interface', { device: `br-${c}`, proto: 'static', ipaddr: [`10.254.${n.vlan}.1/24`] });
+		satz('network', c, 'interface', { device: `br-${c}`, proto: 'static', ipaddr: [`${AP_NETZ}.${n.vlan}.1/24`] });
 		// force: sonst sucht dnsmasq beim Start auf jeder Brücke nach fremden DHCP-Servern (dauert hier Minuten)
 		satz('dhcp', c, 'dhcp', { interface: c, start: 20, limit: 100, leasetime: '2h', dhcpv6: 'disabled', ra: 'disabled', force: 1 });
 		// Aus dem Tunnel heraus erscheint jedes Gerät mit der Tunnel-Adresse seines VLANs – so landet es im richtigen Netz.
-		satz('firewall', `nat${c}`, 'nat', { name: `VLAN ${n.vlan}`, src: 'rw', src_ip: `10.254.${n.vlan}.0/24`, proto: 'all', target: 'SNAT', snat_ip: n.tunnel_ip });
+		satz('firewall', `nat${c}`, 'nat', { name: `VLAN ${n.vlan}`, src: 'rw', src_ip: `${AP_NETZ}.${n.vlan}.0/24`, proto: 'all', target: 'SNAT', snat_ip: n.tunnel_ip });
 	}
 
 	// Namen löst die Anlage auf (dort liegt auch die Haus-Kennung «location.»); nur der Tunnel-Endpunkt geht aussen herum.
@@ -152,7 +157,7 @@ if (modus == 'tunnel') {
 			uci.set('dhcp', dns, k, `${w}`);
 		uci.set('dhcp', dns, 'server', server);
 		// Fester Name für die Oberfläche; die Adresse gehört dem Access Point selbst und geht auch ohne Uplink.
-		uci.set('dhcp', dns, 'address', [`/router.rosenweg/10.254.${netze[0].vlan}.1`]);
+		uci.set('dhcp', dns, 'address', [`/router.rosenweg/${AP_NETZ}.${netze[0].vlan}.1`]);
 	}
 }
 else {
