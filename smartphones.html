@@ -359,6 +359,21 @@ async function wlanDebug(ext, minuten) {
                   : 'WLAN-Debugging an ' + ext + ' wird ausgeschaltet.');
     lade();
 }
+// Neustart aus der Ferne (13.12.2026): Rosenweg Gerät startet selbst neu (ab Gerät .96)
+async function neustart(ext, angemeldet) {
+    if (!confirm('Telefon ' + ext + ' neu starten?' + (angemeldet ? '\n' + angemeldet + ' wird dabei abgemeldet.' : ''))) return;
+    const r = await api('/api/telefon/' + encodeURIComponent(ext) + '/neustart', {method: 'POST'});
+    const d = await json(r);
+    if (!r.ok) { melde(d.error || 'Neustart fehlgeschlagen.', true); return; }
+    melde('Neustart von ' + ext + ' angefordert' + (d.geweckt ? ' – das Telefon wird kurz angerufen und startet dann neu.'
+                                                    : ' – Telefon nicht erreicht, es startet beim nächsten Kontakt neu (Auftrag gilt 30 Minuten).'));
+    lade();
+}
+async function neustartZurueck(ext) {
+    const r = await api('/api/telefon/' + encodeURIComponent(ext) + '/neustart', {method: 'DELETE'});
+    melde(r.ok ? 'Neustart-Auftrag für ' + ext + ' zurückgenommen.' : ((await json(r)).error || 'Fehler'), !r.ok);
+    lade();
+}
 // ── adb-Updater (Stefan 26.11.2026: neue App-Versionen spielt die Anlage selbst ein) ──
 function updaterZelle(t) {
     const u = t.updater || {};
@@ -579,11 +594,14 @@ async function lade() {
                          + ` <button class="knopf" onclick="wlanDebug('${esc(t.ext)}', 0)">aus</button>`
                          + (t.adb ? `<div class="text-xs font-mono select-all mt-1" title="Port meldet Rosenweg Gerät">adb connect ${esc(t.adb)}</div>`
                                   : '<div class="text-xs text-slate-500 mt-1">Port noch nicht gemeldet</div>')
-                         : `<button class="knopf" onclick="wlanDebug('${esc(t.ext)}', 60)">🛠 1 Std.</button>`}</td>
+                         : `<button class="knopf" onclick="wlanDebug('${esc(t.ext)}', 60)">🛠 1 Std.</button>`}
+            ${t.adb_nur_usb ? `<div class="text-xs text-amber-700 mt-1" title="Android ${esc(t.android_sdk)}: kein Debugging über WLAN. Nach einem Neustart öffnet nur USB Port 5555 wieder (geteiltes-telefon-einrichten.sh --nur-adb).">Port 5555 nur per USB</div>` : ''}</td>
         <td class="pr-2">${updaterZelle(t)}</td>
         <td class="text-right space-x-1 whitespace-nowrap">
             <button class="knopf" onclick="protokoll('${esc(t.ext)}')">Protokoll</button>
             <button class="knopf" onclick="klingeln('${esc(t.ext)}')">🔔 Klingeln</button>
+            ${t.neustart ? `<button class="knopf" title="angefordert ${esc(new Date(t.neustart.auftrag * 1000).toLocaleTimeString('de-CH', {hour:'2-digit', minute:'2-digit'}))}${t.neustart.durch ? ' von ' + esc(t.neustart.durch) : ''}" onclick="neustartZurueck('${esc(t.ext)}')">⟳ Neustart läuft – zurücknehmen</button>`
+                         : `<button class="knopf" onclick="neustart('${esc(t.ext)}', ${esc(JSON.stringify(t.angemeldet || ''))})">⟳ Neu starten</button>`}
             ${t.angemeldet ? `<button class="knopf" onclick="abmelden('${esc(t.ext)}')">Abmelden</button>` : ''}</td></tr>`).join('')
         || '<tr><td class="py-2 text-slate-500" colspan="9">Keine geteilten Telefone.</td></tr>';
     const fz = d.fernwartung_zentrale || {};
