@@ -284,7 +284,10 @@ def bearbeiten(conn, ext, trocken=False):
         print(f"{ext}: wuerde verbinden; ausstehend laut letzter Pruefung: "
               f"{[a['paket'] for a in ausstehend(conn, ext)] or 'unbekannt'}")
         return
-    _setzen(conn, ext, versuch=jetzt)
+    # "Jetzt" (sofort) gilt fuer einen Versuch. Bleibt er stehen, ist das Telefon nach einem Fehlversuch
+    # gleich wieder faellig: 13.12.2026 weckte der Updater 2102 alle 15 Min. zweimal (adb kam nie).
+    # Danach greift WIEDERHOLEN_S wie bei jedem Fehlversuch.
+    _setzen(conn, ext, versuch=jetzt, sofort=0)
     ip = _adb_ziel(conn, ext, jetzt - 900)
     von_uns = bool(u["wartung_von_uns"])   # z.B. "Updater zulassen" hat die Wartung eingeschaltet
     if not ip:
