@@ -105,3 +105,12 @@ test('geraetAmAnschluss: Port ist das Kriterium, VLAN nur wenn es taugt', () => 
   // keine Port-Daten, aber taugliches VLAN
   assert.equal(geraetAmAnschluss({ vlan: 150 }, { vlan: 150 }, namen, 99, true).ok, true);
 });
+
+test('geraetAmAnschluss: WLAN-Uplink im Hausnetz ist erlaubt, kabelgebunden fremd nicht', () => {
+  const sub = { vlan: null, switch_name: 'sw9', switch_port: '5' };
+  const namen = new Map([['aa:aa:aa:aa:aa:aa', 'sw9']]);
+  assert.equal(geraetAmAnschluss(sub, { is_wired: false, vlan: 99 }, namen, 99, false).ok, true);
+  assert.equal(geraetAmAnschluss(sub, { is_wired: false, hausnetz: true }, namen, 99, false).ok, true);
+  assert.equal(geraetAmAnschluss(sub, { is_wired: false, vlan: 914 }, namen, 99, false).ok, false);
+  assert.equal(geraetAmAnschluss(sub, { is_wired: true, vlan: 99, sw_port: 6, sw_mac: 'aa:aa:aa:aa:aa:aa' }, namen, 99, false).ok, false);
+});

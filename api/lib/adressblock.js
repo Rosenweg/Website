@@ -133,6 +133,16 @@ const HINWEIS_EINSTECKEN = 'Das Gerät ist gerade nicht über die Netzwerkdose d
 function geraetAmAnschluss(sub, client, switchNamen, hausVlanWert, vlanEindeutig) {
   const name = sub && sub.switch_name ? String(sub.switch_name).trim().toLowerCase() : '';
   const port = sub && sub.switch_port ? String(sub.switch_port) : '';
+  // WLAN-Uplink ins Hausnetz (z. B. r9-clients): dort entscheidet kein Port.
+  // Stefan (13.12.2026): spielt keine Rolle, weil die Blockadressen ausserhalb
+  // des DHCP-Bereichs (.200-.254) liegen -- eine Reservierung nimmt niemandem
+  // seine DHCP-Adresse weg, das Geraet bleibt im selben Netz. Bewusst
+  // hingenommen: ein fremdes WLAN-Geraet im Hausnetz koennte so eine Adresse
+  // aus diesem Block bekommen.
+  if (client && client.is_wired === false && hausVlanWert != null
+      && (Number(client.vlan || 0) === Number(hausVlanWert) || (client.vlan == null && client.hausnetz === true))) {
+    return { ok: true, code: 'wlan_hausnetz' };
+  }
   const portDaten = !!(name && port);
   const vlanTaugt = !!(sub && sub.vlan) && Number(sub.vlan) !== Number(hausVlanWert) && !!vlanEindeutig;
   if (!portDaten && !vlanTaugt) {

@@ -25304,7 +25304,13 @@ app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (re
     // bekommt keinen Freipass. Sicherheitspruefung 13.12.2026.
     const switchName = new Map(geraete.filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
     const gleichesVlan = sub.vlan ? await pool.query('SELECT COUNT(*)::int AS n FROM isp_subscribers WHERE vlan = $1 AND id <> $2', [sub.vlan, id]) : { rows: [{ n: 0 }] };
-    const amPort = adressblock.geraetAmAnschluss(sub, stas.find(c => String(c.mac || '').toLowerCase() === mac),
+    // UniFi nennt beim WLAN-Client nicht immer ein VLAN, wohl aber die
+    // network_id; daran erkennt geraetAmAnschluss das Hausnetz.
+    const hausNetzIds = new Set(netze.filter(n => Number(n.vlan) === block.vlan
+      || String(n.ip_subnet || '').startsWith(block.praefix + '.')).map(n => String(n._id)));
+    const client = stas.find(c => String(c.mac || '').toLowerCase() === mac);
+    const amPort = adressblock.geraetAmAnschluss(sub,
+      client ? { ...client, hausnetz: hausNetzIds.has(String(client.network_id || '')) } : undefined,
       switchName, block.vlan, gleichesVlan.rows[0].n === 0);
     if (!amPort.ok) return res.status(409).json({ error: amPort.grund });
     if (stas.some(c => String(c.ip) === ip)) return res.status(409).json({ error: 'Die Adresse wird gerade von einem Gerät benutzt' });
