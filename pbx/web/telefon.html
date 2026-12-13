@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Telefon anmelden — Rosenweg</title>
 <link rel="icon" href="https://www.rosenweg4303.ch/logo-rosenweg.png" type="image/png">
-<script src="https://www.rosenweg4303.ch/js/authentik-auth.js?v=6"></script>
+<script src="https://www.rosenweg4303.ch/js/authentik-auth.js?v=7"></script>
 <style>
   :root { --bg:#f1f5f9; --card:#fff; --text:#1f2937; --muted:#6b7280; --line:#e5e7eb;
           --blue:#2563eb; --blue-d:#1d4ed8; --ok-bg:#dcfce7; --ok:#166534; --err-bg:#fee2e2; --err:#b91c1c; }
@@ -180,7 +180,8 @@ async function start(){
     gate(); return;
   }
   const u = AuthentikAuth.getUser();
-  $('who').textContent = u?.name || u?.email || '';
+  $('who').textContent = (u && (u.name || u.email)) || '';
+  // ohne ?. und ??: Rosenweg Geraet auf Android 9 zeigt die Seite im WebView Chrome 74
   $('inhalt').style.display = 'block';
   if (AM_GERAET) { $('qrKarte').querySelector('h2').textContent = 'Dieses Telefon übernehmen'; $('meineKarte').remove(); await holeQr(); return; }
   try { await ladeMeine(); } catch(e) {}

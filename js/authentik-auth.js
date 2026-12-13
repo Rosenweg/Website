@@ -2,6 +2,8 @@
  * Authentik SSO Authentication Module
  * Shared across all Rosenweg pages
  */
+// Nur ES2019 (kein ?. und ??): das Anmeldefenster der geteilten Telefone mit Android 9 laeuft
+// im WebView Chrome 74 und brach sonst ab (2104, 13.12.2026).
 const AuthentikAuth = {
   SESSION_KEY: 'rosenweg_session',
   USER_KEY: 'rosenweg_user',
@@ -247,7 +249,7 @@ const AuthentikAuth = {
   /** Check if current user is admin */
   isAdmin() {
     const user = this.getUser();
-    return user?.isAdmin === true;
+    return !!user && user.isAdmin === true;
   },
 
   /** Check if current user has permission for a page (read/write) */
@@ -255,7 +257,7 @@ const AuthentikAuth = {
     const user = this.getUser();
     if (!user) return false;
     // Technik and Präsident always have full access
-    if (user.groups?.some(g => { const gl = g.toLowerCase(); return gl === 'technik' || gl === 'präsident' || gl === 'praesident'; })) return true;
+    if (user.groups && user.groups.some(g => { const gl = g.toLowerCase(); return gl === 'technik' || gl === 'präsident' || gl === 'praesident'; })) return true;
     const perms = user.permissions || {};
     const levels = { none: 0, read: 1, write: 2 };
     return (levels[perms[page]] || 0) >= (levels[level] || 0);
@@ -265,8 +267,8 @@ const AuthentikAuth = {
   getPermission(page) {
     const user = this.getUser();
     if (!user) return 'none';
-    if (user.groups?.some(g => { const gl = g.toLowerCase(); return gl === 'technik' || gl === 'präsident' || gl === 'praesident'; })) return 'write';
-    return user.permissions?.[page] || 'none';
+    if (user.groups && user.groups.some(g => { const gl = g.toLowerCase(); return gl === 'technik' || gl === 'präsident' || gl === 'praesident'; })) return 'write';
+    return (user.permissions && user.permissions[page]) || 'none';
   },
 
   /** Logout - clear session and end Authentik session */
@@ -454,7 +456,7 @@ const AuthentikAuth = {
 
     if (status === true) {
       const user = this.getUser();
-      if (requireAdmin && !user?.isAdmin) {
+      if (requireAdmin && !(user && user.isAdmin)) {
         if (onLogout) onLogout('no-admin');
         return null;
       }
