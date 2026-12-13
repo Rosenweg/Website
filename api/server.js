@@ -25322,15 +25322,19 @@ app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (re
     // Frei? Frisch aus UniFi lesen (nicht aus dem 20-s-Cache): Client mit dieser
     // IP oder Reservierung dort/in der DB. Bei Ausfall von UniFi lieber ablehnen
     // als blind reservieren.
-    let users, stas, netze;
+    let users, stas, netze, geraete;
     try {
-      [users, stas, netze] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze()]);
+      [users, stas, netze, geraete] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze(), unifiGet('stat/device', 8000)]);
     } catch (e) { return res.status(503).json({ error: 'UniFi ist gerade nicht erreichbar — bitte später nochmal' }); }
-    users = users.data || []; stas = stas.data || [];
-    // Keine Zugehoerigkeitspruefung des Geraets (Stefan, 13.12.2026, siehe
-    // lib/adressblock.js geraetAmAnschluss): nur, ob danach die Dose
-    // freizuschalten ist.
-    const amPort = adressblock.geraetAmAnschluss(sub);
+    users = users.data || []; stas = stas.data || []; geraete = geraete.data || [];
+    // Kabel: nicht an fremder Dose; WLAN: nur ueber einen AP im eigenen Haus
+    // (lib/adressblock.js geraetAmAnschluss, Entscheid Stefan 13.12.2026).
+    const switchNamen = new Map(geraete.filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
+    const apHaeuser = new Map(geraete.filter(d => d.type === 'uap' && d.mac)
+      .map(d => [String(d.mac).toLowerCase(), adressblock.apHausAusName(d.name)]).filter(([, h]) => h != null));
+    const client = stas.find(c => String(c.mac || '').toLowerCase() === mac);
+    const amPort = adressblock.geraetAmAnschluss(sub, client, switchNamen, apHaeuser, block.haus);
+    if (!amPort.ok) return res.status(409).json({ error: amPort.grund });
     if (stas.some(c => String(c.ip) === ip)) return res.status(409).json({ error: 'Die Adresse wird gerade von einem Gerät benutzt' });
     if (users.some(u => u.use_fixedip && String(u.fixed_ip) === ip)) return res.status(409).json({ error: 'Die Adresse ist schon reserviert' });
     const andere = users.find(u => String(u.mac || '').toLowerCase() === mac && u.use_fixedip && u.fixed_ip);

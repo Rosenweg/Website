@@ -115,19 +115,52 @@ function belegungBerechnen(block, clients, users, eigene) {
   });
 }
 
-// Was ausser der DHCP-Reservierung noch zu tun ist:
-//   'port'  MAC auf die Freigabeliste des eigenen Switch-Ports setzen
-//   'keiner' nichts weiter (Anschluss ohne Port-Zuordnung, WLAN-Uplink ...)
-//
-// Bewusst KEINE Pruefung, ob das Geraet zur Wohnung gehoert (Stefan,
-// 13.12.2026): sie bringt keine echte Sicherheit und verhindert WLAN-Uplinks.
-// Die Blockadressen liegen ausserhalb des DHCP-Bereichs; wer damit Unfug
-// treibt, muss eine tiefe Adresse fest vergeben, und solche Geraete sperrt
-// die Technik in UniFi. Eine fremde MAC kaeme auf der Freigabeliste nur an
-// die eigene Dose -- an die Switches kommt niemand heran.
-function geraetAmAnschluss(sub) {
-  const portDaten = !!(sub && sub.switch_name && String(sub.switch_name).trim() && sub.switch_port);
-  return { ok: true, weg: portDaten ? 'port' : 'keiner' };
+// Haus eines WLAN-APs aus seinem UniFi-Namen: "WLAN-AP R9 Dach" -> 9,
+// "WLAN-AP Kooperation R2 Keller" -> 2. Die APs sind so benannt; ohne
+// Hausnummer im Namen zaehlt der AP fuer kein Haus.
+function apHausAusName(name) {
+  const m = /(?:^|[^A-Za-z0-9])R(\d{1,2})(?![0-9])/i.exec(String(name || ''));
+  return m ? Number(m[1]) : null;
 }
 
-module.exports = { geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };
+// Darf diese MAC ueber diesen Anschluss eine Adresse bekommen?
+//   sub: { switch_name, switch_port }
+//   client: UniFi stat/sta-Eintrag der MAC oder undefined (nicht verbunden)
+//   switchNamen: Map mac(klein) -> Switch-Name(klein), aus stat/device
+//   apHaeuser: Map AP-mac(klein) -> Hausnummer (apHausAusName)
+//   haus: Hausnummer des Blocks
+// Liefert { ok, weg } oder { ok:false, code, grund }. weg:
+//   'port'   MAC auf die Freigabeliste des eigenen Switch-Ports setzen
+//   'keiner' nichts weiter
+//
+// Entscheid Stefan (13.12.2026):
+// - Kabel: haengt das Geraet gerade an einer fremden Dose, gehoert es nicht
+//   hierher. Ein neues Geraet ist noch nicht verbunden (die Dose laesst nur
+//   freigegebene MACs rein) -- die Reservierung schaltet es erst frei.
+// - WLAN (auch WiFi-Uplinks): nur ueber einen AP im eigenen Haus. Mehr Pruefung
+//   bringt dort keine echte Sicherheit: die Blockadressen liegen ausserhalb des
+//   DHCP-Bereichs, Missbrauch faellt auf und wird in UniFi gesperrt.
+function geraetAmAnschluss(sub, client, switchNamen, apHaeuser, haus) {
+  const name = sub && sub.switch_name ? String(sub.switch_name).trim().toLowerCase() : '';
+  const port = sub && sub.switch_port ? String(sub.switch_port) : '';
+  const portDaten = !!(name && port);
+  const weg = portDaten ? 'port' : 'keiner';
+  if (!client) return { ok: true, weg };
+  if (client.is_wired === false) {
+    const apHaus = apHaeuser ? apHaeuser.get(String(client.ap_mac || '').toLowerCase()) : undefined;
+    if (apHaus == null || Number(apHaus) !== Number(haus)) {
+      return { ok: false, code: 'fremder_ap', grund: `Per WLAN geht das nur über einen Access Point in Rosenweg ${haus}.` };
+    }
+    return { ok: true, weg };
+  }
+  if (client.sw_mac && client.sw_port != null) {
+    const amEigenenPort = portDaten && String(client.sw_port) === port
+      && switchNamen && switchNamen.get(String(client.sw_mac).toLowerCase()) === name;
+    if (!amEigenenPort) {
+      return { ok: false, code: 'andere_dose', grund: 'Das Gerät hängt gerade an einer anderen Netzwerkdose. Reservieren geht nur für Geräte deiner Wohnung.' };
+    }
+  }
+  return { ok: true, weg };
+}
+
+module.exports = { apHausAusName, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };

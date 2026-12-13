@@ -1,7 +1,7 @@
 // node --test api/test/adressblock.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler } = require('../lib/adressblock');
+const { apHausAusName, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler } = require('../lib/adressblock');
 
 test('Beispiel aus der Doku: Haus 9, Einheit 9 = 100.64.99.90-99', () => {
   const b = blockBerechnen(9, 9);
@@ -81,8 +81,26 @@ test('belegungBerechnen: Client, Reservierung, eigene Reservierung, frei', () =>
   assert.deepEqual(belegungBerechnen(null, [], [], []), []);
 });
 
-test('geraetAmAnschluss: nie Ablehnung, Port-Freigabe nur mit Port-Daten', () => {
-  assert.deepEqual(geraetAmAnschluss({ switch_name: 'sw-9', switch_port: 12 }), { ok: true, weg: 'port' });
-  assert.deepEqual(geraetAmAnschluss({ switch_name: null, switch_port: null, vlan: 99 }), { ok: true, weg: 'keiner' });
-  assert.deepEqual(geraetAmAnschluss(null), { ok: true, weg: 'keiner' });
+test('apHausAusName: Hausnummer aus dem AP-Namen', () => {
+  assert.equal(apHausAusName('WLAN-AP R9 Dach'), 9);
+  assert.equal(apHausAusName('WLAN-AP Kooperation R2 Keller'), 2);
+  assert.equal(apHausAusName('WLAN-AP R13-Heizungsraum'), 13);
+  assert.equal(apHausAusName('WLAN-AP Zentrale'), null);
+});
+
+test('geraetAmAnschluss: Kabel nur an eigener Dose, WLAN nur ueber AP im eigenen Haus', () => {
+  const namen = new Map([['aa:aa:aa:aa:aa:01', 'sw-9']]);
+  const aps = new Map([['bb:bb:bb:bb:bb:09', 9], ['bb:bb:bb:bb:bb:13', 13]]);
+  const sub = { switch_name: 'SW-9', switch_port: 12 };
+  // neu, noch nicht verbunden: schaltet frei
+  assert.deepEqual(geraetAmAnschluss(sub, undefined, namen, aps, 9), { ok: true, weg: 'port' });
+  // Kabel an eigener Dose / an fremder Dose
+  assert.deepEqual(geraetAmAnschluss(sub, { sw_mac: 'AA:AA:AA:AA:AA:01', sw_port: 12 }, namen, aps, 9), { ok: true, weg: 'port' });
+  assert.equal(geraetAmAnschluss(sub, { sw_mac: 'AA:AA:AA:AA:AA:01', sw_port: 13 }, namen, aps, 9).code, 'andere_dose');
+  // WLAN ueber AP in R9 / in R13 / unbekannter AP
+  assert.deepEqual(geraetAmAnschluss(sub, { is_wired: false, ap_mac: 'BB:BB:BB:BB:BB:09' }, namen, aps, 9), { ok: true, weg: 'port' });
+  assert.equal(geraetAmAnschluss(sub, { is_wired: false, ap_mac: 'bb:bb:bb:bb:bb:13' }, namen, aps, 9).code, 'fremder_ap');
+  assert.equal(geraetAmAnschluss(sub, { is_wired: false, ap_mac: 'cc:cc:cc:cc:cc:cc' }, namen, aps, 9).code, 'fremder_ap');
+  // ohne Port-Zuordnung: nichts freizuschalten
+  assert.deepEqual(geraetAmAnschluss({}, { is_wired: false, ap_mac: 'bb:bb:bb:bb:bb:09' }, namen, aps, 9), { ok: true, weg: 'keiner' });
 });
