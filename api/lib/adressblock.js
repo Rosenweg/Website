@@ -126,7 +126,10 @@ function belegungBerechnen(block, clients, users, eigene) {
 // Der Switch-Port ist das Kriterium. Das VLAN zaehlt nur, wenn es nicht das
 // gemeinsame Hausnetz ist (dort sitzen alle Einheiten) und dem Anschluss
 // allein gehoert. Liefert { ok } oder { ok:false, code, grund }.
-const HINWEIS_EINSTECKEN = 'Gerät bitte am eigenen Anschluss einstecken und nochmal versuchen';
+// Bewohner kommen an die Switches nicht heran (Netzwerkschraenke abgeschlossen,
+// Stefan 13.12.2026). Ihr Anschluss ist die Netzwerkdose in der Wohnung, die
+// fest auf einen Switch-Port gepatcht ist -- darauf zielt der Hinweis.
+const HINWEIS_EINSTECKEN = 'Das Gerät ist gerade nicht über die Netzwerkdose deiner Wohnung verbunden. Bitte dort anschliessen, einschalten und nochmal versuchen.';
 function geraetAmAnschluss(sub, client, switchNamen, hausVlanWert, vlanEindeutig) {
   const name = sub && sub.switch_name ? String(sub.switch_name).trim().toLowerCase() : '';
   const port = sub && sub.switch_port ? String(sub.switch_port) : '';
