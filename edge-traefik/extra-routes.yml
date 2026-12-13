@@ -291,7 +291,7 @@ http:
       tls: { certResolver: cf }
     # testtelefon.rosenweg4303.ch -> noVNC des geteilten Test-Telefons (Emulator, CT 149, 100.64.2.69:6080).
     # NUR intern (Name nur im internen DNS + ipAllowList) UND hinter der Rosenweg-Anmeldung
-    # (Authentik-Provider "testtelefon-forward", Policy "testtelefon-access": bewohner, technik, Präsident).
+    # (Authentik-Provider "testtelefon-forward", Policy "testtelefon-access": technik, Präsident).
     testtelefon-outpost:
       entryPoints: [websecure]
       rule: Host(`testtelefon.rosenweg4303.ch`) && PathPrefix(`/outpost.goauthentik.io/`)
