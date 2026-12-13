@@ -1,7 +1,9 @@
-"""Fremde Apps im Katalog (WhatsApp, Stefan 11.12.2026): POST /api/apps/fremd/<paket>.
+"""Fremde Apps im Katalog (Stefan 11.12.2026, zuerst WhatsApp): POST /api/apps/fremd/<paket>.
 
 Die Anlage nimmt die APK nur vom Workflow fremd-apk.yml auf main, nur fuer ein zugelassenes Paket,
 das schon im Katalog steht, nur mit der Signatur des Herstellers und nur als neuere Fassung.
+Seit 12.12.2026 ist apk.FREMDE_SIGNATUREN leer (WhatsApp wieder aus dem Katalog); der Test
+traegt dafuer ein Beispielpaket ein.
 
 Laufen lassen: cd pbx/api && python3 -m unittest test_fremd_apk -v
 """
@@ -20,7 +22,8 @@ import apk  # noqa: E402
 import app as pbx  # noqa: E402
 import db  # noqa: E402
 
-PAKET = "com.whatsapp"
+PAKET = "com.example.fremd"
+SIGNATUR = "ab" * 32
 CLAIMS = {"repository": "Rosenweg/Website", "repository_owner": "Rosenweg", "ref": "refs/heads/main",
           "job_workflow_ref": pbx.FREMD_WORKFLOW, "event_name": "schedule"}
 DATEN = b"PK" + b"x" * 100
@@ -34,7 +37,7 @@ class FremdApk(unittest.TestCase):
         conn = db.connect()
         conn.execute("DELETE FROM telefon_apps")
         conn.execute("INSERT INTO telefon_apps (paket, name, art, gruppen, reihenfolge, aktiv, version_code) "
-                     "VALUES (?, 'WhatsApp', 'apk', 'technik', 300, 1, 10)", (PAKET,))
+                     "VALUES (?, 'Fremd', 'apk', 'technik', 300, 1, 10)", (PAKET,))
         conn.commit()
         conn.close()
         # Laeuft der Test mit anderen in einem Prozess, ist app schon mit deren Pfaden geladen
@@ -45,6 +48,7 @@ class FremdApk(unittest.TestCase):
             mock.patch.object(pbx, "_apk_zertifikat_sha256", side_effect=lambda p: self.zertifikat),
             mock.patch.object(pbx, "_apk_manifest", side_effect=lambda p: self.manifest),
             mock.patch.object(pbx.adb_updater, "anstossen"),
+            mock.patch.dict(apk.FREMDE_SIGNATUREN, {PAKET: SIGNATUR}),
         ]
         for f in self.flicken:
             f.start()
