@@ -181,8 +181,98 @@
           ${macZeile}
         </dl>
         <p class="text-xs text-gray-500 mt-2">${esc(a.grund || '')}</p>
+        ${blockHtml(a)}
       </div>`;
     }).join('');
+  }
+
+  // Adressblock der Einheit: frei/belegt je Adresse, dahinter wer sie nutzt.
+  // Ohne Zuteilung in der Objektverwaltung wird nichts geraten.
+  function blockHtml(a) {
+    if (!a.adressblock) {
+      return `<p class="text-xs text-amber-700 mt-3">${esc(a.adressblock_hinweis || 'Adressblock noch nicht zugeteilt')}</p>`;
+    }
+    const b = a.adressblock;
+    const zeilen = b.adressen.map(x => {
+      let status, aktion = '';
+      if (x.technik) status = '<span class="text-gray-600">reserviert</span>';
+      else if (x.belegt) status = `<span class="text-rose-700">belegt${x.quelle === 'reservierung' ? ' (reserviert)' : ''}</span>`;
+      else status = '<span class="text-emerald-700">frei</span>';
+      if (x.eigene_reservierung_id) {
+        aktion = `<button onclick="reservierungLoesen(${a.id}, ${x.eigene_reservierung_id})" class="text-xs text-rose-600 hover:underline">lösen</button>`;
+      } else if (!x.technik && !x.belegt) {
+        aktion = `<button onclick="reservierenDialog(${a.id}, '${esc(x.ip)}')" class="text-xs text-blue-600 hover:underline">reservieren</button>`;
+      }
+      const wer = x.zweck ? esc(x.zweck) + (x.name ? ' · ' + esc(x.name) : '') : esc(x.name || '');
+      return `<tr class="border-t">
+        <td class="py-1 pr-3 font-mono">${esc(x.ip)}</td>
+        <td class="py-1 pr-3">${status}</td>
+        <td class="py-1 pr-3">${wer}${x.mac ? ` <span class="font-mono text-gray-400">${esc(x.mac)}</span>` : ''}</td>
+        <td class="py-1 text-right">${aktion}</td></tr>`;
+    }).join('');
+    return `<details class="mt-3">
+      <summary class="cursor-pointer text-sm text-blue-700">Adressblock ${esc(b.adressen[0].ip)} – ${esc(b.adressen[b.adressen.length - 1].ip)} (Einheit ${esc(b.einheit_nr)}, ${esc(b.netz)})</summary>
+      <table class="w-full text-xs mt-2">${zeilen}</table>
+      <p class="text-xs text-gray-500 mt-2">Freie Adressen kannst du für ein Gerät reservieren (MAC + Bezeichnung). Die Adressen ganz oben im Block gibt die Technik vor.</p>
+    </details>`;
+  }
+
+  // Dialog im Hausmuster wie macAendern. Die Pruefungen des Servers (Block,
+  // frei, MAC nicht schon anderswo) bleiben die Regel; der Dialog zeigt nur ihre Antwort.
+  function reservierenDialog(id, ip) {
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-1">Adresse reservieren</h2>
+        <p class="text-xs text-gray-500 mb-3 font-mono">${esc(ip)}</p>
+        <label class="block text-xs text-gray-600 mb-1" for="res-mac">MAC-Adresse des Geräts</label>
+        <input id="res-mac" autocomplete="off" spellcheck="false" placeholder="00:00:00:00:00:00" maxlength="17"
+               class="w-full border rounded px-3 py-2 font-mono tracking-wider" oninput="resMaske(this)">
+        <label class="block text-xs text-gray-600 mt-3 mb-1" for="res-bez">Bezeichnung</label>
+        <input id="res-bez" maxlength="80" placeholder="z. B. Drucker Büro" class="w-full border rounded px-3 py-2" oninput="resMaske(document.getElementById('res-mac'))">
+        <p id="res-hinweis" class="text-xs mt-2 text-gray-500">&nbsp;</p>
+        <div class="flex justify-end gap-2 mt-4">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button id="res-speichern" onclick="reservierenSpeichern(${Number(id)}, '${esc(ip)}')" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm disabled:opacity-40" disabled>Reservieren</button>
+        </div>
+      </div></div>`;
+    document.body.insertAdjacentHTML('beforeend', html);
+    document.getElementById('res-mac').focus();
+  }
+  function resMaske(el) {
+    const hex = el.value.replace(/[^0-9a-fA-F]/g, '').toLowerCase().slice(0, 12);
+    el.value = (hex.match(/.{1,2}/g) || []).join(':');
+    const gut = hex.length === 12 && hex !== '000000000000' && hex !== 'ffffffffffff' && !(parseInt(hex.slice(0, 2), 16) & 1);
+    const hinweis = document.getElementById('res-hinweis');
+    hinweis.textContent = hex.length === 12 && !gut ? 'Das ist keine Geräte-MAC.' : '\u00a0';
+    hinweis.className = 'text-xs mt-2 ' + (hex.length === 12 && !gut ? 'text-red-600' : 'text-gray-500');
+    document.getElementById('res-speichern').disabled = !(gut && document.getElementById('res-bez').value.trim());
+  }
+  async function reservierenSpeichern(id, ip) {
+    const knopf = document.getElementById('res-speichern');
+    const hinweis = document.getElementById('res-hinweis');
+    knopf.disabled = true; knopf.textContent = 'Reserviere…';
+    try {
+      const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/reservierungen`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip, mac: document.getElementById('res-mac').value, bezeichnung: document.getElementById('res-bez').value.trim() }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        hinweis.textContent = d.error || `Fehler (HTTP ${r.status})`; hinweis.className = 'text-xs mt-2 text-red-600';
+        knopf.disabled = false; knopf.textContent = 'Reservieren'; return;
+      }
+      document.querySelector('.fixed.inset-0')?.remove();
+      ladeAnschluss();
+    } catch (e) {
+      hinweis.textContent = 'Fehler: ' + e.message; hinweis.className = 'text-xs mt-2 text-red-600';
+      knopf.disabled = false; knopf.textContent = 'Reservieren';
+    }
+  }
+  async function reservierungLoesen(id, rid) {
+    if (!confirm('Reservierung lösen? Das Gerät bekommt danach wieder eine beliebige Adresse.')) return;
+    const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/reservierungen/${rid}`, { method: 'DELETE' });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    ladeAnschluss();
   }
 
   // Neue MAC hinterlegen. Leeren geht hier bewusst nicht: eine leere MAC
