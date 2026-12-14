@@ -481,11 +481,12 @@
             <div><label class="block text-xs text-gray-600">Eigenleistung CHF</label><input id="s-eig" type="number" step="0.01" value="${esc(s.eigenleistung_chf || '')}" class="w-full border rounded px-2 py-1"></div>
             <div><label class="block text-xs text-gray-600">Datum</label><input id="s-eig-d" type="date" value="${esc(s.eigenleistung_datum ? String(s.eigenleistung_datum).slice(0,10) : '')}" class="w-full border rounded px-2 py-1"></div>
           </div>
-          <div class="grid grid-cols-2 gap-2">
+          <div id="s-adressen" class="border rounded p-2 bg-gray-50 text-sm">${s.id ? 'Adressen werden geladen …' : 'Adressen: erst nach dem Anlegen des Anschlusses.'}</div>
+          <div id="s-alt" class="grid grid-cols-2 gap-2 hidden">
             <div>
               <label class="block text-xs text-gray-600">MAC (alt, sperrt die Dose)</label>
               <input id="s-mac" type="text" value="${esc(s.mac_dot1x || '')}" placeholder="aa:bb:cc:dd:ee:ff" class="w-full border rounded px-2 py-1 font-mono" oninput="normalizeMacInput(this)">
-              <p class="text-xs text-gray-400 mt-0.5">Neu über Adress-Reservierungen; liegt die fixe IP im Block der Einheit, wird sie automatisch zur Reservierung.</p>
+              <p class="text-xs text-gray-400 mt-0.5">Nur für Anschlüsse ohne Adressblock (z. B. Gemeinschaftsräume).</p>
             </div>
             <div>
               <label class="block text-xs text-gray-600">Fixe IP (optional)</label>
@@ -493,7 +494,10 @@
               <p class="text-xs text-gray-400 mt-0.5">Wenn gesetzt + MAC: UniFi schreibt statische DHCP-Reservation.</p>
             </div>
           </div>
-          <label class="flex items-center gap-2 text-sm"><input id="s-gast" type="checkbox" ${s.gastnetz ? 'checked' : ''}> Gastnetz Rosenweg (VLAN 8) getaggt an der Dose</label>
+          <label class="flex items-center gap-2 text-sm cursor-pointer">
+            <input id="s-gast" type="checkbox" class="peer sr-only" ${s.gastnetz ? 'checked' : ''}>
+            <span class="relative inline-flex h-5 w-9 shrink-0 rounded-full bg-gray-300 transition-colors peer-checked:bg-green-600 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:after:translate-x-4"></span>
+            Gastnetz Rosenweg (VLAN 8) getaggt an der Dose</label>
           <div><label class="block text-xs text-gray-600">Notizen</label><textarea id="s-notiz" rows="2" class="w-full border rounded px-2 py-1">${esc(s.notizen || '')}</textarea></div>
         </div>
         <div class="flex justify-end gap-2 mt-3">
@@ -504,6 +508,70 @@
     </div>`;
     document.body.insertAdjacentHTML('beforeend', modal);
     updatePortDropdown(); // initial Port-Liste fuer den ggf. vorausgewaehlten Switch
+    if (s.id) adminAdressenLaden(s.id); else document.getElementById('s-alt').classList.remove('hidden');
+  }
+
+  // Adressen eines Anschlusses wie in Mein Zugang: Adressblock der Einheit,
+  // Reservierungen anlegen/loesen ueber den Technik-Weg. Anschluesse ohne
+  // Adressblock behalten die alten Felder MAC/fixe IP.
+  async function adminAdressenLaden(id) {
+    const box = document.getElementById('s-adressen');
+    if (!box) return;
+    let a = null;
+    try {
+      const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/${id}/adressblock`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      a = (await r.json()).anschluss;
+    } catch (e) { box.textContent = 'Adressen nicht ladbar: ' + e.message; return; }
+    const blk = a && a.adressblock;
+    if (!blk) {
+      box.innerHTML = `<span class="text-gray-500">${esc((a && a.adressblock_hinweis) || 'Kein Adressblock')} — feste Adresse unten (alt).</span>`;
+      document.getElementById('s-alt').classList.remove('hidden');
+      return;
+    }
+    const zeilen = blk.adressen.map(x => {
+      const knopf = x.eigene_reservierung_id
+        ? `<button onclick="adminReservierungLoesen(${id}, ${x.eigene_reservierung_id})" class="text-xs text-red-600 hover:underline">lösen</button>`
+        : (!x.belegt && !x.technik ? `<button onclick="adminReservierenDialog(${id}, '${esc(x.ip)}')" class="text-xs text-blue-600 hover:underline">reservieren</button>` : '');
+      const zustand = x.technik ? 'Technik' : x.reserviert ? 'reserviert' : x.belegt ? 'belegt' : 'frei';
+      return `<tr class="border-t"><td class="font-mono pr-2">${esc(x.ip)}</td><td class="pr-2">${esc(zustand)}</td>
+        <td class="font-mono pr-2 text-xs">${esc(x.mac || '')}</td><td class="pr-2 text-xs">${esc(x.name || x.zweck || '')}</td><td>${knopf}</td></tr>`;
+    }).join('');
+    box.innerHTML = `<div class="font-medium mb-1">Adressen · ${esc(blk.netz)} (VLAN ${esc(blk.vlan)})</div>
+      <table class="w-full text-xs"><tbody>${zeilen}</tbody></table>
+      <p class="text-xs text-gray-400 mt-1">Reservierungen an der Dose sperren den Port für alle anderen MACs.</p>`;
+  }
+  function adminReservierenDialog(id, ip) {
+    document.querySelectorAll('[data-modal="admin-reservieren"]').forEach(el => el.remove());
+    document.body.insertAdjacentHTML('beforeend', `<div data-modal="admin-reservieren" class="fixed inset-0 bg-black/40 z-[60] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
+      <div class="bg-white rounded-lg shadow-lg w-full max-w-sm p-4 space-y-2">
+        <h3 class="font-bold">Adresse ${esc(ip)} reservieren</h3>
+        <label class="block text-xs text-gray-600">MAC-Adresse</label>
+        <input id="ar-mac" class="w-full border rounded px-2 py-1 font-mono" placeholder="aa:bb:cc:dd:ee:ff" oninput="normalizeMacInput(this)">
+        <label class="block text-xs text-gray-600">Bezeichnung</label>
+        <input id="ar-bez" maxlength="80" class="w-full border rounded px-2 py-1">
+        <p id="ar-hinweis" class="text-xs text-red-600">&nbsp;</p>
+        <div class="flex justify-end gap-2">
+          <button onclick="this.closest('[data-modal]').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button onclick="adminReservieren(${id}, '${esc(ip)}')" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm">Reservieren</button>
+        </div>
+      </div></div>`);
+    document.getElementById('ar-mac').focus();
+  }
+  async function adminReservieren(id, ip) {
+    const hinweis = document.getElementById('ar-hinweis');
+    const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/${id}/reservierungen`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip, mac: document.getElementById('ar-mac').value, bezeichnung: document.getElementById('ar-bez').value.trim() }) });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); hinweis.textContent = d.error || `Fehler (HTTP ${r.status})`; return; }
+    document.querySelectorAll('[data-modal="admin-reservieren"]').forEach(el => el.remove());
+    adminAdressenLaden(id);
+  }
+  async function adminReservierungLoesen(id, rid) {
+    if (!confirm('Reservierung lösen?')) return;
+    const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/${id}/reservierungen/${rid}`, { method: 'DELETE' });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    adminAdressenLaden(id);
   }
   function normalizeMacInput(el) {
     // Akzeptiert aa:bb:cc:dd:ee:ff, AA-BB-CC-DD-EE-FF, aabb.ccdd.eeff, aabbccddeeff
@@ -553,12 +621,13 @@
       switch_port: get('s-port').value || null,
       vlan: isVlan ? parseInt(vsel.slice(5), 10) : null,
       port_profile_id: isProfile ? vsel.slice(8) : null,
-      fixed_ip: get('s-fixip').value.trim() || null,
+      // Alte Felder nur fuer Anschluesse ohne Adressblock (sonst unveraendert lassen).
+      ...(get('s-alt') && !get('s-alt').classList.contains('hidden')
+        ? { fixed_ip: get('s-fixip').value.trim() || null, mac_dot1x: get('s-mac').value || null } : {}),
       bandbreite_down_mbps: parseInt(document.getElementById('s-down').value, 10) || null,
       bandbreite_up_mbps: parseInt(document.getElementById('s-up').value, 10) || null,
       eigenleistung_chf: parseFloat(document.getElementById('s-eig').value) || null,
       eigenleistung_datum: document.getElementById('s-eig-d').value || null,
-      mac_dot1x: document.getElementById('s-mac').value || null,
       gastnetz: document.getElementById('s-gast').checked,
       notizen: document.getElementById('s-notiz').value || null,
     };
