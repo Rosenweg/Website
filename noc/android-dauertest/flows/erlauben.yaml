@@ -1,0 +1,10 @@
+# System-Abfragen beim ersten Start wegtippen (Rechte, Benachrichtigungen, Fossify-Hinweise).
+# Auf dem geteilten Telefon vergibt Rosenweg Gerät die meisten Rechte selbst; das hier ist der Rückfall.
+appId: ${APP}
+---
+- repeat:
+    times: 4
+    commands:
+      - tapOn:
+          text: "Zulassen|Erlauben|Allow|Nur während der Nutzung der App|While using the app|OK"
+          optional: true

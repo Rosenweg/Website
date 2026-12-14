@@ -29,8 +29,12 @@
       <section id="anschluss-box" class="bg-white rounded-lg shadow p-5 hidden">
         <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
           <h2 class="text-lg font-semibold">🔌 Mein Anschluss</h2>
-          <button onclick="ladeAnschluss()" class="text-xs text-blue-600 hover:underline">aktualisieren</button>
+          <div class="flex items-center gap-3">
+            <button onclick="ladeAnschluss()" class="text-xs text-blue-600 hover:underline">aktualisieren</button>
+            <button id="anschluss-reservieren" onclick="adresseReservierenDialog()" class="text-sm bg-indigo-600 text-white px-3 py-1.5 rounded disabled:opacity-40">+ Adresse reservieren</button>
+          </div>
         </div>
+        <p id="anschluss-reservieren-hinweis" class="text-xs text-amber-700 mb-2 hidden"></p>
         <div id="anschluss-liste" class="space-y-3"></div>
       </section>
 
@@ -47,7 +51,7 @@
       <section class="bg-white rounded-lg shadow p-5">
         <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
           <h2 class="text-lg font-semibold">🌐 Meine Netzwerk-Anträge</h2>
-          <button onclick="openVlanModal()" class="text-sm bg-blue-600 text-white px-3 py-1.5 rounded">+ VLAN beantragen</button>
+          <button onclick="openVlanModal()" class="text-sm bg-blue-600 text-white px-3 py-1.5 rounded">+ Netz beantragen</button>
         </div>
         <div id="vlan-list" class="space-y-2"></div>
       </section>
@@ -108,7 +112,7 @@
   });
 
   // VPN
-  // Zuletzt geladene eigene Anschluesse — macAendern bekommt nur die ID
+  // Zuletzt geladene eigene Anschluesse — die Dialoge bekommen nur die ID
   // uebergeben und liest den Rest hier nach. Werte mit Anfuehrungszeichen in
   // einem onclick-Attribut beenden es sonst vorzeitig.
   let meineAnschluesse = [];
@@ -129,6 +133,13 @@
     meineAnschluesse = subs;
     if (subs.length === 0) { box.classList.add('hidden'); return; }
     box.classList.remove('hidden');
+    // Reservieren geht nur mit zugeteiltem Adressblock; ohne ihn bleibt der
+    // Knopf sichtbar, aber gesperrt, mit dem Grund daneben.
+    const mitBlock = subs.some(a => a.adressblock);
+    document.getElementById('anschluss-reservieren').disabled = !mitBlock;
+    const resHinweis = document.getElementById('anschluss-reservieren-hinweis');
+    resHinweis.textContent = mitBlock ? '' : (subs[0].adressblock_hinweis || 'Für deinen Anschluss ist noch kein Adressblock zugeteilt — Reservieren geht erst danach.');
+    resHinweis.classList.toggle('hidden', mitBlock);
     const farbe = { aktiv: ['bg-emerald-50 border-emerald-300', 'bg-emerald-500', 'In Betrieb'],
                     provisioniert: ['bg-amber-50 border-amber-300', 'bg-amber-500', 'Eingerichtet, noch nicht in Betrieb'],
                     fehler: ['bg-rose-50 border-rose-300', 'bg-rose-500', 'Stimmt etwas nicht'] };
@@ -161,13 +172,6 @@
             </div>
           </details>` : ''}
         </dd>` : '';
-      // Die MAC des eigenen Geraets darf jeder selbst pflegen — beim
-      // Routerwechsel ist genau das die Aenderung. Leeren kann nur die
-      // Technik; darum steht hier kein Loeschen-Knopf.
-      const macZeile = `<dt class="text-gray-500">Geräte-MAC</dt><dd class="font-mono flex items-center gap-2 flex-wrap">
-          <span>${a.mac_hinterlegt ? esc(a.mac || '') || 'hinterlegt' : '<span class="text-amber-700">noch keine</span>'}</span>
-          <button onclick="macAendern(${a.id})" class="text-xs text-blue-600 hover:underline">${a.mac_hinterlegt ? 'ändern' : 'eintragen'}</button>
-        </dd>`;
       return `<div class="border rounded-lg p-4 ${rahmen}">
         <div class="flex items-center gap-2 mb-2">
           <span class="w-2.5 h-2.5 rounded-full ${punkt}"></span>
@@ -178,97 +182,120 @@
         <dl class="grid grid-cols-[9rem_1fr] gap-x-3 gap-y-1 text-sm text-gray-700">
           ${zeilen.map(([k, v]) => `<dt class="text-gray-500">${esc(k)}</dt><dd class="font-mono">${esc(v)}</dd>`).join('')}
           ${adresse}
-          ${macZeile}
+          <dt class="text-gray-500">Gastnetz</dt><dd class="flex items-center gap-2 flex-wrap">
+            <span>${a.gastnetz ? 'an der Dose (VLAN 8, getaggt)' : 'aus'}</span>
+            ${a.switch && a.port ? `<button onclick="gastnetzSchalten(${a.id}, ${!a.gastnetz})" class="text-xs text-blue-600 hover:underline">${a.gastnetz ? 'abschalten' : 'zuschalten'}</button>` : ''}
+          </dd>
         </dl>
         <p class="text-xs text-gray-500 mt-2">${esc(a.grund || '')}</p>
+        ${blockHtml(a)}
       </div>`;
     }).join('');
   }
 
-  // Neue MAC hinterlegen. Leeren geht hier bewusst nicht: eine leere MAC
-  // hebt die Port-Bindung auf, das bleibt bei der Technik.
-  // Dialog im Hausmuster: Overlay einfuegen, Klick daneben schliesst.
-  // Die Eingabe wird waehrend des Tippens formatiert (Doppelpunkte kommen von
-  // selbst) und geprueft — Speichern bleibt gesperrt, bis die Adresse gueltig
-  // ist. So entsteht gar nicht erst eine Eingabe, die der Server ablehnen muss.
-  function macAendern(id) {
-    const a = meineAnschluesse.find(x => x.id === id);
-    if (!a) return;
+  // Adressblock der Einheit: frei/belegt je Adresse, dahinter wer sie nutzt.
+  // Ohne Zuteilung in der Objektverwaltung wird nichts geraten.
+  function blockHtml(a) {
+    if (!a.adressblock) {
+      return `<p class="text-xs text-amber-700 mt-3">${esc(a.adressblock_hinweis || 'Adressblock noch nicht zugeteilt')}</p>`;
+    }
+    const b = a.adressblock;
+    const zeilen = b.adressen.map(x => {
+      let status, aktion = '';
+      if (x.technik) status = '<span class="text-gray-600">reserviert</span>';
+      else if (x.belegt) status = `<span class="text-rose-700">belegt${x.quelle === 'reservierung' ? ' (reserviert)' : ''}</span>`;
+      else status = '<span class="text-emerald-700">frei</span>';
+      if (x.eigene_reservierung_id) {
+        aktion = `<button onclick="reservierungLoesen(${a.id}, ${x.eigene_reservierung_id})" class="text-xs text-rose-600 hover:underline">lösen</button>`;
+      } else if (!x.technik && !x.belegt) {
+        aktion = `<button onclick="reservierenDialog(${a.id}, '${esc(x.ip)}')" class="text-xs text-blue-600 hover:underline">reservieren</button>`;
+      }
+      const wer = x.zweck ? esc(x.zweck) + (x.name ? ' · ' + esc(x.name) : '') : esc(x.name || '');
+      // Eigene Reservierung: die Angaben fuer eine feste Einrichtung gleich dazu.
+      const angaben = x.eigene_reservierung_id && b.angaben ? ' ' + einstellungenHtml([['IP-Adresse', x.ip],
+          ['Subnetzmaske', b.angaben.maske ? b.angaben.maske + ' (/' + b.angaben.praefix + ')' : null],
+          ['Gateway', b.angaben.gateway], ['DNS', (b.angaben.dns || []).join(', ')]],
+        'Wer sein Gerät von Hand einrichtet statt per DHCP, trägt das hier ein. Per DHCP bekommt das Gerät diese Adresse automatisch.') : '';
+      return `<tr class="border-t">
+        <td class="py-1 pr-3 font-mono">${esc(x.ip)}</td>
+        <td class="py-1 pr-3">${status}</td>
+        <td class="py-1 pr-3">${wer}${x.mac ? ` <span class="font-mono text-gray-400">${esc(x.mac)}</span>` : ''}${angaben}</td>
+        <td class="py-1 text-right">${aktion}</td></tr>`;
+    }).join('');
+    const offen = b.adressen.some(x => x.eigene_reservierung_id) ? ' open' : '';
+    return `<details class="mt-3"${offen}>
+      <summary class="cursor-pointer text-sm text-blue-700">Adressblock ${esc(b.adressen[0].ip)} – ${esc(b.adressen[b.adressen.length - 1].ip)} (Einheit ${esc(b.einheit_nr)}, ${esc(b.netz)})</summary>
+      <table class="w-full text-xs mt-2">${zeilen}</table>
+      <p class="text-xs text-gray-500 mt-2">Freie Adressen kannst du für ein Gerät reservieren (MAC + Bezeichnung). Damit wird das Gerät auch an der Netzwerkdose deiner Wohnung freigeschaltet; Lösen nimmt beides zurück. Die erste Adresse im Block gibt die Technik vor.</p>
+    </details>`;
+  }
+
+  // Dialog im Hausmuster. Die Pruefungen des Servers (Block,
+  // frei, MAC nicht schon anderswo) bleiben die Regel; der Dialog zeigt nur ihre Antwort.
+  function reservierenDialog(id, ip) {
     const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
-        <h2 class="font-bold mb-1">Geräte-MAC ${a.mac ? 'ändern' : 'eintragen'}</h2>
-        <p class="text-xs text-gray-500 mb-3">${esc(a.label)}${a.netz_name ? ' · ' + esc(a.netz_name) : ''}</p>
-        <p class="text-sm text-gray-600 mb-3">Die MAC-Adresse steht meist auf einem Aufkleber an der Rückseite des Routers — zwölf Zeichen aus 0–9 und A–F. Sie darf beliebig getrennt eingefügt werden, die Doppelpunkte setzt das Feld selbst.</p>
-        <label class="block text-xs text-gray-600 mb-1" for="mac-eingabe">MAC-Adresse</label>
-        <input id="mac-eingabe" inputmode="latin" autocomplete="off" spellcheck="false"
-               placeholder="00:00:00:00:00:00" maxlength="17"
-               class="w-full border rounded px-3 py-2 font-mono tracking-wider text-lg"
-               value="${esc(a.mac || '')}" oninput="macMaske(this)" onpaste="setTimeout(() => macMaske(document.getElementById('mac-eingabe')), 0)">
-        <p id="mac-hinweis" class="text-xs mt-1 text-gray-500">&nbsp;</p>
-        ${a.mac ? `<p class="text-xs text-gray-500 mt-2">Bisher: <span class="font-mono">${esc(a.mac)}</span> · Leeren kann nur die Technik.</p>` : ''}
-        <p class="text-xs text-gray-500 mt-2">Nach dem Speichern wird der Anschlusspunkt in UniFi nachgezogen. Bis das Gerät seine Adresse holt, kann die alte Zuteilung noch einige Minuten laufen.</p>
+        <h2 class="font-bold mb-1">Adresse reservieren</h2>
+        <p class="text-xs text-gray-500 mb-3 font-mono">${esc(ip)}</p>
+        <label class="block text-xs text-gray-600 mb-1" for="res-mac">MAC-Adresse des Geräts</label>
+        <input id="res-mac" autocomplete="off" spellcheck="false" placeholder="00:00:00:00:00:00" maxlength="17"
+               class="w-full border rounded px-3 py-2 font-mono tracking-wider" oninput="resMaske(this)">
+        <label class="block text-xs text-gray-600 mt-3 mb-1" for="res-bez">Bezeichnung</label>
+        <input id="res-bez" maxlength="80" placeholder="z. B. Drucker Büro" class="w-full border rounded px-3 py-2" oninput="resMaske(document.getElementById('res-mac'))">
+        <p id="res-hinweis" class="text-xs mt-2 text-gray-500">&nbsp;</p>
         <div class="flex justify-end gap-2 mt-4">
           <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
-          <button id="mac-speichern" onclick="macSpeichern(${a.id})" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm disabled:opacity-40" disabled>Speichern</button>
+          <button id="res-speichern" onclick="reservierenSpeichern(${Number(id)}, '${esc(ip)}')" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm disabled:opacity-40" disabled>Reservieren</button>
         </div>
       </div></div>`;
     document.body.insertAdjacentHTML('beforeend', html);
-    const feld = document.getElementById('mac-eingabe');
-    feld.focus(); feld.select();
-    macMaske(feld);
+    document.getElementById('res-mac').focus();
   }
-
-  // Formatiert waehrend des Tippens und sagt, was noch fehlt. Der Schreibpunkt
-  // wandert mit: sonst springt er bei jeder Korrektur ans Ende.
-  function macMaske(el) {
-    const vorCaret = el.value.slice(0, el.selectionStart ?? el.value.length).replace(/[^0-9a-fA-F]/g, '').length;
+  function resMaske(el) {
     const hex = el.value.replace(/[^0-9a-fA-F]/g, '').toLowerCase().slice(0, 12);
-    el.value = hex ? (hex.match(/.{1,2}/g) || []).join(':') : '';
-    const pos = vorCaret + Math.floor(Math.max(0, vorCaret - 1) / 2);
-    try { el.setSelectionRange(pos, pos); } catch {}
-
-    const hinweis = document.getElementById('mac-hinweis');
-    const knopf = document.getElementById('mac-speichern');
-    let text = '\u00a0', farbe = 'text-gray-500', gut = false;
-    if (hex.length === 0) { text = 'Noch nichts eingegeben.'; }
-    else if (hex.length < 12) { text = `Noch ${12 - hex.length} von 12 Zeichen.`; }
-    else if (hex === '000000000000' || hex === 'ffffffffffff') { text = 'Das ist keine Geräte-Adresse.'; farbe = 'text-red-600'; }
-    else if (parseInt(hex.slice(0, 2), 16) & 1) {
-      // Gesetztes unterstes Bit im ersten Byte heisst Multicast — das kann
-      // kein Geraet als eigene Adresse haben, da hat sich jemand vertippt.
-      text = 'Erstes Zeichenpaar ist ungerade — das ist eine Multicast-Adresse, keine Geräte-MAC.'; farbe = 'text-red-600';
-    } else { text = 'Gültige MAC-Adresse.'; farbe = 'text-emerald-600'; gut = true; }
-    if (hinweis) { hinweis.textContent = text; hinweis.className = 'text-xs mt-1 ' + farbe; }
-    if (knopf) knopf.disabled = !gut;
-    el.className = 'w-full border rounded px-3 py-2 font-mono tracking-wider text-lg '
-      + (hex.length === 0 ? '' : gut ? 'border-emerald-400' : hex.length === 12 ? 'border-red-400' : 'border-amber-300');
+    el.value = (hex.match(/.{1,2}/g) || []).join(':');
+    const gut = hex.length === 12 && hex !== '000000000000' && hex !== 'ffffffffffff' && !(parseInt(hex.slice(0, 2), 16) & 1);
+    const hinweis = document.getElementById('res-hinweis');
+    hinweis.textContent = hex.length === 12 && !gut ? 'Das ist keine Geräte-MAC.' : '\u00a0';
+    hinweis.className = 'text-xs mt-2 ' + (hex.length === 12 && !gut ? 'text-red-600' : 'text-gray-500');
+    document.getElementById('res-speichern').disabled = !(gut && document.getElementById('res-bez').value.trim());
   }
-
-  async function macSpeichern(id) {
-    const feld = document.getElementById('mac-eingabe');
-    const hinweis = document.getElementById('mac-hinweis');
-    const knopf = document.getElementById('mac-speichern');
-    if (!feld || !knopf) return;
-    knopf.disabled = true; knopf.textContent = 'Speichere…';
+  async function reservierenSpeichern(id, ip) {
+    const knopf = document.getElementById('res-speichern');
+    const hinweis = document.getElementById('res-hinweis');
+    knopf.disabled = true; knopf.textContent = 'Reserviere…';
     try {
-      const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/mac`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mac: feld.value }),
+      const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/reservierungen`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip, mac: document.getElementById('res-mac').value, bezeichnung: document.getElementById('res-bez').value.trim() }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
-        hinweis.textContent = d.error || `Fehler (HTTP ${r.status})`;
-        hinweis.className = 'text-xs mt-1 text-red-600';
-        knopf.disabled = false; knopf.textContent = 'Speichern';
-        return;
+        hinweis.textContent = d.error || `Fehler (HTTP ${r.status})`; hinweis.className = 'text-xs mt-2 text-red-600';
+        knopf.disabled = false; knopf.textContent = 'Reservieren'; return;
       }
       document.querySelector('.fixed.inset-0')?.remove();
       ladeAnschluss();
     } catch (e) {
-      hinweis.textContent = 'Fehler: ' + e.message;
-      hinweis.className = 'text-xs mt-1 text-red-600';
-      knopf.disabled = false; knopf.textContent = 'Speichern';
+      hinweis.textContent = 'Fehler: ' + e.message; hinweis.className = 'text-xs mt-2 text-red-600';
+      knopf.disabled = false; knopf.textContent = 'Reservieren';
     }
+  }
+  async function reservierungLoesen(id, rid) {
+    if (!confirm('Reservierung lösen? Das Gerät bekommt danach wieder eine beliebige Adresse.')) return;
+    const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/reservierungen/${rid}`, { method: 'DELETE' });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    ladeAnschluss();
+  }
+
+  // Gastnetz Rosenweg an der eigenen Dose zu-/abschalten: kommt getaggt
+  // (VLAN 8), damit eigene Access Points es ausstrahlen koennen.
+  async function gastnetzSchalten(id, an) {
+    if (an && !confirm('Gastnetz Rosenweg an deiner Dose zuschalten?\n\nEs kommt getaggt als VLAN 8 — dein Router oder Access Point muss es einem eigenen WLAN zuordnen.')) return;
+    const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/gastnetz`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ an }) });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    ladeAnschluss();
   }
 
   async function loadVpn() {
@@ -497,12 +524,35 @@
         <div class="text-xs text-gray-600">
           ${v.vlan_id ? `<span class="font-mono">VLAN ${esc(v.vlan_id)}</span>` : ''}
           ${v.subnet_v4 ? ` · <span class="font-mono">${esc(v.subnet_v4)}</span>` : ''}
+          ${v.einstellungen ? einstellungenHtml([
+            ['IP-Bereich', v.einstellungen.dhcp_von && v.einstellungen.dhcp_bis ? v.einstellungen.dhcp_von + ' – ' + v.einstellungen.dhcp_bis : null],
+            ['Netz', v.einstellungen.subnet],
+            ['Subnetzmaske', v.einstellungen.maske],
+            ['Gateway', v.einstellungen.gateway],
+            ['DNS', (v.einstellungen.dns || []).join(', ')],
+            ['VLAN', v.einstellungen.vlan],
+          ], 'Das sind die Werte deines Netzes. Per DHCP bekommen die Geräte sie automatisch.') : ''}
           ${v.ablehnung_grund ? ` · <span class="text-red-700">Ablehnung: ${esc(v.ablehnung_grund)}</span>` : ''}
         </div>
         ${mits.length > 0 ? `<div class="text-xs text-gray-500 mt-1">Mitnutzer: ${mits.map(e => `<span class="font-mono">${esc(e)}</span>`).join(', ')}</div>` : ''}
         ${v.is_owner && v.status === 'pending' ? `<div class="mt-2"><button onclick="editVlanMitnutzer(${v.id})" class="text-xs text-blue-600 hover:underline">✎ Mitnutzer bearbeiten</button></div>` : ''}
       </div>`;
     }).join('');
+  }
+  // (i)-Aufklapper wie beim Anschluss. Zeilen ohne Wert fallen weg: es steht
+  // nur da, was es wirklich gibt — nichts wird geraten. Ohne jede Zeile
+  // erscheint gar kein Aufklapper.
+  function einstellungenHtml(zeilen, hinweis) {
+    const echt = (zeilen || []).filter(([, w]) => w !== null && w !== undefined && String(w) !== '');
+    if (!echt.length) return '';
+    return `<details class="inline">
+      <summary class="cursor-pointer list-none inline-flex items-center justify-center w-4 h-4 rounded-full border border-gray-400 text-gray-500 text-[10px] font-sans" title="Fertige Einstellungen">i</summary>
+      <div class="mt-2 p-3 bg-white border rounded text-xs font-sans">
+        <dl class="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-1 font-mono">
+          ${echt.map(([k, w]) => `<dt class="text-gray-500 font-sans">${esc(k)}</dt><dd>${esc(w)}</dd>`).join('')}
+        </dl>
+        ${hinweis ? `<p class="text-gray-500 mt-2">${esc(hinweis)}</p>` : ''}
+      </div></details>`;
   }
   async function editVlanMitnutzer(id) {
     const v = vlanRequests.find(x => x.id === id);
@@ -538,7 +588,8 @@
         </div>`;
     const html = `<div data-modal="vlan-antrag" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
-        <h2 class="font-bold mb-3">Netzwerk beantragen</h2>
+        <h2 class="font-bold mb-3">Netz beantragen</h2>
+        <p class="text-xs text-gray-500 mb-3">Eine einzelne Adresse für ein Gerät reservierst du oben unter «Mein Anschluss».</p>
         <div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs">
           <p class="font-semibold text-blue-900 mb-1">📋 Numerierungs-Schema</p>
           <p class="text-blue-800">User-VLANs nach <code class="bg-white px-1 rounded">&lt;HausNr&gt;&lt;NN&gt;</code>:</p>
@@ -579,13 +630,81 @@
         </div>
         <div class="flex justify-end gap-2 mt-3">
           <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
-          <button onclick="saveVlan()" class="px-3 py-1.5 bg-blue-600 text-white rounded text-sm">Antrag stellen</button>
+          <button id="vl-absenden" onclick="saveVlan()" class="px-3 py-1.5 bg-blue-600 text-white rounded text-sm">Antrag stellen</button>
         </div>
       </div></div>`;
     document.body.insertAdjacentHTML('beforeend', html);
   }
+  // Felder des Dialogs "Adresse reservieren". Nur Anschluesse mit zugeteiltem Block;
+  // die Liste bietet nur freie, nicht technikverwaltete Adressen an — die
+  // Regeln selbst prueft der Server (derselbe Weg wie der Link im Adressblock).
+  function reservierFelderHtml() {
+    const mitBlock = meineAnschluesse.filter(a => a.adressblock);
+    if (!mitBlock.length) {
+      return '<p class="text-xs text-amber-700">Für deinen Anschluss ist noch kein Adressblock zugeteilt — Reservieren geht erst danach.</p>';
+    }
+    return `<div><label class="block text-xs font-medium text-gray-700">Anschluss</label>
+        <select id="vr-anschluss" class="w-full border rounded px-2 py-1" onchange="vrAdressen()">
+          ${mitBlock.map(a => `<option value="${Number(a.id)}">${esc(a.label)}</option>`).join('')}
+        </select></div>
+      <div><label class="block text-xs font-medium text-gray-700">Freie Adresse</label>
+        <select id="vr-ip" class="w-full border rounded px-2 py-1 font-mono"></select></div>
+      <div><label class="block text-xs font-medium text-gray-700">MAC-Adresse des Geräts</label>
+        <input id="vr-mac" autocomplete="off" spellcheck="false" placeholder="00:00:00:00:00:00" maxlength="17" class="w-full border rounded px-2 py-1 font-mono" oninput="vrMac(this)">
+        <p class="text-xs text-gray-500 mt-0.5">Das Gerät muss jetzt an deinem Anschluss eingesteckt sein.</p></div>
+      <div><label class="block text-xs font-medium text-gray-700">Bezeichnung</label>
+        <input id="vr-bez" maxlength="80" placeholder="z. B. Drucker Büro" class="w-full border rounded px-2 py-1"></div>`;
+  }
+  function vrAdressen() {
+    const sel = document.getElementById('vr-anschluss'), ip = document.getElementById('vr-ip');
+    if (!sel || !ip) return;
+    const a = meineAnschluesse.find(x => x.id === Number(sel.value));
+    const frei = a && a.adressblock ? a.adressblock.adressen.filter(x => !x.technik && !x.belegt) : [];
+    ip.innerHTML = frei.length ? frei.map(x => `<option>${esc(x.ip)}</option>`).join('') : '<option value="">keine freie Adresse</option>';
+  }
+  function vrMac(el) {
+    const hex = el.value.replace(/[^0-9a-fA-F]/g, '').toLowerCase().slice(0, 12);
+    el.value = (hex.match(/.{1,2}/g) || []).join(':');
+  }
   function vlKindChange() {
     // Heute nur Hinweistext — kann später konditionale Felder ein/ausblenden.
+  }
+  // Eigener Dialog "Adresse reservieren" unter "Mein Anschluss". Derselbe
+  // Server-Weg wie der Link im Adressblock, gleiche Pruefungen, sofort
+  // wirksam (kein Freigabeschritt).
+  function adresseReservierenDialog() {
+    document.querySelectorAll('[data-modal="adresse-reservieren"]').forEach(el => el.remove());
+    const html = `<div data-modal="adresse-reservieren" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-1">Adresse reservieren</h2>
+        <p class="text-xs text-gray-500 mb-3">Sofort wirksam, ohne Freigabe. Das Gerät wird damit auch an der Netzwerkdose deines Anschlusses freigeschaltet.</p>
+        <div class="space-y-3 text-sm">${reservierFelderHtml()}</div>
+        <p id="vr-hinweis" class="text-xs mt-2 text-red-600"></p>
+        <div class="flex justify-end gap-2 mt-3">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button id="vr-absenden" onclick="reservierenAusDialog()" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm">Reservieren</button>
+        </div>
+      </div></div>`;
+    document.body.insertAdjacentHTML('beforeend', html);
+    vrAdressen();
+  }
+  async function reservierenAusDialog() {
+    const hinweis = document.getElementById('vr-hinweis');
+    const id = parseInt(document.getElementById('vr-anschluss')?.value, 10);
+    const ip = document.getElementById('vr-ip')?.value;
+    if (!id || !ip) { hinweis.textContent = 'Bitte Anschluss und freie Adresse wählen.'; return; }
+    const knopf = document.getElementById('vr-absenden');
+    knopf.disabled = true;
+    try {
+      const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/reservierungen`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip, mac: document.getElementById('vr-mac').value, bezeichnung: document.getElementById('vr-bez').value.trim() }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { hinweis.textContent = d.error || `Fehler (HTTP ${r.status})`; knopf.disabled = false; return; }
+      document.querySelector('[data-modal="adresse-reservieren"]')?.remove();
+      ladeAnschluss();
+    } catch (e) { hinweis.textContent = 'Fehler: ' + e.message; knopf.disabled = false; }
   }
   async function saveVlan() {
     // Aus dem aktuell sichtbaren Modal lesen, nicht global.
@@ -770,8 +889,16 @@
           <p class="text-blue-700">Unsere öffentliche Adresse ist dynamisch. Ein CNAME folgt ihr von selbst; feste Einträge musst du bei jedem Wechsel einzeln nachziehen.</p>` : ''}
           <details class="pt-1"><summary class="cursor-pointer text-blue-800">Nur wenn kein CNAME möglich ist (z. B. Zonenwurzel)</summary>
             <div class="pt-1 space-y-0.5">
-              ${dnsInfo.public_ipv4 ? `<p><strong>A:</strong> <code class="bg-white px-1 rounded">${esc(dnsInfo.public_ipv4)}</code></p>` : ''}
-              ${dnsInfo.public_ipv6 ? `<p><strong>AAAA:</strong> <code class="bg-white px-1 rounded">${esc(dnsInfo.public_ipv6)}</code></p>` : ''}
+              ${(() => {
+                const v4 = dnsInfo.public_ipv4 || (dnsInfo.aufgeloest?.[dnsInfo.cname_target]?.ipv4 || [])[0];
+                return v4 ? `<p><strong>A:</strong> <code class="bg-white px-1 rounded">${esc(v4)}</code></p>` : '';
+              })()}
+              ${(() => {
+                // IPv6 ist Pflicht: ohne bekanntes AAAA eine Warnung statt einer leeren Zeile.
+                const v6 = dnsInfo.public_ipv6 || (dnsInfo.aufgeloest?.[dnsInfo.cname_target]?.ipv6 || [])[0];
+                return v6 ? `<p><strong>AAAA:</strong> <code class="bg-white px-1 rounded">${esc(v6)}</code></p>`
+                  : `<p><strong>AAAA:</strong> <span class="text-amber-800 bg-amber-100 px-1 rounded font-semibold">⚠ kein AAAA — unsere IPv6-Adresse ist nicht im DNS, bitte bei Technik melden</span></p>`;
+              })()}
               <p class="text-blue-700">Diese Adressen können sich ändern — dann trägt sie niemand automatisch nach.</p>
             </div>
           </details>

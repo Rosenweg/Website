@@ -1,0 +1,6 @@
+# Keine Fehlermeldung auf dem Schirm (Snackbar, Band, Dialog). Aus den App-Abläufen nach jedem
+# wichtigen Schritt mit runFlow aufrufen. Ganze Texte als Regex (Flutter-Semantik), darum .*
+# Nur auf Hauptansichten verwenden: Einstellungen enthalten Wörter wie "Fehlerbericht".
+appId: ${APP}
+---
+- assertNotVisible: ".*([Ff]ehler|fehlgeschlagen|Error|Exception|Etwas ist schiefgelaufen|nicht erreichbar|Keine Verbindung|Kein Zugang|Abgelehnt).*"

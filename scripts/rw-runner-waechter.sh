@@ -690,6 +690,7 @@ def neu_starten(tok, repo, rid, warten_s):
         time.sleep(3)
 
 # Jobs, die veroeffentlichen: ein Lauf mit so einem Job (nicht uebersprungen) wird nie neu gestartet
+WAHL_JOB = re.compile(r"(^|/ )wahl( /|$)")   # "release / wahl / wahl": Runner-Wahl, kein Release
 RELEASE_JOB = re.compile(r"(^|/ )(release|veroeffentlich\w*|play|stationen|nachtrag|publish)( /|$)", re.I)
 
 def ausgleich_schritt(tok, az, api_runner, runner, lage):
@@ -725,14 +726,18 @@ def ausgleich_schritt(tok, az, api_runner, runner, lage):
         if str(rid) in az["offen"] or str(rid) in az["erledigt"]: continue
         if (lauf.get("repository") or {}).get("private", True): continue
         if (lauf.get("head_repository") or {}).get("full_name", "") != (lauf.get("repository") or {}).get("full_name"): continue
-        if not any(re.search(r"(^|/ )wahl( /|$)", j["name"]) for j in jobs): continue
+        if not any(WAHL_JOB.search(j["name"]) for j in jobs): continue
         if any(j["status"] == "in_progress" for j in jobs): continue
         # Nur PR-Laeufe (auch mit fertigen Teilen: voller Neustart, GitHub-Minuten gratis) und
         # Push-Laeufe auf den Standard-Branch; ob deren Commit noch HEAD ist, prueft die Ausfuehrung
         # (11.12.2026: ein neu gestarteter alter Deploy-Lauf von main baute aeltere :latest-Images).
         # Nie: Tags, workflow_dispatch (Release-Warteschlange), Zeitplan, Laeufe mit Release-Jobs.
         if lauf.get("event") not in ("pull_request", "push"): continue
-        if any(RELEASE_JOB.search(j["name"]) and not (j["status"] == "completed" and j.get("conclusion") == "skipped")
+        # Release-Jobs: nur solange keiner angefangen hat (alle warten noch oder sind uebersprungen).
+        # Ein wartender Release ist noch nichts veroeffentlicht - Abbruch und Neustart sind harmlos
+        # (Stefan 13.12.2026: Geraet .97 wartete ueber 1 1/2 h auf eigene, GitHub war frei).
+        if any(RELEASE_JOB.search(j["name"]) and not WAHL_JOB.search(j["name"]) and j["status"] != "queued"
+               and not (j["status"] == "completed" and j.get("conclusion") == "skipped")
                for j in jobs): continue
         for j in jobs:
             if j["status"] != "queued" or not j.get("created_at"): continue
@@ -746,9 +751,15 @@ def ausgleich_schritt(tok, az, api_runner, runner, lage):
             if grund:
                 kand.append((alter, rid, repo, j["name"], art, grund)); break
     kand.sort(reverse=True)   # die am laengsten wartenden zuerst
-    taten = 0
+    # Je Durchgang: zu GitHub so viele, wie dort Plaetze frei sind (Stefan 13.12.2026: 39 wartend,
+    # GitHub 1/20, aber nur 1 Lauf je Durchgang verschoben), mindestens AUSGLEICH_PRO_LAUF; zu den
+    # eigenen hoechstens AUSGLEICH_PRO_LAUF (dort entscheidet ohnehin der freie Runner).
+    gh_frei = int(E["GITHUB_MAX"]) - gh_belegt if isinstance(gh_belegt, int) else 0
+    grenze = {"gh": max(int(E["AUSGLEICH_PRO_LAUF"]), gh_frei), "eigen": int(E["AUSGLEICH_PRO_LAUF"])}
+    taten = {"gh": 0, "eigen": 0}
     for alter, rid, repo, job, art, grund in kand:
-        if taten >= int(E["AUSGLEICH_PRO_LAUF"]): break
+        ziel = "gh" if art.startswith("eigen-") else "eigen"
+        if taten[ziel] >= grenze[ziel]: continue
         lauf = lauf_jobs[rid][1]
         if lauf.get("event") == "push":
             # Push nur auf den Standard-Branch und nur, solange der Commit dort noch HEAD ist
@@ -767,7 +778,7 @@ def ausgleich_schritt(tok, az, api_runner, runner, lage):
         frisch = api("/repos/%s/%s/actions/runs/%s/jobs?filter=latest&per_page=100" % (ORG, repo, rid), tok)["jobs"]
         if any(j["status"] == "in_progress" for j in frisch):
             zeilen.append("Ausgleich: %s Lauf %s inzwischen gestartet -> bleibt" % (repo, rid)); continue
-        taten += 1
+        taten[ziel] += 1
         zeilen.append("Ausgleich: %s Lauf %s (%s wartet %d s auf %s, %s) -> abbrechen und neu starten" % (
             repo, rid, job, alter, art, grund))
         if TROCKEN: continue

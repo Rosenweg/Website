@@ -1347,15 +1347,26 @@ def _geraet_boot(ext):
     boot = (request.headers.get("X-Rosenweg-Boot") or "").strip()
     if not boot or len(boot) > 40:
         return
+    sdk = (request.headers.get("X-Rosenweg-Android") or "").strip()
+    sdk = int(sdk) if sdk.isdigit() and len(sdk) < 4 else None
     conn = db.connect()
     try:
-        alt = conn.execute("SELECT boot FROM telefon_boot WHERE ext = ?", (ext,)).fetchone()
+        alt = conn.execute("SELECT boot, sdk FROM telefon_boot WHERE ext = ?", (ext,)).fetchone()
         if alt and alt["boot"] == boot:
+            if sdk is not None and alt["sdk"] != sdk:
+                conn.execute("UPDATE telefon_boot SET sdk = ? WHERE ext = ?", (sdk, ext))
+                conn.commit()
             return
         weg = bool(alt) and _telefon_abmelden(conn, ext, "neustart")
-        conn.execute("INSERT INTO telefon_boot (ext, boot, gesehen) VALUES (?,?,datetime('now')) "
-                     "ON CONFLICT(ext) DO UPDATE SET boot = excluded.boot, gesehen = excluded.gesehen",
-                     (ext, boot))
+        conn.execute("INSERT INTO telefon_boot (ext, boot, gesehen, sdk) VALUES (?,?,datetime('now'),?) "
+                     "ON CONFLICT(ext) DO UPDATE SET boot = excluded.boot, gesehen = excluded.gesehen, "
+                     "sdk = COALESCE(excluded.sdk, telefon_boot.sdk)", (ext, boot, sdk))
+        # Neustart aus der Ferne erledigt: das Telefon meldet einen anderen Boot als beim Auftrag
+        n = conn.execute("UPDATE telefon_wartung SET neustart_auftrag = 0 WHERE ext = ? AND neustart_auftrag > 0 "
+                         "AND COALESCE(neustart_boot, '') != ?", (ext, boot))
+        if n.rowcount:
+            conn.execute("INSERT INTO telefon_log (ext, ereignis, durch) VALUES (?,?,?)",
+                         (ext, "neu gestartet (Auftrag erledigt)", None))
         conn.commit()
         if weg:
             app.logger.info("Geteiltes Telefon %s neu gestartet: Sitzung beendet", ext)
@@ -1467,13 +1478,19 @@ def telefon_status():
                 technik = any(g in gr for g in ("technik", "präsident", "praesident"))
             except ValueError:
                 pass
-        w = conn.execute("SELECT wlan_debug_bis FROM telefon_wartung WHERE ext = ?", (ext,)).fetchone()
+        w = conn.execute("SELECT wlan_debug_bis, neustart_auftrag FROM telefon_wartung WHERE ext = ?",
+                         (ext,)).fetchone()
         bis = int(w["wlan_debug_bis"]) if w and int(w["wlan_debug_bis"] or 0) > time.time() else 0
         # technik: Geraete-App sperrt die gefaehrlichen Einstellungen nur fuer alle anderen
         # wlan_debug_bis: zentral eingeschaltetes "Debugging ueber WLAN" (epoch s, 0 = aus)
         # adb_dienst: Updater-Schluessel jetzt zulassen (ab Geraet v237 bestaetigt die
         # Bedienungshilfe "USB-Debugging zulassen?" nur fuer genau diesen Fingerabdruck)
         extra = {}
+        # neustart: Auftrag aus /smartphones (epoch s). Das Geraet fuehrt jeden Auftrag einmal aus;
+        # nach NEUSTART_GUELTIG verfaellt er, damit ein Telefon nicht Stunden spaeter unerwartet neu startet.
+        auftrag = int(w["neustart_auftrag"] or 0) if w else 0
+        if auftrag and time.time() - auftrag < NEUSTART_GUELTIG:
+            extra["neustart"] = auftrag
         u = conn.execute("SELECT freigabe_bis, zugelassen FROM telefon_updater WHERE ext = ?", (ext,)).fetchone()
         if u and not u["zugelassen"] and int(u["freigabe_bis"] or 0) > time.time() and bis:
             fp = adb_updater.fingerabdruck()
@@ -2255,11 +2272,16 @@ def _karten_protokoll_im_hintergrund():
 _PAKET = re.compile(r"(web\.[a-z0-9_]{1,40}|[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){1,10})")
 
 
+# Zeichen der Web-Apps, die das Telefon eingebaut hat (android-sip-rosenweg RosenwegActivity.webSymbol)
+WEB_SYMBOLE = ("portal", "mail", "dateien", "messenger", "webseite", "rosenweg")
+
+
 def _app_json(r, mit_intern=False):
     d = {"paket": r["paket"], "name": r["name"], "art": r["art"], "persoenlich": bool(r["persoenlich"]),
          "immer": bool(r["immer"]), "weiterlaufen": bool(r["weiterlaufen"]), "reihenfolge": r["reihenfolge"]}
     if r["art"] == "web":
         d["url"] = r["url"]
+        d["symbol"] = r["symbol"] or ""
     else:
         d.update({"sha256": r["sha256"], "groesse": r["groesse"],
                   "download": f"/api/telefon/apk/{r['paket']}" if r["apk_datei"] else None})
@@ -3012,9 +3034,10 @@ def apps_release():
 
 
 # ─── Fremde Apps im Katalog automatisch aktuell halten (Stefan 11.12.2026) ───────────────
-# WhatsApp verweigert alte Fassungen nach einigen Wochen, der Play Store ist auf den geteilten
-# Telefonen gesperrt. Der Workflow .github/workflows/fremd-apk.yml (Rosenweg/Website, taeglich)
-# holt die APK beim Hersteller und schickt sie hierher. Anmeldung wie bei /api/apps/release mit
+# Fuer Apps anderer Hersteller, die alte Fassungen verweigern (der Play Store ist auf den geteilten
+# Telefonen gesperrt): ein Workflow .github/workflows/fremd-apk.yml (Rosenweg/Website, taeglich)
+# holt die APK beim Hersteller und schickt sie hierher. Ruht seit 12.12.2026: WhatsApp ist aus dem
+# Katalog, der Workflow entfernt, apk.FREMDE_SIGNATUREN leer (alles wird abgewiesen). Anmeldung wie bei /api/apps/release mit
 # dem OIDC-Token von GitHub Actions, kein Geheimnis. Angenommen wird nur:
 #   - von genau diesem Workflow auf main (Zeitplan oder von Hand gestartet),
 #   - fuer ein Paket aus apk.FREMDE_SIGNATUREN, das die Technik auf /smartphones angelegt hat
@@ -3361,6 +3384,9 @@ def telefon_app_speichern(paket):
     url = str(b.get("url") or "").strip() if art == "web" else None
     if art == "web" and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^\s]*)?", url or ""):
         return jsonify({"error": "url muss mit https:// beginnen"}), 400
+    symbol = str(b.get("symbol") or "").strip() if art == "web" else ""   # fehlt: gespeicherter Wert, unten
+    if symbol and symbol not in WEB_SYMBOLE:
+        return jsonify({"error": "symbol: eines von " + ", ".join(WEB_SYMBOLE) + " oder leer"}), 400
     gruppen = str(b.get("gruppen") or "").strip()
     if not re.fullmatch(r"[\w äöüÄÖÜ,.-]{0,300}", gruppen):
         return jsonify({"error": "gruppen: Namen durch Komma getrennt"}), 400
@@ -3379,20 +3405,23 @@ def telefon_app_speichern(paket):
     conn = db.connect()
     try:
         # weiterlaufen: fehlt die Angabe (aeltere Seite im Browser), bleibt der gespeicherte Wert
-        alt = conn.execute("SELECT weiterlaufen FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
+        alt = conn.execute("SELECT weiterlaufen, symbol FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
+        if art == "web" and "symbol" not in b and alt:
+            symbol = alt["symbol"] or ""
         weiterlaufen = bool(b["weiterlaufen"]) if "weiterlaufen" in b else bool(alt and alt["weiterlaufen"])
         if weiterlaufen and (art != "apk" or b.get("immer", False)):
             return jsonify({"error": "weiterlaufen: nur fuer APK-Apps, nicht zusammen mit immer"}), 400
         conn.execute(
             "INSERT INTO telefon_apps (paket, name, art, url, gruppen, persoenlich, konfig, reihenfolge, aktiv, immer, "
-            "weiterlaufen) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(paket) DO UPDATE SET name=excluded.name, url=excluded.url, "
+            "weiterlaufen, symbol) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(paket) DO UPDATE SET name=excluded.name, url=excluded.url, "
+            "symbol=excluded.symbol, "
             "gruppen=excluded.gruppen, persoenlich=excluded.persoenlich, konfig=excluded.konfig, "
             "reihenfolge=excluded.reihenfolge, aktiv=excluded.aktiv, immer=excluded.immer, "
             "weiterlaufen=excluded.weiterlaufen, updated_at=datetime('now')",
             (paket, name, art, url, gruppen, 1 if b.get("persoenlich", True) else 0,
              json.dumps(konfig, ensure_ascii=False), reihenfolge, 1 if b.get("aktiv", True) else 0,
-             1 if b.get("immer", False) else 0, 1 if weiterlaufen else 0))
+             1 if b.get("immer", False) else 0, 1 if weiterlaufen else 0, symbol))
         conn.commit()
         r = conn.execute("SELECT * FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
         return jsonify({"app": _app_json(r, True)})
@@ -5235,6 +5264,55 @@ def telefon_wlan_debug(ext):
     return jsonify({"ok": True, "wlan_debug_bis": bis, "geweckt": geweckt})
 
 
+# Neustart aus der Ferne (Stefan 13.12.2026): Telefone mit Android 9 haben kein "Debugging ueber
+# WLAN"; nach einem Neustart ist Port 5555 zu und adb nur noch per USB erreichbar. Rosenweg Geraet
+# startet darum selbst neu (Device Owner, DevicePolicyManager.reboot, ab Geraet .96).
+NEUSTART_GUELTIG = 30 * 60
+
+
+@app.route("/api/telefon/<ext>/neustart", methods=["POST", "DELETE"])
+def telefon_neustart(ext):
+    """Technik/Praesident: geteiltes Telefon neu starten (POST) oder den offenen Auftrag
+    zuruecknehmen (DELETE). Weckt das Telefon wie die Wartung mit einem kurzen Anruf von 2098;
+    es holt den Status und startet neu. Eine angemeldete Person wird dabei abgemeldet (Neustart
+    beendet jede Sitzung). Laeuft gerade ein Gespraech, verweigert Android den Neustart - das
+    Telefon versucht es beim naechsten Status wieder, solange der Auftrag gilt (30 min)."""
+    user, deny = require_admin()
+    if deny:
+        return deny
+    if not re.fullmatch(r"[0-9]{2,8}", ext):
+        return jsonify({"error": "Nebenstelle ungueltig"}), 400
+    conn = db.connect()
+    try:
+        if not conn.execute("SELECT 1 FROM sip_extensions WHERE ext = ? AND context = 'geteilt'", (ext,)).fetchone():
+            return jsonify({"error": "Kein geteiltes Telefon"}), 404
+        if request.method == "DELETE":
+            conn.execute("UPDATE telefon_wartung SET neustart_auftrag = 0 WHERE ext = ?", (ext,))
+            conn.execute("INSERT INTO telefon_log (ext, ereignis, durch) VALUES (?,?,?)",
+                         (ext, "neustart zurueckgenommen", actor(user)))
+            conn.commit()
+            return jsonify({"ok": True})
+        auftrag = int(time.time())
+        b = conn.execute("SELECT boot FROM telefon_boot WHERE ext = ?", (ext,)).fetchone()
+        conn.execute("INSERT INTO telefon_wartung (ext, neustart_auftrag, neustart_durch, neustart_boot) "
+                     "VALUES (?,?,?,?) ON CONFLICT(ext) DO UPDATE SET neustart_auftrag = excluded.neustart_auftrag, "
+                     "neustart_durch = excluded.neustart_durch, neustart_boot = excluded.neustart_boot",
+                     (ext, auftrag, actor(user), b["boot"] if b else None))
+        conn.execute("INSERT INTO telefon_log (ext, ereignis, durch) VALUES (?,?,?)",
+                     (ext, "neustart angefordert", actor(user)))
+        conn.commit()
+    finally:
+        conn.close()
+    geweckt = True
+    try:
+        ami.originate(f"PJSIP/{ext}", "suchen", "s", callerid='"Wartung" <2098>', timeout_ms=15000)
+    except Exception as e:  # noqa: BLE001
+        geweckt = False   # Telefon holt den Auftrag beim naechsten Status
+        app.logger.warning("Neustart wecken %s: %s", ext, type(e).__name__)
+    app.logger.info("Neustart %s durch %s", ext, actor(user))
+    return jsonify({"ok": True, "auftrag": auftrag, "geweckt": geweckt})
+
+
 # ─── Installierter Stand und Protokoll der Geraete-App (28.11.2026) ───────────────────────────
 # telefon_apps_ist fuellte bisher nur der adb-Updater der Anlage. Ist adb nicht erreichbar (nicht
 # zugelassen, Telefon in anderem Netz), blieb die Tabelle fuer das Telefon leer und /smartphones
@@ -5863,7 +5941,9 @@ def smartphones_uebersicht():
     conn = db.connect()
     try:
         sitz = {r["ext"]: r for r in conn.execute("SELECT ext, name, seit FROM telefon_sitzungen")}
-        wart = {r["ext"]: r for r in conn.execute("SELECT ext, wlan_debug_bis, durch FROM telefon_wartung")}
+        wart = {r["ext"]: r for r in conn.execute("SELECT ext, wlan_debug_bis, durch, neustart_auftrag, "
+                                                  "neustart_durch FROM telefon_wartung")}
+        sdks = {r["ext"]: r["sdk"] for r in conn.execute("SELECT ext, sdk FROM telefon_boot")}
         adb = {r["ext"]: r for r in conn.execute("SELECT ext, adresse, port, gemeldet FROM telefon_adb")}
         upd = {r["ext"]: r for r in conn.execute("SELECT * FROM telefon_updater")}
         zustand = _zentrale_zustand() if ADB_ZENTRALE_URL else {}
@@ -5878,6 +5958,12 @@ def smartphones_uebersicht():
                 "registriert": str(e["ext"]) in regs,
                 "angemeldet": s["name"] if s else None, "seit": s["seit"] if s else None,
                 "wlan_debug_bis": bis if bis > jetzt else 0,
+                "android_sdk": sdks.get(e["ext"]),
+                # Android 9/10: kein "Debugging ueber WLAN" - nach einem Neustart ist Port 5555 zu (nur per USB)
+                "adb_nur_usb": bool(sdks.get(e["ext"])) and int(sdks[e["ext"]]) < 30,
+                "neustart": ({"auftrag": int(w["neustart_auftrag"]), "durch": w["neustart_durch"]}
+                             if w and int(w["neustart_auftrag"] or 0) and jetzt - int(w["neustart_auftrag"]) < NEUSTART_GUELTIG
+                             else None),
                 # "adb connect" nur, solange das Debugging an ist und die Meldung frisch (< 15 min)
                 "adb": (f"{adb[e['ext']]['adresse']}:{adb[e['ext']]['port']}"
                         if e["ext"] in adb and adb[e["ext"]]["port"] and bis > jetzt

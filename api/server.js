@@ -14,6 +14,7 @@ const { escapeHtml, createSemaphore, normalizePhone, safeId, geheimnisGleich, fe
 const stwegAppLib = require('./lib/stweg-app'); // Rosenweg STWEG: Rollen, Mitteilungen, Druck
 const pushMelden = require('./lib/push-melden'); // Push an die Rosenweg-Apps (FCM + eigene Verbindung)
 const druckApi = require('./lib/druckapi'); // Druck-API CT 111 und Gotenberg (Druck per Mail, Scanner-Zettel)
+const routerosLib = require('./lib/routeros'); // MikroTik RouterOS-REST (CRS309 r9-wohnungen als Anschluss-Switch)
 
 // STWEG-Gruppen-Mapping + pure Klassifizierer -> lib/groups.js
 const { STWEG_GROUPS, parseStweg, getUserStwegs, stwegFolderName, folderStwegNr, isTechnik, isPraesident, getAusschussStwegs, isAusschussForAny, canSeeVerwaltungKontakte,
@@ -41,6 +42,11 @@ const { waschAdminErlaubt, waschRaumAenderbar } = require('./lib/wasch-admin');
 const waschRegeln = require('./lib/wasch-regeln');
 const adminProtokoll = require('./lib/admin-protokoll');
 const ispZugang = require('./lib/isp-zugang');
+const ispProtokollLib = require('./lib/isp-protokoll');
+const mailRelayMx = require('./lib/mail-relay-mx');
+const pmgRelaySync = require('./lib/pmg-relay-sync');
+const { istEchterSwitch } = require('./lib/isp-unifi');
+const adressblock = require('./lib/adressblock');
 const ispStoerung = require('./lib/isp-stoerung');
 const { taeglichUm } = require('./lib/tageszeit');
 const papierkorb = require('./lib/papierkorb');
@@ -2165,7 +2171,9 @@ app.get('/api/wifi', authMiddleware, async (req, res) => {
                 OR $1 = ANY(COALESCE(mitnutzer_emails, ARRAY[]::TEXT[])))
       `, [email]);
       for (const row of myVlans.rows) {
-        const net = row.unifi_network_id ? netMap[row.unifi_network_id] : null;
+        // Gespeicherte ID kann veraltet sein (UniFi vergibt heute UUIDs): sonst ueber das VLAN.
+        const net = (row.unifi_network_id && netMap[row.unifi_network_id])
+          || Object.values(netMap).find(n => row.vlan_id && Number(n.vlan) === Number(row.vlan_id)) || null;
         userWlans.push({
           hausNr: null,
           isUserVlan: true,
@@ -8119,9 +8127,32 @@ async function ispRecheckPendingDns() {
         }
       } catch (e) { /* DNS-Fehler ignoreieren */ }
     }
+    // Mail-Relays: dieselbe MX-Pruefung wie der Knopf «MX pruefen», als Nicht-Admin —
+    // eine passende MX hebt nur auf pending_admin, freigeschaltet wird nie automatisch.
+    const mrs = await pool.query(`SELECT * FROM isp_mail_relays WHERE approval_status = 'pending_dns'`).catch(() => ({ rows: [] }));
+    for (const r of mrs.rows) {
+      try {
+        const { matches } = await mailRelayMxPruefen(r, { admin: false });
+        if (matches) console.log('[isp-dns] Mail-Relay ' + r.id + ' (' + r.domain + ') → MX ok, wartet auf Admin');
+      } catch (e) { /* DNS-Fehler ignorieren */ }
+    }
   } catch (err) { console.warn('[isp-dns] re-check fail:', err.message); }
+  // Freigegebene Relays an PMG uebertragen (ohne PMG_RELAY_SYNC=an + Zugang: still aus).
+  try { await pmgRelaySync.abgleichen(pool); } catch (err) { console.warn('[pmg-sync] fail:', err.message); }
 }
 setInterval(ispRecheckPendingDns, 5 * 60 * 1000);
+// Auch von Hand in UniFi angelegte Netze: wenn sich die Netzliste aendert,
+// Gastnetz-Ports nachziehen (die Ausschlussliste kennt neue Netze nicht).
+let gastNetzStand = null;
+setInterval(async () => {
+  try {
+    const n = await unifiGet('rest/networkconf');
+    const stand = (n.data || []).map(x => x._id).sort().join(',');
+    // Erster Lauf nach dem Start zieht immer nach; den Stand erst merken,
+    // wenn alle Ports gesetzt sind — sonst im naechsten Lauf nochmal.
+    if (stand !== gastNetzStand) { await gastnetzPortsNachziehen(); gastNetzStand = stand; }
+  } catch (e) { /* UniFi kurz weg: naechster Lauf */ }
+}, 10 * 60 * 1000);
 setTimeout(ispRecheckPendingDns, 60 * 1000);
 
 // ─── Nightly Drucker-Tag-Cleanup ────────────────────────────────────
@@ -10979,6 +11010,24 @@ app.put('/api/wohnungen/:stweg/:id', authMiddleware, requirePermission('wohnungs
   try {
     const stweg = parseStweg(req.params.stweg);
     const b = req.body;
+    // Adressblock-Zuteilung (lib/adressblock.js): nur pruefen/schreiben, wenn
+    // der Aufrufer sie mitschickt — andere Editoren kennen die Felder nicht
+    // und duerfen sie nicht durch Weglassen loeschen.
+    const hatBlock = b.haus !== undefined || b.einheit_nr !== undefined;
+    const hausW = (b.haus === null || b.haus === '' || b.haus === undefined) ? null : Number(b.haus);
+    const einheitW = (b.einheit_nr === null || b.einheit_nr === '' || b.einheit_nr === undefined) ? null : Number(b.einheit_nr);
+    if (hatBlock) {
+      if (hausW !== null && adressblock.hausVlan(hausW) === null) return res.status(400).json({ error: 'Hausnummer passt nicht ins Schema (0–24)' });
+      if (einheitW !== null && !(Number.isInteger(einheitW) && einheitW >= adressblock.EINHEIT_MIN && einheitW <= adressblock.EINHEIT_MAX)) {
+        return res.status(400).json({ error: `Einheit muss eine ganze Zahl von ${adressblock.EINHEIT_MIN} bis ${adressblock.EINHEIT_MAX} sein` });
+      }
+      if ((hausW === null) !== (einheitW === null)) return res.status(400).json({ error: 'Hausnummer und Einheit nur zusammen setzen oder zusammen leeren' });
+      if (hausW !== null) {
+        // Zwei Wohnungen im selben Block gaben sich gegenseitig die Adressen.
+        const dopp = await pool.query('SELECT bezeichnung, stweg FROM wohnungen WHERE haus = $1 AND einheit_nr = $2 AND id <> $3', [hausW, einheitW, req.params.id]);
+        if (dopp.rows.length) return res.status(409).json({ error: `Haus ${hausW}, Einheit ${einheitW} ist schon vergeben an STWEG ${dopp.rows[0].stweg} ${dopp.rows[0].bezeichnung}` });
+      }
+    }
     await client.query('BEGIN');
     // Vorher-State fuer Diff laden — wir wollen die Verwaltung nur ueber
     // verwaltungs-relevante Aenderungen informieren, nicht ueber rein
@@ -10989,12 +11038,15 @@ app.put('/api/wohnungen/:stweg/:id', authMiddleware, requirePermission('wohnungs
     const result = await client.query(
       `UPDATE wohnungen SET bezeichnung=$1, stockwerk=$2, zimmer=$3, flaeche_m2=$4, typ=$5, besonderheiten=$6,
         bewohnt_von=$7, waschkueche_berechtigt=$8, notizen=$9,
-        wertquote_zaehler=$10, wertquote_nenner=$11, updated_at=NOW()
+        wertquote_zaehler=$10, wertquote_nenner=$11,
+        haus = CASE WHEN $14::boolean THEN $15::int ELSE haus END,
+        einheit_nr = CASE WHEN $14::boolean THEN $16::int ELSE einheit_nr END,
+        updated_at=NOW()
        WHERE id=$12 AND stweg=$13 RETURNING *`,
       [b.bezeichnung, b.stockwerk, b.zimmer, b.flaeche_m2, b.typ || 'Wohnung', b.besonderheiten,
        b.bewohnt_von || 'eigentuemer', b.waschkueche_berechtigt !== false, b.notizen,
        b.wertquote_zaehler || null, b.wertquote_nenner || null,
-       req.params.id, stweg]
+       req.params.id, stweg, hatBlock, hausW, einheitW]
     );
     if (result.rows.length === 0) {
       await client.query('ROLLBACK');
@@ -12621,6 +12673,29 @@ app.use('/api/salz', salz.salzRouter({ rateLimitGuard }));
 // ANLAGEN-ANSICHT (Steuerung & Anlagen: Heizung, Solar, Enthärtung) -> routes/anlagen.js, Register anlagen.json
 const anlagenRoute = require('./routes/anlagen');
 app.use('/api/anlagen', anlagenRoute.anlagenRouter({ rateLimitGuard }));
+
+// ROSENWEG-ACCESS-POINTS (OpenWrt: Anmeldung mit Einmal-Code, Vorgabe mit den WLAN-Passwörtern) -> routes/accesspoints.js
+// Die Passwörter kommen frisch aus UniFi (5 Minuten gemerkt). Ist UniFi nicht lesbar oder die Liste leer,
+// gibt es einen Fehler statt einer leeren Liste: ein Access Point soll dann seinen Stand behalten.
+let apPpskGemerkt = { zeit: 0, liste: null };
+async function apPpskLaden() {
+  if (apPpskGemerkt.liste && Date.now() - apPpskGemerkt.zeit < 5 * 60 * 1000) return apPpskGemerkt.liste;
+  const stationWlan = require('./lib/stationwlan');
+  if (!stationWlan.unifiBereit()) throw new Error('UNIFI_API_KEY fehlt');
+  const [netzconf, wlanconf] = await Promise.all([stationWlan.unifiHolen('rest/networkconf'), stationWlan.unifiHolen('rest/wlanconf')]);
+  const liste = require('./lib/accesspoints').ppskAusUnifi(netzconf, wlanconf);
+  if (!liste.length) throw new Error('UniFi liefert keine PPSK für «Rosenweg»');
+  apPpskGemerkt = { zeit: Date.now(), liste };
+  return liste;
+}
+app.use('/api/accesspoints', require('./routes/accesspoints').accesspointsRouter({
+  rateLimitGuard,
+  ppskLaden: apPpskLaden,
+  wgControl: async (methode, pfad, body) => {
+    if (!WG_CONTROL_TOKEN) throw new Error('WG_CONTROL_TOKEN fehlt');
+    return wgControl(methode, pfad, body).then((r) => r.json().catch(() => ({})));
+  },
+}));
 
 // GERÄTE (Rosenweg Anlagen «Geräte»: Shelly schalten, Zeitpläne) -> routes/geraete.js, Register geraete.json
 const geraeteRoute = require('./routes/geraete');
@@ -23475,6 +23550,8 @@ function hostNeedsAdminApproval(hostname) {
   return null;
 }
 
+// MX-Ziel fuer Mail-Relays (PMG). Seiten lesen es ueber /api/isp/dns-info.
+const ISP_PMG_HOSTNAME = String(process.env.PMG_HOSTNAME || 'pmg.rosenweg4303.ch').toLowerCase();
 function ispResolveTarget() {
   return {
     public_ipv4: process.env.ROSENWEG_PUBLIC_IPV4 || null,
@@ -23780,6 +23857,11 @@ function nocUnifiOeffentlich(out) {
   if (o.error) o.error = 'UniFi-Abfrage fehlgeschlagen';
   return o;
 }
+
+// Aenderungen an Anschluessen, Routern, Netz-Antraegen, Mail-Relays, Reverse-Proxy und
+// Weiterleitungen ins ISP-Protokoll — eine Middleware fuer alle, die Routen bleiben unberuehrt
+// (Regeln: lib/isp-protokoll.js). Muss vor den /api/isp-Routen stehen.
+app.use('/api/isp', ispProtokollLib.middleware((req, e) => adminProtokoll.eintragen(pool, null, req, e)));
 
 // Public-Variante: alle Daten read-only, Token-gegated.
 app.get('/api/isp/noc/public/dashboard', async (req, res) => {
@@ -24152,8 +24234,8 @@ async function anschlussZeilen(nurWohnungen) {
   const r = await pool.query(
     `SELECT s.id, s.status, s.vlan, s.switch_name, s.switch_port, s.anschluss_typ,
             s.bandbreite_down_mbps, s.bandbreite_up_mbps, s.wohnung_id,
-            HOST(s.fixed_ip) AS fixed_ip, LOWER(s.mac_dot1x) AS mac,
-            w.bezeichnung AS wohnung, w.stweg
+            HOST(s.fixed_ip) AS fixed_ip, LOWER(s.mac_dot1x) AS mac, s.gastnetz,
+            w.bezeichnung AS wohnung, w.stweg, w.haus, w.einheit_nr
        FROM isp_subscribers s LEFT JOIN wohnungen w ON w.id = s.wohnung_id
       ${Array.isArray(nurWohnungen) ? 'WHERE s.wohnung_id = ANY($1::int[])' : ''}
       ORDER BY s.id`,
@@ -24169,8 +24251,43 @@ function maskeAusPraefix(p) {
   return b.join('.');
 }
 
+// Einrichtungsangaben aus einem UniFi-Netz (networkconf): Maske, Gateway, DNS.
+// Ein Helfer fuer Anschluss, Hausnetz-Reservierung und Netzwerk-Antraege, damit
+// ueberall dieselben Werte stehen. Ohne eigenen DNS im Netz verteilt UniFi den
+// Gateway — dann steht der hier auch. null, wenn es das Netz nicht gibt.
+function netzAngaben(netz, ip) {
+  if (!netz || !netz.ip_subnet) return null;
+  const [gw, pr] = String(netz.ip_subnet).split('/');
+  const dns = netz.dhcpd_dns_enabled
+    ? [netz.dhcpd_dns_1, netz.dhcpd_dns_2, netz.dhcpd_dns_3, netz.dhcpd_dns_4].filter(Boolean)
+    : [gw];
+  return {
+    ip: ip || null, praefix: parseInt(pr, 10) || null,
+    maske: maskeAusPraefix(parseInt(pr, 10)), gateway: gw, dns,
+    domain: netz.domain_name || null, netz: netz.name,
+  };
+}
+
 // opt.statisch: nur fuer die eigene Sicht — Gateway, Maske und DNS sind
 // Angaben, die man zum Einrichten braucht, nicht fuers Wandbild.
+// Adressblock der Einheit mit Belegung — nur in der eigenen Sicht. Ohne
+// haus/einheit_nr gibt es bewusst keinen Block, nur den Hinweis.
+function adressblockFuer(sub, sicht, opt) {
+  const block = adressblock.blockBerechnen(sub.haus, sub.einheit_nr);
+  if (!block) return { adressblock: null, adressblock_hinweis: 'Adressblock noch nicht zugeteilt' };
+  const eigene = (opt.eigene && opt.eigene.get(sub.id)) || [];
+  // Einrichtungsangaben des Hausnetzes (fuer reservierte Adressen von Hand).
+  const hausNetz = ((sicht && sicht.networks) || []).find(n => Number(n.vlan) === block.vlan)
+    || ((sicht && sicht.networks) || []).find(n => String(n.ip_subnet || '').startsWith(block.praefix + '.'));
+  return {
+    adressblock: {
+      haus: block.haus, einheit_nr: block.einheit_nr, vlan: block.vlan, netz: block.netz,
+      angaben: netzAngaben(hausNetz, null),
+      adressen: adressblock.belegungBerechnen(block, sicht && sicht.clients, sicht && sicht.users, eigene),
+    },
+  };
+}
+
 function bewerteAnschluesse(subs, sicht, opt) {
   const clients = (sicht && sicht.clients) || [];
   const devices = (sicht && sicht.devices) || [];
@@ -24198,18 +24315,7 @@ function bewerteAnschluesse(subs, sicht, opt) {
     const netz = sub.vlan ? netzeNachVlan.get(Number(sub.vlan)) : null;
     // Was man braucht, um das Geraet von Hand einzurichten. Ohne eigenen
     // DNS im Netz verteilt UniFi den Gateway — dann steht der hier auch.
-    let statischeAngaben = null;
-    if (netz && netz.ip_subnet) {
-      const [gw, pr] = String(netz.ip_subnet).split('/');
-      const dns = netz.dhcpd_dns_enabled
-        ? [netz.dhcpd_dns_1, netz.dhcpd_dns_2, netz.dhcpd_dns_3, netz.dhcpd_dns_4].filter(Boolean)
-        : [gw];
-      statischeAngaben = {
-        ip: sub.fixed_ip || null, praefix: parseInt(pr, 10) || null,
-        maske: maskeAusPraefix(parseInt(pr, 10)), gateway: gw, dns,
-        domain: netz.domain_name || null, netz: netz.name,
-      };
-    }
+    const statischeAngaben = netzAngaben(netz, sub.fixed_ip);
     const meins = mac ? vonMac.get(mac) : null;
     const aufIp = sub.fixed_ip ? vonIp.get(String(sub.fixed_ip)) : null;
     let zustand, grund;
@@ -24241,10 +24347,10 @@ function bewerteAnschluesse(subs, sicht, opt) {
       stweg: sub.stweg, status: sub.status, vlan: sub.vlan, typ: sub.anschluss_typ,
       switch: sub.switch_name, port: sub.switch_port,
       down_mbps: sub.bandbreite_down_mbps, up_mbps: sub.bandbreite_up_mbps,
-      reserviert_ip: sub.fixed_ip, mac_hinterlegt: !!mac,
+      reserviert_ip: sub.fixed_ip, mac_hinterlegt: !!mac, gastnetz: !!sub.gastnetz,
       netz_name: netz ? netz.name : null,
       clients: amPort.length, zustand, grund,
-      ...(opt && opt.statisch ? { statisch: statischeAngaben } : {}),
+      ...(opt && opt.statisch ? { statisch: statischeAngaben, ...adressblockFuer(sub, sicht, opt) } : {}),
     };
   });
 }
@@ -24265,12 +24371,15 @@ const unifiSichtCache = { at: 0, data: { clients: [], devices: [] } };
 async function unifiSicht() {
   if (Date.now() - unifiSichtCache.at < 20000) return unifiSichtCache.data;
   try {
-    const [c, d, n] = await Promise.all([
+    // rest/user: die bekannten Geraete samt DHCP-Reservierungen (use_fixedip) —
+    // belegt ist eine Adresse auch, wenn ihr Geraet gerade aus ist.
+    const [c, d, n, u] = await Promise.all([
       unifiGet('stat/sta'),
       unifiGet('stat/device-basic').catch(() => unifiGet('stat/device')),
       unifiNetze(),
+      unifiGet('rest/user', 8000).catch(() => ({ data: [] })),
     ]);
-    unifiSichtCache.data = { clients: c.data || [], devices: d.data || [], networks: n };
+    unifiSichtCache.data = { clients: c.data || [], devices: d.data || [], networks: n, users: u.data || [] };
   } catch (e) { console.warn('[isp] unifiSicht:', e.message); }
   unifiSichtCache.at = Date.now();
   return unifiSichtCache.data;
@@ -24284,6 +24393,17 @@ async function unifiGet(path, timeoutMs = 4000) {
   });
   if (!r.ok) throw new Error(`unifi ${path} -> ${r.status}`);
   return r.json();
+}
+
+// AP-Gruppen gibt es nur ueber die v2-API (anderer Pfad als unifiGet).
+async function unifiApGruppen(timeoutMs = 8000) {
+  const r = await fetch(`${UNIFI_HOST}/proxy/network/v2/api/site/default/apgroups`, {
+    headers: { 'X-API-Key': UNIFI_API_KEY },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!r.ok) throw new Error(`unifi v2 apgroups -> ${r.status}`);
+  const j = await r.json();
+  return Array.isArray(j) ? j : (j.data || []);
 }
 
 async function unifiCall(method, path, body, timeoutMs = 8000) {
@@ -24692,8 +24812,22 @@ app.get('/api/traefik/dynamic', async (req, res) => {
   }
 });
 
-app.get('/api/isp/dns-info', authMiddleware, (req, res) => {
-  res.json(ispResolveTarget());
+// DNS-Angaben fuer die Formulare: Ziel fuer CNAME, MX-Ziel (PMG) und wohin beide heute
+// aufloesen. Fehlt ein AAAA, steht der Name in ohne_aaaa — die Seiten zeigen das als
+// Warnung (IPv6 ist Pflicht), statt die Zeile leer zu lassen.
+app.get('/api/isp/dns-info', authMiddleware, async (req, res) => {
+  const t = ispResolveTarget();
+  const out = { ...t, pmg_hostname: ISP_PMG_HOSTNAME, aufgeloest: {}, ohne_aaaa: [] };
+  try {
+    const dns = await ispDnsResolver();
+    const mitFrist = p => Promise.race([p.catch(() => []), new Promise(r => setTimeout(() => r([]), 3000))]);
+    for (const name of [...new Set([t.cname_target, ISP_PMG_HOSTNAME])]) {
+      const [ipv4, ipv6] = await Promise.all([mitFrist(dns.resolve4(name)), mitFrist(dns.resolve6(name))]);
+      out.aufgeloest[name] = { ipv4: ipv4 || [], ipv6: ipv6 || [] };
+      if (!(ipv6 || []).length) out.ohne_aaaa.push(name);
+    }
+  } catch { /* dann ohne aufgeloeste Adressen */ }
+  res.json(out);
 });
 
 // Endpoint: DNS-Check on-demand
@@ -24895,10 +25029,11 @@ app.get('/api/isp/unifi-options', authMiddleware, async (req, res) => {
     try {
       const d = await unifiGet('stat/device');
       out.switches = (d.data || [])
-        .filter(x => x.type === 'usw')
+        .filter(istEchterSwitch) // keine Stromversorgungen (USP-RPS) o. ae.
         .map(x => ({
           name: x.name,
           model: x.model,
+          typ: 'unifi',
           mac: x.mac,
           ports: (x.port_table || []).map(p => ({
             idx: p.port_idx,
@@ -24908,6 +25043,16 @@ app.get('/api/isp/unifi-options', authMiddleware, async (req, res) => {
         }))
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     } catch (e) { out.switches_error = e.message; }
+    // MikroTik-Switches (RouterOS-REST, z. B. CRS309 r9-wohnungen) anhaengen.
+    // Ports: idx = Interface-Name (z. B. sfp6-9.EG.3), wird als switch_port
+    // gespeichert; je Port die VLAN-Interfaces mit ihrer Bridge.
+    try {
+      const ros = await routerosLib.switchesAuflisten();
+      for (const sw of ros) {
+        if (sw.fehler) (out.routeros_errors ||= []).push({ switch: sw.name, error: sw.fehler });
+        out.switches.push(sw);
+      }
+    } catch (e) { out.routeros_error = e.message; }
     try {
       const n = await unifiGet('rest/networkconf');
       out.vlans = (n.data || [])
@@ -24939,11 +25084,28 @@ app.get('/api/isp/wohnungen-options', authMiddleware, async (req, res) => {
 
 // UniFi: Port-Konfiguration (Port-Security MAC, Native-VLAN, Port-Profile)
 // auf einem Switch-Port aendern oder zuruecksetzen.
-async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileId } = {}) {
+// Gastnetz Rosenweg: wer es zuschaltet, bekommt es getaggt an der Dose, damit
+// eigene Access Points es ausstrahlen koennen (kein eigenes Gastnetz noetig).
+const ISP_GAST_VLAN = parseInt(process.env.ISP_GAST_VLAN || '8', 10);
+
+// Port-Aenderungen je Switch nacheinander: jede schreibt die ganze
+// port_overrides-Liste, zwei gleichzeitige wuerden sich ueberschreiben.
+const portConfigKette = new Map();
+function unifiSetPortConfig(switchName, portIdx, opts = {}) {
+  const vorher = portConfigKette.get(switchName) || Promise.resolve();
+  const lauf = vorher.catch(() => {}).then(() => unifiSetPortConfigJetzt(switchName, portIdx, opts));
+  portConfigKette.set(switchName, lauf.catch(() => {}));
+  return lauf;
+}
+async function unifiSetPortConfigJetzt(switchName, portIdx, { mac, vlan, portProfileId, zusatzMacs, gastnetz } = {}) {
   if (!switchName || !portIdx) return { skipped: 'no_switch_or_port' };
   const idx = parseInt(portIdx, 10);
   if (!Number.isInteger(idx) || idx < 1) throw new Error('port_idx ungueltig');
-  const [d, n] = await Promise.all([unifiGet('stat/device'), unifiGet('rest/networkconf').catch(() => ({ data: [] }))]);
+  const [d, n] = await Promise.all([unifiGet('stat/device'), unifiGet('rest/networkconf').catch(() => null)]);
+  // Ohne vollstaendige Netzliste keine Aenderung: VLAN und getaggte Netze
+  // wuerden sonst auf Vermutungen gesetzt.
+  const nurFreigeben = !vlan && !portProfileId && !gastnetz;
+  if ((!n || !Array.isArray(n.data)) && !nurFreigeben) throw new Error('UniFi-Netzliste nicht lesbar');
   const sw = (d.data || []).find(x => x.type === 'usw' && x.name === switchName);
   if (!sw) throw new Error(`Switch "${switchName}" nicht in UniFi gefunden`);
   const overrides = Array.isArray(sw.port_overrides) ? sw.port_overrides.map(o => ({ ...o })) : [];
@@ -24951,9 +25113,15 @@ async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileI
   if (!entry) { entry = { port_idx: idx }; overrides.push(entry); }
 
   // MAC-Bindung (Port-Security)
-  if (mac && /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac)) {
+  // Die Liste besteht aus der (alten) Haupt-MAC und den Reservierungen, deren
+  // Geraet an dieser Dose steht (port_freigabe). Seit 14.12.2026 gibt es keine
+  // eigene Geraete-MAC mehr (Entscheid Stefan): sobald eine solche Reservierung
+  // besteht, ist der Port gesperrt; ohne jede ist er offen.
+  const liste = [mac, ...(Array.isArray(zusatzMacs) ? zusatzMacs : [])]
+    .map(m => String(m || '').toLowerCase()).filter(m => /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(m));
+  if (liste.length) {
     entry.port_security_enabled = true;
-    entry.port_security_mac_address = [mac.toLowerCase()];
+    entry.port_security_mac_address = [...new Set(liste)];
   } else {
     entry.port_security_enabled = false;
     entry.port_security_mac_address = [];
@@ -24966,32 +25134,121 @@ async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileI
   // damit der Port sauber wieder freigegeben wird.
   entry.dot1x_ctrl = 'force_authorized';
 
+  // Unsere eigene Gastnetz-Einstellung (custom, Gastnetz einziges getaggtes
+  // Netz) zuruecksetzen; Handarbeit der Technik bleibt unberuehrt.
+  const netzeAlle = (n && Array.isArray(n.data)) ? n.data : [];
+  const gastNetz = netzeAlle.find(x => Number(x.vlan) === ISP_GAST_VLAN);
+  const eigenesGastTagging = () => {
+    if (entry.tagged_vlan_mgmt !== 'custom' || !gastNetz) return false;
+    const ex = new Set(entry.excluded_networkconf_ids || []);
+    const erlaubt = netzeAlle.filter(x => !ex.has(x._id) && x._id !== entry.native_networkconf_id).map(x => x._id);
+    return erlaubt.length === 1 && erlaubt[0] === gastNetz._id;
+  };
+  // Vor jeder Aenderung am nativen Netz feststellen, ob das Tagging von uns ist.
+  const warEigenesGast = eigenesGastTagging();
+  const gastTaggingWeg = () => {
+    // Ohne Netzliste laesst sich eigenes Tagging nicht erkennen: beim
+    // Freigeben dann jedes custom-Tagging schliessen (fail-closed).
+    const ohneListe = !(n && Array.isArray(n.data));
+    if (warEigenesGast || (ohneListe && entry.tagged_vlan_mgmt === 'custom')) {
+      entry.tagged_vlan_mgmt = 'block_all'; entry.excluded_networkconf_ids = [];
+    }
+  };
+
   // VLAN / Port-Profile sind alternativ: Profile gewinnt wenn beides gesetzt.
   if (portProfileId) {
+    if (gastnetz === true) throw new Error('Gastnetz geht nur mit VLAN, nicht mit Port-Profil');
+    gastTaggingWeg();
     entry.portconf_id = portProfileId;
     delete entry.native_networkconf_id;
   } else if (vlan) {
     const net = (n.data || []).find(x => Number(x.vlan) === Number(vlan));
     if (net) entry.native_networkconf_id = net._id;
     delete entry.portconf_id;
+    // Getaggte Netze: zugeschaltet nur das Gastnetz. UniFi kennt nur eine
+    // Ausschlussliste — neue Netze waeren darum erst einmal erlaubt;
+    // gastnetzPortsNachziehen() zieht alle Gastnetz-Ports nach jedem neuen
+    // Netz nach.
+    if (gastnetz === true) {
+      if (!gastNetz) throw new Error(`Gastnetz (VLAN ${ISP_GAST_VLAN}) ist in UniFi nicht angelegt`);
+      entry.tagged_vlan_mgmt = 'custom';
+      entry.excluded_networkconf_ids = netzeAlle.map(x => x._id).filter(id => id !== gastNetz._id && id !== entry.native_networkconf_id);
+    } else if (gastnetz === false) {
+      gastTaggingWeg();
+    }
   } else {
+    gastTaggingWeg();
     delete entry.portconf_id;
     delete entry.native_networkconf_id;
   }
 
   await unifiCall('PUT', `rest/device/${sw._id}`, { port_overrides: overrides });
-  return { ok: true, switch: switchName, port: idx, mac: mac || null, vlan: vlan || null, portProfileId: portProfileId || null };
+  return { ok: true, switch: switchName, port: idx, mac: mac || null, vlan: vlan || null, portProfileId: portProfileId || null, gastnetz: gastnetz ?? null };
+}
+
+// VLANs eines Anschlusses fuer RouterOS: das VLAN des Anschlusses (Client-Netz
+// des Hauses, z. B. 99 fuer Haus 9) plus die Netze des UniFi-Port-Profils
+// (native + getaggte). Nichts ist fest verdrahtet, Gast-VLAN nur wenn verlangt.
+// Was sich nicht eindeutig aufloesen laesst, ist ein Fehler (fail-closed).
+async function routerosVlansFuerAnschluss({ vlan, portProfileId, gastnetz } = {}) {
+  const vlans = [];
+  if (vlan) vlans.push(Number(vlan));
+  if (gastnetz === true) {
+    if (portProfileId) throw new Error('Gastnetz geht nur mit VLAN, nicht mit Port-Profil');
+    vlans.push(ISP_GAST_VLAN);
+  }
+  if (portProfileId) {
+    const [p, n] = await Promise.all([unifiGet('rest/portconf'), unifiGet('rest/networkconf')]);
+    const prof = (p.data || []).find(x => x._id === portProfileId);
+    if (!prof) throw new Error(`Port-Profil ${portProfileId} nicht gefunden`);
+    const netze = (n.data || []).filter(x => x.vlan && x.enabled !== false);
+    let ids = [prof.native_networkconf_id].filter(Boolean);
+    if (prof.tagged_vlan_mgmt === 'auto') {
+      throw new Error(`Port-Profil "${prof.name}" laesst alle Netze getaggt durch -- auf RouterOS nicht umsetzbar`);
+    } else if (prof.tagged_vlan_mgmt === 'custom') {
+      const aus = new Set(prof.excluded_networkconf_ids || []);
+      ids.push(...netze.filter(x => !aus.has(x._id)).map(x => x._id));
+    } else if (prof.tagged_vlan_mgmt !== 'block_all') {
+      ids.push(...(prof.tagged_networkconf_ids || []));
+    }
+    for (const nid of ids) {
+      const net = netze.find(x => x._id === nid);
+      if (!net) throw new Error(`Port-Profil "${prof.name}": Netz ${nid} ohne VLAN -- auf RouterOS nicht umsetzbar`);
+      vlans.push(Number(net.vlan));
+    }
+    if (!ids.length) throw new Error(`Port-Profil "${prof.name}" hat kein VLAN -- auf RouterOS nicht umsetzbar`);
+  }
+  return [...new Set(vlans)];
+}
+
+// Port-Konfiguration je nach Switch-Art. RouterOS (MikroTik, ROUTEROS_SWITCHES):
+// je verlangtem VLAN ein VLAN-Interface auf dem Port in der Bridge des Netzes;
+// ohne VLAN wird der Port freigegeben = alle eigenen VLAN-Interfaces weg (tot,
+// nicht offen). Eine verlangte MAC-Sperre kann RouterOS hier noch nicht und
+// wird als Fehler gemeldet (fehler), damit der Anschluss nicht sauber gilt.
+async function switchPortSetzen(switchName, port, opts = {}) {
+  if (!switchName || !port) return { skipped: 'no_switch_or_port' };
+  if (routerosLib.istRouterosSwitch(switchName)) {
+    const vlans = await routerosVlansFuerAnschluss(opts);
+    const r = await routerosLib.portVlanSetzen(switchName, String(port), vlans);
+    const macs = [opts.mac, ...(Array.isArray(opts.zusatzMacs) ? opts.zusatzMacs : [])].filter(Boolean);
+    if (vlans.length && macs.length) {
+      return { ...r, fehler: 'MAC-Sperre auf RouterOS nicht umgesetzt (mac_sperre_routeros)' };
+    }
+    return r;
+  }
+  return unifiSetPortConfig(switchName, port, opts);
 }
 
 // UniFi: Static-DHCP-Reservation fuer eine MAC. UniFi-User-Record patchen.
-async function unifiSetStaticDhcp(mac, fixedIp, networkconfId) {
+async function unifiSetStaticDhcp(mac, fixedIp, networkconfId, name) {
   if (!mac || !/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac)) return { skipped: 'mac_invalid' };
   const macLower = mac.toLowerCase();
   // User-Record existiert evtl. schon — sonst anlegen
   const list = await unifiGet(`rest/user?mac=${macLower}`).catch(() => null);
   const found = list?.data?.find(u => u.mac === macLower);
   const body = fixedIp
-    ? { mac: macLower, use_fixedip: true, fixed_ip: fixedIp, ...(networkconfId ? { network_id: networkconfId } : {}) }
+    ? { mac: macLower, use_fixedip: true, fixed_ip: fixedIp, ...(networkconfId ? { network_id: networkconfId } : {}), ...(name ? { name } : {}) }
     : { mac: macLower, use_fixedip: false };
   if (found) {
     await unifiCall('PUT', `rest/user/${found._id}`, body);
@@ -25004,6 +25261,29 @@ async function unifiSetStaticDhcp(mac, fixedIp, networkconfId) {
 // Hilfs-Wrapper: vergleicht alten + neuen Sub-Eintrag und propagiert Aenderungen
 // an UniFi. Liefert pro Schritt OK/Error zurueck damit der Handler entscheiden
 // kann ob status='aktiv' wirklich gerechtfertigt ist.
+// MACs aus den Selbst-Reservierungen eines Anschlusses (fuer die Freigabeliste
+// des Ports). Ohne die Tabelle (frische DB) einfach keine.
+async function reservierteMacs(subscriberId) {
+  try {
+    const r = await pool.query('SELECT LOWER(mac) AS mac FROM isp_adress_reservierungen WHERE subscriber_id = $1 AND port_freigabe', [subscriberId]);
+    return r.rows.map(x => x.mac);
+  } catch (e) { if (e.code === '42P01') return []; throw e; }
+}
+
+// Freigabeliste des eigenen Ports neu setzen (Haupt-MAC + Reservierungen an
+// der Dose). Ohne jede MAC wird der Port offen.
+async function portFreigabeNachziehen(subscriberId) {
+  const r = await pool.query('SELECT id, switch_name, switch_port, mac_dot1x, vlan, port_profile_id, gastnetz FROM isp_subscribers WHERE id = $1', [subscriberId]);
+  const s = r.rows[0];
+  if (!s || !s.switch_name || !s.switch_port) return { skipped: 'ohne_port' };
+  const r2 = await switchPortSetzen(s.switch_name, s.switch_port, {
+    mac: s.mac_dot1x, vlan: s.vlan, portProfileId: s.port_profile_id, zusatzMacs: await reservierteMacs(s.id), gastnetz: !!s.gastnetz });
+  // RouterOS kennt (noch) keine MAC-Freigabeliste: VLANs sind gesetzt, die
+  // Sperre fehlt. Laut melden, aber Reservierungen nicht daran scheitern lassen.
+  if (r2 && r2.fehler) { console.warn(`[isp] Anschluss ${s.id}: ${r2.fehler}`); return { ok: true, warnung: r2.fehler }; }
+  return { ok: true };
+}
+
 async function syncSubscriberToUnifi(oldRow, newRow) {
   const result = { ok: true, steps: [], errors: [] };
   try {
@@ -25015,13 +25295,16 @@ async function syncSubscriberToUnifi(oldRow, newRow) {
     const newFixedIp = newRow?.fixed_ip;
 
     if (oldSw && oldPort && (oldSw !== newSw || String(oldPort) !== String(newPort))) {
-      try { await unifiSetPortConfig(oldSw, oldPort, {}); result.steps.push('clear_old_port'); }
+      try { await switchPortSetzen(oldSw, oldPort, {}); result.steps.push('clear_old_port'); }
       catch (e) { result.errors.push({ step: 'clear_old_port', error: e.message }); }
     }
     if (newSw && newPort) {
       try {
-        await unifiSetPortConfig(newSw, newPort, { mac: newMac, vlan: newVlan, portProfileId: newProfile });
+        const zusatzMacs = newRow?.id ? await reservierteMacs(newRow.id) : [];
+        const pr = await switchPortSetzen(newSw, newPort, { mac: newMac, vlan: newVlan, portProfileId: newProfile, zusatzMacs,
+          gastnetz: newRow?.gastnetz === undefined ? undefined : !!newRow.gastnetz });
         result.steps.push('port_config');
+        if (pr && pr.fehler) result.errors.push({ step: 'port_config', error: pr.fehler });
       } catch (e) { result.errors.push({ step: 'port_config', error: e.message }); }
     }
 
@@ -25100,7 +25383,9 @@ app.get('/api/isp/subscribers', authMiddleware, async (req, res) => {
       try {
         const [dev, sta] = await Promise.all([unifiGet('stat/device', 5000), unifiGet('stat/sta', 5000)]);
         const devices = dev.data || [], clients = sta.data || [];
-        for (const s of subs) s.live = ispSubscriberLive(s, devices, clients);
+        // RouterOS-Ports kennt UniFi nicht: dort (noch) ohne Live-Status.
+        for (const s of subs) s.live = routerosLib.istRouterosSwitch(s.switch_name)
+          ? { checked: false, state: 'routeros' } : ispSubscriberLive(s, devices, clients);
       } catch (e) { console.warn('[isp] live-status:', e.message); }
     }
     res.json({ subscribers: subs });
@@ -25179,6 +25464,268 @@ app.put('/api/isp/subscribers/me/:id/mac', authMiddleware, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// Selbst reservieren im eigenen Adressblock (lib/adressblock.js). Anders als
+// beim MAC-Endpunkt gibt es hier keinen Admin-Weg: das ist die Bewohner-Sicht,
+// und nur wer in der Wohnung WOHNT (gleiche Abfrage wie subscribers/me) darf.
+async function wohnAnschluss(req, id) {
+  const email = (req.user.email || '').toLowerCase();
+  const r = await pool.query(
+    `SELECT s.id, s.wohnung_id, s.vlan, s.switch_name, s.switch_port, w.haus, w.einheit_nr FROM isp_subscribers s
+       JOIN wohnungen w ON w.id = s.wohnung_id
+      WHERE s.id = $1 AND s.wohnung_id IN (
+        SELECT k.wohnung_id FROM wohnungen_kontakte k JOIN personen p ON p.id = k.person_id
+          JOIN wohnungen w2 ON w2.id = k.wohnung_id
+         WHERE ${ispZugang.wohntSql('k', 'w2')}
+           AND ( LOWER(p.email) = $2
+                 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(p.emails, '[]'::jsonb)) e
+                             WHERE LOWER(e) = $2) ))`, [id, email]);
+  return r.rows[0] || null;
+}
+
+// Gemeinsamer Ablauf fuer Bewohner (subscribers/me) und Technik
+// (subscribers/:id). Die Technik darf fuer jeden Anschluss reservieren; die
+// Pruefung «Geraet haengt an der eigenen Dose / am AP des Hauses» gilt nur fuer
+// Bewohner (Entscheid Stefan 14.12.2026). Alle anderen Regeln gelten fuer beide.
+// Liefert [HTTP-Status, Antwort].
+async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) {
+  let angelegt = null;
+  const id = sub.id;
+  try {
+    const block = adressblock.blockBerechnen(sub.haus, sub.einheit_nr);
+    const ip = String(eingabe?.ip || '').trim();
+    const fehler = adressblock.reservierungsFehler(block, ip);
+    if (fehler) return [400, { error: fehler }];
+    const mac = macNormalisieren(eingabe?.mac);
+    if (!mac || !MAC_MUSTER.test(mac)) return [400, { error: 'Keine gültige MAC-Adresse' }];
+    const roh12 = mac.replace(/:/g, '');
+    if (roh12 === '000000000000' || roh12 === 'ffffffffffff' || (parseInt(roh12.slice(0, 2), 16) & 1)) {
+      return [400, { error: 'Das ist keine Geräte-MAC' }];
+    }
+    const bez = String(eingabe?.bezeichnung || '').trim();
+    if (!bez || bez.length > 80 || /[<>\u0000-\u001F\u007F]/.test(bez)) {
+      return [400, { error: 'Bezeichnung fehlt oder ist ungültig (höchstens 80 Zeichen)' }];
+    }
+
+    // Frei? Frisch aus UniFi lesen (nicht aus dem 20-s-Cache): Client mit dieser
+    // IP oder Reservierung dort/in der DB. Bei Ausfall von UniFi lieber ablehnen
+    // als blind reservieren.
+    let users, stas, netze, geraete, apGruppen;
+    try {
+      [users, stas, netze, geraete, apGruppen] = await Promise.all([unifiGet('rest/user', 8000), unifiGet('stat/sta', 8000), unifiNetze(),
+        unifiGet('stat/device', 8000), unifiApGruppen()]);
+    } catch (e) { return [503, { error: 'UniFi ist gerade nicht erreichbar — bitte später nochmal' }]; }
+    users = users.data || []; stas = stas.data || []; geraete = geraete.data || [];
+    // Kabel: nicht an fremder Dose; WLAN: nur ueber einen AP der Gruppe «Rosenweg <Haus>»
+    // (lib/adressblock.js geraetAmAnschluss, Entscheid Stefan 13.12.2026).
+    const switchNamen = new Map(geraete.filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
+    const apHaeuser = adressblock.apHaeuserAusGruppen(apGruppen);
+    const client = stas.find(c => String(c.mac || '').toLowerCase() === mac);
+    let amPort = adressblock.geraetAmAnschluss(sub, client, switchNamen, apHaeuser, block.haus);
+    // An die Dose gehoert nur, was per Kabel dort haengt (oder noch nicht
+    // gesehen wurde). WLAN-Geraete wuerden sonst die Dose sperren.
+    if (!amPort.ok) {
+      if (!technik) return [409, { error: amPort.grund }];
+      amPort = { ok: true, weg: 'keiner' };   // Technik: Geraet steht woanders, keine Dosen-Freigabe
+    }
+    const anDose = amPort.weg === 'port' && !(client && client.is_wired === false);
+    const belegt = adressblock.belegtDurchAnderes(stas, users, ip, mac);
+    if (belegt) return [409, { error: belegt }];
+    const imDb = await pool.query(
+      `SELECT 1 FROM isp_adress_reservierungen WHERE LOWER(mac) = $1
+       UNION SELECT 1 FROM isp_subscribers WHERE LOWER(mac_dot1x) = $1`, [mac]);
+    if (imDb.rows.length) return [409, { error: 'Diese MAC ist schon einem Anschluss oder einer Reservierung zugeordnet' }];
+    const netz = netze.find(n => Number(n.vlan) === block.vlan)
+      || netze.find(n => String(n.ip_subnet || '').startsWith(block.praefix + '.'));
+    if (!netz) return [502, { error: `Hausnetz ${block.netz} (VLAN ${block.vlan}) ist in UniFi nicht angelegt — Technik melden` }];
+
+    // Erst in der DB sperren (UNIQUE ip), dann UniFi; scheitert UniFi, wird zurueckgenommen.
+    try {
+      const ins = await pool.query(
+        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [id, ip, mac, bez, wer || null, anDose]);
+      angelegt = ins.rows[0].id;
+    } catch (e) {
+      if (e.code === '23505') return [409, { error: 'Die Adresse ist schon reserviert' }];
+      throw e;
+    }
+    try {
+      await unifiSetStaticDhcp(mac, ip, netz._id, bez);
+    } catch (e) {
+      await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [angelegt]);
+      angelegt = null;
+      console.warn('[isp] Reservierung UniFi:', e.message);
+      return [502, { error: 'UniFi hat die Reservierung nicht angenommen' }];
+    }
+    // Die Reservierung schaltet das Geraet an der Dose der Wohnung frei
+    // (lib/adressblock.js geraetAmAnschluss, weg 'port').
+    if (anDose) {
+      try { await portFreigabeNachziehen(id); }
+      catch (e) {
+        console.warn('[isp] Port-Freigabe:', e.message);
+        await unifiSetStaticDhcp(mac, null, null).catch(() => {});
+        await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [angelegt]);
+        angelegt = null;
+        return [502, { error: 'UniFi hat die Freigabe an der Netzwerkdose nicht angenommen' }];
+      }
+    }
+    console.log(`[isp] Adresse ${ip} fuer ${mac} an Anschluss ${id} reserviert durch ${wer}${technik ? ' (Technik)' : ''}`);
+    unifiSichtCache.at = 0;
+    return [200, { ok: true, id: angelegt, ip, mac, bezeichnung: bez }];
+  } catch (err) {
+    if (angelegt) await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [angelegt]).catch(() => {});
+    return [500, { error: err.message }];
+  }
+}
+
+// Reservierung loesen; wer darf, entscheidet der Aufrufer.
+async function reservierungLoesen(id, rid, wer) {
+  const r = await pool.query('SELECT id, mac, HOST(ip) AS ip FROM isp_adress_reservierungen WHERE id = $1 AND subscriber_id = $2', [rid, id]);
+  if (!r.rows.length) return [404, { error: 'Reservierung nicht gefunden' }];
+  try { await unifiSetStaticDhcp(r.rows[0].mac, null, null); }
+  catch (e) { console.warn('[isp] Reservierung loesen UniFi:', e.message); return [502, { error: 'UniFi hat das Lösen nicht angenommen' }]; }
+  await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [rid]);
+  // MAC auch von der Freigabeliste der Dose nehmen.
+  try { await portFreigabeNachziehen(id); }
+  catch (e) { console.warn('[isp] Port-Freigabe beim Loesen:', e.message); }
+  console.log(`[isp] Reservierung ${r.rows[0].ip} an Anschluss ${id} geloest durch ${wer}`);
+  unifiSichtCache.at = 0;
+  return [200, { ok: true }];
+}
+
+app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
+    const sub = await wohnAnschluss(req, id);
+    if (!sub) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
+    const [status, antwort] = await reservierungAnlegen(sub, req.body, req.user.email);
+    res.status(status).json(antwort);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Gastnetz Rosenweg an der eigenen Dose zu-/abschalten (Bewohner-Sicht).
+app.put('/api/isp/subscribers/me/:id/gastnetz', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
+    const sub = await wohnAnschluss(req, id);
+    if (!sub) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
+    if (typeof req.body?.an !== 'boolean') return res.status(400).json({ error: 'an (true/false) fehlt' });
+    if (!sub.switch_name || !sub.switch_port) return res.status(409).json({ error: 'Dein Anschluss hat noch keinen Switch-Port — bitte Technik melden' });
+    const alt = (await pool.query('SELECT gastnetz FROM isp_subscribers WHERE id = $1', [id])).rows[0];
+    await pool.query('UPDATE isp_subscribers SET gastnetz = $1, updated_at = NOW() WHERE id = $2', [req.body.an, id]);
+    try { await portFreigabeNachziehen(id); }
+    catch (e) {
+      await pool.query('UPDATE isp_subscribers SET gastnetz = $1 WHERE id = $2', [!!(alt && alt.gastnetz), id]);
+      console.warn('[isp] Gastnetz:', e.message);
+      return res.status(502).json({ error: 'Der Switch hat die Änderung nicht angenommen' });
+    }
+    console.log(`[isp] Gastnetz an Anschluss ${id} ${req.body.an ? 'an' : 'aus'} durch ${req.user.email}`);
+    unifiSichtCache.at = 0;
+    res.json({ ok: true, gastnetz: req.body.an });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete('/api/isp/subscribers/me/:id/reservierungen/:rid', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10), rid = parseInt(req.params.rid, 10);
+    if (!Number.isFinite(id) || !Number.isFinite(rid)) return res.status(400).json({ error: 'Ungültige ID' });
+    const sub = await wohnAnschluss(req, id);
+    if (!sub) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
+    const [status, antwort] = await reservierungLoesen(id, rid, req.user.email);
+    res.status(status).json(antwort);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Technik-Weg: Adressblock eines beliebigen Anschlusses ansehen, darin
+// reservieren und loesen (ISP-Admin). Dieselben Regeln wie fuer Bewohner,
+// ohne die Pruefung der eigenen Dose.
+// UniFi-Reservierungen im eigenen Block uebernehmen (lib/adressblock.js,
+// fremdeReservierungen). Ergaenzt `eigene` (Map subscriber_id -> Liste).
+async function fremdeUebernehmen(zeilen, sicht, eigene) {
+  for (const z of zeilen) {
+    const block = adressblock.blockBerechnen(z.haus, z.einheit_nr);
+    const liste = eigene.get(z.id) || [];
+    let geaendert = false;
+    // Alte Geraete-MAC (Feld entfaellt, Entscheid 14.12.2026): liegt ihre feste
+    // Adresse im Block, wird sie zur normalen Reservierung an der Dose.
+    if (block && z.mac && z.fixed_ip && block.adressen.some(a => !a.technik && a.ip === String(z.fixed_ip))
+        && !liste.some(e => String(e.ip) === String(z.fixed_ip))) {
+      const r = await pool.query(
+        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
+         VALUES ($1, $2, $3, 'Gerät an der Dose', 'geraete-mac-umzug', TRUE) ON CONFLICT (ip) DO NOTHING
+         RETURNING id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung`, [z.id, z.fixed_ip, z.mac]);
+      if (r.rows.length) {
+        await pool.query('UPDATE isp_subscribers SET mac_dot1x = NULL, fixed_ip = NULL, updated_at = NOW() WHERE id = $1', [z.id]);
+        liste.push(r.rows[0]); z.mac = null; z.fixed_ip = null; geaendert = true;
+        console.log(`[isp] Geraete-MAC von Anschluss ${z.id} als Reservierung ${r.rows[0].ip} uebernommen`);
+      }
+    }
+    const neu = adressblock.fremdeReservierungen(block, sicht && sicht.users, liste, z.mac);
+    // An der Dose nur, wenn UniFi das Geraet per Kabel genau an diesem Port sieht.
+    const switchNamen = new Map(((sicht && sicht.devices) || []).filter(d => d.mac)
+      .map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
+    for (const f of neu) {
+      const cl = ((sicht && sicht.clients) || []).find(c => String(c.mac || '').toLowerCase() === f.mac);
+      const anDose = !!(cl && cl.is_wired !== false && cl.sw_mac && z.switch_name && z.switch_port != null
+        && String(cl.sw_port) === String(z.switch_port)
+        && switchNamen.get(String(cl.sw_mac).toLowerCase()) === String(z.switch_name).trim().toLowerCase());
+      const r = await pool.query(
+        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
+         VALUES ($1, $2, $3, $4, 'unifi-uebernahme', $5) ON CONFLICT (ip) DO NOTHING
+         RETURNING id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung`, [z.id, f.ip, f.mac, f.bezeichnung, anDose]);
+      if (r.rows.length) { liste.push(r.rows[0]); geaendert = true;
+        console.log(`[isp] UniFi-Reservierung ${f.ip} (${f.mac}) an Anschluss ${z.id} uebernommen`); }
+    }
+    eigene.set(z.id, liste);
+    if (geaendert) {
+      try { await portFreigabeNachziehen(z.id); }
+      catch (e) { console.warn('[isp] Port-Freigabe nach Uebernahme:', e.message); }
+    }
+  }
+}
+
+async function technikAnschluss(id) {
+  const r = await pool.query(
+    `SELECT s.id, s.wohnung_id, s.vlan, s.switch_name, s.switch_port, w.haus, w.einheit_nr FROM isp_subscribers s
+       JOIN wohnungen w ON w.id = s.wohnung_id WHERE s.id = $1`, [id]);
+  return r.rows[0] || null;
+}
+app.get('/api/isp/subscribers/:id/adressblock', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const sub = await technikAnschluss(parseInt(req.params.id, 10));
+    if (!sub) return res.status(404).json({ error: 'Anschluss nicht gefunden' });
+    const zeilen = await anschlussZeilen([sub.wohnung_id]);
+    const sicht = await unifiSicht();
+    const eigeneRes = await pool.query(
+      `SELECT id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung FROM isp_adress_reservierungen
+        WHERE subscriber_id = $1`, [sub.id]);
+    const eigene = new Map([[sub.id, eigeneRes.rows]]);
+    await fremdeUebernehmen(zeilen.filter(z => z.id === sub.id), sicht, eigene);
+    const a = bewerteAnschluesse(zeilen, sicht, { statisch: true, eigene }).find(x => x.id === sub.id);
+    res.json({ anschluss: a || null });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.post('/api/isp/subscribers/:id/reservierungen', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const sub = await technikAnschluss(parseInt(req.params.id, 10));
+    if (!sub) return res.status(404).json({ error: 'Anschluss nicht gefunden' });
+    const [status, antwort] = await reservierungAnlegen(sub, req.body, req.user.email, { technik: true });
+    res.status(status).json(antwort);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.delete('/api/isp/subscribers/:id/reservierungen/:rid', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const id = parseInt(req.params.id, 10), rid = parseInt(req.params.rid, 10);
+    if (!Number.isFinite(id) || !Number.isFinite(rid)) return res.status(400).json({ error: 'Ungültige ID' });
+    const [status, antwort] = await reservierungLoesen(id, rid, req.user.email);
+    res.status(status).json(antwort);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 app.get('/api/isp/subscribers/me', authMiddleware, async (req, res) => {
   try {
     const email = (req.user.email || '').toLowerCase();
@@ -25203,7 +25750,16 @@ app.get('/api/isp/subscribers/me', authMiddleware, async (req, res) => {
     // hinterlegt ist, bevor man sie aendert. Im NOC-Endpunkt steht sie
     // bewusst NICHT: der ist oeffentlich, und das Wandbild haengt im Haus.
     const macs = new Map(zeilen.map(z => [z.id, z.mac]));
-    res.json({ subscribers: bewerteAnschluesse(zeilen, sicht, { statisch: true })
+    const eigeneRes = await pool.query(
+      `SELECT id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung FROM isp_adress_reservierungen
+        WHERE subscriber_id = ANY($1::int[])`, [zeilen.map(z => z.id)]);
+    const eigene = new Map();
+    for (const e of eigeneRes.rows) {
+      if (!eigene.has(e.subscriber_id)) eigene.set(e.subscriber_id, []);
+      eigene.get(e.subscriber_id).push(e);
+    }
+    await fremdeUebernehmen(zeilen, sicht, eigene);
+    res.json({ subscribers: bewerteAnschluesse(zeilen, sicht, { statisch: true, eigene })
       .map(a => ({ ...a, mac: macs.get(a.id) || null })) });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -25244,7 +25800,7 @@ app.put('/api/isp/subscribers/:id', authMiddleware, async (req, res) => {
     if (oldQ.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const updates = []; const params = [];
     const push = (col, val) => { params.push(val); updates.push(`${col} = $${params.length}`); };
-    for (const col of ['status','anschluss_typ','switch_name','switch_port','vlan','bandbreite_down_mbps','bandbreite_up_mbps','mac_dot1x','eigenleistung_chf','eigenleistung_datum','notizen','port_profile_id','fixed_ip']) {
+    for (const col of ['status','anschluss_typ','switch_name','switch_port','vlan','bandbreite_down_mbps','bandbreite_up_mbps','mac_dot1x','eigenleistung_chf','eigenleistung_datum','notizen','port_profile_id','fixed_ip','gastnetz']) {
       if (b[col] !== undefined) push(col, b[col] === '' ? null : b[col]);
     }
     if (updates.length === 0) return res.status(400).json({ error: 'Keine Änderungen' });
@@ -26065,7 +26621,8 @@ app.post('/api/isp/vpn-accounts/:id/sperren', authMiddleware, async (req, res) =
   } catch (err) { res.status(err.status || 500).json({ error: fehlerFuerClient(err) }); }
 });
 
-// Protokoll: angesehene WLAN-Passwoerter und VPN-Konfigurationen, Sperren (Bereich 'isp').
+// Protokoll: angesehene WLAN-Passwoerter und VPN-Konfigurationen, Sperren und Aenderungen
+// (Middleware lib/isp-protokoll.js) — alles im Bereich 'isp'.
 app.get('/api/isp/protokoll', authMiddleware, async (req, res) => {
   try {
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
@@ -26205,13 +26762,31 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
                            WHERE LOWER(v.antragsteller_email) = $1
                               OR $1 = ANY(COALESCE(v.mitnutzer_emails, ARRAY[]::TEXT[]))
                            ORDER BY v.created_at DESC`, [email]);
+    // Fertige Einstellungen nur fuer genehmigte/ausgerollte Netze mit Subnetz,
+    // und nur aus dem, was wirklich in Antrag bzw. UniFi steht — nichts geraten.
+    const fertig = r.rows.some(v => ['approved', 'deployed'].includes(v.status) && v.subnet_v4);
+    const unifiNetzListe = fertig ? await unifiNetze() : [];
     const rows = r.rows.map(v => {
       const isOwner = (v.antragsteller_email || '').toLowerCase() === email;
       const isMitnutzer = (v.mitnutzer_emails || []).map(x => String(x).toLowerCase()).includes(email);
       // WLAN-Passwort eines fremden privaten Netzes steht nicht in der Liste: die Technik
       // holt es einzeln (GET …/:id/wlan-passwort), das steht dann im Protokoll (Befund R4).
       const pw = (isOwner || isMitnutzer) ? {} : { wlan_password: null };
-      return { ...v, ...pw, has_wlan_password: !!v.wlan_password, is_owner: isOwner, is_mitnutzer: isMitnutzer };
+      let einstellungen = null;
+      if (['approved', 'deployed'].includes(v.status) && v.subnet_v4) {
+        const un = antragNetz(v, unifiNetzListe);
+        const ua = netzAngaben(un, null);
+        const pr = parseInt(String(v.subnet_v4).split('/')[1], 10);
+        einstellungen = {
+          vlan: v.vlan_id || null, subnet: v.subnet_v4,
+          maske: maskeAusPraefix(pr),
+          gateway: v.dhcp_gateway ? String(v.dhcp_gateway).split('/')[0] : (ua ? ua.gateway : null),
+          dhcp_von: v.dhcp_range_from ? String(v.dhcp_range_from).split('/')[0] : null,
+          dhcp_bis: v.dhcp_range_to ? String(v.dhcp_range_to).split('/')[0] : null,
+          dns: ua ? ua.dns : null,
+        };
+      }
+      return { ...v, ...pw, einstellungen, has_wlan_password: !!v.wlan_password, is_owner: isOwner, is_mitnutzer: isMitnutzer };
     });
     res.json({ vlan_requests: rows, is_admin: istAdmin, nur_meine: istAdmin && !admin });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -26358,6 +26933,30 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
         if (used) return res.status(409).json({ error: `VLAN-ID ${b.vlan_id} ist bereits in UniFi konfiguriert` });
       } catch {}
     }
+    // Art subnet -> vlan bei einem ausgerollten Antrag (Stefan 14.12.2026):
+    // Geraete haengen dann direkt im VLAN, der Usernetz-Router faellt weg.
+    // Erst VLAN und Trunk vom Router nehmen, dann die Router-Felder leeren.
+    // UniFi-Netz und WLAN (PPSK) bleiben.
+    let artWechsel = null;
+    if (admin && v.kind === 'subnet' && b.kind === 'vlan' && v.assigned_router_id
+        && ['approved', 'deployed'].includes(v.status)) {
+      const rr = await pool.query('SELECT lxc_id, client_vlan_id, bezeichnung FROM isp_client_vlan_routers WHERE id = $1', [v.assigned_router_id]);
+      const router = rr.rows[0] || null;
+      artWechsel = { steps: [], errors: [] };
+      if (router && v.vlan_id) {
+        try { artWechsel.steps.push({ step: 'router_lxc', ok: true, detail: await routerApiCall(router.lxc_id, 'DELETE', `/vlans/${v.vlan_id}`) }); }
+        catch (e) { artWechsel.errors.push({ step: 'router_lxc', error: e.message }); }
+        try { artWechsel.steps.push({ step: 'pve_trunks', ok: true, detail: await pveRemoveTrunkFromRouter(router, v.vlan_id) }); }
+        catch (e) { artWechsel.errors.push({ step: 'pve_trunks', error: e.message }); }
+      }
+      if (artWechsel.errors.length) {
+        return res.status(502).json({ error: 'Router konnte nicht aufgeräumt werden — Art nicht geändert', art_wechsel: artWechsel });
+      }
+      for (const col of ['assigned_router_id', 'subnet_v4', 'dhcp_gateway', 'dhcp_range_from', 'dhcp_range_to']) {
+        if (b[col] === undefined) b[col] = '';
+      }
+      console.log(`[isp] Antrag ${id}: Art subnet -> vlan, Router ${v.assigned_router_id} aufgeraeumt durch ${email}`);
+    }
     for (const col of allowed) if (b[col] !== undefined) {
       if (col === 'mitnutzer_emails') {
         push(col, normalizeMitnutzerEmails(b[col], v.antragsteller_email));
@@ -26387,7 +26986,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
       const final = await pool.query('SELECT * FROM isp_vlan_requests WHERE id = $1', [id]);
       return res.json({ ...final.rows[0], provisioning });
     }
-    res.json(updated);
+    res.json(artWechsel ? { ...updated, art_wechsel: artWechsel } : updated);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -26660,7 +27259,21 @@ async function unifiCreateUserNetwork(v) {
   };
   const r = await unifiCall('POST', 'rest/networkconf', body);
   const created = (r.data || [])[0] || r;
+  // Gastnetz-Ports schliessen das neue Netz sofort aus.
+  gastnetzPortsNachziehen().catch(e => console.warn('[isp] Gastnetz-Ports nachziehen:', e.message));
   return created;
+}
+
+// Alle Anschluesse mit Gastnetz neu setzen (nach neuem UniFi-Netz).
+async function gastnetzPortsNachziehen() {
+  const r = await pool.query('SELECT id FROM isp_subscribers WHERE gastnetz AND switch_name IS NOT NULL AND switch_port IS NOT NULL');
+  let fehler = 0;
+  for (const { id } of r.rows) {
+    try { await portFreigabeNachziehen(id); }
+    catch (e) { fehler++; console.warn(`[isp] Gastnetz-Port ${id}:`, e.message); }
+  }
+  if (fehler) throw new Error(`${fehler} Gastnetz-Port(s) nicht nachgezogen`);
+  return r.rows.length;
 }
 
 // PPSK zur Rosenweg-WLAN hinzufügen, networkconf_id zeigt auf User-Netz.
@@ -26746,8 +27359,30 @@ async function pveRemoveTrunkFromRouter(router, userVlan) {
 }
 
 // Vollstaendiges Deprovisioning: Router-LXC API + Trunk + PPSK + UniFi-Network
+// UniFi-Netz eines Antrags: ueber die gespeicherte ID, sonst ueber das VLAN
+// (alte Mongo-IDs sind seit dem UniFi-Update ungueltig, Befund 14.12.2026).
+function antragNetz(v, netze) {
+  const liste = Array.isArray(netze) ? netze : [];
+  return (v.unifi_network_id && liste.find(n => n._id === v.unifi_network_id))
+    || (v.vlan_id ? liste.find(n => Number(n.vlan) === Number(v.vlan_id)) : null) || null;
+}
+// Aktuelle Netz-ID holen und in der DB nachfuehren. null = Netz gibt es nicht.
+async function antragNetzIdAktuell(v) {
+  const n = await unifiGet('rest/networkconf');
+  const netz = antragNetz(v, n.data || []);
+  const id = netz ? netz._id : null;
+  if (id && id !== v.unifi_network_id) {
+    await pool.query('UPDATE isp_vlan_requests SET unifi_network_id = $1, updated_at = NOW() WHERE id = $2', [id, v.id]);
+    console.log(`[isp] Antrag ${v.id}: UniFi-Netz-ID nachgefuehrt (${v.unifi_network_id} -> ${id})`);
+    v.unifi_network_id = id;
+  }
+  return id;
+}
+
 async function runDeprovisioning(v, router) {
   const result = { steps: [], errors: [] };
+  try { await antragNetzIdAktuell(v); }
+  catch (err) { result.errors.push({ step: 'unifi_network_id', error: err.message }); }
   // 1) Router-LXC-API: DELETE /vlans/<id>
   if (router && v.vlan_id) {
     try {
@@ -26993,9 +27628,13 @@ async function runProvisioning(id) {
   } : null;
   const result = { steps: [], errors: [] };
 
-  // 1) UniFi Network anlegen (falls noch nicht passiert)
+  // 1) UniFi Network anlegen (falls noch nicht passiert). Eine gespeicherte,
+  // aber veraltete ID wird ueber das VLAN aufgeloest, damit kein zweites
+  // Netz mit demselben VLAN entsteht.
   let unifiNetId = v.unifi_network_id;
-  if (!unifiNetId) {
+  try { unifiNetId = await antragNetzIdAktuell(v); }
+  catch (err) { result.errors.push({ step: 'unifi_network_id', error: err.message }); }
+  if (!unifiNetId && !result.errors.length) {
     try {
       const created = await unifiCreateUserNetwork(v);
       unifiNetId = created._id || created.id || null;
@@ -27004,7 +27643,7 @@ async function runProvisioning(id) {
     } catch (err) {
       result.errors.push({ step: 'unifi_network', error: err.message });
     }
-  } else {
+  } else if (unifiNetId) {
     result.steps.push({ step: 'unifi_network', ok: true, skipped: 'already_exists', unifi_network_id: unifiNetId });
   }
 
@@ -29512,36 +30151,28 @@ app.post('/api/isp/mail-relays/:id/recheck-dns', authMiddleware, async (req, res
     const v = e.rows[0];
     const isOwner = ispIstBesitzer(req, v);
     if (!isOwner && !ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Owner oder Admin' });
-    // Bei Mail-Relays prüfen wir MX statt A/AAAA
-    const dns = (await import('node:dns/promises')).default;
-    let mx = null;
-    try { mx = await dns.resolveMx(v.domain).catch(() => null); } catch {}
-    const target = ispResolveTarget();
-    // Exakter Vergleich: includes() liess z. B. public.rosenweg4303.ch.fremd.example gelten.
-    const erlaubteMx = [target.cname_target.toLowerCase(), 'pmg.rosenweg4303.ch'];
-    const matches = Array.isArray(mx) && mx.some(m => erlaubteMx.includes(String(m.exchange || '').toLowerCase().replace(/\.$/, '')));
-    // Nur ein Admin schaltet per MX-Pruefung frei. Beim Besitzer fuehrt eine
-    // passende MX nur von pending_dns zu pending_admin (Ziel-Host prueft Admin).
-    const status = v.approval_status || 'approved';
-    // Kunden-Ziele fuer IMAP/SMTPS gibt "MX pruefen" auch beim Admin nicht frei —
-    // die braucht die ausdrueckliche Freigabe (Genehmigen-Knopf), sonst wuerde
-    // ein Klick auf die MX-Pruefung ungesehene Weiterleitungen einschalten.
-    const kundenZiele = !!(v.imap_host || v.imap_sni_hostname || v.smtps_host || v.smtps_sni_hostname);
-    const upd = !matches
-      ? { last_dns_check_at: new Date() }
-      : ispIsAdmin(req) && (status === 'approved' || !kundenZiele)
-        ? { approval_status: 'approved', dns_verified_at: new Date(), last_dns_check_at: new Date(), active: true, approval_reason: 'MX zeigt auf PMG' }
-        : status === 'pending_dns' || ispIsAdmin(req)
-          ? { approval_status: 'pending_admin', dns_verified_at: new Date(), last_dns_check_at: new Date(), approval_reason: 'MX ok — Ziel wartet auf Admin-Freigabe' }
-          : { dns_verified_at: new Date(), last_dns_check_at: new Date() };
-    await pool.query(
-      `UPDATE isp_mail_relays SET approval_status=COALESCE($1,approval_status), dns_verified_at=COALESCE($2,dns_verified_at),
-         last_dns_check_at=$3, active=COALESCE($4,active), approval_reason=COALESCE($5,approval_reason) WHERE id=$6`,
-      [upd.approval_status, upd.dns_verified_at, upd.last_dns_check_at, upd.active, upd.approval_reason, id],
-    );
-    res.json({ mx, target, matches, updated: upd });
+    res.json(await mailRelayMxPruefen(v, { admin: ispIsAdmin(req) }));
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
+
+// MX-Pruefung eines Mail-Relays (Knopf «MX pruefen» und 5-Minuten-Lauf): MX statt A/AAAA,
+// Entscheidung in lib/mail-relay-mx.js. Nur ein Admin schaltet frei; sonst hebt eine passende
+// MX nur von pending_dns auf pending_admin (Ziel-Host prueft ein Admin).
+async function mailRelayMxPruefen(v, { admin = false } = {}) {
+  const dns = (await import('node:dns/promises')).default;
+  let mx = null;
+  try { mx = await dns.resolveMx(v.domain).catch(() => null); } catch {}
+  const target = ispResolveTarget();
+  const erwartet = [target.cname_target.toLowerCase(), ISP_PMG_HOSTNAME];
+  const matches = mailRelayMx.mxPasst(mx, erwartet);
+  const upd = mailRelayMx.mxAktualisierung(v, { matches, admin });
+  await pool.query(
+    `UPDATE isp_mail_relays SET approval_status=COALESCE($1,approval_status), dns_verified_at=COALESCE($2,dns_verified_at),
+       last_dns_check_at=$3, active=COALESCE($4,active), approval_reason=COALESCE($5,approval_reason) WHERE id=$6`,
+    [upd.approval_status, upd.dns_verified_at, upd.last_dns_check_at, upd.active, upd.approval_reason, v.id],
+  );
+  return { mx, target, erwartet: ISP_PMG_HOSTNAME, matches, updated: upd };
+}
 
 // === Mailboxes (DEPRECATED, isp_mail_relays nutzen) ===
 app.get('/api/isp/mailboxes', authMiddleware, async (req, res) => {
@@ -32021,6 +32652,14 @@ async function initDB() {
       CREATE INDEX IF NOT EXISTS idx_wohnungen_stweg ON wohnungen(stweg);
     `);
 
+    // Hausnummer und Einheit fuer den IPv4-Adressblock (lib/adressblock.js,
+    // docs/ip-zuordnung.md). Bewusst Spalten statt Code: die Zuteilung kann neu
+    // verteilt werden. NULL = noch nicht zugeteilt, dann wird nichts geraten.
+    await client.query(`
+      ALTER TABLE wohnungen ADD COLUMN IF NOT EXISTS haus INTEGER;
+      ALTER TABLE wohnungen ADD COLUMN IF NOT EXISTS einheit_nr INTEGER;
+    `);
+
     // Kontakte table for dynamic contacts per wohnung
     await client.query(`
       CREATE TABLE IF NOT EXISTS wohnungen_kontakte (
@@ -33073,6 +33712,26 @@ async function initDB() {
       );
       CREATE INDEX IF NOT EXISTS idx_isp_ip_wohnung ON isp_fixed_ips(wohnung_id) WHERE wohnung_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_isp_ip_service ON isp_fixed_ips(service_name) WHERE service_name IS NOT NULL;
+
+      -- Adressen, die Bewohner sich im eigenen Adressblock selbst reservieren.
+      -- Die DB fuehrt Buch, damit jeder nur seine eigenen wieder loesen kann
+      -- und nie eine, die die Technik in UniFi gesetzt hat. UNIQUE(ip) ist
+      -- zugleich die Sperre gegen doppeltes Vergeben bei gleichzeitigen Anfragen.
+      CREATE TABLE IF NOT EXISTS isp_adress_reservierungen (
+        id SERIAL PRIMARY KEY,
+        subscriber_id INTEGER NOT NULL REFERENCES isp_subscribers(id) ON DELETE CASCADE,
+        ip INET NOT NULL UNIQUE,
+        mac VARCHAR(17) NOT NULL,
+        bezeichnung VARCHAR(80) NOT NULL,
+        erstellt_von VARCHAR(255),
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_isp_adressres_sub ON isp_adress_reservierungen(subscriber_id);
+      -- Steht das Geraet an der Dose des Anschlusses? Nur dann kommt seine MAC
+      -- auf die Freigabeliste des Ports (und schaltet die Sperre ein).
+      ALTER TABLE isp_adress_reservierungen ADD COLUMN IF NOT EXISTS port_freigabe BOOLEAN NOT NULL DEFAULT TRUE;
+      -- Gastnetz Rosenweg (VLAN 8) getaggt an der Dose zuschalten (Stefan 14.12.2026)
+      ALTER TABLE isp_subscribers ADD COLUMN IF NOT EXISTS gastnetz BOOLEAN NOT NULL DEFAULT FALSE;
 
       -- VPN-Konten pro User (Authentik-email-basiert).
       -- Backend kann WireGuard, Netbird, Tailscale o.ae. sein.

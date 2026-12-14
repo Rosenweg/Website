@@ -7,12 +7,13 @@ import hashlib
 # SHA-256 des Rosenweg-Release-Zertifikats (alle Rosenweg-Apps)
 SIGNATUR_SHA256 = "7b3bac26e82b6103546b96861dcf1bb89b3239424ff11fdf684975cf78c5a5ae"
 
-# Fremde Apps im Katalog der geteilten Telefone (Stefan 11.12.2026: WhatsApp fuer die Technik).
+# Fremde Apps im Katalog der geteilten Telefone, die eine CI automatisch aktuell haelt.
 # Paket -> SHA-256 des Signer-Zertifikats des Herstellers. Nur diese fremden Pakete nimmt die
 # Anlage von der CI an (POST /api/apps/fremd/<paket>), und nur mit genau dieser Signatur.
-FREMDE_SIGNATUREN = {
-    "com.whatsapp": "3987d043d10aefaf5a8710b3671418fe57e0e19b653c9df82558feb5ffce5d44",
-}
+# Leer seit 12.12.2026: WhatsApp (com.whatsapp, ab 11.12.2026) ist wieder aus dem Katalog
+# (Stefan: "whatsapp muss noch von den telefonen weg"), der Workflow fremd-apk.yml ist entfernt.
+# WhatsApp Business auf dem Haupttelefon 2104 steht ohne APK im Katalog (von Hand installiert).
+FREMDE_SIGNATUREN = {}
 
 
 def signatur_soll(paket):

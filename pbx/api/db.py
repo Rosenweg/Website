@@ -111,7 +111,8 @@ CREATE TABLE IF NOT EXISTS telefon_sitzungen (
 CREATE TABLE IF NOT EXISTS telefon_boot (
     ext          TEXT PRIMARY KEY,
     boot         TEXT NOT NULL,
-    gesehen      TEXT NOT NULL DEFAULT (datetime('now'))
+    gesehen      TEXT NOT NULL DEFAULT (datetime('now')),
+    sdk          INTEGER          -- Android-API (Header X-Rosenweg-Android); < 30: adb ueber WLAN nur per USB
 );
 
 -- App-Katalog der geteilten Telefone. art='apk': das Geraet installiert die
@@ -278,7 +279,12 @@ CREATE TABLE IF NOT EXISTS telefon_wartung (
     ext            TEXT PRIMARY KEY,
     wlan_debug_bis INTEGER NOT NULL DEFAULT 0,   -- epoch Sekunden, 0 = aus
     durch          TEXT,
-    geaendert      TEXT NOT NULL DEFAULT (datetime('now'))
+    geaendert      TEXT NOT NULL DEFAULT (datetime('now')),
+    -- Neustart aus der Ferne (Stefan 13.12.2026): Auftragszeit (epoch s, 0 = keiner), wer, und der
+    -- Boot-Zaehler beim Auftrag - meldet das Telefon einen anderen Boot, ist der Auftrag erledigt
+    neustart_auftrag INTEGER NOT NULL DEFAULT 0,
+    neustart_durch   TEXT,
+    neustart_boot    TEXT
 );
 
 -- Debug-Port der geteilten Telefone (Stefan 25.11.2026: "adb via Geraet stabiler"): Rosenweg Geraet
@@ -569,6 +575,16 @@ def init_db():
         # Nextcloud-Zugang nach dem Abmelden: bleibt, bis das Telefon alles hochgeladen hat (max. 24 h)
         if "abgemeldet_at" not in [r[1] for r in conn.execute("PRAGMA table_info(telefon_nextcloud)")]:
             conn.execute("ALTER TABLE telefon_nextcloud ADD COLUMN abgemeldet_at TEXT")
+        # Neustart aus der Ferne und Android-Version der geteilten Telefone (13.12.2026)
+        spalten = [r[1] for r in conn.execute("PRAGMA table_info(telefon_wartung)")]
+        if "neustart_auftrag" not in spalten:
+            conn.execute("ALTER TABLE telefon_wartung ADD COLUMN neustart_auftrag INTEGER NOT NULL DEFAULT 0")
+        if "neustart_durch" not in spalten:
+            conn.execute("ALTER TABLE telefon_wartung ADD COLUMN neustart_durch TEXT")
+        if "neustart_boot" not in spalten:
+            conn.execute("ALTER TABLE telefon_wartung ADD COLUMN neustart_boot TEXT")
+        if "sdk" not in [r[1] for r in conn.execute("PRAGMA table_info(telefon_boot)")]:
+            conn.execute("ALTER TABLE telefon_boot ADD COLUMN sdk INTEGER")
         if "immer" not in [r[1] for r in conn.execute("PRAGMA table_info(telefon_apps)")]:
             conn.execute("ALTER TABLE telefon_apps ADD COLUMN immer INTEGER NOT NULL DEFAULT 0")
         # weiterlaufen=1: bleibt abgemeldet eingeblendet und laeuft im Hintergrund weiter, ist aber
@@ -578,6 +594,10 @@ def init_db():
             conn.execute("ALTER TABLE telefon_apps ADD COLUMN weiterlaufen INTEGER NOT NULL DEFAULT 0")
         # Version der APK (fuer die Downloads auf der Apps-Seite und den Updater der Apps)
         spalten = [r[1] for r in conn.execute("PRAGMA table_info(telefon_apps)")]
+        # Symbol einer Web-App auf dem Telefon (Rosenweg-Stil, Zeichen ins Geraet eingebaut):
+        # portal, mail, dateien, messenger, webseite, rosenweg; leer = nach Paket (13.12.2026)
+        if "symbol" not in spalten:
+            conn.execute("ALTER TABLE telefon_apps ADD COLUMN symbol TEXT NOT NULL DEFAULT ''")
         if "version_code" not in spalten:
             conn.execute("ALTER TABLE telefon_apps ADD COLUMN version_code INTEGER")
         if "version_name" not in spalten:
