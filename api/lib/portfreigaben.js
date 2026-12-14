@@ -397,7 +397,14 @@ function udmPolicySoll(freigaben, zonenInfo) {
   return aus.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function istEigen(x) { return !!x && typeof x.name === 'string' && x.name.startsWith(PRAEFIX) && !/juro/i.test(x.name); }
+// Die UDM legt zu jeder Policy mit create_allow_respond selbst eine Antwortregel
+// «… (Return)» an (predefined, origin_id = unsere Policy). Die gehoert der UDM:
+// sie verschwindet mit der Hauptregel und laesst sich nicht einzeln loeschen
+// (404 FirewallPolicyNotFound) -- also nie als eigenen Eintrag behandeln.
+function istUdmAntwortregel(x) { return !!x && (x.predefined === true || !!x.origin_id); }
+function istEigen(x) {
+  return !!x && typeof x.name === 'string' && x.name.startsWith(PRAEFIX) && !/juro/i.test(x.name) && !istUdmAntwortregel(x);
+}
 
 function policyGleich(a, b) {
   const s = (x) => JSON.stringify([x.enabled !== false, x.action, x.ip_version, x.protocol,

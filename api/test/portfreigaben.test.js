@@ -171,6 +171,17 @@ test('UDM-Plan: nur eigene Eintraege, nie Juro oder fremde', () => {
   assert.deepEqual(pf.fremdePortBereiche(ist), [[10000, 10100], [9001, 9001]]);
 });
 
+test('UDM-Plan: Antwortregeln (Return) der UDM nie loeschen oder aendern', () => {
+  const ist = [
+    { _id: 'h', name: 'Rosenweg Portfreigabe: Rosenweg 1 → Rosenweg 9 tcp 443', predefined: false, action: 'ALLOW' },
+    { _id: 'hr', name: 'Rosenweg Portfreigabe: Rosenweg 1 → Rosenweg 9 tcp 443 (Return)', predefined: true, origin_id: 'h', action: 'ALLOW' },
+  ];
+  assert.equal(pf.istEigen(ist[0]), true);
+  assert.equal(pf.istEigen(ist[1]), false);
+  const plan = pf.udmPlan(ist, [], () => false);
+  assert.deepEqual(plan.loeschen, ['h']);
+});
+
 // Gemockte Network-API: zeichnet alle Aufrufe auf.
 function udmAttrappe({ policies = [], portforwards = [], fehlerBei = null } = {}) {
   const aufrufe = [];
