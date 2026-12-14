@@ -211,16 +211,39 @@ die auf der UDM schon für anderes weitergeleitet sind (5060/5061, 8883,
 CT). Ein direktes Gerät mit Umfang «nur im GBT» braucht keine Nummer (es ist
 unter seiner eigenen Adresse erreichbar).
 
-**Umfang:** `gbt` (nur aus dem Rosenweg-Netz: IPv4 `100.64.0.0/10`, IPv6
-`2a02:16a:1400::/48`) oder `internet` (schliesst GBT ein).
+**Umfang:** `gbt` (nur aus dem Rosenweg-Netz) oder `internet` (aus dem Internet
+und zusätzlich aus den gewählten Häusern).
+
+**Quell-Häuser** (Entscheid Stefan 14.12.2026, Spalte `quell_haeuser INTEGER[]`,
+`0` = Kooperation/RK): aus welchen Häusern des GBT zugegriffen werden darf.
+Wählbar sind die Häuser, die es gibt (`api/lib/haeuser.js`: 1, 2, 4, 5, 6, 8, 9,
+10, 12, 13, 14, 16, 17, 18) und RK; Vorgabe in der UI alle. Bei `gbt` mindestens
+eines, bei `internet` darf die Liste leer sein (dann nur aus dem Internet).
+Bestand ohne Wert = alle (beim Start gesetzt, Code behandelt NULL ebenso). Gilt
+für IPv4 und IPv6. Die Technik sieht die Wahl beim Bewilligen und kann sie
+anpassen (`POST …/:id/bewilligen` mit `quell_haeuser`). Geräte im selben
+Haus-Client-Netz wie ein direktes Gerät erreichen es immer (Layer 2, ohne UDM).
+
+| Wo | Quelle eines Hauses `h` |
+|---|---|
+| UDM | Zone mit dem Client-Netz VLAN `h*10+9` (RK: VLAN 9 → «Rosenweg Kooperation»). Live gelesen 14.12.2026: je Haus eine Zone «Rosenweg <h>», darin auch Technik/Dienste/Kameras des Hauses — die UDM filtert also je Haus (Zone), nicht je Netz. Hat ein gewähltes Haus keine Zone, fällt es weg (nie offener). |
+| Router-CT IPv4 | Haus-Client-Netz `100.64.<h*10+9>.0/24` (RK `100.64.9.0/24`); Usernetze kommen per SNAT von ihrer `.n0`, die darin liegt. Technik-/Dienste-Netze nicht (dort wohnt niemand). |
+| Router-CT IPv6 | `/64` des Haus-Client-Netzes (per PD, aus den UniFi-Clients wie beim IPv6-Besitznachweis) **und** das Usernetz-`/60` des Hauses `2a02:16a:1400:f<HH>0::/60` (RK `f000::/60`). Ist das `/64` unbekannt, ist das Haus für IPv6 zu (fail-closed, nur das `/60` offen) und die Freigabe zeigt einen Hinweis (Spalte `hinweis`). |
 
 **Usernetz (im Router-CT, nft-Tabelle `inet rosenweg`, Kommentare `pf-<vlan>-<id>-…`):**
 
 - `nat_pre`: `iifname "eth0" ip daddr <.n0> <proto> dport <öff.> dnat ip to <Gerät>:<Port>`.
   `raw_pre` setzt für Ziel `.n0` schon `ct zone n`, `mangle_pre` die Marke `n`,
   damit führt das Routing in die VRF-Tabelle `1000+n`.
-- `forward`: `ct zone n ct status dnat ct state new [ip saddr 100.64.0.0/10] ip daddr <Gerät> <proto> dport <Port> accept`.
-- IPv6 (ohne NAT): `forward … ct state new [ip6 saddr 2a02:16a:1400::/48] ip6 daddr <Gerät-IPv6> <proto> dport <Port> accept`.
+- `forward`: `ct zone n ct status dnat ct state new ip saddr { <Quellnetze> } ip daddr <Gerät> <proto> dport <Port> accept`
+  (Tag `fwd-haus-<proto>`); bei `internet` zusätzlich `ip saddr != 100.64.0.0/10 …` (Tag `fwd-<proto>`).
+- IPv6 (ohne NAT): `forward … ct state new ip6 saddr { <Quellnetze v6> } ip6 daddr <Gerät-IPv6> <proto> dport <Port> accept`,
+  bei `internet` zusätzlich `ip6 saddr != 2a02:16a:1400::/48 …`.
+- Die Kern-API schickt je Freigabe `quellen_v4`/`quellen_v6` (der CT prüft: nur
+  Netzadressen im GBT bzw. Rosenweg-/48). Ohne diese Felder (alte Zustandsdatei)
+  gilt wie früher das ganze GBT. Der CT meldet `quellen: true` (GET und PUT); fehlt
+  das, bricht die Kern-API ab («router-api im CT ist zu alt») — darum zuerst
+  router-api ausrollen.
 - Antworten über die bestehenden Regeln (`un-<vlan>-fwd-aus`, Conntrack).
 - Die Kern-API schickt je VLAN immer die **ganze** Soll-Liste; der CT ersetzt
   alle `pf-<vlan>-…` in **einer** `nft -f`-Transaktion (scheitert sie, bleibt
@@ -248,13 +271,13 @@ löschen, dann ändern, dann anlegen):
   «Rosenweg 9 → Rosenweg 9» (Internal All) nichts offen. Darum braucht auch ein
   **direktes Gerät mit Umfang gbt** eine Regel: sonst ist es nur im eigenen
   Client-Netz (ohne die UDM) erreichbar.
-- **Firewall-Policies** (`v2 …/firewall-policies`): Quelle = jede Zone «Rosenweg …»
-  (Häuser + Kooperation), Ziel = Zone des Haus-Client-Netzes (VLAN `haus*10+9`),
+- **Firewall-Policies** (`v2 …/firewall-policies`): Quelle = die Zonen der
+  gewählten Quell-Häuser (siehe oben), Ziel = Zone des Haus-Client-Netzes (VLAN `haus*10+9`),
   `matching_target IP`, Port `SPECIFIC`. IPv4: `.n0`:<öff. Port> (Usernetz) bzw.
   Gerät:<Port>. IPv6: Gerät:<Port>, bei `internet` zusätzlich aus `External`. Je
   Quelle/Ziel/Protokoll und genau gleicher Portmenge eine Policy mit allen
-  Adressen, die genau diese Ports haben — Adressen × Ports ist so nie mehr als
-  freigegeben. Name `Rosenweg Portfreigabe: <Quelle> → <Ziel> <proto> <ports>`.
+  Adressen, die genau diese Ports haben — Adressen × Ports ist so je Quelle nie
+  mehr als freigegeben. Name `Rosenweg Portfreigabe: <Quelle> → <Ziel> <proto> <ports>`.
 - **Portweiterleitung** (`rest/portforward`, nur `internet`, IPv4): WAN:<öff.> →
   `.n0`:<öff.> (Usernetz) bzw. Gerät:<Port>; Felder wie die bestehenden
   Weiterleitungen (`pfwd_interface all`, `wan`+`wan2`). Die UDM legt dazu selbst
@@ -272,6 +295,12 @@ nichts über Adressen von Geräten, die offline sind. Bei jedem Abgleich
 da, Kennung passt zur MAC, /64 falls bekannt); bei Widerspruch wird die Freigabe
 deaktiviert (`fehler`) und geschlossen. Bei Usernetzen muss die IPv6 im /64 des
 Usernetzes liegen (der CT prüft das ebenfalls).
+
+**Stündlicher Abgleich** (und Knopf «Abgleich»): UDM und alle Router-CTs mit
+Usernetz-Freigaben werden auf den DB-Stand gebracht, inklusive Häuserwahl. Die
+Haus-/64 können per PD wechseln; stündlich wird ein CT nur gesetzt, wenn seine
+gespeicherte Liste abweicht, und gar nicht, wenn UniFi gerade keine Netze liefert
+(sonst gingen alle Haus-/64 kurz zu).
 
 **Fail-closed:** Einrichten = erst Router-CT (atomar), dann UDM; scheitert ein
 Schritt, werden beide auf die bisherigen aktiven Freigaben zurückgesetzt, Status

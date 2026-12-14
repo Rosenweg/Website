@@ -701,9 +701,14 @@ function vrfVollstaendig(p) {
 //             (raw_pre hat fuer daddr .n0 schon ct zone n gesetzt, mangle_pre die
 //             Marke n -> Routing in die VRF-Tabelle 1000+n)
 //   forward:  neue, per DNAT umgeleitete Verbindungen zum Geraet:<Port> in Zone n;
-//             gbt nur aus 100.64.0.0/10, internet von ueberall (die UDM leitet
-//             dann WAN:<oeff.> -> .n0:<oeff.> weiter; die Quelle bleibt erhalten)
-//   IPv6:     forward neu zu <ip6>:<Port>; gbt nur aus 2a02:16a:1400::/48
+//             gbt nur aus den Netzen der gewaehlten Haeuser (quellen_v4), internet
+//             von ausserhalb 100.64.0.0/10 (die UDM leitet WAN:<oeff.> ->
+//             .n0:<oeff.> weiter; die Quelle bleibt erhalten) und aus quellen_v4
+//   IPv6:     forward neu zu <ip6>:<Port>; gbt nur aus quellen_v6, internet von
+//             ausserhalb 2a02:16a:1400::/48 und aus quellen_v6
+//   Ohne quellen_v4/quellen_v6 (alte Kern-API, alte Zustandsdatei): wie zuvor
+//             das ganze GBT. Die Kern-API schickt sie immer und verlangt in der
+//             Antwort quellen: true (sonst gilt der CT als zu alt).
 // Antworten laufen ueber die bestehenden Regeln (un-<vlan>-fwd-aus / -fwd6-aus,
 // Rueckuebersetzung per Conntrack). Kommentare pf-<vlan>-<id>-…; Zustand in
 // PF_DIR/<vlan>.json, beim Start und nach jedem addVlan neu angewandt.
@@ -711,6 +716,47 @@ const PF_DIR = '/etc/rosenweg-router-api/portfreigaben';
 const PF_MAX = 200;
 const PF_GBT_V4 = '100.64.0.0/10';
 const PF_GBT_V6 = '2a02:16a:1400::/48';
+const PF_QUELLEN_MAX = 64;
+
+// Quellnetze einer Freigabe pruefen (landen in nft-Regeln): IPv4-CIDR in
+// 100.64.0.0/10, IPv6-CIDR im Rosenweg-/48, Netzadresse (Host-Teil 0).
+// undefined/null -> null (altes Format). Rueckgabe kanonisch, ohne Doppel.
+function pfQuellen4(l) {
+  if (l === undefined || l === null) return null;
+  if (!Array.isArray(l) || l.length > PF_QUELLEN_MAX) throw new Error(`quellen_v4 muss eine Liste (hoechstens ${PF_QUELLEN_MAX}) sein`);
+  const gbt = netzVon('100.64.0.0', 10);
+  const aus = [];
+  for (const x of l) {
+    const m = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(String(x));
+    if (!m || !net.isIPv4(m[1]) || Number(m[2]) < 10 || Number(m[2]) > 32) throw new Error(`quellen_v4: ${String(x).slice(0, 50)} ist kein IPv4-Netz`);
+    const n = netzVon(m[1], Number(m[2]));
+    if (n.netz !== m[1]) throw new Error(`quellen_v4: ${m[0]} ist keine Netzadresse`);
+    if (!imNetz(n.netz, gbt) || !imNetz(zahlZuIp(n.ende), gbt)) throw new Error(`quellen_v4: ${m[0]} liegt nicht in 100.64.0.0/10`);
+    if (!aus.includes(n.cidr)) aus.push(n.cidr);
+  }
+  return aus;
+}
+function pfQuellen6(l) {
+  if (l === undefined || l === null) return null;
+  if (!Array.isArray(l) || l.length > PF_QUELLEN_MAX) throw new Error(`quellen_v6 muss eine Liste (hoechstens ${PF_QUELLEN_MAX}) sein`);
+  const aus = [];
+  for (const x of l) {
+    const m = /^([0-9a-fA-F:]+)\/(\d{1,3})$/.exec(String(x));
+    const h = m ? v6Hextets(m[1]) : null;
+    const len = m ? Number(m[2]) : 0;
+    if (!h || h.length !== 8 || h.some(y => !Number.isInteger(y) || y < 0 || y > 0xffff) || len < 48 || len > 128) {
+      throw new Error(`quellen_v6: ${String(x).slice(0, 60)} ist kein IPv6-Netz`);
+    }
+    if (h[0] !== 0x2a02 || h[1] !== 0x016a || h[2] !== 0x1400) throw new Error(`quellen_v6: ${m[0]} liegt nicht in ${PF_GBT_V6}`);
+    for (let i = 0; i < 8; i++) {
+      const frei = Math.min(16, Math.max(0, (i + 1) * 16 - len));   // Host-Bits in diesem Hextet
+      if (frei && (h[i] & ((1 << frei) - 1))) throw new Error(`quellen_v6: ${m[0]} ist keine Netzadresse`);
+    }
+    const c = `${h.map(y => y.toString(16)).join(':')}/${len}`;
+    if (!aus.includes(c)) aus.push(c);
+  }
+  return aus;
+}
 
 function pfPort(v, was) {
   const n = Number(v);
@@ -746,6 +792,9 @@ function portfreigabenPruefen(liste, z) {
       belegt.push(`${p}/${oeffentlicher_port}`);
     }
     const aus = { id, oeffentlicher_port, ziel_ip: f.ziel_ip, ziel_port, protokoll: f.protokoll, umfang: f.umfang };
+    const q4 = pfQuellen4(f.quellen_v4), q6 = pfQuellen6(f.quellen_v6);
+    if ((q4 === null) !== (q6 === null)) throw new Error('quellen_v4 und quellen_v6 nur zusammen');
+    if (q4 !== null) { aus.quellen_v4 = q4; aus.quellen_v6 = q6; }
     if (f.ziel_ip6 !== undefined && f.ziel_ip6 !== null && f.ziel_ip6 !== '') {
       if (!z.prefix6) throw new Error('ziel_ip6 nur, wenn das Usernetz IPv6 hat');
       const h = v6Hextets(f.ziel_ip6), p = v6Hextets(z.prefix6.replace(/\/64$/, ''));
@@ -764,13 +813,26 @@ function pfRegeln(z, liste) {
   const v = Number(z.vlan), iface = `eth0.${v}`;
   const { zone } = vrfNamen(z.einheit);
   const r = [];
+  const menge = (l) => `{ ${l.join(', ')} }`;
   for (const f of liste) {
     const gbt = f.umfang === 'gbt';
+    const mitQuellen = Array.isArray(f.quellen_v4);
     for (const p of f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll]) {
       r.push(['nat_pre', `iifname "eth0" ip daddr ${z.ausgang} ${p} dport ${f.oeffentlicher_port} dnat ip to ${f.ziel_ip}:${f.ziel_port}`, pfTag(v, f.id, `dnat-${p}`)]);
-      r.push(['forward', `iifname "eth0" oifname "${iface}" ct zone ${zone} ct status dnat ct state new ${gbt ? `ip saddr ${PF_GBT_V4} ` : ''}ip daddr ${f.ziel_ip} ${p} dport ${f.ziel_port} accept`, pfTag(v, f.id, `fwd-${p}`)]);
+      const fwd4 = (quelle, teil) => r.push(['forward', `iifname "eth0" oifname "${iface}" ct zone ${zone} ct status dnat ct state new ${quelle}ip daddr ${f.ziel_ip} ${p} dport ${f.ziel_port} accept`, pfTag(v, f.id, teil)]);
+      const fwd6 = (quelle, teil) => r.push(['forward', `iifname "eth0" oifname "${iface}" ct state new ${quelle}ip6 daddr ${f.ziel_ip6} ${p} dport ${f.ziel_port} accept`, pfTag(v, f.id, teil)]);
+      if (!mitQuellen) {
+        // altes Format: gbt = ganzes GBT, internet = von ueberall
+        fwd4(gbt ? `ip saddr ${PF_GBT_V4} ` : '', `fwd-${p}`);
+        if (f.ziel_ip6) fwd6(gbt ? `ip6 saddr ${PF_GBT_V6} ` : '', `fwd6-${p}`);
+        continue;
+      }
+      // internet: alles ausserhalb des GBT; dazu (beide Umfaenge) die gewaehlten Haeuser
+      if (!gbt) fwd4(`ip saddr != ${PF_GBT_V4} `, `fwd-${p}`);
+      if (f.quellen_v4.length) fwd4(`ip saddr ${menge(f.quellen_v4)} `, `fwd-haus-${p}`);
       if (f.ziel_ip6) {
-        r.push(['forward', `iifname "eth0" oifname "${iface}" ct state new ${gbt ? `ip6 saddr ${PF_GBT_V6} ` : ''}ip6 daddr ${f.ziel_ip6} ${p} dport ${f.ziel_port} accept`, pfTag(v, f.id, `fwd6-${p}`)]);
+        if (!gbt) fwd6(`ip6 saddr != ${PF_GBT_V6} `, `fwd6-${p}`);
+        if (f.quellen_v6.length) fwd6(`ip6 saddr ${menge(f.quellen_v6)} `, `fwd6-haus-${p}`);
       }
     }
   }
@@ -833,7 +895,7 @@ function portfreigabenAnwenden(vlan, liste, { speichern = true } = {}) {
     if (soll.length) fs.renameSync(tmp, datei);
     else { try { fs.unlinkSync(tmp); } catch {} pfZustandLoeschen(vlan); }
   }
-  return { ok: true, vlan, freigaben: soll.length, entfernt: alt.length, regeln: pfRegeln(z, soll).length };
+  return { ok: true, vlan, freigaben: soll.length, entfernt: alt.length, regeln: pfRegeln(z, soll).length, quellen: true };
 }
 
 // Nach addVlan (Start, Provisioning): gespeicherte Freigaben wieder setzen, aber
@@ -1165,5 +1227,5 @@ module.exports = {
   dnsmasqVrfConf, dnsmasqAltConf, altRegeln, altRegelnVeraltet, regelnFinden, vlanSuchtexte, einheitSuchtexte, netzVon,
   prefix6Pruefen, gateway6, eth0V6Parsen, v6Befehle, v6AbbauBefehle, v6Suchtexte, dnsmasqRaZeilen, SYSCTL_INHALT,
   macParsen, macPruefen, eui64LinkLocal, raSchutzBefehle, raSchutzTag,
-  portfreigabenPruefen, pfRegeln, pfSkript, pfSuchtexte, pfTag, pfBindung, pfBindungGleich,
+  portfreigabenPruefen, pfQuellen4, pfQuellen6, pfRegeln, pfSkript, pfSuchtexte, pfTag, pfBindung, pfBindungGleich,
 };

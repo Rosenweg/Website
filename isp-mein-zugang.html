@@ -549,7 +549,7 @@
           <div>
             <span class="text-xs ${farbe} px-2 py-0.5 rounded">${esc(text)}</span>
             <strong class="ml-2 text-sm">${esc(f.bezeichnung)}</strong>
-            <span class="ml-2 text-xs text-gray-500">${ziel} · ${f.umfang === 'internet' ? 'aus dem Internet' : 'nur im GBT'}</span>
+            <span class="ml-2 text-xs text-gray-500">${ziel} · ${f.umfang === 'internet' ? 'aus dem Internet' : 'nur im GBT'} · aus ${esc(f.quell_text || 'alle Häuser')}</span>
           </div>
           <button onclick="pfLoeschen(${Number(f.id)})" class="text-xs text-red-600 hover:underline">${f.status === 'aktiv' ? 'Löschen (sofort zu)' : 'Löschen'}</button>
         </div>
@@ -557,8 +557,27 @@
         ${wege}
         ${f.ablehnung_grund ? `<p class="text-xs text-red-700 mt-1">Ablehnung: ${esc(f.ablehnung_grund)}</p>` : ''}
         ${f.fehler ? `<p class="text-xs text-rose-700 mt-1">${esc(f.fehler)}</p>` : ''}
+        ${f.hinweis ? `<p class="text-xs text-amber-700 mt-1">${esc(f.hinweis)}</p>` : ''}
       </div>`;
     }).join('');
+  }
+  // Haeuser-Auswahl (aus welchen Haeusern des GBT): Checkboxen, 0 = Kooperation (RK).
+  function pfHausName(h) { return Number(h) === 0 ? 'RK' : String(h); }
+  function pfHaeuserHtml(gewaehlt) {
+    const alle = pfDaten.haeuser || [];
+    const an = new Set((gewaehlt || alle).map(Number));
+    return `<div class="flex flex-wrap gap-x-3 gap-y-1">${alle.map(h =>
+      `<label class="inline-flex items-center gap-1 text-xs"><input type="checkbox" data-pf-haus value="${Number(h)}"${an.has(Number(h)) ? ' checked' : ''}>${Number(h) === 0 ? 'Kooperation (RK)' : 'Haus ' + Number(h)}</label>`).join('')}</div>
+      <div class="flex gap-3 mt-1 text-xs"><button type="button" class="text-indigo-700 hover:underline" onclick="pfHaeuserAlle(true)">alle</button>
+        <button type="button" class="text-indigo-700 hover:underline" onclick="pfHaeuserAlle(false)">keine</button></div>`;
+  }
+  function pfHaeuserAlle(an) { document.querySelectorAll('[data-pf-haus]').forEach(c => { c.checked = an; }); }
+  function pfHaeuserWerte() { return [...document.querySelectorAll('[data-pf-haus]')].filter(c => c.checked).map(c => Number(c.value)); }
+  function pfUmfangWechsel() {
+    const i = document.getElementById('pf-umfang')?.value === 'internet';
+    document.getElementById('pf-haeuser-titel').textContent = i
+      ? 'Zusätzlich aus diesen Häusern im GBT (ohne Haken: nur aus dem Internet)'
+      : 'Aus welchen Häusern im GBT (mindestens eines)';
   }
   // Ziel-Auswahl: «a:<anschluss>:<ip>» fuer reservierte Geraete, «u:<antrag>» fuer Usernetze.
   function pfDialog() {
@@ -585,10 +604,13 @@
               <select id="pf-proto" class="w-full border rounded px-2 py-1"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="beide">TCP + UDP</option></select></div>
           </div>
           <div><label class="block text-xs font-medium text-gray-700">Erreichbar</label>
-            <select id="pf-umfang" class="w-full border rounded px-2 py-1">
+            <select id="pf-umfang" class="w-full border rounded px-2 py-1" onchange="pfUmfangWechsel()">
               <option value="gbt">nur im GBT (Rosenweg-Netz)</option>
-              <option value="internet">aus dem Internet (schliesst das GBT ein)</option>
+              <option value="internet">aus dem Internet (und aus den gewählten Häusern)</option>
             </select></div>
+          <div><label id="pf-haeuser-titel" class="block text-xs font-medium text-gray-700"></label>
+            ${pfHaeuserHtml()}
+            <p class="text-[11px] text-gray-500 mt-0.5">Gilt für IPv4 und IPv6. Geräte im selben Haus-Netz wie dein Gerät erreichen es direkt, ohne Router dazwischen.</p></div>
           <div><label class="block text-xs font-medium text-gray-700">IPv6-Adresse des Geräts <span class="text-gray-400">(optional; gleiche Freigabe für IPv6)</span></label>
             <input id="pf-ip6" list="pf-ip6-vorschlaege" class="w-full border rounded px-2 py-1 font-mono text-xs" placeholder="2a02:16a:1400:…" autocomplete="off" spellcheck="false">
             <datalist id="pf-ip6-vorschlaege"></datalist>
@@ -604,6 +626,7 @@
       </div></div>`;
     document.body.insertAdjacentHTML('beforeend', html);
     pfZielWechsel();
+    pfUmfangWechsel();
   }
   function pfZielWechsel() {
     const wert = document.getElementById('pf-ziel')?.value || '';
@@ -629,11 +652,13 @@
     const fehler = document.getElementById('pf-fehler');
     const [art, id, ip] = (document.getElementById('pf-ziel')?.value || '').split(':');
     if (!art) { fehler.textContent = 'Bitte ein Gerät oder Usernetz wählen.'; return; }
+    if (document.getElementById('pf-umfang').value === 'gbt' && !pfHaeuserWerte().length) { fehler.textContent = 'Mindestens ein Haus wählen.'; return; }
     const body = {
       ...(art === 'u' ? { vlan_request_id: Number(id), ziel_ip: document.getElementById('pf-ip').value.trim() } : { subscriber_id: Number(id), ziel_ip: ip }),
       ziel_port: document.getElementById('pf-port').value.trim(),
       protokoll: document.getElementById('pf-proto').value,
       umfang: document.getElementById('pf-umfang').value,
+      quell_haeuser: pfHaeuserWerte(),
       ziel_ip6: document.getElementById('pf-ip6').value.trim() || null,
       bezeichnung: document.getElementById('pf-bez').value.trim(),
     };

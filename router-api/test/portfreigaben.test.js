@@ -97,3 +97,40 @@ test('Gespeicherte Freigaben gelten nur fuer dasselbe Usernetz (Bindung)', () =>
   assert.equal(r.pfBindungGleich(b, { ...Z, einheit: undefined, ausgang: undefined }), false, 'kein VRF mehr');
   assert.equal(r.pfBindungGleich(undefined, Z), false, 'altes Format ohne Bindung');
 });
+
+test('Quellnetze pruefen: nur Netze im GBT, Netzadresse, kanonisch', () => {
+  assert.equal(r.pfQuellen4(undefined), null);
+  assert.deepEqual(r.pfQuellen4(['100.64.99.0/24', '100.64.9.0/24', '100.64.99.0/24']), ['100.64.99.0/24', '100.64.9.0/24']);
+  for (const x of ['10.0.0.0/8', '100.64.99.1/24', '100.64.0.0/9', '100.64.99.0/24; flush ruleset', '100.64.99.0', 'x']) {
+    assert.throws(() => r.pfQuellen4([x]), /quellen_v4/, x);
+  }
+  assert.throws(() => r.pfQuellen4('100.64.99.0/24'), /Liste/);
+  assert.deepEqual(r.pfQuellen6(['2a02:16a:1400:99::/64', '2a02:16a:1400:f090::/60']),
+    ['2a02:16a:1400:99:0:0:0:0/64', '2a02:16a:1400:f090:0:0:0:0/60']);
+  for (const x of ['2001:db8::/64', '2a02:16a:1400:99::1/64', '2a02:16a:1400:f091::/60', '2a02:16a::/32', '2a02:16a:1400:99::/64"', 'x/64']) {
+    assert.throws(() => r.pfQuellen6([x]), /quellen_v6/, x);
+  }
+  assert.throws(() => r.portfreigabenPruefen([{ ...F, quellen_v4: ['100.64.99.0/24'] }], Z), /nur zusammen/);
+});
+
+test('nft-Regeln mit Haeuserwahl: gbt nur aus den Haeusern, internet ausserhalb GBT + Haeuser', () => {
+  const q = { quellen_v4: ['100.64.139.0/24', '100.64.9.0/24'], quellen_v6: ['2a02:16a:1400:139::/64', '2a02:16a:1400:f130::/60'] };
+  const soll = r.portfreigabenPruefen([{ ...F, ...q, ziel_ip6: '2a02:16a:1400:f090::5' },
+    { id: 8, oeffentlicher_port: 9002, ziel_ip: '192.168.99.6', ziel_port: 443, protokoll: 'tcp', umfang: 'internet',
+      ziel_ip6: '2a02:16a:1400:f090::6', quellen_v4: [], quellen_v6: [] }], Z);
+  const regeln = r.pfRegeln(Z, soll);
+  const t = (tag) => (regeln.find(x => x[2] === tag) || [])[1];
+  assert.equal(t('pf-901-7-fwd-tcp'), undefined, 'gbt: keine Regel ohne Quellen');
+  assert.equal(t('pf-901-7-fwd-haus-tcp'), 'iifname "eth0" oifname "eth0.901" ct zone 9 ct status dnat ct state new ip saddr { 100.64.139.0/24, 100.64.9.0/24 } ip daddr 192.168.99.5 tcp dport 80 accept');
+  assert.equal(t('pf-901-7-fwd6-haus-tcp'), 'iifname "eth0" oifname "eth0.901" ct state new ip6 saddr { 2a02:16a:1400:139:0:0:0:0/64, 2a02:16a:1400:f130:0:0:0:0/60 } ip6 daddr 2a02:16a:1400:f090:0:0:0:5 tcp dport 80 accept');
+  assert.equal(t('pf-901-7-fwd6-tcp'), undefined);
+  // internet ohne Haeuser: nur ausserhalb des GBT
+  assert.equal(t('pf-901-8-fwd-tcp'), 'iifname "eth0" oifname "eth0.901" ct zone 9 ct status dnat ct state new ip saddr != 100.64.0.0/10 ip daddr 192.168.99.6 tcp dport 443 accept');
+  assert.equal(t('pf-901-8-fwd6-tcp'), 'iifname "eth0" oifname "eth0.901" ct state new ip6 saddr != 2a02:16a:1400::/48 ip6 daddr 2a02:16a:1400:f090:0:0:0:6 tcp dport 443 accept');
+  assert.equal(t('pf-901-8-fwd-haus-tcp'), undefined);
+  // internet mit Haeusern: beides
+  const mit = r.pfRegeln(Z, r.portfreigabenPruefen([{ ...F, umfang: 'internet', ...q }], Z)).map(x => x[2]);
+  assert.deepEqual(mit, ['pf-901-7-dnat-tcp', 'pf-901-7-fwd-tcp', 'pf-901-7-fwd-haus-tcp']);
+  // Suchtext fuer den Abbau trifft auch die neuen Tags
+  assert.ok(regeln.every(x => x[2].startsWith('pf-901-')));
+});
