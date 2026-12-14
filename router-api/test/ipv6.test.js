@@ -61,7 +61,7 @@ test('IPv6-Befehle mit Einheit: VRF-Default ueber RA-Router, unreachable, Rueckw
   assert.ok(cmd.some(c => c.includes(`iifname { "eth0.901", "vrf-e3" } oifname "eth0" ip6 saddr ${P6} accept`)));
   assert.throws(() => r.v6Befehle(r.eingabenPruefen({ ...VRF, prefix6: P6 }), { router: null }), /RA/);
   for (const x of b) {
-    const idempotent = /^ip -6 addr replace |^ip -6 route replace /.test(x.cmd);
+    const idempotent = /^ip -6 addr replace |^ip -6 route replace |^nft 'add chain /.test(x.cmd);
     assert.ok(x.pruef || idempotent, `ohne Pruefung: ${x.cmd}`);
   }
 });
@@ -100,4 +100,81 @@ test('dnsmasq: RA/SLAAC; Altbestand mit RDNSS (DNS im CT), VRF-Instanz ohne', ()
   assert.match(vrf, /^dhcp-range=::,constructor:eth0\.901,ra-only,64,12h$/m);
   assert.match(vrf, /^dhcp-option=option6:dns-server$/m);
   assert.doesNotMatch(r.dnsmasqAltConf(r.eingabenPruefen(BASIS)), /enable-ra/);
+});
+
+// ---------------- Sicherheitspruefung 14.12.2026 ---------------------------
+
+test('Quellenfaelschung IPv6: nur eigenes /64, Link-Local und :: aus dem Usernetz (mit und ohne Einheit)', () => {
+  for (const j of [{ ...BASIS, prefix6: P6 }, { ...VRF, prefix6: P6 }]) {
+    const b = r.v6Befehle(r.eingabenPruefen(j), UMG6);
+    const q = b.find(x => x.schritt === 'nft_quelle6');
+    assert.equal(q.cmd, `nft 'add rule inet rosenweg raw_pre iifname "eth0.901" ip6 saddr != { ${P6}, fe80::/10, ::/128 } drop comment "un-901-quelle6"'`);
+    // raw_pre-Kette vor der Regel anlegen (Altbestand hat sonst keine)
+    assert.ok(b.findIndex(x => x.schritt === 'nft_raw_pre') < b.indexOf(q));
+    // Forward raus nur mit eigener Quelle
+    assert.ok(b.some(x => x.schritt === 'nft_fwd6_aus' && x.cmd.includes(`oifname "eth0" ip6 saddr ${P6} accept`)));
+  }
+  assert.ok(r.v6Suchtexte(901).includes('comment "un-901-quelle6"'), 'Abbau bei prefix6-Wechsel');
+});
+
+test('Quellenfaelschung: kein Forward-Accept ohne Familie/Quelle (Altbestand und VRF)', () => {
+  const alt = r.eingabenPruefen(BASIS);
+  for (const [, regel] of r.altRegeln(alt)) {
+    assert.match(regel, /\bip [sd]addr 192\.168\.99\.0\/29\b|meta nfproto ipv4/, regel);
+  }
+  const UMG = { adresse: '100.64.99.9', maske: 24, netz: '100.64.99.0/24', gateway: '100.64.99.1' };
+  const fwdAus = r.vrfBefehle(r.eingabenPruefen(VRF), UMG).find(x => x.schritt === 'nft_fwd_aus');
+  assert.match(fwdAus.cmd, /oifname "eth0" ip saddr 192\.168\.99\.0\/29 accept/);
+});
+
+test('RA nur von der UDM: MAC aus ARP, EUI-64, nft-Regel', () => {
+  assert.equal(r.macParsen('100.64.99.1 lladdr E4:38:83:4D:02:E5 REACHABLE\n'), 'e4:38:83:4d:02:e5');
+  assert.equal(r.macParsen('100.64.99.1 lladdr e4:38:83:4d:02:e5 STALE'), 'e4:38:83:4d:02:e5');
+  assert.equal(r.macParsen('100.64.99.1  FAILED'), null);
+  assert.equal(r.macParsen('100.64.99.1 lladdr e4:38:83:4d:02:e5 INCOMPLETE'), null);
+  assert.equal(r.macParsen(''), null);
+  assert.equal(r.macPruefen('ff:ff:ff:ff:ff:ff'), null, 'Multicast/Broadcast nie');
+  assert.equal(r.macPruefen("e4:38:83:4d:02:e5' ; id"), null);
+  assert.equal(r.eui64LinkLocal('e4:38:83:4d:02:e5'), 'fe80::e638:83ff:fe4d:2e5');
+  assert.deepEqual(r.raSchutzBefehle('e4:38:83:4d:02:e5'), [{
+    schritt: 'nft_ra_nur_udm',
+    pruef: `nft list chain inet rosenweg input | grep -qF 'comment "ra-nur-udm e4:38:83:4d:02:e5"'`,
+    cmd: `nft 'add rule inet rosenweg input iifname "eth0" icmpv6 type { nd-router-advert, nd-redirect } ether saddr != e4:38:83:4d:02:e5 drop comment "ra-nur-udm e4:38:83:4d:02:e5"'`,
+  }]);
+  assert.deepEqual(r.raSchutzBefehle(null), []);
+  assert.deepEqual(r.raSchutzBefehle('kaputt'), []);
+});
+
+test('RA nur von der UDM: Router-Auswahl nach MAC, fremder Router zaehlt nicht', () => {
+  const UDM = 'e4:38:83:4d:02:e5';
+  const route = [
+    'default via fe80::bad dev eth0 proto ra metric 1024 expires 1700sec hoplimit 64 pref high',
+    'default via fe80::e638:83ff:fe4d:2e5 dev eth0 proto ra metric 1024 expires 1797sec hoplimit 64 pref medium',
+  ].join('\n');
+  const neigh = [
+    'fe80::bad lladdr 02:00:00:00:0b:ad router STALE',
+    'fe80::e638:83ff:fe4d:2e5 lladdr e4:38:83:4d:02:e5 router STALE',
+  ].join('\n');
+  assert.equal(r.eth0V6Parsen('', route, { neighOut: neigh, udmMac: UDM }).router, 'fe80::e638:83ff:fe4d:2e5');
+  // ohne Nachbareintrag: EUI-64 der UDM-MAC
+  assert.equal(r.eth0V6Parsen('', route, { neighOut: '', udmMac: UDM }).router, 'fe80::e638:83ff:fe4d:2e5');
+  // nur der fremde Router da: keiner
+  assert.equal(r.eth0V6Parsen('', route.split('\n')[0], { neighOut: neigh, udmMac: UDM }).router, null);
+  // UDM mit nicht-EUI-64 Link-Local, Nachbareintrag entscheidet; fremder mit UDM-EUI aber anderer MAC nicht
+  assert.equal(r.eth0V6Parsen('', 'default via fe80::1 dev eth0 proto ra\n', { neighOut: 'fe80::1 lladdr e4:38:83:4d:02:e5 router REACHABLE', udmMac: UDM }).router, 'fe80::1');
+  assert.equal(r.eth0V6Parsen('', 'default via fe80::e638:83ff:fe4d:2e5 dev eth0 proto ra\n', { neighOut: 'fe80::e638:83ff:fe4d:2e5 lladdr 02:00:00:00:0b:ad router STALE', udmMac: UDM }).router, null);
+  // multipath
+  assert.equal(r.eth0V6Parsen('', 'default proto ra metric 1024 pref medium\n\tnexthop via fe80::bad dev eth0 weight 1\n\tnexthop via fe80::e638:83ff:fe4d:2e5 dev eth0 weight 1\n', { neighOut: neigh, udmMac: UDM }).router, 'fe80::e638:83ff:fe4d:2e5');
+  // ohne bekannte MAC wie bisher: erster Router
+  assert.equal(r.eth0V6Parsen('', route).router, 'fe80::bad');
+});
+
+test('ipv6_eth0 nur aus dem Rosenweg-/48 (fremdes Praefix aus einem fremden RA nie)', () => {
+  const addr = [
+    '2: eth0    inet6 2001:db8:66::be24:11ff:fe00:509/64 scope global dynamic mngtmpaddr proto kernel_ra',
+    '2: eth0    inet6 2a02:16a:1400:15:be24:11ff:fe00:509/64 scope global dynamic mngtmpaddr proto kernel_ra',
+  ].join('\n');
+  assert.equal(r.eth0V6Parsen(addr, '').adresse, '2a02:16a:1400:15:be24:11ff:fe00:509');
+  assert.equal(r.eth0V6Parsen(addr.split('\n')[0], '').adresse, null);
+  assert.equal(r.eth0V6Parsen('inet6 2a02:16a:1401:15::9/64 scope global', '').adresse, null);
 });

@@ -118,10 +118,13 @@ function freierIndex(belegt, praefix60) {
 
 function gateway64(praefix64) { return praefix64Pruefen(praefix64).replace(/::\/64$/, '::1'); }
 
-// Next Hop fuer die UDM: globale Unicast-Adresse (2000::/3), nicht aus f000::/52.
+// Next Hop fuer die UDM: globale Unicast-Adresse aus dem Rosenweg-/48 (nur die
+// UDM kuendigt Praefixe daraus an; eine Adresse aus dem RA eines fremden Geraets
+// im Client-VLAN soll nie Next Hop werden), nicht aus f000::/52.
 function nexthopPruefen(adresse) {
   const h = hextets(adresse);
   if (!h || (h[0] & 0xe000) !== 0x2000) throw new Error(`eth0 des Router-CT hat keine globale IPv6-Adresse (${adresse || 'leer'})`);
+  if (h[0] !== BASIS[0] || h[1] !== BASIS[1] || h[2] !== BASIS[2]) throw new Error(`Next Hop ${adresse} liegt nicht im Rosenweg-/48`);
   if (imBereich(h)) throw new Error(`Next Hop ${adresse} liegt im Usernetz-Bereich`);
   return String(adresse).trim().toLowerCase();
 }

@@ -111,6 +111,8 @@ function v6SkriptBefehle(p) {
   const b = [
     { cmd: `ip -6 addr replace ${gw6}/64 dev ${iface}` },
     regel('nat_post', `oifname "eth0" ip6 saddr ${V6_BEREICH} accept`, 'usernetz6-kein-nat', true),
+    { cmd: `nft 'add chain inet rosenweg raw_pre { type filter hook prerouting priority raw; policy accept; }'` },
+    regel('raw_pre', `iifname "${iface}" ip6 saddr != { ${p.prefix6}, fe80::/10, ::/128 } drop`, `un-${v}-quelle6`),
   ];
   let ein = `iifname "${iface}"`;
   if (mitVrf) {
@@ -129,6 +131,38 @@ function v6SkriptBefehle(p) {
     regel('forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept`, `un-${v}-fwd6-icmp`),
   );
   return b;
+}
+
+// RA nur von der UDM (MAC des IPv4-Gateways). Muss mit router-api/server.js
+// raSchutzBefehle uebereinstimmen (Test); $UDMMAC ermittelt das Skript im CT.
+// In den einfach gequoteten nft-Befehlen wird die MAC per '"$UDMMAC"' eingesetzt.
+const UDMMAC = `'"$UDMMAC"'`;
+function raSchutzSkriptBefehle() {
+  return [{
+    pruef: `nft list chain inet rosenweg input | grep -qF 'comment "ra-nur-udm ${UDMMAC}"'`,
+    cmd: `nft 'add rule inet rosenweg input iifname "eth0" icmpv6 type { nd-router-advert, nd-redirect } ether saddr != ${UDMMAC} drop comment "ra-nur-udm ${UDMMAC}"'`,
+  }];
+}
+
+// Altbestand ohne Einheit: wie router-api/server.js altRegeln / altRegelnVeraltet
+// (Test). IPv4 nur aus dem eigenen Subnetz, masquerade nur IPv4.
+function altSkriptRegeln(p) {
+  const iface = `eth0.${p.vlan}`;
+  const b = cidrBereich(p.subnet);
+  const netz = b ? `${[24, 16, 8, 0].map(x => Math.floor(b.start / 2 ** x) % 256).join('.')}/${b.maske}` : String(p.subnet);
+  return [
+    ['forward', `iifname "${iface}" oifname "eth0" ip saddr ${netz} accept`],
+    ['forward', `iifname "eth0" oifname "${iface}" ip daddr ${netz} ct state established,related accept`],
+    ['nat_post', 'oifname "eth0" meta nfproto ipv4 masquerade'],
+  ];
+}
+function altSkriptVeraltet(vlan) {
+  const iface = `eth0.${vlan}`;
+  return [
+    ['forward', `iifname "${iface}" oifname "eth0" accept # handle`],
+    ['forward', `iifname "eth0" oifname "${iface}" ct state established,related accept # handle`],
+    ['nat_post', 'oifname "eth0" masquerade # handle'],
+  ];
 }
 
 // Bash-Skript fuer den Router-CT, wenn router-api nicht erreichbar ist.
@@ -174,6 +208,20 @@ nft add table inet rosenweg
 nft 'add chain inet rosenweg forward { type filter hook forward priority filter; policy drop; }'
 nft 'add chain inet rosenweg nat_post { type nat hook postrouting priority srcnat; policy accept; }'
 nft 'add chain inet rosenweg input { type filter hook input priority filter; policy accept; }'
+# RA nur von der UDM: Vertrauensanker ist die MAC des IPv4-Gateways (ARP).
+# Gespeichert für router-api (Neustart ohne ARP-Antwort: gespeicherte gilt).
+HGW4=$(ip -4 route show default | awk '$1=="default" && $2=="via" && $5=="eth0" {print $3; exit}')
+[ -n "$HGW4" ] && { ping -c1 -W1 "$HGW4" >/dev/null 2>&1 || true; }
+UDMMAC=$( { [ -n "$HGW4" ] && ip -4 neigh show "$HGW4" dev eth0; } | grep -vE 'FAILED|INCOMPLETE' | grep -oE 'lladdr [0-9a-f:]{17}' | head -1 | cut -d' ' -f2 || true)
+[ -n "$UDMMAC" ] || UDMMAC=$(grep -oE '^[0-9a-f:]{17}$' /etc/rosenweg-router-api/udm-mac 2>/dev/null || true)
+if [ -n "$UDMMAC" ]; then
+  mkdir -p -m 700 /etc/rosenweg-router-api
+  echo "$UDMMAC" > /etc/rosenweg-router-api/udm-mac; chmod 600 /etc/rosenweg-router-api/udm-mac
+  for h in $(nft -a list chain inet rosenweg input | grep -F 'comment "ra-nur-udm ' | grep -vF "comment \\"ra-nur-udm $UDMMAC\\"" | grep -oE '[0-9]+$'); do nft delete rule inet rosenweg input handle $h; done
+  ${raSchutzSkriptBefehle().map(b => `{ ${b.pruef}; } >/dev/null 2>&1 || ${b.cmd}`).join('\n  ')}
+else
+  echo "WARNUNG: MAC des Haus-Gateways unbekannt, RA-Schutz nicht aktiv (router-api holt ihn nach)" >&2
+fi
 `;
   let rumpf;
   if (vrf) {
@@ -182,8 +230,12 @@ HGW=$(ip -4 route show default | awk '$1=="default" && $2=="via" && $5=="eth0" {
 M0=$(ip -4 -o addr show dev eth0 | awk '!/secondary/ {split($4,a,"/"); print a[2]; exit}')
 [ -n "$HGW" ] && [ -n "$M0" ] || { echo "eth0 ohne Default-Route/Adresse" >&2; exit 1; }
 ${p.prefix6 ? `# RA-Router (UDM, fe80::) für die IPv6-Default-Route im VRF
-R6=$(ip -6 route show default | grep -oE 'via fe80:[0-9a-f:]+ dev eth0' | head -1 | awk '{print $2}')
-[ -n "$R6" ] || { echo "eth0 ohne IPv6-Default-Route (RA der UDM fehlt)" >&2; exit 1; }
+# Nur ein Router, dessen Nachbareintrag die MAC der UDM hat.
+R6=
+for k in $(ip -6 route show default | grep -oE 'via fe80:[0-9a-f:]+ dev eth0' | awk '{print $2}'); do
+  if [ -z "$UDMMAC" ] || ip -6 neigh show "$k" dev eth0 | grep -qF "lladdr $UDMMAC"; then R6=$k; break; fi
+done
+[ -n "$R6" ] || { echo "eth0 ohne IPv6-Default-Route der UDM (RA der UDM fehlt)" >&2; exit 1; }
 ` : ''}# Altbestand dieses VLANs (ohne VRF) aus dem Haupt-dnsmasq nehmen
 if [ -f /etc/dnsmasq.d/vlan-${v}.conf ]; then rm -f /etc/dnsmasq.d/vlan-${v}.conf; systemctl restart dnsmasq; fi
 # VRF, VLAN, Routen, .n0 (nur Zusatzadresse), Regeln
@@ -231,10 +283,10 @@ dhcp-option=tag:${iface},6,${p.gateway}
 ${ra}EOF
 echo 'server=/ad.rosenweg4303.ch/100.64.2.30' > /etc/dnsmasq.d/00-forward.conf
 systemctl restart dnsmasq
-# nftables: Usernetz -> Hausnetz (eth0), masquerade
-nft list chain inet rosenweg forward | grep -qF 'iifname "${iface}" oifname "eth0" accept' || nft add rule inet rosenweg forward iifname '"${iface}"' oifname '"eth0"' accept
-nft list chain inet rosenweg forward | grep -qF 'iifname "eth0" oifname "${iface}" ct state established,related accept' || nft add rule inet rosenweg forward iifname '"eth0"' oifname '"${iface}"' ct state established,related accept
-nft list chain inet rosenweg nat_post | grep -qF 'oifname "eth0" masquerade' || nft add rule inet rosenweg nat_post oifname '"eth0"' masquerade
+# nftables: Usernetz -> Hausnetz (eth0), nur IPv4 aus dem eigenen Subnetz, masquerade nur IPv4
+# Altbestand bis 14.12.2026 (ohne Familie/Quelle) entfernen
+${altSkriptVeraltet(v).map(([c, t]) => `for h in $(nft -a list chain inet rosenweg ${c} | grep -F '${t}' | grep -oE '[0-9]+$'); do nft delete rule inet rosenweg ${c} handle $h; done`).join('\n')}
+${altSkriptRegeln(p).map(([c, r]) => `nft list chain inet rosenweg ${c} | grep -qF '${r}' || nft 'add rule inet rosenweg ${c} ${r}'`).join('\n')}
 `;
   }
   return `${kopf}${rumpf}# Zustand für router-api (Wiederherstellung nach Neustart)
@@ -252,4 +304,4 @@ echo "     (UniFi Network-API rest/routing, Name «rosenweg: usernetze CT ${p.lx
 ` : ''}`;
 }
 
-module.exports = { usernetzEinheit, belegteSubnetze, subnetzKollision, vrfSkriptBefehle, v6SkriptBefehle, routerLxcSkript, cidrBereich };
+module.exports = { usernetzEinheit, belegteSubnetze, subnetzKollision, vrfSkriptBefehle, v6SkriptBefehle, raSchutzSkriptBefehle, altSkriptRegeln, altSkriptVeraltet, routerLxcSkript, cidrBereich };

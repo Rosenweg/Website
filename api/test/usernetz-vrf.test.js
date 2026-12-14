@@ -47,7 +47,9 @@ const BASIS = { id: 3, name: 'Test', vlan: '901', subnet: '192.168.99.0/29', gat
 test('Ersatzskript ohne Einheit: eth0 statt eth0.<client_vlan>, ip_forward, Zustand', () => {
   const s = routerLxcSkript(BASIS);
   assert.doesNotMatch(s, /eth0\.99\b/);
-  assert.match(s, /oifname '"eth0"' masquerade/);
+  assert.match(s, /nft 'add rule inet rosenweg nat_post oifname "eth0" meta nfproto ipv4 masquerade'/);
+  assert.match(s, /nft 'add rule inet rosenweg forward iifname "eth0\.901" oifname "eth0" ip saddr 192\.168\.99\.0\/29 accept'/);
+  assert.doesNotMatch(s, /'add rule inet rosenweg forward iifname "eth0\.901" oifname "eth0" accept'/);
   assert.match(s, /net\.ipv4\.ip_forward=1/);
   assert.match(s, /dhcp-option=tag:eth0\.901,6,192\.168\.99\.1/);
   assert.match(s, /echo '\{"vlan":901,"gateway":"192\.168\.99\.1","mask":29,"dhcp_from":"192\.168\.99\.2","dhcp_to":"192\.168\.99\.6"\}' > \/etc\/rosenweg-router-api\/vlans\/901\.json/);
@@ -86,8 +88,36 @@ test('Ersatzskript mit IPv6: sysctl-Reihenfolge, RA, Zustand, UDM-Hinweis', () =
   assert.match(alt, /"prefix6":"2a02:16a:1400:f090::\/64"\}' > \/etc\/rosenweg-router-api\/vlans\/901\.json/);
   assert.match(alt, /rosenweg: usernetze CT 509/);
   const vrf = routerLxcSkript({ ...BASIS, einheit: 9, ausgang: '100.64.99.90', ...v6 });
-  assert.match(vrf, /R6=\$\(ip -6 route show default/);
+  assert.match(vrf, /for k in \$\(ip -6 route show default/);
+  assert.match(vrf, /ip -6 neigh show "\$k" dev eth0 \| grep -qF "lladdr \$UDMMAC"/);
   assert.match(vrf, /ip -6 route replace table 1009 default via \$R6 dev eth0/);
   assert.match(vrf, /^dhcp-option=option6:dns-server$/m);
   assert.match(routerLxcSkript(BASIS), /IPv6: +FEHLT/);
+});
+
+test('Ersatzskript Altbestand-Regeln entsprechen router-api altRegeln/altRegelnVeraltet', () => {
+  const { altSkriptRegeln, altSkriptVeraltet } = require('../lib/usernetz-vrf');
+  const r = require('../../router-api/server.js');
+  const p = r.eingabenPruefen({ vlan: 901, gateway: '192.168.99.1', mask: 29, dhcp_from: '192.168.99.2', dhcp_to: '192.168.99.6' });
+  assert.deepEqual(altSkriptRegeln({ vlan: 901, subnet: '192.168.99.0/29' }), r.altRegeln(p));
+  assert.deepEqual(altSkriptRegeln({ vlan: 901, subnet: '192.168.99.1/29' }), r.altRegeln(p), 'Host-Bits weg');
+  assert.deepEqual(altSkriptVeraltet(901).map(([, t]) => t), r.altRegelnVeraltet(901));
+  const s = routerLxcSkript(BASIS);
+  for (const [c, t] of altSkriptVeraltet(901)) assert.ok(s.includes(`nft -a list chain inet rosenweg ${c} | grep -F '${t}'`), t);
+  // veraltete zuerst entfernen, dann neue Regeln
+  assert.ok(s.indexOf('masquerade # handle') < s.indexOf('meta nfproto ipv4 masquerade'));
+});
+
+test('Ersatzskript RA-Schutz entspricht router-api raSchutzBefehle, R6 nur von der UDM', () => {
+  const { raSchutzSkriptBefehle } = require('../lib/usernetz-vrf');
+  const r = require('../../router-api/server.js');
+  const mac = 'e4:38:83:4d:02:e5';
+  const api = r.raSchutzBefehle(mac).map(b => [b.pruef, b.cmd]);
+  const skript = raSchutzSkriptBefehle().map(b => [b.pruef, b.cmd].map(x => x.split(`'"$UDMMAC"'`).join(mac)));
+  assert.deepEqual(skript, api);
+  for (const s of [routerLxcSkript(BASIS), routerLxcSkript({ ...BASIS, einheit: 9, ausgang: '100.64.99.90' })]) {
+    assert.match(s, /^UDMMAC=\$\( \{ \[ -n "\$HGW4" \] && ip -4 neigh show "\$HGW4" dev eth0; \}/m);
+    assert.match(s, /\/etc\/rosenweg-router-api\/udm-mac/);
+    assert.ok(s.indexOf('ra-nur-udm') < s.indexOf('# Zustand für router-api'));
+  }
 });

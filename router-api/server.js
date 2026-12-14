@@ -13,7 +13,9 @@
 //   DELETE /vlans/:vlan    -> Cleanup ip link + dnsmasq config + nftables rules
 //   GET    /vlans          -> Liste aktuelle eth0.X Interfaces
 //   GET    /health         -> hostname, aktive VLANs, ipv6_eth0 (globale SLAAC-Adresse
-//                             auf eth0 = Next Hop der UDM-Route fuer das /60 des Hauses)
+//                             auf eth0 = Next Hop der UDM-Route fuer das /60 des Hauses,
+//                             nur aus dem Rosenweg-/48), ra_schutz (MAC der UDM, deren
+//                             RAs allein angenommen werden; null = Schutz noch nicht aktiv)
 // Auth: Bearer-Token aus /etc/rosenweg-router-api/token (chmod 600 root).
 //
 // Async-Apply: dnsmasq+nft Reload kann unter Last >15s dauern. Statt den
@@ -81,11 +83,11 @@ const SYSCTL_INHALT = 'net.ipv4.ip_forward=1\nnet.ipv6.conf.eth0.accept_ra=2\nne
 function weiterleitungEin() {
   try { fs.writeFileSync(SYSCTL_DATEI, SYSCTL_INHALT); } catch (e) { console.error('sysctl.d:', e.message); }
   const r = shTry('sysctl -q -w net.ipv4.ip_forward=1');
-  const vorher = eth0V6Parsen('', shTry('ip -6 route show default').out).router;
+  const vorher = umgebungV6().router;
   shTry('sysctl -q -w net.ipv6.conf.eth0.accept_ra=2');
   shTry('sysctl -q -w net.ipv6.conf.all.forwarding=1');
   // Sicherheitsnetz: ging die Default-Route doch verloren, bis zum naechsten RA ueberbruecken.
-  if (vorher && !eth0V6Parsen('', shTry('ip -6 route show default').out).router) {
+  if (vorher && !umgebungV6().router) {
     shTry(`ip -6 route replace default via ${vorher} dev eth0 metric 2048 expires 1800`);
   }
   return r;
@@ -242,27 +244,122 @@ function v6Hextets(a) {
 
 // eth0 IPv6 auslesen. addrOut: `ip -6 -o addr show dev eth0 scope global`,
 // routeOut: `ip -6 route show default` (main). adresse = globale, stabile
-// Adresse (nicht temporary/deprecated/tentative, nicht aus f000::/52),
-// router = Link-Local des RA-Routers (UDM) auf eth0. Beides null, wenn unbekannt.
-function eth0V6Parsen(addrOut, routeOut) {
+// Adresse (nicht temporary/deprecated/tentative) aus dem Rosenweg-/48, nicht aus
+// f000::/52; router = Link-Local des RA-Routers (UDM) auf eth0. Beides null, wenn
+// unbekannt. Schutz gegen fremde RAs im Haus-Client-VLAN: mit udmMac (MAC des
+// IPv4-Gateways) zaehlt nur ein Router, dessen Nachbareintrag (neighOut:
+// `ip -6 neigh show dev eth0`) diese MAC hat oder dessen fe80 die EUI-64 der MAC
+// ist; sonst router = null. Ohne udmMac (noch nie ermittelt): erster Router.
+const V6_HAUS = [0x2a02, 0x016a, 0x1400];   // 2a02:16a:1400::/48 (Init7, Rosenweg)
+function eth0V6Parsen(addrOut, routeOut, { neighOut = '', udmMac = null } = {}) {
   let adresse = null;
   for (const z of String(addrOut || '').split('\n')) {
     const m = /\binet6 ([0-9a-f:]+)\/\d+ scope global\b/.exec(z);
     if (!m || /\b(temporary|deprecated|tentative|dadfailed)\b/.test(z)) continue;
     const h = v6Hextets(m[1]);
-    if (!h || (h[0] & 0xe000) !== 0x2000) continue;
-    if (h[0] === 0x2a02 && h[1] === 0x016a && h[2] === 0x1400 && (h[3] & 0xf000) === 0xf000) continue;
+    if (!h || h[0] !== V6_HAUS[0] || h[1] !== V6_HAUS[1] || h[2] !== V6_HAUS[2]) continue;
+    if ((h[3] & 0xf000) === 0xf000) continue;
     adresse = m[1]; break;
   }
-  let router = null;
+  const kandidaten = [];
   for (const z of String(routeOut || '').split('\n')) {
-    const m = /\bvia (fe80:[0-9a-f:]+) dev eth0\b/.exec(z);
-    if (m && net.isIPv6(m[1])) { router = m[1]; break; }
+    const re = /\bvia (fe80:[0-9a-f:]+) dev eth0\b/g;
+    let m;
+    while ((m = re.exec(z))) if (net.isIPv6(m[1]) && !kandidaten.includes(m[1])) kandidaten.push(m[1]);
+  }
+  let router = null;
+  if (!udmMac) router = kandidaten[0] || null;
+  else {
+    const eui = v6Hextets(eui64LinkLocal(udmMac));
+    const nachbarMac = {};
+    for (const z of String(neighOut || '').split('\n')) {
+      const m = /^(fe80:[0-9a-f:]+)\s.*\blladdr ([0-9a-f:]{17})\b/i.exec(z.trim());
+      if (m) nachbarMac[m[1].toLowerCase()] = m[2].toLowerCase();
+    }
+    router = kandidaten.find(k => nachbarMac[k] === udmMac
+      || (!nachbarMac[k] && JSON.stringify(v6Hextets(k)) === JSON.stringify(eui))) || null;
   }
   return { adresse, router };
 }
 
-function v6Suchtexte(vlan) { return [`comment "un-${vlan}-zone6"`, `comment "un-${vlan}-fwd6-`]; }
+// ---------------------- RA nur von der UDM ------------------------------------
+// Im Haus-Client-VLAN koennen andere Geraete Router Advertisements senden. Der CT
+// soll nur die der UDM annehmen (Default-Route, SLAAC-Adresse = Next Hop der
+// UDM-Route). Vertrauensanker ist die MAC des IPv4-Gateways auf eth0 (ARP):
+// diesem Geraet vertraut der CT fuer IPv4 ohnehin. nft input verwirft auf eth0
+// RAs und Redirects mit anderer Absender-MAC, bevor der Kernel sie verarbeitet.
+// Die MAC wird gespeichert (Neustart ohne ARP-Antwort: gespeicherte gilt) und bei
+// jedem Start, Provisioning und alle 5 Minuten aus ARP nachgefuehrt.
+const UDM_MAC_DATEI = '/etc/rosenweg-router-api/udm-mac';
+const MAC_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
+function macPruefen(mac) {
+  const m = String(mac || '').trim().toLowerCase();
+  if (!MAC_RE.test(m) || m === '00:00:00:00:00:00' || (parseInt(m.slice(0, 2), 16) & 1)) return null;
+  return m;
+}
+// `ip -4 neigh show <gw> dev eth0` -> MAC oder null (FAILED/INCOMPLETE: null)
+function macParsen(neighOut) {
+  for (const z of String(neighOut || '').split('\n')) {
+    const m = /\blladdr ([0-9a-fA-F:]{17})\b/.exec(z);
+    if (m && !/\b(FAILED|INCOMPLETE)\b/.test(z)) return macPruefen(m[1]);
+  }
+  return null;
+}
+function eui64LinkLocal(mac) {
+  const b = mac.split(':').map(x => parseInt(x, 16));
+  b[0] ^= 2;
+  const h = [b[0] << 8 | b[1], b[2] << 8 | 0xff, 0xfe00 | b[3], b[4] << 8 | b[5]];
+  return `fe80::${h.map(x => x.toString(16)).join(':')}`;
+}
+function raSchutzTag(mac) { return `ra-nur-udm ${mac}`; }
+// Reine Funktion; Ersatzskript: lib/usernetz-vrf.js raSchutzSkriptBefehle (Test).
+function raSchutzBefehle(mac) {
+  const m = macPruefen(mac);
+  if (!m) return [];
+  return [nftRegel('nft_ra_nur_udm', 'input', `iifname "eth0" icmpv6 type { nd-router-advert, nd-redirect } ether saddr != ${m} drop`, raSchutzTag(m))];
+}
+function udmMacLesen() { try { return macPruefen(fs.readFileSync(UDM_MAC_DATEI, 'utf8')); } catch { return null; } }
+
+// RA-Schutz anwenden. Rueckgabe: MAC oder null (dann kein Filter, Warnung).
+function raSchutz() {
+  let gw = null;
+  try { gw = umgebungErmitteln().gateway; } catch {}
+  let mac = null;
+  if (gw) {
+    shTry(`ping -c1 -W1 ${gw}`);   // ARP-Eintrag auffrischen; Antwort egal
+    mac = macParsen(shTry(`ip -4 neigh show ${gw} dev eth0`).out);
+  }
+  const gespeichert = udmMacLesen();
+  if (!mac) mac = gespeichert;
+  if (!mac) { console.error('router-api: MAC des Haus-Gateways unbekannt, RA-Schutz noch nicht aktiv'); return null; }
+  if (mac !== gespeichert) {
+    try { fs.mkdirSync('/etc/rosenweg-router-api', { recursive: true }); fs.writeFileSync(UDM_MAC_DATEI, mac + '\n', { mode: 0o600 }); }
+    catch (e) { console.error('udm-mac:', e.message); }
+    if (gespeichert) console.log(`router-api: MAC des Haus-Gateways ${gespeichert} -> ${mac}`);
+  }
+  nftGrundlage();
+  // Regeln fuer eine alte MAC entfernen, eigene setzen
+  const listing = shTry('nft -a list chain inet rosenweg input').out || '';
+  for (const z of listing.split('\n')) {
+    const h = /# handle (\d+)\s*$/.exec(z);
+    if (h && z.includes('comment "ra-nur-udm ') && !z.includes(`comment "${raSchutzTag(mac)}"`)) {
+      shTry(`nft delete rule inet rosenweg input handle ${h[1]}`);
+    }
+  }
+  befehleAusfuehren(raSchutzBefehle(mac), []);
+  // Default-Routen, die vor dem Filter aus fremden RAs entstanden, sofort entfernen
+  // (nur wenn die Route der UDM selbst erkannt ist, sonst nichts anfassen).
+  const routen = shTry('ip -6 route show default').out || '';
+  const udm = eth0V6Parsen('', routen, { neighOut: shTry('ip -6 neigh show dev eth0').out, udmMac: mac }).router;
+  if (udm) {
+    for (const k of new Set([...routen.matchAll(/\bvia (fe80:[0-9a-f:]+) dev eth0\b/g)].map(m => m[1]))) {
+      if (k !== udm && net.isIPv6(k)) shTry(`ip -6 route del default via ${k} dev eth0`);
+    }
+  }
+  return mac;
+}
+
+function v6Suchtexte(vlan) { return [`comment "un-${vlan}-zone6"`, `comment "un-${vlan}-fwd6-`, `comment "un-${vlan}-quelle6"`]; }
 
 // Reine Funktion: IPv6-Befehle fuer ein VLAN (nach den IPv4-Befehlen ausfuehren).
 // umg6: eth0V6Parsen(...); mit Einheit ist umg6.router Pflicht.
@@ -273,6 +370,11 @@ function v6Befehle(p, umg6) {
     { schritt: 'ip6_addr', cmd: `ip -6 addr replace ${gateway6(p.prefix6)}/64 dev ${iface}`, fatal: true },
     // vor jedem masquerade/snat: IPv6 der Usernetze nie uebersetzen
     nftRegel('nft_kein_nat6', 'nat_post', `oifname "eth0" ip6 saddr ${V6_BEREICH} accept`, 'usernetz6-kein-nat', { einfuegen: true }),
+    // Quellenpruefung (vor VRF/Conntrack): aus dem Usernetz nur das eigene /64,
+    // Link-Local und :: (DAD). Faengt auch gefaelschte Quellen aus einem anderen
+    // Usernetz derselben Einheit ab (forward sieht dort das VRF-Geraet).
+    { schritt: 'nft_raw_pre', cmd: `nft 'add chain inet rosenweg raw_pre { type filter hook prerouting priority raw; policy accept; }'`, fatal: true },
+    nftRegel('nft_quelle6', 'raw_pre', `iifname "${iface}" ip6 saddr != { ${p.prefix6}, fe80::/10, ::/128 } drop`, `un-${v}-quelle6`),
   ];
   let ein = `iifname "${iface}"`;
   if (mitVrf) {
@@ -455,12 +557,26 @@ function dnsmasqAltConf({ vlan, gateway, dhcp_from, dhcp_to, prefix6 }) {
     ...dnsmasqRaZeilen({ vlan, prefix6 }),
   ].join('\n') + '\n';
 }
-function altRegeln(vlan) {
+// IPv4 nur aus dem eigenen Subnetz (forward in inet gilt sonst auch fuer IPv6:
+// ein Geraet koennte IPv6 mit beliebiger Quelle ueber eth0 rausschicken) und
+// masquerade nur fuer IPv4. IPv6 regelt v6Befehle (nur mit prefix6, eigenes /64).
+function altRegeln({ vlan, gateway, mask }) {
+  const iface = `eth0.${vlan}`;
+  const un = netzVon(gateway, Number(mask)).cidr;
+  return [
+    [`forward`, `iifname "${iface}" oifname "eth0" ip saddr ${un} accept`],
+    [`forward`, `iifname "eth0" oifname "${iface}" ip daddr ${un} ct state established,related accept`],
+    [`nat_post`, `oifname "eth0" meta nfproto ipv4 masquerade`],
+  ];
+}
+// Regeln des Altbestands bis 14.12.2026 (ohne Familie/Quelle): Suchtexte fuer
+// regelnFinden; « # handle» am Ende trifft nur genau diese Form.
+function altRegelnVeraltet(vlan) {
   const iface = `eth0.${vlan}`;
   return [
-    [`forward`, `iifname "${iface}" oifname "eth0" accept`],
-    [`forward`, `iifname "eth0" oifname "${iface}" ct state established,related accept`],
-    [`nat_post`, `oifname "eth0" masquerade`],
+    `iifname "${iface}" oifname "eth0" accept # handle`,
+    `iifname "eth0" oifname "${iface}" ct state established,related accept # handle`,
+    `oifname "eth0" masquerade # handle`,
   ];
 }
 
@@ -496,7 +612,8 @@ function vlansDerEinheit(einheit, ohneVlan) {
 }
 
 function umgebungV6() {
-  return eth0V6Parsen(shTry('ip -6 -o addr show dev eth0 scope global').out, shTry('ip -6 route show default').out);
+  return eth0V6Parsen(shTry('ip -6 -o addr show dev eth0 scope global').out, shTry('ip -6 route show default').out,
+    { neighOut: shTry('ip -6 neigh show dev eth0').out, udmMac: udmMacLesen() });
 }
 
 function umgebungErmitteln() {
@@ -559,7 +676,8 @@ function vrfVollstaendig(p) {
     `nft list table inet rosenweg | grep -qF 'comment "un-${p.vlan}-fwd-aus"'`,
     `nft list table inet rosenweg | grep -qF 'comment "${tag}-snat"'`,
     `systemctl is-active --quiet dnsmasq-usernetz@${p.vlan}.service`,
-    ...(p.prefix6 ? [`ip -6 -o addr show dev eth0.${p.vlan} | grep -qF ' inet6 ${gateway6(p.prefix6)}/64 '`] : []),
+    ...(p.prefix6 ? [`ip -6 -o addr show dev eth0.${p.vlan} | grep -qF ' inet6 ${gateway6(p.prefix6)}/64 '`,
+      `nft list chain inet rosenweg raw_pre | grep -qF 'comment "un-${p.vlan}-quelle6"'`] : []),
   ];
   return pruefungen.every(c => shTry(c).ok);
 }
@@ -567,6 +685,7 @@ function vrfVollstaendig(p) {
 function startWiederherstellen({ nurVlans = null } = {}) {
   weiterleitungEin();
   nftGrundlage();
+  raSchutz();
   const vlans = new Set(alleZustaende().map(z => Number(z.vlan)));
   // Altbestand uebernehmen
   let confs = [];
@@ -595,7 +714,9 @@ function addVlan(json, { ohneZustand = false } = {}) {
   const steps = [];
   const alt = zustandLesen(p.vlan);
   // Einheit gewechselt oder zurueck ohne Einheit: alte VRF-Teile zuerst weg
-  // IPv6 vorab pruefen (nichts halb anlegen): Einheit braucht den RA-Router.
+  // IPv6 vorab pruefen (nichts halb anlegen): Einheit braucht den RA-Router
+  // (nur der UDM: RA-Schutz vorher anwenden/nachfuehren).
+  if (p.prefix6) raSchutz();
   const umg6 = umgebungV6();
   if (p.prefix6 && p.einheit !== undefined && !umg6.router) throw new Error('keine IPv6-Default-Route ueber eth0 (RA der UDM fehlt)');
   // prefix6 entfernt/geaendert oder Einheit gewechselt: altes IPv6 zuerst weg
@@ -668,7 +789,8 @@ function addVlanAlt({ vlan, gateway, mask, dhcp_from, dhcp_to, prefix6 }, steps,
   // 3. Weiterleitung + nftables
   weiterleitungEin();
   nftGrundlage();
-  for (const [chain, rule] of altRegeln(vlan)) {
+  steps.push({ step: 'nftables_veraltet_rm', ok: true, removed: regelnLoeschen(altRegelnVeraltet(vlan)) });
+  for (const [chain, rule] of altRegeln({ vlan, gateway, mask })) {
     const exists = shTry(`nft list chain inet rosenweg ${chain} | grep -F '${rule}'`).ok;
     if (!exists) shTry(`nft add rule inet rosenweg ${chain} ${rule}`);
   }
@@ -757,7 +879,7 @@ const server = http.createServer((req, res) => {
       if (req.method === 'GET' && path === '/health') {
         const v6 = umgebungV6();
         return res.end(JSON.stringify({ ok: true, hostname: os.hostname(), vlans: listVlans(), uptime_s: Math.floor(os.uptime()),
-          ipv6_eth0: v6.adresse, ipv6_router: v6.router }));
+          ipv6_eth0: v6.adresse, ipv6_router: v6.router, ra_schutz: udmMacLesen() }));
       }
       if (req.method === 'GET' && path === '/vlans') {
         return res.end(JSON.stringify({ vlans: listVlans() }));
@@ -773,6 +895,8 @@ const server = http.createServer((req, res) => {
         const z = zustandLesen(vlan);
         const fertig = p.einheit === undefined
           ? (vlanFullyConfigured(vlan) && !hatEinheit(z) && ((z && z.prefix6) || null) === (p.prefix6 || null)
+             && altRegeln(p).every(([c, r]) => shTry(`nft list chain inet rosenweg ${c} | grep -qF '${r}'`).ok)
+             && (!p.prefix6 || shTry(`nft list chain inet rosenweg raw_pre | grep -qF 'comment "un-${vlan}-quelle6"'`).ok)
              && (!p.prefix6 || shTry(`ip -6 -o addr show dev eth0.${vlan} | grep -qF ' inet6 ${gateway6(p.prefix6)}/64 '`).ok))
           : vrfVollstaendig(p);
         if (fertig) {
@@ -827,11 +951,14 @@ if (ALS_DIENST) {
   const fehler = startWiederherstellen();
   // eth0/Default-Route kann beim Start noch fehlen: fehlgeschlagene VLANs einmal nachholen.
   if (fehler.length) setTimeout(() => startWiederherstellen({ nurVlans: fehler }), 30_000).unref?.();
+  // RA-Schutz nachfuehren (ARP beim Start evtl. noch leer, UDM getauscht)
+  setInterval(() => { try { raSchutz(); } catch (e) { console.error('raSchutz:', e.message); } }, 5 * 60 * 1000).unref?.();
   serverStarten();
 }
 
 module.exports = {
   eingabenPruefen, eth0Parsen, vrfPruefen, vrfNamen, vrfBefehle, vrfAbbauBefehle,
-  dnsmasqVrfConf, dnsmasqAltConf, altRegeln, regelnFinden, vlanSuchtexte, einheitSuchtexte, netzVon,
+  dnsmasqVrfConf, dnsmasqAltConf, altRegeln, altRegelnVeraltet, regelnFinden, vlanSuchtexte, einheitSuchtexte, netzVon,
   prefix6Pruefen, gateway6, eth0V6Parsen, v6Befehle, v6AbbauBefehle, v6Suchtexte, dnsmasqRaZeilen, SYSCTL_INHALT,
+  macParsen, macPruefen, eui64LinkLocal, raSchutzBefehle, raSchutzTag,
 };

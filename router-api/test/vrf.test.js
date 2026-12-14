@@ -98,10 +98,11 @@ test('Altbestand ohne Einheit: keine VRF-Befehle, Konfig und Regeln wie bisher',
   assert.deepEqual(r.vrfBefehle(p, UMG), []);
   assert.equal(r.dnsmasqAltConf(p), 'interface=eth0.901\nbind-interfaces\ndhcp-range=192.168.99.100,192.168.99.200,12h\n' +
     'dhcp-option=tag:eth0.901,3,192.168.99.1\ndhcp-option=tag:eth0.901,6,192.168.99.1\n');
-  assert.deepEqual(r.altRegeln(901), [
-    ['forward', 'iifname "eth0.901" oifname "eth0" accept'],
-    ['forward', 'iifname "eth0" oifname "eth0.901" ct state established,related accept'],
-    ['nat_post', 'oifname "eth0" masquerade'],
+  // IPv4 nur aus dem eigenen Subnetz, masquerade nur IPv4 (sonst gilt inet auch fuer IPv6)
+  assert.deepEqual(r.altRegeln(p), [
+    ['forward', 'iifname "eth0.901" oifname "eth0" ip saddr 192.168.99.0/24 accept'],
+    ['forward', 'iifname "eth0" oifname "eth0.901" ip daddr 192.168.99.0/24 ct state established,related accept'],
+    ['nat_post', 'oifname "eth0" meta nfproto ipv4 masquerade'],
   ]);
 });
 
@@ -145,4 +146,25 @@ test('Regeln finden: Kommentare und alte Interfacenamen, ueber alle Ketten', () 
     { chain: 'forward', handle: 4 }, { chain: 'forward', handle: 8 }, { chain: 'raw_pre', handle: 10 },
   ]);
   assert.deepEqual(r.regelnFinden(listing, r.einheitSuchtexte(3)), [{ chain: 'nat_post', handle: 11 }]);
+});
+
+test('Altbestand: veraltete Regeln (ohne Familie/Quelle) werden gefunden, neue nicht', () => {
+  const listing = `table inet rosenweg {
+	chain forward {
+		iifname "eth0.901" oifname "eth0" accept # handle 3
+		iifname "eth0" oifname "eth0.901" ct state established,related accept # handle 4
+		iifname "eth0.901" oifname "eth0" ip saddr 192.168.99.0/24 accept # handle 5
+		iifname "eth0" oifname "eth0.901" ip daddr 192.168.99.0/24 ct state established,related accept # handle 6
+		iifname "eth0.902" oifname "eth0" accept # handle 7
+		iifname "eth0.901" oifname "eth0" ip6 saddr 2a02:16a:1400:f090::/64 accept comment "un-901-fwd6-aus" # handle 8
+	}
+	chain nat_post {
+		oifname "eth0" masquerade # handle 9
+		oifname "eth0" meta nfproto ipv4 masquerade # handle 10
+		oifname "eth0" ct zone 3 snat ip to 100.64.99.30 comment "e3-snat" # handle 11
+	}
+}`;
+  assert.deepEqual(r.regelnFinden(listing, r.altRegelnVeraltet(901)), [
+    { chain: 'forward', handle: 3 }, { chain: 'forward', handle: 4 }, { chain: 'nat_post', handle: 9 },
+  ]);
 });

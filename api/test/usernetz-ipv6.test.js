@@ -101,5 +101,8 @@ test('UDM-Route: anlegen, nichts tun, aendern; Name je CT', () => {
   // von Hand angelegt, anderer Name, gleiches Netz -> uebernehmen
   assert.equal(u.udmRoutePlan([{ ...da, name: 'hand' }], soll).aktion, 'aendern');
   assert.throws(() => u.udmRouteSoll(router, '2a02:16a:1400:f090::/60', 'fe80::1'), /globale/);
+  // Adresse aus dem RA eines fremden Geraets (anderes Praefix) nie als Next Hop
+  assert.throws(() => u.udmRouteSoll(router, '2a02:16a:1400:f090::/60', '2001:db8:66::be24:11ff:fe00:509'), /Rosenweg-\/48/);
+  assert.throws(() => u.udmRouteSoll(router, '2a02:16a:1400:f090::/60', '2a02:16a:1401:15::9'), /Rosenweg-\/48/);
   assert.throws(() => u.udmRouteSoll(router, '2a02:16a:1400:f090::/60', '2a02:16a:1400:f090::1'), /Usernetz-Bereich/);
 });
