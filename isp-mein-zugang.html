@@ -499,29 +499,13 @@
   async function loadVlan() {
     const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests?nur=meine');
     if (!r.ok) return;
-    const d = await r.json();
-    vlanRequests = d.vlan_requests || [];
-    zugaenge = d.zugaenge || [];
+    vlanRequests = (await r.json()).vlan_requests || [];
     renderVlan();
-  }
-  let zugaenge = [];
-  // Zugaenge mit Adressblock (ohne eigenes VLAN) — nur lesend in der Liste.
-  function zugangKarte(z, klasse) {
-    return `<div class="${klasse}">
-        <div class="flex items-start justify-between flex-wrap gap-2 mb-1">
-          <div>
-            <span class="text-xs bg-green-100 text-green-800 px-2 py-0.5 rounded">Zugang</span>
-            <strong class="ml-2 text-sm">${esc(z.wohnung)}</strong>
-            <span class="ml-2 text-xs text-gray-500">Adressblock im Hausnetz</span>
-          </div>
-        </div>
-        <div class="text-xs text-gray-600 font-mono">VLAN ${esc(z.vlan)} · ${esc(z.netz)} · ${esc(z.von)} – ${esc(z.bis)}${z.technik_ip ? ' · Technik ' + esc(z.technik_ip) : ''} · ${esc(z.reservierungen)} Reservierung(en)</div>
-      </div>`;
   }
   function renderVlan() {
     const wrap = document.getElementById('vlan-list');
-    if (vlanRequests.length === 0 && zugaenge.length === 0) { wrap.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Anträge.</p>'; return; }
-    wrap.innerHTML = zugaenge.map(z => zugangKarte(z, 'border rounded p-3 bg-gray-50')).join('') + vlanRequests.map(v => {
+    if (vlanRequests.length === 0) { wrap.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Anträge.</p>'; return; }
+    wrap.innerHTML = vlanRequests.map(v => {
       const mits = Array.isArray(v.mitnutzer_emails) ? v.mitnutzer_emails : [];
       const sharedBadge = v.is_mitnutzer && !v.is_owner
         ? '<span class="ml-2 text-[10px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded">Mitnutzer</span>'
