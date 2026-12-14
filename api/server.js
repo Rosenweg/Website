@@ -41,6 +41,10 @@ const { waschAdminErlaubt, waschRaumAenderbar } = require('./lib/wasch-admin');
 const waschRegeln = require('./lib/wasch-regeln');
 const adminProtokoll = require('./lib/admin-protokoll');
 const ispZugang = require('./lib/isp-zugang');
+const ispProtokollLib = require('./lib/isp-protokoll');
+const mailRelayMx = require('./lib/mail-relay-mx');
+const pmgRelaySync = require('./lib/pmg-relay-sync');
+const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
 const ispStoerung = require('./lib/isp-stoerung');
 const { taeglichUm } = require('./lib/tageszeit');
@@ -8120,7 +8124,18 @@ async function ispRecheckPendingDns() {
         }
       } catch (e) { /* DNS-Fehler ignoreieren */ }
     }
+    // Mail-Relays: dieselbe MX-Pruefung wie der Knopf «MX pruefen», als Nicht-Admin —
+    // eine passende MX hebt nur auf pending_admin, freigeschaltet wird nie automatisch.
+    const mrs = await pool.query(`SELECT * FROM isp_mail_relays WHERE approval_status = 'pending_dns'`).catch(() => ({ rows: [] }));
+    for (const r of mrs.rows) {
+      try {
+        const { matches } = await mailRelayMxPruefen(r, { admin: false });
+        if (matches) console.log('[isp-dns] Mail-Relay ' + r.id + ' (' + r.domain + ') → MX ok, wartet auf Admin');
+      } catch (e) { /* DNS-Fehler ignorieren */ }
+    }
   } catch (err) { console.warn('[isp-dns] re-check fail:', err.message); }
+  // Freigegebene Relays an PMG uebertragen (ohne PMG_RELAY_SYNC=an + Zugang: still aus).
+  try { await pmgRelaySync.abgleichen(pool); } catch (err) { console.warn('[pmg-sync] fail:', err.message); }
 }
 setInterval(ispRecheckPendingDns, 5 * 60 * 1000);
 // Auch von Hand in UniFi angelegte Netze: wenn sich die Netzliste aendert,
@@ -23532,6 +23547,8 @@ function hostNeedsAdminApproval(hostname) {
   return null;
 }
 
+// MX-Ziel fuer Mail-Relays (PMG). Seiten lesen es ueber /api/isp/dns-info.
+const ISP_PMG_HOSTNAME = String(process.env.PMG_HOSTNAME || 'pmg.rosenweg4303.ch').toLowerCase();
 function ispResolveTarget() {
   return {
     public_ipv4: process.env.ROSENWEG_PUBLIC_IPV4 || null,
@@ -23837,6 +23854,11 @@ function nocUnifiOeffentlich(out) {
   if (o.error) o.error = 'UniFi-Abfrage fehlgeschlagen';
   return o;
 }
+
+// Aenderungen an Anschluessen, Routern, Netz-Antraegen, Mail-Relays, Reverse-Proxy und
+// Weiterleitungen ins ISP-Protokoll — eine Middleware fuer alle, die Routen bleiben unberuehrt
+// (Regeln: lib/isp-protokoll.js). Muss vor den /api/isp-Routen stehen.
+app.use('/api/isp', ispProtokollLib.middleware((req, e) => adminProtokoll.eintragen(pool, null, req, e)));
 
 // Public-Variante: alle Daten read-only, Token-gegated.
 app.get('/api/isp/noc/public/dashboard', async (req, res) => {
@@ -24787,8 +24809,22 @@ app.get('/api/traefik/dynamic', async (req, res) => {
   }
 });
 
-app.get('/api/isp/dns-info', authMiddleware, (req, res) => {
-  res.json(ispResolveTarget());
+// DNS-Angaben fuer die Formulare: Ziel fuer CNAME, MX-Ziel (PMG) und wohin beide heute
+// aufloesen. Fehlt ein AAAA, steht der Name in ohne_aaaa — die Seiten zeigen das als
+// Warnung (IPv6 ist Pflicht), statt die Zeile leer zu lassen.
+app.get('/api/isp/dns-info', authMiddleware, async (req, res) => {
+  const t = ispResolveTarget();
+  const out = { ...t, pmg_hostname: ISP_PMG_HOSTNAME, aufgeloest: {}, ohne_aaaa: [] };
+  try {
+    const dns = await ispDnsResolver();
+    const mitFrist = p => Promise.race([p.catch(() => []), new Promise(r => setTimeout(() => r([]), 3000))]);
+    for (const name of [...new Set([t.cname_target, ISP_PMG_HOSTNAME])]) {
+      const [ipv4, ipv6] = await Promise.all([mitFrist(dns.resolve4(name)), mitFrist(dns.resolve6(name))]);
+      out.aufgeloest[name] = { ipv4: ipv4 || [], ipv6: ipv6 || [] };
+      if (!(ipv6 || []).length) out.ohne_aaaa.push(name);
+    }
+  } catch { /* dann ohne aufgeloeste Adressen */ }
+  res.json(out);
 });
 
 // Endpoint: DNS-Check on-demand
@@ -24990,7 +25026,7 @@ app.get('/api/isp/unifi-options', authMiddleware, async (req, res) => {
     try {
       const d = await unifiGet('stat/device');
       out.switches = (d.data || [])
-        .filter(x => x.type === 'usw')
+        .filter(istEchterSwitch) // keine Stromversorgungen (USP-RPS) o. ae.
         .map(x => ({
           name: x.name,
           model: x.model,
@@ -26511,7 +26547,8 @@ app.post('/api/isp/vpn-accounts/:id/sperren', authMiddleware, async (req, res) =
   } catch (err) { res.status(err.status || 500).json({ error: fehlerFuerClient(err) }); }
 });
 
-// Protokoll: angesehene WLAN-Passwoerter und VPN-Konfigurationen, Sperren (Bereich 'isp').
+// Protokoll: angesehene WLAN-Passwoerter und VPN-Konfigurationen, Sperren und Aenderungen
+// (Middleware lib/isp-protokoll.js) — alles im Bereich 'isp'.
 app.get('/api/isp/protokoll', authMiddleware, async (req, res) => {
   try {
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
@@ -29990,36 +30027,28 @@ app.post('/api/isp/mail-relays/:id/recheck-dns', authMiddleware, async (req, res
     const v = e.rows[0];
     const isOwner = ispIstBesitzer(req, v);
     if (!isOwner && !ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Owner oder Admin' });
-    // Bei Mail-Relays prüfen wir MX statt A/AAAA
-    const dns = (await import('node:dns/promises')).default;
-    let mx = null;
-    try { mx = await dns.resolveMx(v.domain).catch(() => null); } catch {}
-    const target = ispResolveTarget();
-    // Exakter Vergleich: includes() liess z. B. public.rosenweg4303.ch.fremd.example gelten.
-    const erlaubteMx = [target.cname_target.toLowerCase(), 'pmg.rosenweg4303.ch'];
-    const matches = Array.isArray(mx) && mx.some(m => erlaubteMx.includes(String(m.exchange || '').toLowerCase().replace(/\.$/, '')));
-    // Nur ein Admin schaltet per MX-Pruefung frei. Beim Besitzer fuehrt eine
-    // passende MX nur von pending_dns zu pending_admin (Ziel-Host prueft Admin).
-    const status = v.approval_status || 'approved';
-    // Kunden-Ziele fuer IMAP/SMTPS gibt "MX pruefen" auch beim Admin nicht frei —
-    // die braucht die ausdrueckliche Freigabe (Genehmigen-Knopf), sonst wuerde
-    // ein Klick auf die MX-Pruefung ungesehene Weiterleitungen einschalten.
-    const kundenZiele = !!(v.imap_host || v.imap_sni_hostname || v.smtps_host || v.smtps_sni_hostname);
-    const upd = !matches
-      ? { last_dns_check_at: new Date() }
-      : ispIsAdmin(req) && (status === 'approved' || !kundenZiele)
-        ? { approval_status: 'approved', dns_verified_at: new Date(), last_dns_check_at: new Date(), active: true, approval_reason: 'MX zeigt auf PMG' }
-        : status === 'pending_dns' || ispIsAdmin(req)
-          ? { approval_status: 'pending_admin', dns_verified_at: new Date(), last_dns_check_at: new Date(), approval_reason: 'MX ok — Ziel wartet auf Admin-Freigabe' }
-          : { dns_verified_at: new Date(), last_dns_check_at: new Date() };
-    await pool.query(
-      `UPDATE isp_mail_relays SET approval_status=COALESCE($1,approval_status), dns_verified_at=COALESCE($2,dns_verified_at),
-         last_dns_check_at=$3, active=COALESCE($4,active), approval_reason=COALESCE($5,approval_reason) WHERE id=$6`,
-      [upd.approval_status, upd.dns_verified_at, upd.last_dns_check_at, upd.active, upd.approval_reason, id],
-    );
-    res.json({ mx, target, matches, updated: upd });
+    res.json(await mailRelayMxPruefen(v, { admin: ispIsAdmin(req) }));
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
+
+// MX-Pruefung eines Mail-Relays (Knopf «MX pruefen» und 5-Minuten-Lauf): MX statt A/AAAA,
+// Entscheidung in lib/mail-relay-mx.js. Nur ein Admin schaltet frei; sonst hebt eine passende
+// MX nur von pending_dns auf pending_admin (Ziel-Host prueft ein Admin).
+async function mailRelayMxPruefen(v, { admin = false } = {}) {
+  const dns = (await import('node:dns/promises')).default;
+  let mx = null;
+  try { mx = await dns.resolveMx(v.domain).catch(() => null); } catch {}
+  const target = ispResolveTarget();
+  const erwartet = [target.cname_target.toLowerCase(), ISP_PMG_HOSTNAME];
+  const matches = mailRelayMx.mxPasst(mx, erwartet);
+  const upd = mailRelayMx.mxAktualisierung(v, { matches, admin });
+  await pool.query(
+    `UPDATE isp_mail_relays SET approval_status=COALESCE($1,approval_status), dns_verified_at=COALESCE($2,dns_verified_at),
+       last_dns_check_at=$3, active=COALESCE($4,active), approval_reason=COALESCE($5,approval_reason) WHERE id=$6`,
+    [upd.approval_status, upd.dns_verified_at, upd.last_dns_check_at, upd.active, upd.approval_reason, v.id],
+  );
+  return { mx, target, erwartet: ISP_PMG_HOSTNAME, matches, updated: upd };
+}
 
 // === Mailboxes (DEPRECATED, isp_mail_relays nutzen) ===
 app.get('/api/isp/mailboxes', authMiddleware, async (req, res) => {

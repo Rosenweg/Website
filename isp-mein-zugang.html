@@ -889,8 +889,16 @@
           <p class="text-blue-700">Unsere öffentliche Adresse ist dynamisch. Ein CNAME folgt ihr von selbst; feste Einträge musst du bei jedem Wechsel einzeln nachziehen.</p>` : ''}
           <details class="pt-1"><summary class="cursor-pointer text-blue-800">Nur wenn kein CNAME möglich ist (z. B. Zonenwurzel)</summary>
             <div class="pt-1 space-y-0.5">
-              ${dnsInfo.public_ipv4 ? `<p><strong>A:</strong> <code class="bg-white px-1 rounded">${esc(dnsInfo.public_ipv4)}</code></p>` : ''}
-              ${dnsInfo.public_ipv6 ? `<p><strong>AAAA:</strong> <code class="bg-white px-1 rounded">${esc(dnsInfo.public_ipv6)}</code></p>` : ''}
+              ${(() => {
+                const v4 = dnsInfo.public_ipv4 || (dnsInfo.aufgeloest?.[dnsInfo.cname_target]?.ipv4 || [])[0];
+                return v4 ? `<p><strong>A:</strong> <code class="bg-white px-1 rounded">${esc(v4)}</code></p>` : '';
+              })()}
+              ${(() => {
+                // IPv6 ist Pflicht: ohne bekanntes AAAA eine Warnung statt einer leeren Zeile.
+                const v6 = dnsInfo.public_ipv6 || (dnsInfo.aufgeloest?.[dnsInfo.cname_target]?.ipv6 || [])[0];
+                return v6 ? `<p><strong>AAAA:</strong> <code class="bg-white px-1 rounded">${esc(v6)}</code></p>`
+                  : `<p><strong>AAAA:</strong> <span class="text-amber-800 bg-amber-100 px-1 rounded font-semibold">⚠ kein AAAA — unsere IPv6-Adresse ist nicht im DNS, bitte bei Technik melden</span></p>`;
+              })()}
               <p class="text-blue-700">Diese Adressen können sich ändern — dann trägt sie niemand automatisch nach.</p>
             </div>
           </details>
