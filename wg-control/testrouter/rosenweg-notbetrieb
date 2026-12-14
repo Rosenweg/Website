@@ -51,7 +51,11 @@ sleep "$AUS_NACH"
 while :; do
 	alter=$(tunnel_alter)
 	if [ -e "$ZUSTAND" ]; then
-		[ "$alter" -lt 150 ] && aus
+		if [ "$alter" -lt 150 ]; then aus
+		else
+			# netifd (z. B. nach «ifup rw») kann die VXLAN wieder hochfahren: im Notbetrieb bleiben sie unten.
+			for v in $(vlans); do ip link set "vx$v" down 2>/dev/null; done
+		fi
 	else
 		[ "$alter" -ge "$AUS_NACH" ] && an
 	fi
