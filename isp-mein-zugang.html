@@ -183,8 +183,12 @@
           ${zeilen.map(([k, v]) => `<dt class="text-gray-500">${esc(k)}</dt><dd class="font-mono">${esc(v)}</dd>`).join('')}
           ${adresse}
           <dt class="text-gray-500">Gastnetz</dt><dd class="flex items-center gap-2 flex-wrap">
-            <span>${a.gastnetz ? 'an der Dose (VLAN 8, getaggt)' : 'aus'}</span>
-            ${a.switch && a.port ? `<button onclick="gastnetzSchalten(${a.id}, ${!a.gastnetz})" class="text-xs text-blue-600 hover:underline">${a.gastnetz ? 'abschalten' : 'zuschalten'}</button>` : ''}
+            <button type="button" role="switch" aria-checked="${a.gastnetz ? 'true' : 'false'}" aria-label="Gastnetz Rosenweg an der Dose"
+              ${a.switch && a.port ? `onclick="gastnetzSchalten(${a.id}, ${!a.gastnetz})"` : 'disabled title="Anschluss hat noch keinen Switch-Port"'}
+              class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${a.gastnetz ? 'bg-green-600' : 'bg-gray-300'} disabled:opacity-40">
+              <span class="inline-block h-4 w-4 rounded-full bg-white shadow transform transition-transform ${a.gastnetz ? 'translate-x-4' : 'translate-x-0.5'}"></span>
+            </button>
+            <span class="text-xs text-gray-600">${a.gastnetz ? 'Rosenweg-Guest an der Dose (VLAN 8, getaggt)' : 'aus'}</span>
           </dd>
         </dl>
         <p class="text-xs text-gray-500 mt-2">${esc(a.grund || '')}</p>
