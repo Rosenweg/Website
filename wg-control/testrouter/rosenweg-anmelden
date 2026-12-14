@@ -9,6 +9,12 @@
 # richtet sich damit ein (rosenweg-ap-einrichten). Abgleich: holt die Vorgabe mit dem Token;
 # hat sich etwas geändert (z. B. ein WLAN-Passwort), wird neu eingerichtet.
 #
+# Autoupdate: Im Abgleich nennt die API das Abbild, das dieses Gerät haben soll (Kennung, Adresse der
+# Release-Datei, SHA-256, Grösse). Weicht es vom laufenden ab (/etc/rosenweg-abbild), holt das Gerät die
+# Datei, prüft Grösse und Prüfsumme und spielt sie mit sysupgrade ein – «nachts» nur zwischen 03 und 05 Uhr.
+# Die Prüfsumme kommt über den Kanal mit Geräte-Token, die Datei von GitHub: ein verändertes Release allein
+# führt zu keinem Update.
+#
 # Geheimnisse liegen nur hier, Modus 600: tunnel.key, token, vorgabe.json. Nichts davon wird
 # ausgegeben oder ins Log geschrieben. Der Stand für die Oberfläche steht in /tmp/rosenweg-anmeldung.
 API=${ROSENWEG_API:-https://www.rosenweg4303.ch/api/accesspoints}
@@ -19,6 +25,10 @@ VORGABE=$ORDNER/vorgabe.json
 STAND=/tmp/rosenweg-anmeldung
 ABGLEICH=/tmp/rosenweg-abgleich
 SPERRE=/tmp/rosenweg-anmelden.sperre
+ABBILD=/etc/rosenweg-abbild			# Kennung des laufenden Abbilds (steht im Abbild)
+ABBILD_VERSUCH=$ORDNER/abbild-versuch		# «kennung zahl»: übersteht das Update (liegt in /etc/rosenweg)
+ABBILD_VON=https://github.com/Rosenweg/Website/releases/download/
+ABBILD_HOECHSTENS=6815744			# wie im Workflow testrouter-abbild.yml
 TMP=/tmp/rosenweg-anmelden.$$
 umask 077
 
@@ -42,11 +52,23 @@ sperren() {
 	trap 'exit 1' INT TERM
 }
 
+# Eigene BSSIDs der Access-Point-Schnittstellen, kommagetrennt (VLAN-Schnittstellen tragen dieselbe Adresse).
+bssids() {
+	cat /sys/class/net/phy*-ap*/address 2>/dev/null | tr 'A-F' 'a-f' | grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' \
+		| sort -u | head -n 8 | tr '\n' ',' | sed 's/,$//'
+}
+
 # anfrage <pfad> <ausgabedatei> [weitere Angaben für uclient-fetch]; setzt $status (0 = keine Verbindung).
 anfrage() {
 	pfad=$1; aus=$2; shift 2
 	status=200
-	uclient-fetch -T 60 -O "$aus" "$@" "$API$pfad" >/dev/null 2>"$TMP/fehler" && return 0
+	# Bei jeder Anfrage: laufendes Abbild, Gerätetyp (die API nennt ein Abbild nur für passende Hardware)
+	# und die eigenen BSSIDs (daran erkennt die API, an welchem Access Point ein Telefon hängt).
+	uclient-fetch -T 60 -O "$aus" "$@" \
+		--header="X-Rosenweg-Abbild: $(tr -cd 'A-Za-z0-9._-' < $ABBILD 2>/dev/null | cut -c1-80)" \
+		--header="X-Rosenweg-Board: $(tr -cd 'A-Za-z0-9,._-' < /tmp/sysinfo/board_name 2>/dev/null | cut -c1-80)" \
+		--header="X-Rosenweg-Bssid: $(bssids)" \
+		"$API$pfad" >/dev/null 2>"$TMP/fehler" && return 0
 	status=$(sed -n 's/.*HTTP error \([0-9][0-9][0-9]\).*/\1/p' "$TMP/fehler" | head -n 1)
 	[ -n "$status" ] || status=0
 	return 1
@@ -84,6 +106,64 @@ vorgabe_lesen() {
 		if (alt && sprintf("%J", ordne(alt)) == sprintf("%J", ordne(v))) exit(3);
 		writefile(getenv("NEU"), sprintf("%J\n", v));
 	'
+}
+
+# Liest «abbild» aus der Antwort der API und gibt «kennung url sha256 groesse nachts» aus – nur, wenn alles
+# plausibel ist: Datei aus den Releases dieses Repos, Name passend zur Kennung, SHA-256 als 64 Hex-Zeichen.
+abbild_lesen() {
+	ANTWORT=$1 VON=$ABBILD_VON HOECHSTENS=$ABBILD_HOECHSTENS ucode -e '
+		import { readfile } from "fs";
+		let a = null;
+		try { a = json(readfile(getenv("ANTWORT"))); } catch (e) { exit(1); }
+		let b = a?.abbild;
+		if (type(b) != "object") exit(1);
+		let k = b.kennung, u = b.url, h = b.sha256, g = b.groesse;
+		if (type(k) != "string" || !match(k, /^testrouter-[0-9]{8}-[0-9a-f]{7,40}$/)) exit(1);
+		if (u != getenv("VON") + k + "/" + k + "-sysupgrade.bin") exit(1);
+		if (type(h) != "string" || !match(h, /^[0-9a-f]{64}$/)) exit(1);
+		if (type(g) != "int" || g < 2000000 || g > +getenv("HOECHSTENS")) exit(1);
+		printf("%s %s %s %d %s\n", k, u, h, g, b.nachts === false ? "sofort" : "nachts");
+	'
+}
+
+# Spielt das von der API genannte Abbild ein, wenn es nicht schon läuft. Kehrt bei Erfolg nicht zurück
+# (das Gerät startet neu). Höchstens drei Versuche je Kennung: ein Abbild, das sich nicht holen lässt
+# oder nach dem Einspielen eine andere Kennung trägt, wird nicht jede Stunde neu versucht.
+abbild_pruefen() {
+	set -- $(abbild_lesen "$1")
+	[ $# -eq 5 ] || return 0
+	kennung=$1; url=$2; summe=$3; groesse=$4; wann=$5
+	[ "$kennung" = "$(cat $ABBILD 2>/dev/null)" ] && { rm -f $ABBILD_VERSUCH; return 0; }
+	if [ "$wann" = nachts ]; then
+		# Nur mit gestellter Uhr und nur im Nachtfenster.
+		[ "$(date +%Y)" -ge 2026 ] || return 0
+		case "$(date +%H)" in 03|04) ;; *) return 0 ;; esac
+	fi
+	versuche=0
+	[ "$(cut -d' ' -f1 $ABBILD_VERSUCH 2>/dev/null)" = "$kennung" ] && versuche=$(cut -d' ' -f2 $ABBILD_VERSUCH)
+	if [ "$versuche" -ge 3 ]; then
+		[ "$versuche" -eq 3 ] && { logger -t rosenweg "Update auf $kennung: drei Versuche ohne Erfolg, kein weiterer"; echo "$kennung 4" > $ABBILD_VERSUCH; }
+		return 0
+	fi
+	echo "$kennung $((versuche + 1))" > $ABBILD_VERSUCH
+	logger -t rosenweg "Update auf $kennung: Datei holen (Versuch $((versuche + 1)))"
+	rm -f /tmp/fw.bin
+	if ! uclient-fetch -q -T 120 -O /tmp/fw.bin "$url" 2>/dev/null; then
+		logger -t rosenweg "Update auf $kennung: Datei liess sich nicht holen"; rm -f /tmp/fw.bin; return 1
+	fi
+	if [ "$(wc -c < /tmp/fw.bin)" != "$groesse" ] || [ "$(sha256sum /tmp/fw.bin | cut -c1-64)" != "$summe" ]; then
+		logger -t rosenweg "Update auf $kennung: Grösse oder Prüfsumme stimmt nicht, nicht eingespielt"; rm -f /tmp/fw.bin; return 1
+	fi
+	if ! sysupgrade -T /tmp/fw.bin >/dev/null 2>&1; then
+		logger -t rosenweg "Update auf $kennung: sysupgrade lehnt die Datei ab, nicht eingespielt"; rm -f /tmp/fw.bin; return 1
+	fi
+	logger -t rosenweg "Update auf $kennung: geprüft, wird eingespielt"
+	stand laeuft "Update auf $kennung wird eingespielt. Der Router startet neu; das dauert etwa zehn Minuten."
+	sync
+	sysupgrade /tmp/fw.bin
+	# Hierher kommt der Ablauf nur, wenn sysupgrade nicht gestartet ist.
+	logger -t rosenweg "Update auf $kennung: sysupgrade ist nicht gestartet"
+	return 1
 }
 
 # Erst in einer Kopie der Einstellungen bauen: eine unbrauchbare Vorgabe bricht dort ab, bevor etwas geändert ist.
@@ -150,7 +230,10 @@ abgleich)
 	fi
 	vorgabe_lesen "$TMP/antwort" "$TMP/vorgabe.json" $VORGABE ""
 	case $? in
-		3) date +%s > $ABGLEICH; exit 0 ;;
+		3) date +%s > $ABGLEICH
+		   # Nur wenn an der Vorgabe nichts zu tun war: ein Update nie zusammen mit einer Umstellung.
+		   abbild_pruefen "$TMP/antwort"
+		   exit 0 ;;
 		0) ;;
 		*) logger -t rosenweg "Abgleich: Antwort der Anlage unbrauchbar, der bisherige Stand gilt weiter"; exit 1 ;;
 	esac
