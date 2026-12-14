@@ -8123,6 +8123,17 @@ async function ispRecheckPendingDns() {
   } catch (err) { console.warn('[isp-dns] re-check fail:', err.message); }
 }
 setInterval(ispRecheckPendingDns, 5 * 60 * 1000);
+// Auch von Hand in UniFi angelegte Netze: wenn sich die Netzliste aendert,
+// Gastnetz-Ports nachziehen (die Ausschlussliste kennt neue Netze nicht).
+let gastNetzStand = null;
+setInterval(async () => {
+  try {
+    const n = await unifiGet('rest/networkconf');
+    const stand = (n.data || []).map(x => x._id).sort().join(',');
+    if (gastNetzStand !== null && stand !== gastNetzStand) await gastnetzPortsNachziehen();
+    gastNetzStand = stand;
+  } catch (e) { /* UniFi kurz weg: naechster Lauf */ }
+}, 10 * 60 * 1000);
 setTimeout(ispRecheckPendingDns, 60 * 1000);
 
 // ─── Nightly Drucker-Tag-Cleanup ────────────────────────────────────
@@ -25030,7 +25041,10 @@ async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileI
   if (!switchName || !portIdx) return { skipped: 'no_switch_or_port' };
   const idx = parseInt(portIdx, 10);
   if (!Number.isInteger(idx) || idx < 1) throw new Error('port_idx ungueltig');
-  const [d, n] = await Promise.all([unifiGet('stat/device'), unifiGet('rest/networkconf').catch(() => ({ data: [] }))]);
+  const [d, n] = await Promise.all([unifiGet('stat/device'), unifiGet('rest/networkconf').catch(() => null)]);
+  // Ohne vollstaendige Netzliste keine Aenderung: VLAN und getaggte Netze
+  // wuerden sonst auf Vermutungen gesetzt.
+  if (!n || !Array.isArray(n.data)) throw new Error('UniFi-Netzliste nicht lesbar');
   const sw = (d.data || []).find(x => x.type === 'usw' && x.name === switchName);
   if (!sw) throw new Error(`Switch "${switchName}" nicht in UniFi gefunden`);
   const overrides = Array.isArray(sw.port_overrides) ? sw.port_overrides.map(o => ({ ...o })) : [];
@@ -25059,32 +25073,43 @@ async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileI
   // damit der Port sauber wieder freigegeben wird.
   entry.dot1x_ctrl = 'force_authorized';
 
+  // Unsere eigene Gastnetz-Einstellung (custom, Gastnetz einziges getaggtes
+  // Netz) zuruecksetzen; Handarbeit der Technik bleibt unberuehrt.
+  const netzeAlle = n.data;
+  const gastNetz = netzeAlle.find(x => Number(x.vlan) === ISP_GAST_VLAN);
+  const eigenesGastTagging = () => {
+    if (entry.tagged_vlan_mgmt !== 'custom' || !gastNetz) return false;
+    const ex = new Set(entry.excluded_networkconf_ids || []);
+    const erlaubt = netzeAlle.filter(x => !ex.has(x._id) && x._id !== entry.native_networkconf_id).map(x => x._id);
+    return erlaubt.length === 1 && erlaubt[0] === gastNetz._id;
+  };
+  const gastTaggingWeg = () => {
+    if (eigenesGastTagging()) { entry.tagged_vlan_mgmt = 'block_all'; entry.excluded_networkconf_ids = []; }
+  };
+
   // VLAN / Port-Profile sind alternativ: Profile gewinnt wenn beides gesetzt.
   if (portProfileId) {
+    if (gastnetz === true) throw new Error('Gastnetz geht nur mit VLAN, nicht mit Port-Profil');
+    gastTaggingWeg();
     entry.portconf_id = portProfileId;
     delete entry.native_networkconf_id;
   } else if (vlan) {
     const net = (n.data || []).find(x => Number(x.vlan) === Number(vlan));
     if (net) entry.native_networkconf_id = net._id;
     delete entry.portconf_id;
-    // Getaggte Netze: zugeschaltet nur das Gastnetz. Abgeschaltet wird nur
-    // unsere eigene Einstellung (custom mit Gastnetz als einzigem getaggten
-    // Netz) zu block_all; was die Technik von Hand gesetzt hat, bleibt.
-    const netze = n.data || [];
-    const gast = netze.find(x => Number(x.vlan) === ISP_GAST_VLAN);
+    // Getaggte Netze: zugeschaltet nur das Gastnetz. UniFi kennt nur eine
+    // Ausschlussliste — neue Netze waeren darum erst einmal erlaubt;
+    // gastnetzPortsNachziehen() zieht alle Gastnetz-Ports nach jedem neuen
+    // Netz nach.
     if (gastnetz === true) {
-      if (!gast) throw new Error(`Gastnetz (VLAN ${ISP_GAST_VLAN}) ist in UniFi nicht angelegt`);
+      if (!gastNetz) throw new Error(`Gastnetz (VLAN ${ISP_GAST_VLAN}) ist in UniFi nicht angelegt`);
       entry.tagged_vlan_mgmt = 'custom';
-      entry.excluded_networkconf_ids = netze.map(x => x._id).filter(id => id !== gast._id && id !== entry.native_networkconf_id);
-    } else if (gastnetz === false && entry.tagged_vlan_mgmt === 'custom' && gast) {
-      const ex = new Set(entry.excluded_networkconf_ids || []);
-      const erlaubt = netze.filter(x => !ex.has(x._id) && x._id !== entry.native_networkconf_id).map(x => x._id);
-      if (erlaubt.length === 1 && erlaubt[0] === gast._id) {
-        entry.tagged_vlan_mgmt = 'block_all';
-        entry.excluded_networkconf_ids = [];
-      }
+      entry.excluded_networkconf_ids = netzeAlle.map(x => x._id).filter(id => id !== gastNetz._id && id !== entry.native_networkconf_id);
+    } else if (gastnetz === false) {
+      gastTaggingWeg();
     }
   } else {
+    gastTaggingWeg();
     delete entry.portconf_id;
     delete entry.native_networkconf_id;
   }
@@ -27081,7 +27106,19 @@ async function unifiCreateUserNetwork(v) {
   };
   const r = await unifiCall('POST', 'rest/networkconf', body);
   const created = (r.data || [])[0] || r;
+  // Gastnetz-Ports schliessen das neue Netz sofort aus.
+  gastnetzPortsNachziehen().catch(e => console.warn('[isp] Gastnetz-Ports nachziehen:', e.message));
   return created;
+}
+
+// Alle Anschluesse mit Gastnetz neu setzen (nach neuem UniFi-Netz).
+async function gastnetzPortsNachziehen() {
+  const r = await pool.query('SELECT id FROM isp_subscribers WHERE gastnetz AND switch_name IS NOT NULL AND switch_port IS NOT NULL');
+  for (const { id } of r.rows) {
+    try { await portFreigabeNachziehen(id); }
+    catch (e) { console.warn(`[isp] Gastnetz-Port ${id}:`, e.message); }
+  }
+  return r.rows.length;
 }
 
 // PPSK zur Rosenweg-WLAN hinzufügen, networkconf_id zeigt auf User-Netz.
