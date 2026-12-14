@@ -79,6 +79,9 @@
           <button onclick="openRouterModal()" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm">+ Router-LXC</button>
         </div>
         <div id="router-list" class="bg-white rounded-lg shadow overflow-x-auto"></div>
+        <h3 class="text-sm font-semibold mt-6 mb-1">IPv6-Verzeichnis 2a02:16a:1400:f000::/52</h3>
+        <p class="text-xs text-gray-500 mb-2">f000 RK · f010–f180 Usernetz-Router je Haus (f&lt;HH&gt;0, je Usernetz ein /64) · f190–f1f0 Reserve Häuser · f200–fff0 Client-Router der Einheiten. Einträge entstehen beim Provisionieren; die UDM routet jedes /60 statisch an den Router-CT.</p>
+        <div id="ipv6-list" class="bg-white rounded-lg shadow overflow-x-auto"></div>
       </div>
 
       <!-- VPN-Konten -->
@@ -1030,6 +1033,30 @@
     clientVlanRouters = data.client_vlan_routers || [];
     routersPveError = data.pve_error || null;
     renderRouters();
+    loadIpv6Praefixe();
+  }
+  // IPv6-Verzeichnis (nur lesen)
+  async function loadIpv6Praefixe() {
+    const wrap = document.getElementById('ipv6-list');
+    const r = await AuthentikAuth.apiFetch('/api/isp/ipv6-praefixe');
+    if (!r.ok) { wrap.innerHTML = '<p class="p-3 text-xs text-red-600">Verzeichnis nicht ladbar.</p>'; return; }
+    const data = await r.json();
+    const liste = data.praefixe || [];
+    if (!liste.length) { wrap.innerHTML = '<p class="p-4 text-gray-400 italic text-center text-sm">Noch keine Präfixe vergeben.</p>'; return; }
+    wrap.innerHTML = `<table class="min-w-full text-sm">
+      <thead class="bg-gray-50 text-xs uppercase text-gray-500"><tr>
+        <th class="px-3 py-2 text-left">Präfix</th><th class="px-3 py-2 text-left">Zweck</th>
+        <th class="px-3 py-2 text-left">Router</th><th class="px-3 py-2 text-left">Usernetze</th>
+        <th class="px-3 py-2 text-left">Bemerkung</th><th class="px-3 py-2 text-left">Erstellt</th>
+      </tr></thead>
+      <tbody class="divide-y">${liste.map(p => `<tr>
+        <td class="px-3 py-2 font-mono text-xs">${esc(p.praefix)}</td>
+        <td class="px-3 py-2 text-xs">${esc(p.zweck)}${p.bereich === 'rk' ? ' (RK)' : ''}</td>
+        <td class="px-3 py-2 text-xs">${p.router_lxc_id ? 'CT ' + esc(p.router_lxc_id) + (p.router_bezeichnung ? ' · ' + esc(p.router_bezeichnung) : '') : '—'}</td>
+        <td class="px-3 py-2 text-xs">${esc(p.usernetze || 0)}</td>
+        <td class="px-3 py-2 text-xs">${esc(p.bemerkung || '')}</td>
+        <td class="px-3 py-2 text-xs whitespace-nowrap">${p.erstellt_am ? esc(new Date(p.erstellt_am).toLocaleDateString('de-CH')) : ''}${p.erstellt_von ? ' · ' + esc(p.erstellt_von) : ''}</td>
+      </tr>`).join('')}</tbody></table>`;
   }
   function renderRouters() {
     const wrap = document.getElementById('router-list');

@@ -77,7 +77,7 @@ Kern-API dann mit der RouterOS-REST-API (`/rest/...`, HTTPS):
 | Schritt heute (LXC) | Schritt RouterOS |
 |---|---|
 | PVE-Trunk `net0` um VLAN ergänzen | VLAN auf sfp8 anlegen |
-| Subnetz: Kollision pro Router prüfen | Kollision nur innerhalb derselben Einheit prüfen (`allocateUserSubnet`) |
+| Subnetz: Kollision nur innerhalb derselben Einheit (seit 14.12. auch im LXC mit VRF, `docs/routing.md`) | Kollision nur innerhalb derselben Einheit prüfen (`allocateUserSubnet`) |
 | `POST /vlans` (Interface, dnsmasq, nft) | VRF, Adresse, Pool, DHCP, Routen, src-nat, IPv6, Firewall wie oben |
 | `DELETE /vlans/:id` | dieselben Einträge über ihren Kommentar finden und löschen |
 

@@ -1,14 +1,21 @@
 #!/usr/bin/env node
 // Rosenweg Router-LXC API
 // Lauscht auf eth1 (VLAN 3, RK-Technik) und verwaltet User-VLANs auf eth0.
-//   POST   /vlans          -> {vlan, gateway, mask, dhcp_from, dhcp_to}
+//   POST   /vlans          -> {vlan, gateway, mask, dhcp_from, dhcp_to[, einheit, ausgang][, prefix6]}
+//                             Mit einheit (1-25) und ausgang (.n0 im eth0-Netz):
+//                             VRF vrf-e<n>, snat auf ausgang (siehe «VRF je Einheit»).
+//                             Mit prefix6 (/64 aus 2a02:16a:1400:f000::/52):
+//                             IPv6 dazu, Gateway ::1, RA/SLAAC, kein NAT (siehe «IPv6»).
 //                             Idempotent: bei bereits konfiguriertem VLAN
 //                             sofort 200 mit applied:false. Sonst 202 mit
 //                             {job_id} — Worker laeuft im Hintergrund.
 //   GET    /jobs/:id       -> Job-Status: pending|done|failed (mit result/error)
 //   DELETE /vlans/:vlan    -> Cleanup ip link + dnsmasq config + nftables rules
 //   GET    /vlans          -> Liste aktuelle eth0.X Interfaces
-//   GET    /health         -> hostname + Anzahl aktiver VLANs
+//   GET    /health         -> hostname, aktive VLANs, ipv6_eth0 (globale SLAAC-Adresse
+//                             auf eth0 = Next Hop der UDM-Route fuer das /60 des Hauses,
+//                             nur aus dem Rosenweg-/48), ra_schutz (MAC der UDM, deren
+//                             RAs allein angenommen werden; null = Schutz noch nicht aktiv)
 // Auth: Bearer-Token aus /etc/rosenweg-router-api/token (chmod 600 root).
 //
 // Async-Apply: dnsmasq+nft Reload kann unter Last >15s dauern. Statt den
@@ -30,7 +37,9 @@ function readToken() {
   try { return fs.readFileSync(TOKEN_FILE, 'utf8').trim(); }
   catch (e) { console.error('Token-Datei fehlt:', TOKEN_FILE); process.exit(1); }
 }
-const TOKEN = readToken();
+// Nur beim Start als Dienst lesen: die Tests laden die reinen Funktionen per require.
+const ALS_DIENST = require.main === module;
+const TOKEN = ALS_DIENST ? readToken() : '';
 
 function sh(cmd) {
   return execSync(cmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
@@ -58,20 +67,705 @@ function vlanFullyConfigured(vlan) {
   return true;
 }
 
-function addVlan({ vlan, gateway, mask, dhcp_from, dhcp_to }) {
-  vlan = Number(vlan);
-  if (!Number.isInteger(vlan) || vlan < 1 || vlan > 4094) throw new Error('vlan invalid');
-  if (!gateway || !mask || !dhcp_from || !dhcp_to) throw new Error('gateway/mask/dhcp_from/dhcp_to Pflicht');
-  // Die Werte landen in Shell-Befehlen (ip addr) und in der dnsmasq-Konfiguration:
-  // nur reine IPv4-Adressen und eine Praefixlaenge zulassen (D-12).
-  for (const [k, v] of Object.entries({ gateway, dhcp_from, dhcp_to })) {
-    if (typeof v !== 'string' || !net.isIPv4(v)) throw new Error(`${k} ist keine IPv4-Adresse`);
+// ---------------------------- Neustartfest ------------------------------
+// Bis 14.12.2026 lebten Weiterleitung, nft-Regeln und VLAN-Interfaces nur zur
+// Laufzeit: nach einem Neustart/HA-Umzug war das Usernetz tot, die Kern-API
+// zeigte weiter «deployed». Jetzt: ip_forward fest in sysctl.d, je VLAN eine
+// Zustandsdatei, beim Start alles neu anwenden.
+const ZUSTAND_DIR = '/etc/rosenweg-router-api/vlans';
+
+// IPv6: forwarding=1 schaltet auf eth0 die Annahme von RAs ab (Default-Route
+// und SLAAC-Adresse verfielen). accept_ra=2 nimmt RAs auch beim Weiterleiten an
+// und muss VOR forwarding gesetzt sein: beim Einschalten loescht der Kernel die
+// RA-Default-Routen aller Interfaces ausser denen mit accept_ra=2.
+const SYSCTL_DATEI = '/etc/sysctl.d/90-usernetz-router.conf';
+const SYSCTL_INHALT = 'net.ipv4.ip_forward=1\nnet.ipv6.conf.eth0.accept_ra=2\nnet.ipv6.conf.all.forwarding=1\n';
+function weiterleitungEin() {
+  try { fs.writeFileSync(SYSCTL_DATEI, SYSCTL_INHALT); } catch (e) { console.error('sysctl.d:', e.message); }
+  const r = shTry('sysctl -q -w net.ipv4.ip_forward=1');
+  const vorher = umgebungV6().router;
+  shTry('sysctl -q -w net.ipv6.conf.eth0.accept_ra=2');
+  shTry('sysctl -q -w net.ipv6.conf.all.forwarding=1');
+  // Sicherheitsnetz: ging die Default-Route doch verloren, bis zum naechsten RA ueberbruecken.
+  if (vorher && !umgebungV6().router) {
+    shTry(`ip -6 route replace default via ${vorher} dev eth0 metric 2048 expires 1800`);
   }
-  const maskNum = Number(mask);
-  if (!Number.isInteger(maskNum) || maskNum < 8 || maskNum > 30) throw new Error('mask muss eine Praefixlaenge 8-30 sein');
-  mask = maskNum;
+  return r;
+}
+
+function nftGrundlage() {
+  // Tabelle und Ketten anlegen, falls sie fehlen (add ist idempotent).
+  shTry('nft add table inet rosenweg');
+  shTry(`nft 'add chain inet rosenweg forward { type filter hook forward priority filter; policy drop; }'`);
+  shTry(`nft 'add chain inet rosenweg nat_post { type nat hook postrouting priority srcnat; policy accept; }'`);
+  shTry(`nft 'add chain inet rosenweg input { type filter hook input priority filter; policy accept; }'`);
+}
+
+// ------------------------- VRF je Einheit ---------------------------------
+// Entscheid Stefan 14.12.2026: Usernetze verschiedener Einheiten duerfen sich
+// ueberschneiden (z. B. zweimal 192.168.99.0/29). Darum bekommt jede Einheit n
+// ein eigenes VRF `vrf-e<n>` (Tabelle 1000+n), analog docs/usernetze-r9-crs309.md.
+//   Hinweg:  eth0.<vlan> (im VRF) -> Default der VRF-Tabelle ueber das Haus-
+//            Gateway auf eth0 -> snat auf die .n0 der Einheit (Zusatzadresse
+//            auf eth0; die eigene .9 bleibt primaer und Quelle des CT).
+//   Rueckweg: Antworten kommen an .n0. Hook-Reihenfolge prerouting:
+//            raw (-300): ct zone n setzen (iif eth0.<vlan> bzw. daddr .n0)
+//            conntrack (-200): findet die Verbindung in Zone n
+//            mangle (-150): meta mark = n (aus Zone/ct mark)
+//            dstnat (-100): Rueckuebersetzung .n0 -> Usernetz-Adresse
+//            Routing: ip rule fwmark n -> Tabelle 1000+n -> eth0.<vlan>
+//   Zonen trennen die Conntrack-Eintraege gleicher Adressen verschiedener
+//   Einheiten. DHCP: je VRF-VLAN eine eigene dnsmasq-Instanz nur fuer DHCP
+//   (port=0, an eth0.<vlan> gebunden), DNS (Option 6) = Haus-Gateway.
+// Ohne einheit bleibt alles wie bisher (Haupttabelle, masquerade auf .9).
+const EINHEIT_MIN = 1;
+const EINHEIT_MAX = 25;
+const VRF_TABELLE_BASIS = 1000;
+const REGEL_PREF_BASIS = 900;   // ip rule fwmark n: Prioritaet 900+n (vor main 32766)
+const DNSMASQ_VRF_DIR = '/etc/dnsmasq-usernetz';
+const DNSMASQ_VRF_UNIT = '/etc/systemd/system/dnsmasq-usernetz@.service';
+
+function ipZuZahl(ip) { return ip.split('.').reduce((n, o) => n * 256 + Number(o), 0); }
+function zahlZuIp(n) { return [24, 16, 8, 0].map(s => Math.floor(n / 2 ** s) % 256).join('.'); }
+function netzVon(ip, maske) {
+  const groesse = 2 ** (32 - maske);
+  const start = Math.floor(ipZuZahl(ip) / groesse) * groesse;
+  return { netz: zahlZuIp(start), maske, start, ende: start + groesse - 1, cidr: `${zahlZuIp(start)}/${maske}` };
+}
+function imNetz(ip, n) { const z = ipZuZahl(ip); return z >= n.start && z <= n.ende; }
+function ueberschneiden(a, b) { return !(a.ende < b.start || a.start > b.ende); }
+
+// Eingaben streng pruefen; sie landen in Shell-Befehlen, nft-Regeln und dnsmasq.
+// Rueckgabe: normalisierte Parameter. Wirft bei jedem Fehler.
+function eingabenPruefen(j) {
+  j = j || {};
+  const vlan = Number(j.vlan);
+  if (!Number.isInteger(vlan) || vlan < 1 || vlan > 4094) throw new Error('vlan invalid');
+  for (const k of ['gateway', 'dhcp_from', 'dhcp_to']) {
+    if (typeof j[k] !== 'string' || !net.isIPv4(j[k])) throw new Error(`${k} ist keine IPv4-Adresse`);
+  }
+  const mask = Number(j.mask);
+  if (j.mask === null || j.mask === '' || !Number.isInteger(mask) || mask < 8 || mask > 30) throw new Error('mask muss eine Praefixlaenge 8-30 sein');
+  const leer = (x) => x === undefined || x === null || x === '';
+  const v6 = leer(j.prefix6) ? {} : { prefix6: prefix6Pruefen(j.prefix6) };
+  const p = { vlan, gateway: j.gateway, mask, dhcp_from: j.dhcp_from, dhcp_to: j.dhcp_to };
+  if (leer(j.einheit)) {
+    if (!leer(j.ausgang)) throw new Error('ausgang nur zusammen mit einheit');
+    return { ...p, ...v6 };
+  }
+  const einheit = Number(j.einheit);
+  if (!Number.isInteger(einheit) || einheit < EINHEIT_MIN || einheit > EINHEIT_MAX || String(j.einheit).trim() !== String(einheit)) {
+    throw new Error(`einheit muss eine ganze Zahl ${EINHEIT_MIN}-${EINHEIT_MAX} sein`);
+  }
+  if (typeof j.ausgang !== 'string' || !net.isIPv4(j.ausgang)) throw new Error('ausgang ist keine IPv4-Adresse');
+  if (Number(j.ausgang.split('.')[3]) !== einheit * 10) throw new Error(`ausgang muss die .${einheit * 10} der Einheit ${einheit} sein`);
+  // Usernetz in sich stimmig: Gateway und DHCP-Bereich im Netz, Gateway nicht Netz/Broadcast.
+  const un = netzVon(p.gateway, mask);
+  const gz = ipZuZahl(p.gateway);
+  if (gz === un.start || gz === un.ende) throw new Error('gateway ist Netz- oder Broadcastadresse');
+  if (!imNetz(p.dhcp_from, un) || !imNetz(p.dhcp_to, un)) throw new Error('DHCP-Bereich liegt nicht im Usernetz');
+  return { ...p, einheit, ausgang: j.ausgang, ...v6 };
+}
+
+// eth0 auslesen: primaere Adresse (nicht secondary) und Default-Gateway auf eth0.
+//   addrOut: `ip -4 -o addr show dev eth0`, routeOut: `ip -4 route show default`
+function eth0Parsen(addrOut, routeOut) {
+  let adresse = null, maske = null;
+  for (const z of String(addrOut || '').split('\n')) {
+    const m = /\binet (\d+\.\d+\.\d+\.\d+)\/(\d+)/.exec(z);
+    if (m && !/\bsecondary\b/.test(z)) { adresse = m[1]; maske = Number(m[2]); break; }
+  }
+  if (!adresse) throw new Error('eth0 hat keine IPv4-Adresse');
+  let gateway = null;
+  for (const z of String(routeOut || '').split('\n')) {
+    const m = /^default via (\d+\.\d+\.\d+\.\d+) dev eth0\b/.exec(z.trim());
+    if (m) { gateway = m[1]; break; }
+  }
+  if (!gateway) throw new Error('keine Default-Route ueber eth0 (Haus-Gateway unbekannt)');
+  const n = netzVon(adresse, maske);
+  if (!imNetz(gateway, n)) throw new Error(`Haus-Gateway ${gateway} liegt nicht im eth0-Netz ${n.cidr}`);
+  return { adresse, maske, netz: n.cidr, gateway };
+}
+
+// Passt eine VRF-Anfrage zur Umgebung? umg = eth0Parsen(...) + vlansDerEinheit
+// (andere VLANs derselben Einheit aus den Zustandsdateien: [{vlan, gateway, mask}]).
+function vrfPruefen(p, umg) {
+  const eth0 = netzVon(umg.adresse, umg.maske);
+  if (!imNetz(p.ausgang, eth0)) throw new Error(`ausgang ${p.ausgang} liegt nicht im eth0-Netz ${eth0.cidr}`);
+  if (p.ausgang === umg.adresse) throw new Error('ausgang darf nicht die eigene Adresse des Routers sein');
+  if (p.ausgang === umg.gateway) throw new Error('ausgang darf nicht das Haus-Gateway sein');
+  const un = netzVon(p.gateway, p.mask);
+  if (ueberschneiden(un, eth0)) throw new Error(`Usernetz ${un.cidr} ueberschneidet das Hausnetz ${eth0.cidr}`);
+  for (const a of umg.vlansDerEinheit || []) {
+    if (Number(a.vlan) === p.vlan) continue;
+    if (ueberschneiden(un, netzVon(a.gateway, Number(a.mask)))) {
+      throw new Error(`Usernetz ${un.cidr} ueberschneidet VLAN ${a.vlan} derselben Einheit ${p.einheit}`);
+    }
+  }
+}
+
+// ------------------------------- IPv6 ---------------------------------------
+// Entscheid Stefan 14.12.2026: Usernetze bekommen IPv6 gleichzeitig mit IPv4.
+// Die Kern-API vergibt je Usernetz ein /64 aus dem /60 des Hauses
+// (2a02:16a:1400:f<hh><i>::/64, api/lib/usernetz-ipv6.js); die UDM routet das
+// /60 statisch an die globale eth0-Adresse dieses CT (GET /health ipv6_eth0).
+//   Gateway ::1 auf eth0.<vlan>, RA/SLAAC ueber dnsmasq (enable-ra, ra-only).
+//   Kein NAT: Rueckweg kommt ueber eth0 an. Ohne Einheit liegt das /64 in main;
+//   mit Einheit im VRF -> `ip -6 rule iif eth0 to <p>/64 lookup 1000+n`, die
+//   VRF-Tabelle hat default via <RA-Router fe80::> dev eth0 + unreachable.
+//   nft: raus erlaubt, rein nur established/related + ICMPv6-Fehler/Echo
+//   (Abbild der UDM: «rein nur established»). nat_post nimmt IPv6 aus
+//   f000::/52 vor jedem masquerade aus (masquerade in inet gilt auch fuer IPv6).
+const V6_BEREICH = '2a02:16a:1400:f000::/52';
+
+// Gleiche Regel wie api/lib/usernetz-ipv6.js praefix64Pruefen (Test prueft das).
+function prefix6Pruefen(text) {
+  const m = /^([0-9a-fA-F:]{2,39})\/64$/.exec(String(text || '').trim());
+  if (!m || !net.isIPv6(m[1])) throw new Error('prefix6 ist kein IPv6-/64');
+  const s = m[1].toLowerCase();
+  const [l, r] = s.includes('::') ? s.split('::') : [s, null];
+  const ll = l ? l.split(':') : [], rr = r ? r.split(':') : [];
+  const h = [...ll, ...Array(r === null ? 0 : 8 - ll.length - rr.length).fill('0'), ...rr].map(x => parseInt(x, 16));
+  if (h.length !== 8 || h[0] !== 0x2a02 || h[1] !== 0x016a || h[2] !== 0x1400 || (h[3] & 0xf000) !== 0xf000) {
+    throw new Error(`prefix6 liegt nicht in ${V6_BEREICH}`);
+  }
+  if (h[4] || h[5] || h[6] || h[7]) throw new Error('prefix6: Host-Teil muss 0 sein');
+  return `2a02:16a:1400:${h[3].toString(16)}::/64`;
+}
+function gateway6(prefix6) { return prefix6.replace(/::\/64$/, '::1'); }
+
+function v6Hextets(a) {
+  const s = String(a || '').toLowerCase();
+  if (!net.isIPv6(s)) return null;
+  const [l, r] = s.includes('::') ? s.split('::') : [s, null];
+  const ll = l ? l.split(':') : [], rr = r ? r.split(':') : [];
+  return [...ll, ...Array(r === null ? 0 : 8 - ll.length - rr.length).fill('0'), ...rr].map(x => parseInt(x, 16));
+}
+
+// eth0 IPv6 auslesen. addrOut: `ip -6 -o addr show dev eth0 scope global`,
+// routeOut: `ip -6 route show default` (main). adresse = globale, stabile
+// Adresse (nicht temporary/deprecated/tentative) aus dem Rosenweg-/48, nicht aus
+// f000::/52; router = Link-Local des RA-Routers (UDM) auf eth0. Beides null, wenn
+// unbekannt. Schutz gegen fremde RAs im Haus-Client-VLAN: mit udmMac (MAC des
+// IPv4-Gateways) zaehlt nur ein Router, dessen Nachbareintrag (neighOut:
+// `ip -6 neigh show dev eth0`) diese MAC hat oder dessen fe80 die EUI-64 der MAC
+// ist; sonst router = null. Ohne udmMac (noch nie ermittelt): erster Router.
+const V6_HAUS = [0x2a02, 0x016a, 0x1400];   // 2a02:16a:1400::/48 (Init7, Rosenweg)
+function eth0V6Parsen(addrOut, routeOut, { neighOut = '', udmMac = null } = {}) {
+  let adresse = null;
+  for (const z of String(addrOut || '').split('\n')) {
+    const m = /\binet6 ([0-9a-f:]+)\/\d+ scope global\b/.exec(z);
+    if (!m || /\b(temporary|deprecated|tentative|dadfailed)\b/.test(z)) continue;
+    const h = v6Hextets(m[1]);
+    if (!h || h[0] !== V6_HAUS[0] || h[1] !== V6_HAUS[1] || h[2] !== V6_HAUS[2]) continue;
+    if ((h[3] & 0xf000) === 0xf000) continue;
+    adresse = m[1]; break;
+  }
+  const kandidaten = [];
+  for (const z of String(routeOut || '').split('\n')) {
+    const re = /\bvia (fe80:[0-9a-f:]+) dev eth0\b/g;
+    let m;
+    while ((m = re.exec(z))) if (net.isIPv6(m[1]) && !kandidaten.includes(m[1])) kandidaten.push(m[1]);
+  }
+  let router = null;
+  if (!udmMac) router = kandidaten[0] || null;
+  else {
+    const eui = v6Hextets(eui64LinkLocal(udmMac));
+    const nachbarMac = {};
+    for (const z of String(neighOut || '').split('\n')) {
+      const m = /^(fe80:[0-9a-f:]+)\s.*\blladdr ([0-9a-f:]{17})\b/i.exec(z.trim());
+      if (m) nachbarMac[m[1].toLowerCase()] = m[2].toLowerCase();
+    }
+    router = kandidaten.find(k => nachbarMac[k] === udmMac
+      || (!nachbarMac[k] && JSON.stringify(v6Hextets(k)) === JSON.stringify(eui))) || null;
+  }
+  return { adresse, router };
+}
+
+// ---------------------- RA nur von der UDM ------------------------------------
+// Im Haus-Client-VLAN koennen andere Geraete Router Advertisements senden. Der CT
+// soll nur die der UDM annehmen (Default-Route, SLAAC-Adresse = Next Hop der
+// UDM-Route). Vertrauensanker ist die MAC des IPv4-Gateways auf eth0 (ARP):
+// diesem Geraet vertraut der CT fuer IPv4 ohnehin. nft input verwirft auf eth0
+// RAs und Redirects mit anderer Absender-MAC, bevor der Kernel sie verarbeitet.
+// Die MAC wird gespeichert (Neustart ohne ARP-Antwort: gespeicherte gilt) und bei
+// jedem Start, Provisioning und alle 5 Minuten aus ARP nachgefuehrt.
+const UDM_MAC_DATEI = '/etc/rosenweg-router-api/udm-mac';
+const MAC_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
+function macPruefen(mac) {
+  const m = String(mac || '').trim().toLowerCase();
+  if (!MAC_RE.test(m) || m === '00:00:00:00:00:00' || (parseInt(m.slice(0, 2), 16) & 1)) return null;
+  return m;
+}
+// `ip -4 neigh show <gw> dev eth0` -> MAC oder null (FAILED/INCOMPLETE: null)
+function macParsen(neighOut) {
+  for (const z of String(neighOut || '').split('\n')) {
+    const m = /\blladdr ([0-9a-fA-F:]{17})\b/.exec(z);
+    if (m && !/\b(FAILED|INCOMPLETE)\b/.test(z)) return macPruefen(m[1]);
+  }
+  return null;
+}
+function eui64LinkLocal(mac) {
+  const b = mac.split(':').map(x => parseInt(x, 16));
+  b[0] ^= 2;
+  const h = [b[0] << 8 | b[1], b[2] << 8 | 0xff, 0xfe00 | b[3], b[4] << 8 | b[5]];
+  return `fe80::${h.map(x => x.toString(16)).join(':')}`;
+}
+function raSchutzTag(mac) { return `ra-nur-udm ${mac}`; }
+// Reine Funktion; Ersatzskript: lib/usernetz-vrf.js raSchutzSkriptBefehle (Test).
+function raSchutzBefehle(mac) {
+  const m = macPruefen(mac);
+  if (!m) return [];
+  return [nftRegel('nft_ra_nur_udm', 'input', `iifname "eth0" icmpv6 type { nd-router-advert, nd-redirect } ether saddr != ${m} drop`, raSchutzTag(m))];
+}
+function udmMacLesen() { try { return macPruefen(fs.readFileSync(UDM_MAC_DATEI, 'utf8')); } catch { return null; } }
+
+// RA-Schutz anwenden. Rueckgabe: MAC oder null (dann kein Filter, Warnung).
+function raSchutz() {
+  let gw = null;
+  try { gw = umgebungErmitteln().gateway; } catch {}
+  let mac = null;
+  if (gw) {
+    shTry(`ping -c1 -W1 ${gw}`);   // ARP-Eintrag auffrischen; Antwort egal
+    mac = macParsen(shTry(`ip -4 neigh show ${gw} dev eth0`).out);
+  }
+  const gespeichert = udmMacLesen();
+  if (!mac) mac = gespeichert;
+  if (!mac) { console.error('router-api: MAC des Haus-Gateways unbekannt, RA-Schutz noch nicht aktiv'); return null; }
+  if (mac !== gespeichert) {
+    try { fs.mkdirSync('/etc/rosenweg-router-api', { recursive: true }); fs.writeFileSync(UDM_MAC_DATEI, mac + '\n', { mode: 0o600 }); }
+    catch (e) { console.error('udm-mac:', e.message); }
+    if (gespeichert) console.log(`router-api: MAC des Haus-Gateways ${gespeichert} -> ${mac}`);
+  }
+  nftGrundlage();
+  // Regeln fuer eine alte MAC entfernen, eigene setzen
+  const listing = shTry('nft -a list chain inet rosenweg input').out || '';
+  for (const z of listing.split('\n')) {
+    const h = /# handle (\d+)\s*$/.exec(z);
+    if (h && z.includes('comment "ra-nur-udm ') && !z.includes(`comment "${raSchutzTag(mac)}"`)) {
+      shTry(`nft delete rule inet rosenweg input handle ${h[1]}`);
+    }
+  }
+  befehleAusfuehren(raSchutzBefehle(mac), []);
+  // Default-Routen, die vor dem Filter aus fremden RAs entstanden, sofort entfernen
+  // (nur wenn die Route der UDM selbst erkannt ist, sonst nichts anfassen).
+  const routen = shTry('ip -6 route show default').out || '';
+  const udm = eth0V6Parsen('', routen, { neighOut: shTry('ip -6 neigh show dev eth0').out, udmMac: mac }).router;
+  if (udm) {
+    for (const k of new Set([...routen.matchAll(/\bvia (fe80:[0-9a-f:]+) dev eth0\b/g)].map(m => m[1]))) {
+      if (k !== udm && net.isIPv6(k)) shTry(`ip -6 route del default via ${k} dev eth0`);
+    }
+  }
+  return mac;
+}
+
+function v6Suchtexte(vlan) { return [`comment "un-${vlan}-zone6"`, `comment "un-${vlan}-fwd6-`, `comment "un-${vlan}-quelle6"`]; }
+
+// Reine Funktion: IPv6-Befehle fuer ein VLAN (nach den IPv4-Befehlen ausfuehren).
+// umg6: eth0V6Parsen(...); mit Einheit ist umg6.router Pflicht.
+function v6Befehle(p, umg6) {
+  if (!p || !p.prefix6) return [];
+  const v = p.vlan, iface = `eth0.${v}`, mitVrf = p.einheit !== undefined;
+  const b = [
+    { schritt: 'ip6_addr', cmd: `ip -6 addr replace ${gateway6(p.prefix6)}/64 dev ${iface}`, fatal: true },
+    // vor jedem masquerade/snat: IPv6 der Usernetze nie uebersetzen
+    nftRegel('nft_kein_nat6', 'nat_post', `oifname "eth0" ip6 saddr ${V6_BEREICH} accept`, 'usernetz6-kein-nat', { einfuegen: true }),
+    // Quellenpruefung (vor VRF/Conntrack): aus dem Usernetz nur das eigene /64,
+    // Link-Local und :: (DAD). Faengt auch gefaelschte Quellen aus einem anderen
+    // Usernetz derselben Einheit ab (forward sieht dort das VRF-Geraet).
+    { schritt: 'nft_raw_pre', cmd: `nft 'add chain inet rosenweg raw_pre { type filter hook prerouting priority raw; policy accept; }'`, fatal: true },
+    nftRegel('nft_quelle6', 'raw_pre', `iifname "${iface}" ip6 saddr != { ${p.prefix6}, fe80::/10, ::/128 } drop`, `un-${v}-quelle6`),
+  ];
+  let ein = `iifname "${iface}"`;
+  if (mitVrf) {
+    if (!umg6 || !umg6.router) throw new Error('keine IPv6-Default-Route ueber eth0 (RA der UDM fehlt)');
+    const { vrf, tabelle, pref, zone } = vrfNamen(p.einheit);
+    ein = `iifname { "${iface}", "${vrf}" }`;
+    b.push(
+      { schritt: 'vrf6_unreachable', cmd: `ip -6 route replace table ${tabelle} unreachable default metric 4278198272` },
+      { schritt: 'vrf6_default', cmd: `ip -6 route replace table ${tabelle} default via ${umg6.router} dev eth0`, fatal: true },
+      // Rueckweg: Antworten an das /64 kommen ueber eth0 in main an -> ins VRF.
+      // iif eth0: Verkehr aus anderen VRFs bleibt draussen (nur ueber die UDM).
+      { schritt: 'ip6_rule', pruef: `ip -6 rule show pref ${pref} | grep -qF 'to ${p.prefix6} iif eth0 lookup ${tabelle}'`, cmd: `ip -6 rule add pref ${pref} iif eth0 to ${p.prefix6} lookup ${tabelle}`, fatal: true },
+      // Conntrack-Zone wie beim Hinweg (raw_pre iif eth0.<vlan>), sonst fehlt «established»
+      nftRegel('nft_zone6', 'raw_pre', `iifname "eth0" ip6 daddr ${p.prefix6} ct zone set ${zone}`, `un-${v}-zone6`),
+    );
+  }
+  b.push(
+    nftRegel('nft_fwd6_aus', 'forward', `${ein} oifname "eth0" ip6 saddr ${p.prefix6} accept`, `un-${v}-fwd6-aus`),
+    nftRegel('nft_fwd6_ein', 'forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} ct state established,related accept`, `un-${v}-fwd6-ein`),
+    nftRegel('nft_fwd6_icmp', 'forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept`, `un-${v}-fwd6-icmp`),
+  );
+  return b;
+}
+
+// IPv6 eines VLANs abbauen (prefix6 entfernt/geaendert oder VLAN geloescht).
+function v6AbbauBefehle(alt) {
+  if (!alt || !alt.prefix6) return [];
+  const iface = `eth0.${Number(alt.vlan)}`;
+  const b = [{ schritt: 'ip6_addr_del', pruef: `! ip -6 -o addr show dev ${iface} | grep -qF ' inet6 ${gateway6(alt.prefix6)}/64 '`, cmd: `ip -6 addr del ${gateway6(alt.prefix6)}/64 dev ${iface}` }];
+  if (alt.einheit !== undefined && alt.einheit !== null) {
+    const { tabelle, pref } = vrfNamen(alt.einheit);
+    b.push({ schritt: 'ip6_rule_del', pruef: `! ip -6 rule show pref ${pref} | grep -qF 'to ${alt.prefix6} '`, cmd: `ip -6 rule del pref ${pref} iif eth0 to ${alt.prefix6} lookup ${tabelle}` });
+  }
+  return b;
+}
+
+// RA/SLAAC im Usernetz ueber dieselbe dnsmasq-Instanz. constructor: Praefix aus
+// der ::1/64 auf eth0.<vlan>. ra-only: nur SLAAC, kein DHCPv6.
+function dnsmasqRaZeilen(p, { ohneDns = false } = {}) {
+  if (!p.prefix6) return [];
+  return [
+    'enable-ra',
+    `dhcp-range=::,constructor:eth0.${p.vlan},ra-only,64,12h`,
+    // VRF-Instanz hat kein DNS (port=0): kein RDNSS, Clients nutzen das DNS aus DHCPv4.
+    ...(ohneDns ? ['dhcp-option=option6:dns-server'] : []),
+  ];
+}
+
+function vrfNamen(einheit) {
+  const n = Number(einheit);
+  return { vrf: `vrf-e${n}`, tabelle: VRF_TABELLE_BASIS + n, pref: REGEL_PREF_BASIS + n, zone: n, mark: n, tag: `e${n}` };
+}
+
+// nft-Regel mit eindeutigem Kommentar; Idempotenz und Abbau laufen ueber den Kommentar.
+function nftRegel(schritt, chain, regel, tag, { einfuegen = false } = {}) {
+  return {
+    schritt,
+    pruef: `nft list chain inet rosenweg ${chain} | grep -qF 'comment "${tag}"'`,
+    cmd: `nft '${einfuegen ? 'insert' : 'add'} rule inet rosenweg ${chain} ${regel} comment "${tag}"'`,
+  };
+}
+
+// Reine Funktion: Befehlsliste fuer ein VLAN im VRF seiner Einheit.
+// Jeder Eintrag: {schritt, cmd, pruef?, fatal?}. Liefert pruef Erfolg, wird cmd uebersprungen.
+// p: eingabenPruefen(...) mit einheit; umg: eth0Parsen(...) (+ vlansDerEinheit).
+function vrfBefehle(p, umg) {
+  if (!p || p.einheit === undefined) return [];
+  vrfPruefen(p, umg);
+  const v = p.vlan, iface = `eth0.${v}`;
+  const { vrf, tabelle, pref, zone, mark, tag } = vrfNamen(p.einheit);
+  const un = netzVon(p.gateway, p.mask);
+  return [
+    // VRF-Geraet und VLAN-Interface (vor der Adresse ins VRF haengen)
+    { schritt: 'vrf_add', pruef: `ip link show ${vrf}`, cmd: `ip link add ${vrf} type vrf table ${tabelle}`, fatal: true },
+    { schritt: 'vrf_up', cmd: `ip link set ${vrf} up`, fatal: true },
+    { schritt: 'ip_link_add', pruef: `ip link show ${iface}`, cmd: `ip link add link eth0 name ${iface} type vlan id ${v}`, fatal: true },
+    { schritt: 'vrf_master', pruef: `ip -o link show ${iface} | grep -qF ' master ${vrf} '`, cmd: `ip link set ${iface} master ${vrf}`, fatal: true },
+    { schritt: 'ip_link_up', cmd: `ip link set ${iface} up`, fatal: true },
+    { schritt: 'ip_addr', cmd: `ip addr replace ${p.gateway}/${p.mask} dev ${iface}`, fatal: true },
+    // VRF-Tabelle: Default ueber das Haus-Gateway auf eth0 (Route-Leak, onlink:
+    // eth0 liegt in main), sonst nichts -> unreachable statt Durchfallen in main.
+    { schritt: 'vrf_unreachable', cmd: `ip route replace table ${tabelle} unreachable default metric 4278198272` },
+    { schritt: 'vrf_default', cmd: `ip route replace table ${tabelle} default via ${umg.gateway} dev eth0 onlink`, fatal: true },
+    // .n0 nur als Zusatzadresse: noprefixroute, damit die Netzroute (src .9) bleibt
+    // und .n0 nie bevorzugte Quelle des CT wird. Sie ist allein snat-Ziel.
+    { schritt: 'ausgang_addr', pruef: `ip -4 -o addr show dev eth0 | grep -qF ' inet ${p.ausgang}/'`, cmd: `ip addr add ${p.ausgang}/${umg.maske} dev eth0 noprefixroute`, fatal: true },
+    { schritt: 'ip_rule', pruef: `ip rule show | grep -qE '^${pref}:.*lookup ${tabelle}( |$)'`, cmd: `ip rule add pref ${pref} fwmark ${mark} lookup ${tabelle}`, fatal: true },
+    // nft: zusaetzliche Ketten (add chain ist idempotent)
+    { schritt: 'nft_raw_pre', cmd: `nft 'add chain inet rosenweg raw_pre { type filter hook prerouting priority raw; policy accept; }'`, fatal: true },
+    { schritt: 'nft_raw_out', cmd: `nft 'add chain inet rosenweg raw_out { type filter hook output priority raw; policy accept; }'`, fatal: true },
+    { schritt: 'nft_mangle_pre', cmd: `nft 'add chain inet rosenweg mangle_pre { type filter hook prerouting priority mangle; policy accept; }'`, fatal: true },
+    // leere dstnat-Kette: haengt den NAT-Kern in prerouting ein (Rueckuebersetzung)
+    { schritt: 'nft_nat_pre', cmd: `nft 'add chain inet rosenweg nat_pre { type nat hook prerouting priority dstnat; policy accept; }'`, fatal: true },
+    nftRegel('nft_zone_vlan', 'raw_pre', `iifname "${iface}" ct zone set ${zone}`, `un-${v}-zone`),
+    nftRegel('nft_zone_ein', 'raw_pre', `iifname "eth0" ip daddr ${p.ausgang} ct zone set ${zone}`, `${tag}-zone-ein`),
+    nftRegel('nft_zone_aus', 'raw_out', `oifname "eth0" ip saddr ${p.ausgang} ct zone set ${zone}`, `${tag}-zone-aus`),
+    nftRegel('nft_mark', 'mangle_pre', `ct zone ${zone} ct mark set ${mark} meta mark set ${mark}`, `${tag}-mark`),
+    // forward: Eingangsgeraet ist je nach Hook das VLAN oder das VRF-Geraet
+    nftRegel('nft_fwd_aus', 'forward', `iifname { "${iface}", "${vrf}" } oifname "eth0" ip saddr ${un.cidr} accept`, `un-${v}-fwd-aus`),
+    nftRegel('nft_fwd_ein', 'forward', `iifname "eth0" oifname "${iface}" ct zone ${zone} ct state established,related accept`, `un-${v}-fwd-ein`),
+    // snat vor einer allfaelligen masquerade-Regel des Altbestands (insert = oben)
+    nftRegel('nft_snat', 'nat_post', `oifname "eth0" ct zone ${zone} snat ip to ${p.ausgang}`, `${tag}-snat`, { einfuegen: true }),
+  ];
+}
+
+// Abbau der Teile einer Einheit (nur wenn kein VLAN der Einheit mehr da ist).
+function vrfAbbauBefehle(einheit, ausgang, eth0Maske) {
+  const { vrf, tabelle, pref } = vrfNamen(einheit);
+  const b = [
+    { schritt: 'ip_rule_del', pruef: `! ip rule show | grep -qE '^${pref}:'`, cmd: `ip rule del pref ${pref}` },
+    { schritt: 'vrf_routen', cmd: `ip route flush table ${tabelle}` },
+    { schritt: 'vrf6_routen', cmd: `ip -6 route flush table ${tabelle}` },
+    { schritt: 'vrf_del', pruef: `! ip link show ${vrf}`, cmd: `ip link delete ${vrf}` },
+  ];
+  // nur die .n0 entfernen, nie die primaere Adresse
+  if (ausgang && net.isIPv4(ausgang) && Number.isInteger(Number(eth0Maske))) {
+    b.unshift({ schritt: 'ausgang_del', pruef: `! ip -4 -o addr show dev eth0 | grep -qF ' inet ${ausgang}/'`, cmd: `ip addr del ${ausgang}/${Number(eth0Maske)} dev eth0` });
+  }
+  return b;
+}
+
+// dnsmasq nur fuer DHCP in einem VRF-VLAN. port=0: kein DNS (gleiche Gateway-
+// Adresse kommt in mehreren VRFs vor, bind auf sie geht nicht). bind-interfaces
+// + genau ein interface= -> dnsmasq bindet den DHCP-Socket per SO_BINDTODEVICE
+// an eth0.<vlan>; so empfaengt er die Pakete aus dem VRF und antwortet hinein.
+function dnsmasqVrfConf(p, umg) {
+  const iface = `eth0.${p.vlan}`;
+  return [
+    `# router-api: Usernetz VLAN ${p.vlan}, Einheit ${p.einheit} (VRF vrf-e${p.einheit}), nur DHCP`,
+    'port=0',
+    'bind-interfaces',
+    `interface=${iface}`,
+    `dhcp-range=${p.dhcp_from},${p.dhcp_to},12h`,
+    `dhcp-option=3,${p.gateway}`,
+    `dhcp-option=6,${umg.gateway}`,
+    `dhcp-leasefile=/var/lib/misc/dnsmasq-usernetz-${p.vlan}.leases`,
+    `pid-file=/run/dnsmasq-usernetz-${p.vlan}.pid`,
+    ...dnsmasqRaZeilen(p, { ohneDns: true }),
+  ].join('\n') + '\n';
+}
+
+const DNSMASQ_VRF_UNIT_INHALT = `[Unit]
+Description=dnsmasq DHCP fuer Usernetz VLAN %i (VRF, router-api)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=${DNSMASQ_VRF_DIR}/%i.conf
+Restart=on-failure
+RestartSec=5
+`;
+
+// Handles aller Regeln der Tabelle, deren Zeile einen der Suchtexte enthaelt.
+// listing: `nft -a list table inet rosenweg`
+function regelnFinden(listing, suchtexte) {
+  const treffer = [];
+  let chain = null;
+  for (const z of String(listing || '').split('\n')) {
+    const c = /^\s*chain (\S+) \{/.exec(z);
+    if (c) { chain = c[1]; continue; }
+    const h = /# handle (\d+)\s*$/.exec(z);
+    if (chain && h && suchtexte.some(s => z.includes(s))) treffer.push({ chain, handle: Number(h[1]) });
+  }
+  return treffer;
+}
+// Suchtexte fuer die Regeln eines VLANs (alt: Interfacename; neu: Kommentar).
+function vlanSuchtexte(vlan) { return [`"eth0.${vlan}"`, `comment "un-${vlan}-`]; }
+function einheitSuchtexte(einheit) { return [`comment "e${Number(einheit)}-`]; }
+
+// Altbestand ohne Einheit: dnsmasq-Konfig und nft-Regeln wie bis 14.12.2026.
+// Mit prefix6: RA/SLAAC; RDNSS = dnsmasq selbst (er macht hier DNS).
+function dnsmasqAltConf({ vlan, gateway, dhcp_from, dhcp_to, prefix6 }) {
   const iface = `eth0.${vlan}`;
+  return [
+    `interface=${iface}`,
+    `bind-interfaces`,
+    `dhcp-range=${dhcp_from},${dhcp_to},12h`,
+    `dhcp-option=tag:${iface},3,${gateway}`,
+    `dhcp-option=tag:${iface},6,${gateway}`,
+    ...dnsmasqRaZeilen({ vlan, prefix6 }),
+  ].join('\n') + '\n';
+}
+// IPv4 nur aus dem eigenen Subnetz (forward in inet gilt sonst auch fuer IPv6:
+// ein Geraet koennte IPv6 mit beliebiger Quelle ueber eth0 rausschicken) und
+// masquerade nur fuer IPv4. IPv6 regelt v6Befehle (nur mit prefix6, eigenes /64).
+function altRegeln({ vlan, gateway, mask }) {
+  const iface = `eth0.${vlan}`;
+  const un = netzVon(gateway, Number(mask)).cidr;
+  return [
+    [`forward`, `iifname "${iface}" oifname "eth0" ip saddr ${un} accept`],
+    [`forward`, `iifname "eth0" oifname "${iface}" ip daddr ${un} ct state established,related accept`],
+    [`nat_post`, `oifname "eth0" meta nfproto ipv4 masquerade`],
+  ];
+}
+// Regeln des Altbestands bis 14.12.2026 (ohne Familie/Quelle): Suchtexte fuer
+// regelnFinden; « # handle» am Ende trifft nur genau diese Form.
+function altRegelnVeraltet(vlan) {
+  const iface = `eth0.${vlan}`;
+  return [
+    `iifname "${iface}" oifname "eth0" accept # handle`,
+    `iifname "eth0" oifname "${iface}" ct state established,related accept # handle`,
+    `oifname "eth0" masquerade # handle`,
+  ];
+}
+
+function zustandSchreiben(p) {
+  fs.mkdirSync(ZUSTAND_DIR, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(`${ZUSTAND_DIR}/${p.vlan}.json`, JSON.stringify(p) + '\n', { mode: 0o600 });
+}
+function zustandLoeschen(vlan) { try { fs.unlinkSync(`${ZUSTAND_DIR}/${Number(vlan)}.json`); } catch {} }
+
+// Altbestand ohne Zustandsdatei: aus Interface-Adresse und dnsmasq-Konfig ableiten.
+function zustandAusAltbestand(vlan) {
+  const a = shTry(`ip -4 -o addr show dev eth0.${vlan}`).out || '';
+  const m = /inet (\d+\.\d+\.\d+\.\d+)\/(\d+)/.exec(a);
+  let conf = '';
+  try { conf = fs.readFileSync(`/etc/dnsmasq.d/vlan-${vlan}.conf`, 'utf8'); } catch { return null; }
+  const r = /dhcp-range=([\d.]+),([\d.]+)/.exec(conf);
+  const g = /dhcp-option=tag:[^,]+,3,([\d.]+)/.exec(conf);
+  if (!r || !(m || g)) return null;
+  return { vlan, gateway: m ? m[1] : g[1], mask: m ? Number(m[2]) : null, dhcp_from: r[1], dhcp_to: r[2] };
+}
+
+function zustandLesen(vlan) {
+  try { return JSON.parse(fs.readFileSync(`${ZUSTAND_DIR}/${Number(vlan)}.json`, 'utf8')); } catch { return null; }
+}
+function alleZustaende() {
+  let dateien = [];
+  try { dateien = fs.readdirSync(ZUSTAND_DIR).filter(f => /^\d+\.json$/.test(f)); } catch {}
+  return dateien.map(f => zustandLesen(Number(f.replace('.json', '')))).filter(Boolean);
+}
+function hatEinheit(z) { return !!z && z.einheit !== undefined && z.einheit !== null; }
+function vlansDerEinheit(einheit, ohneVlan) {
+  return alleZustaende().filter(z => hatEinheit(z) && Number(z.einheit) === Number(einheit) && Number(z.vlan) !== Number(ohneVlan));
+}
+
+function umgebungV6() {
+  return eth0V6Parsen(shTry('ip -6 -o addr show dev eth0 scope global').out, shTry('ip -6 route show default').out,
+    { neighOut: shTry('ip -6 neigh show dev eth0').out, udmMac: udmMacLesen() });
+}
+
+function umgebungErmitteln() {
+  return eth0Parsen(shTry('ip -4 -o addr show dev eth0').out, shTry('ip -4 route show default').out);
+}
+
+function befehleAusfuehren(liste, steps) {
+  for (const b of liste) {
+    if (b.pruef && shTry(b.pruef).ok) { steps.push({ step: b.schritt, ok: true, skipped: 'exists' }); continue; }
+    const r = shTry(b.cmd);
+    steps.push(r.ok ? { step: b.schritt, ok: true } : { step: b.schritt, ok: false, error: (r.stderr || r.error || '').trim() });
+    if (!r.ok && b.fatal) throw new Error(`${b.schritt}: ${(r.stderr || r.error || '').trim()}`);
+  }
+}
+
+function regelnLoeschen(suchtexte) {
+  const t = regelnFinden(shTry('nft -a list table inet rosenweg').out || '', suchtexte);
+  for (const { chain, handle } of t) shTry(`nft delete rule inet rosenweg ${chain} handle ${handle}`);
+  return t.length;
+}
+
+function dnsmasqVorlageSichern(steps) {
+  let bisher = null;
+  try { bisher = fs.readFileSync(DNSMASQ_VRF_UNIT, 'utf8'); } catch {}
+  if (bisher === DNSMASQ_VRF_UNIT_INHALT) return;
+  fs.writeFileSync(DNSMASQ_VRF_UNIT, DNSMASQ_VRF_UNIT_INHALT);
+  const r = shTry('systemctl daemon-reload');
+  steps.push({ step: 'dnsmasq_vrf_unit', ok: r.ok, error: r.ok ? undefined : r.error });
+}
+
+// VRF-Teile eines VLANs abbauen (Einheit gewechselt, zurueck in den Altbestand
+// oder VLAN wird geloescht). Teile der Einheit (VRF, .n0, ip rule, snat) nur,
+// wenn kein anderes VLAN dieser Einheit mehr einen Zustand hat.
+function vrfVlanAbbauen(vlan, alt, steps) {
+  shTry(`systemctl stop dnsmasq-usernetz@${vlan}.service`);
+  try { fs.unlinkSync(`${DNSMASQ_VRF_DIR}/${vlan}.conf`); } catch {}
+  steps.push({ step: 'dnsmasq_vrf_rm', ok: true });
+  shTry(`ip link set eth0.${vlan} nomaster`);
+  steps.push({ step: 'nftables_vlan_rm', ok: true, removed: regelnLoeschen(vlanSuchtexte(vlan)) });
+  if (vlansDerEinheit(alt.einheit, vlan).length > 0) return;
+  steps.push({ step: 'nftables_einheit_rm', ok: true, removed: regelnLoeschen(einheitSuchtexte(alt.einheit)) });
+  // Praefix der .n0 so, wie sie auf eth0 steht (nie die primaere Adresse anfassen)
+  let maske = null;
+  if (alt.ausgang && net.isIPv4(String(alt.ausgang))) {
+    const m = new RegExp(` inet ${String(alt.ausgang).replace(/\./g, '\\.')}/(\\d+)`).exec(shTry('ip -4 -o addr show dev eth0').out || '');
+    if (m) maske = Number(m[1]);
+  }
+  befehleAusfuehren(vrfAbbauBefehle(alt.einheit, maske ? alt.ausgang : null, maske), steps);
+}
+
+// Ist ein VRF-VLAN schon genau so eingerichtet? Dann spart der POST den Job.
+function vrfVollstaendig(p) {
+  const z = zustandLesen(p.vlan);
+  if (!z || JSON.stringify(z) !== JSON.stringify(p)) return false;
+  const { vrf, pref, tag } = vrfNamen(p.einheit);
+  const pruefungen = [
+    `ip -o link show eth0.${p.vlan} | grep -qF ' master ${vrf} '`,
+    `ip -4 -o addr show dev eth0 | grep -qF ' inet ${p.ausgang}/'`,
+    `ip rule show | grep -qE '^${pref}:'`,
+    `nft list table inet rosenweg | grep -qF 'comment "un-${p.vlan}-fwd-aus"'`,
+    `nft list table inet rosenweg | grep -qF 'comment "${tag}-snat"'`,
+    `systemctl is-active --quiet dnsmasq-usernetz@${p.vlan}.service`,
+    ...(p.prefix6 ? [`ip -6 -o addr show dev eth0.${p.vlan} | grep -qF ' inet6 ${gateway6(p.prefix6)}/64 '`,
+      `nft list chain inet rosenweg raw_pre | grep -qF 'comment "un-${p.vlan}-quelle6"'`] : []),
+  ];
+  return pruefungen.every(c => shTry(c).ok);
+}
+
+function startWiederherstellen({ nurVlans = null } = {}) {
+  weiterleitungEin();
+  nftGrundlage();
+  raSchutz();
+  const vlans = new Set(alleZustaende().map(z => Number(z.vlan)));
+  // Altbestand uebernehmen
+  let confs = [];
+  if (!nurVlans) {
+    try { confs = fs.readdirSync('/etc/dnsmasq.d').map(f => /^vlan-(\d+)\.conf$/.exec(f)).filter(Boolean).map(m => Number(m[1])); } catch {}
+  }
+  for (const v of confs) {
+    if (vlans.has(v)) continue;
+    const z = zustandAusAltbestand(v);
+    if (z && z.mask) { zustandSchreiben(z); vlans.add(v); console.log(`router-api: Altbestand VLAN ${v} uebernommen`); }
+    else console.error(`router-api: VLAN ${v} ohne Zustand (Maske unbekannt) — bitte neu provisionieren`);
+  }
+  const fehler = [];
+  for (const v of vlans) {
+    if (nurVlans && !nurVlans.includes(v)) continue;
+    try {
+      addVlan(zustandLesen(v), { ohneZustand: true });
+      console.log(`router-api: VLAN ${v} wiederhergestellt`);
+    } catch (e) { fehler.push(v); console.error(`router-api: VLAN ${v} nicht wiederhergestellt:`, e.message); }
+  }
+  return fehler;
+}
+
+function addVlan(json, { ohneZustand = false } = {}) {
+  const p = eingabenPruefen(json);
   const steps = [];
+  const alt = zustandLesen(p.vlan);
+  // Einheit gewechselt oder zurueck ohne Einheit: alte VRF-Teile zuerst weg
+  // IPv6 vorab pruefen (nichts halb anlegen): Einheit braucht den RA-Router
+  // (nur der UDM: RA-Schutz vorher anwenden/nachfuehren).
+  if (p.prefix6) raSchutz();
+  const umg6 = umgebungV6();
+  if (p.prefix6 && p.einheit !== undefined && !umg6.router) throw new Error('keine IPv6-Default-Route ueber eth0 (RA der UDM fehlt)');
+  // prefix6 entfernt/geaendert oder Einheit gewechselt: altes IPv6 zuerst weg
+  if (alt && alt.prefix6 && (alt.prefix6 !== p.prefix6 || String(alt.einheit ?? '') !== String(p.einheit ?? ''))) {
+    befehleAusfuehren(v6AbbauBefehle(alt), steps);
+    steps.push({ step: 'nftables_v6_rm', ok: true, removed: regelnLoeschen(v6Suchtexte(p.vlan)) });
+  }
+  if (hatEinheit(alt) && Number(alt.einheit) !== p.einheit) vrfVlanAbbauen(p.vlan, alt, steps);
+  const r = p.einheit !== undefined ? addVlanVrf(p, steps, umg6) : addVlanAlt(p, steps, umg6);
+  if (p.prefix6) r.gateway6 = gateway6(p.prefix6);
+  if (!ohneZustand) zustandSchreiben(p);
+  return r;
+}
+
+function addVlanVrf(p, steps, umg6) {
+  const umg = { ...umgebungErmitteln(), vlansDerEinheit: vlansDerEinheit(p.einheit, p.vlan) };
+  const befehle = vrfBefehle(p, umg);   // prueft ausgang/Ueberschneidungen, wirft vor jeder Aenderung
+  const iface = `eth0.${p.vlan}`;
+  const { vrf } = vrfNamen(p.einheit);
+  weiterleitungEin();
+  nftGrundlage();
+  // Umzug aus dem Altbestand: Regeln ohne VRF und Eintrag im Haupt-dnsmasq entfernen
+  if (!shTry(`ip -o link show ${iface} | grep -qF ' master ${vrf} '`).ok) {
+    steps.push({ step: 'nftables_alt_rm', ok: true, removed: regelnLoeschen(vlanSuchtexte(p.vlan)) });
+    if (fs.existsSync(`/etc/dnsmasq.d/vlan-${p.vlan}.conf`)) {
+      fs.unlinkSync(`/etc/dnsmasq.d/vlan-${p.vlan}.conf`);
+      const r = shTry('systemctl restart dnsmasq');
+      steps.push({ step: 'dnsmasq_alt_rm', ok: r.ok, error: r.ok ? undefined : r.error });
+    }
+  }
+  befehleAusfuehren(befehle, steps);
+  // IPv6 nach dem Einhaengen ins VRF (das loescht IPv6-Adressen), vor dnsmasq
+  befehleAusfuehren(v6Befehle(p, umg6), steps);
+  // DHCP im VRF: eigene dnsmasq-Instanz je VLAN
+  dnsmasqVorlageSichern(steps);
+  fs.mkdirSync(DNSMASQ_VRF_DIR, { recursive: true });
+  const pfad = `${DNSMASQ_VRF_DIR}/${p.vlan}.conf`;
+  const conf = dnsmasqVrfConf(p, umg);
+  let bisher = null;
+  try { bisher = fs.readFileSync(pfad, 'utf8'); } catch {}
+  if (bisher !== conf) fs.writeFileSync(pfad, conf);
+  const ds = shTry(`systemctl ${bisher !== conf ? 'restart' : 'start'} dnsmasq-usernetz@${p.vlan}.service`);
+  steps.push({ step: 'dnsmasq_vrf', ok: ds.ok, error: ds.ok ? undefined : ds.error });
+  return { ok: true, ...p, iface, vrf, haus_gateway: umg.gateway, steps };
+}
+
+// Ohne Einheit: unveraendert wie vor dem VRF (Haupttabelle, masquerade auf .9).
+function addVlanAlt({ vlan, gateway, mask, dhcp_from, dhcp_to, prefix6 }, steps, umg6) {
+  const iface = `eth0.${vlan}`;
   // 1. Interface
   if (!shTry(`ip link show ${iface}`).ok) {
     const r = shTry(`ip link add link eth0 name ${iface} type vlan id ${vlan}`);
@@ -83,26 +777,20 @@ function addVlan({ vlan, gateway, mask, dhcp_from, dhcp_to }) {
   steps.push({ step: 'ip_addr', ok: ar.ok, error: ar.error });
   if (!ar.ok) throw new Error(`ip addr: ${ar.error}`);
   // 2. dnsmasq
-  const conf = [
-    `interface=${iface}`,
-    `bind-interfaces`,
-    `dhcp-range=${dhcp_from},${dhcp_to},12h`,
-    `dhcp-option=tag:${iface},3,${gateway}`,
-    `dhcp-option=tag:${iface},6,${gateway}`,
-  ].join('\n') + '\n';
-  fs.writeFileSync(`/etc/dnsmasq.d/vlan-${vlan}.conf`, conf);
+  // IPv6 (Adresse ::1, Regeln) vor dnsmasq: RA-constructor braucht die Adresse
+  nftGrundlage();
+  befehleAusfuehren(v6Befehle({ vlan, prefix6 }, umg6), steps);
+  fs.writeFileSync(`/etc/dnsmasq.d/vlan-${vlan}.conf`, dnsmasqAltConf({ vlan, gateway, dhcp_from, dhcp_to, prefix6 }));
   // Clients bekommen ihr Gateway als DNS (Option 6 oben); der Router ist Forwarder.
   // AD-Namen zuverlässig an den DC; alles andere via resolv.conf-Upstream (.2.1 + 1.1.1.1).
   fs.writeFileSync('/etc/dnsmasq.d/00-forward.conf', 'server=/ad.rosenweg4303.ch/100.64.2.30\n');
   const ds = shTry('systemctl restart dnsmasq');
   steps.push({ step: 'dnsmasq', ok: ds.ok, error: ds.error });
-  // 3. nftables
-  const rules = [
-    [`forward`, `iifname "${iface}" oifname "eth0" accept`],
-    [`forward`, `iifname "eth0" oifname "${iface}" ct state established,related accept`],
-    [`nat_post`, `oifname "eth0" masquerade`],
-  ];
-  for (const [chain, rule] of rules) {
+  // 3. Weiterleitung + nftables
+  weiterleitungEin();
+  nftGrundlage();
+  steps.push({ step: 'nftables_veraltet_rm', ok: true, removed: regelnLoeschen(altRegelnVeraltet(vlan)) });
+  for (const [chain, rule] of altRegeln({ vlan, gateway, mask })) {
     const exists = shTry(`nft list chain inet rosenweg ${chain} | grep -F '${rule}'`).ok;
     if (!exists) shTry(`nft add rule inet rosenweg ${chain} ${rule}`);
   }
@@ -111,26 +799,24 @@ function addVlan({ vlan, gateway, mask, dhcp_from, dhcp_to }) {
 }
 
 function removeVlan(vlan) {
+  vlan = Number(vlan);
+  if (!Number.isInteger(vlan) || vlan < 1 || vlan > 4094) throw new Error('vlan invalid');
   const iface = `eth0.${vlan}`;
   const steps = [];
+  const z = zustandLesen(vlan);
+  if (z && z.prefix6) befehleAusfuehren(v6AbbauBefehle(z), steps);
+  if (hatEinheit(z)) vrfVlanAbbauen(vlan, z, steps);
   steps.push({ step: 'ip_link_del', ...shTry(`ip link delete ${iface}`) });
-  try {
-    fs.unlinkSync(`/etc/dnsmasq.d/vlan-${vlan}.conf`);
-    steps.push({ step: 'dnsmasq_conf_rm', ok: true });
-  } catch (e) { steps.push({ step: 'dnsmasq_conf_rm', ok: false, error: e.message }); }
-  steps.push({ step: 'dnsmasq_restart', ...shTry('systemctl restart dnsmasq') });
-  // nftables-Cleanup: ohne handles muessten wir die rules per handle entfernen,
-  // einfacher: alle Regeln zu diesem iface neu suchen + handle parsen + del.
-  const list = shTry('nft -a list chain inet rosenweg forward').out || '';
-  const handles = [];
-  for (const line of list.split('\n')) {
-    if (line.includes(`"${iface}"`)) {
-      const m = /# handle (\d+)/.exec(line);
-      if (m) handles.push(m[1]);
-    }
+  if (fs.existsSync(`/etc/dnsmasq.d/vlan-${vlan}.conf`)) {
+    try {
+      fs.unlinkSync(`/etc/dnsmasq.d/vlan-${vlan}.conf`);
+      steps.push({ step: 'dnsmasq_conf_rm', ok: true });
+    } catch (e) { steps.push({ step: 'dnsmasq_conf_rm', ok: false, error: e.message }); }
+    steps.push({ step: 'dnsmasq_restart', ...shTry('systemctl restart dnsmasq') });
   }
-  for (const h of handles) shTry(`nft delete rule inet rosenweg forward handle ${h}`);
-  steps.push({ step: 'nftables_rm', ok: true, removed: handles.length });
+  // nftables: alle Regeln dieses VLANs in allen Ketten (alt: Interfacename, neu: Kommentar)
+  steps.push({ step: 'nftables_rm', ok: true, removed: regelnLoeschen(vlanSuchtexte(vlan)) });
+  zustandLoeschen(vlan);
   return { ok: true, vlan, iface, steps };
 }
 
@@ -175,6 +861,7 @@ function tokenOk(header) {
   return crypto.timingSafeEqual(crypto.createHash('sha256').update(header).digest(), TOKEN_DIGEST);
 }
 
+function serverStarten() {
 const server = http.createServer((req, res) => {
   // Zeitkonstanter Token-Vergleich (D-12/D-15).
   if (!tokenOk(req.headers.authorization)) {
@@ -190,19 +877,32 @@ const server = http.createServer((req, res) => {
       const json = body ? JSON.parse(body) : {};
       res.setHeader('Content-Type', 'application/json');
       if (req.method === 'GET' && path === '/health') {
-        return res.end(JSON.stringify({ ok: true, hostname: os.hostname(), vlans: listVlans(), uptime_s: Math.floor(os.uptime()) }));
+        const v6 = umgebungV6();
+        return res.end(JSON.stringify({ ok: true, hostname: os.hostname(), vlans: listVlans(), uptime_s: Math.floor(os.uptime()),
+          ipv6_eth0: v6.adresse, ipv6_router: v6.router, ra_schutz: udmMacLesen() }));
       }
       if (req.method === 'GET' && path === '/vlans') {
         return res.end(JSON.stringify({ vlans: listVlans() }));
       }
       if (req.method === 'POST' && path === '/vlans') {
-        const vlan = Number(json.vlan);
-        if (!Number.isInteger(vlan) || vlan < 1 || vlan > 4094) {
-          res.writeHead(400); return res.end(JSON.stringify({ error: 'vlan invalid' }));
-        }
+        let p;
+        try { p = eingabenPruefen(json); }
+        catch (e) { res.writeHead(400); return res.end(JSON.stringify({ error: e.message })); }
+        const vlan = p.vlan;
         // Schritt 1: Idempotenz — wenn VLAN bereits voll konfiguriert ist,
-        // sofort done. Spart 1-3s systemctl-restart.
-        if (vlanFullyConfigured(vlan)) {
+        // sofort done. Spart 1-3s systemctl-restart. Ohne Einheit nur, wenn das
+        // VLAN nicht noch in einem VRF steckt (sonst muss der Job es abbauen).
+        const z = zustandLesen(vlan);
+        const fertig = p.einheit === undefined
+          ? (vlanFullyConfigured(vlan) && !hatEinheit(z) && ((z && z.prefix6) || null) === (p.prefix6 || null)
+             && altRegeln(p).every(([c, r]) => shTry(`nft list chain inet rosenweg ${c} | grep -qF '${r}'`).ok)
+             && (!p.prefix6 || shTry(`nft list chain inet rosenweg raw_pre | grep -qF 'comment "un-${vlan}-quelle6"'`).ok)
+             && (!p.prefix6 || shTry(`ip -6 -o addr show dev eth0.${vlan} | grep -qF ' inet6 ${gateway6(p.prefix6)}/64 '`).ok))
+          : vrfVollstaendig(p);
+        if (fertig) {
+          // Zustand trotzdem festhalten, damit ein Neustart das VLAN wiederherstellt.
+          try { zustandSchreiben(p); } catch {}
+          weiterleitungEin();
           return res.end(JSON.stringify({
             ok: true, vlan, applied: false, skipped: 'already_configured',
           }));
@@ -221,7 +921,7 @@ const server = http.createServer((req, res) => {
         // Schritt 3: neuer Job — sofort 202 + job_id zurueck, Apply async.
         const jobId = newJobId();
         vlanJobs.set(vlan, jobId);
-        runJob(jobId, () => addVlan(json));
+        runJob(jobId, () => addVlan(p));
         res.writeHead(202);
         return res.end(JSON.stringify({ job_id: jobId, status: 'pending' }));
       }
@@ -232,7 +932,11 @@ const server = http.createServer((req, res) => {
         return res.end(JSON.stringify({ job_id: jm[1], ...j }));
       }
       const dm = /^\/vlans\/(\d+)$/.exec(path);
-      if (req.method === 'DELETE' && dm) return res.end(JSON.stringify(removeVlan(Number(dm[1]))));
+      if (req.method === 'DELETE' && dm) {
+        const v = Number(dm[1]);
+        if (!Number.isInteger(v) || v < 1 || v > 4094) { res.writeHead(400); return res.end(JSON.stringify({ error: 'vlan invalid' })); }
+        return res.end(JSON.stringify(removeVlan(v)));
+      }
       res.writeHead(404); return res.end(JSON.stringify({ error: 'not_found' }));
     } catch (e) {
       res.writeHead(500); res.end(JSON.stringify({ error: e.message }));
@@ -241,3 +945,20 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, LISTEN, () => console.log(`router-api ${LISTEN}:${PORT}`));
+}
+
+if (ALS_DIENST) {
+  const fehler = startWiederherstellen();
+  // eth0/Default-Route kann beim Start noch fehlen: fehlgeschlagene VLANs einmal nachholen.
+  if (fehler.length) setTimeout(() => startWiederherstellen({ nurVlans: fehler }), 30_000).unref?.();
+  // RA-Schutz nachfuehren (ARP beim Start evtl. noch leer, UDM getauscht)
+  setInterval(() => { try { raSchutz(); } catch (e) { console.error('raSchutz:', e.message); } }, 5 * 60 * 1000).unref?.();
+  serverStarten();
+}
+
+module.exports = {
+  eingabenPruefen, eth0Parsen, vrfPruefen, vrfNamen, vrfBefehle, vrfAbbauBefehle,
+  dnsmasqVrfConf, dnsmasqAltConf, altRegeln, altRegelnVeraltet, regelnFinden, vlanSuchtexte, einheitSuchtexte, netzVon,
+  prefix6Pruefen, gateway6, eth0V6Parsen, v6Befehle, v6AbbauBefehle, v6Suchtexte, dnsmasqRaZeilen, SYSCTL_INHALT,
+  macParsen, macPruefen, eui64LinkLocal, raSchutzBefehle, raSchutzTag,
+};

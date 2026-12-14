@@ -535,7 +535,9 @@
             ['Gateway', v.einstellungen.gateway],
             ['DNS', (v.einstellungen.dns || []).join(', ')],
             ['VLAN', v.einstellungen.vlan],
-          ], 'Das sind die Werte deines Netzes. Per DHCP bekommen die Geräte sie automatisch.') : ''}
+            ['IPv6-Präfix', v.einstellungen.ipv6_praefix],
+            ['IPv6-Gateway', v.einstellungen.ipv6_gateway],
+          ], 'Das sind die Werte deines Netzes. Per DHCP (IPv4) und SLAAC (IPv6) bekommen die Geräte sie automatisch.') : ''}
           ${v.ablehnung_grund ? ` · <span class="text-red-700">Ablehnung: ${esc(v.ablehnung_grund)}</span>` : ''}
         </div>
         ${mits.length > 0 ? `<div class="text-xs text-gray-500 mt-1">Mitnutzer: ${mits.map(e => `<span class="font-mono">${esc(e)}</span>`).join(', ')}</div>` : ''}
