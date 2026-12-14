@@ -41,10 +41,15 @@ function attrappe() {
       { '.id': '*p3', bridge: 'Juro-9.EG.3-914', interface: 'SFP8-Juro-914', comment: 'juro: uplink' },
       { '.id': '*p4', bridge: 'Juro-9.EG.3-914', interface: '9.EG.3-Juro', comment: 'juro: wohnung' },
     ],
+    filter: [
+      // fremde Regel (Juro), darf weder geändert noch verschoben werden
+      { '.id': '*f1', chain: 'forward', 'in-interface': '9.EG.3-Juro', action: 'drop', comment: 'juro: Test' },
+    ],
     log: [],
     naechsteId: 100,
   };
   const listen = {
+    '/rest/interface/bridge/filter': 'filter',
     '/rest/interface/bridge/port': 'port', '/rest/interface/bridge': 'bridge',
     '/rest/interface/vlan': 'vlan', '/rest/interface/ethernet': 'ethernet',
   };
@@ -69,8 +74,16 @@ function attrappe() {
       if (req.method === 'PUT' && !id) {
         const body = JSON.parse(roh);
         if (body['vlan-id'] === '4000') return antwort(400, { error: 400, message: 'Bad Request', detail: 'failure: vlan already exists' });
-        const neu = { '.id': '*' + (z.naechsteId++).toString(16), ...body };
-        arr.push(neu);
+        if (body.chain && body['src-mac-address'] === 'EE:EE:EE:EE:EE:EE') return antwort(400, { error: 400, message: 'Bad Request', detail: 'failure: test' });
+        const { 'place-before': vor, ...rest } = body;
+        const neu = { '.id': '*' + (z.naechsteId++).toString(16), ...rest };
+        if (vor != null) {
+          const i = arr.findIndex(x => x['.id'] === vor);
+          if (i < 0) return antwort(400, { error: 400, message: 'Bad Request', detail: 'no such item' });
+          arr.splice(i, 0, neu);
+        } else arr.push(neu);
+        // RouterOS gibt src-mac-address mit Maske zurück
+        if (neu['src-mac-address']) neu['src-mac-address'] += '/FF:FF:FF:FF:FF:FF';
         return antwort(201, neu);
       }
       const i = arr.findIndex(x => x['.id'] === id);
@@ -257,4 +270,143 @@ test('Zeitlimit wird gemeldet', async () => {
   await mitAttrappe(async (ros) => {
     await assert.rejects(ros.anfrage('r9-wohnungen', 'GET', '/langsam'), /Zeitlimit 200 ms/);
   }, { timeoutMs: 200 });
+});
+
+// --- MAC-Sperre (Bridge-Filter) ---
+const sperre = (z, port) => z.filter.filter(f => f.comment === `rosenweg: MAC-Sperre ${port}`)
+  .map(f => [f.chain, f['in-interface'], f.action, f['src-mac-address'] ? f['src-mac-address'].split('/')[0] : null]);
+const P1 = 'sfp1-9.2OG.3';
+const A = 'AA:BB:CC:00:00:01', B = 'AA:BB:CC:00:00:02';
+
+test('MAC-Sperre: accept je MAC vor drop, je VLAN-Interface und Kette, vor dem Bridge-Port', async () => {
+  await mitAttrappe(async (ros, z) => {
+    const r = await ros.portVlanSetzen('r9-wohnungen', P1, [99, 8], { macs: ['aa:bb:cc:00:00:01', 'AA-BB-CC-00-00-02'] });
+    assert.deepEqual(r.mac_sperre, { aktiv: true, macs: [A, B], interfaces: ['9.2OG.3-RW9-Clients', '9.2OG.3-Rosenweg-Guest'] });
+    assert.deepEqual(sperre(z, P1), [
+      ['forward', '9.2OG.3-RW9-Clients', 'accept', A], ['forward', '9.2OG.3-RW9-Clients', 'accept', B], ['forward', '9.2OG.3-RW9-Clients', 'drop', null],
+      ['input', '9.2OG.3-RW9-Clients', 'accept', A], ['input', '9.2OG.3-RW9-Clients', 'accept', B], ['input', '9.2OG.3-RW9-Clients', 'drop', null],
+      ['forward', '9.2OG.3-Rosenweg-Guest', 'accept', A], ['forward', '9.2OG.3-Rosenweg-Guest', 'accept', B], ['forward', '9.2OG.3-Rosenweg-Guest', 'drop', null],
+      ['input', '9.2OG.3-Rosenweg-Guest', 'accept', A], ['input', '9.2OG.3-Rosenweg-Guest', 'accept', B], ['input', '9.2OG.3-Rosenweg-Guest', 'drop', null],
+    ]);
+    // Juro-Regel bleibt zuerst und unverändert
+    assert.deepEqual(z.filter[0], { '.id': '*f1', chain: 'forward', 'in-interface': '9.EG.3-Juro', action: 'drop', comment: 'juro: Test' });
+    // Reihenfolge der Schreibvorgänge: VLAN-Interface, Filter, dann Bridge-Port
+    const w = schreibend(z).map(l => l.pfad);
+    const ersterFilter = w.indexOf('/rest/interface/bridge/filter');
+    assert.ok(w.indexOf('/rest/interface/vlan') < ersterFilter);
+    assert.ok(ersterFilter < w.indexOf('/rest/interface/bridge/port'));
+    const p = await ros.portLesen('r9-wohnungen', P1);
+    assert.deepEqual(p.mac_sperre, [A, B]);
+  });
+});
+
+test('MAC-Sperre: idempotent, zweiter Aufruf schreibt nichts', async () => {
+  await mitAttrappe(async (ros, z) => {
+    await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] });
+    const vorher = schreibend(z).length;
+    const r = await ros.portVlanSetzen('r9-wohnungen', P1, [99], { macs: [A.toLowerCase(), A] });
+    assert.deepEqual(r.schritte, []);
+    assert.equal(schreibend(z).length, vorher);
+  });
+});
+
+test('MAC-Sperre: MAC-Wechsel fügt neue vor drop ein, dann alte weg; Juro-Regel bleibt an ihrem Platz', async () => {
+  await mitAttrappe(async (ros, z) => {
+    await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] });
+    // fremde Regel zwischen unseren Regeln: wird nicht verschoben
+    const i = z.filter.findIndex(f => f.action === 'drop' && f['in-interface'] === '9.2OG.3-RW9-Clients' && f.chain === 'forward');
+    z.filter.splice(i, 0, { '.id': '*h9', chain: 'forward', action: 'accept', 'dst-mac-address': 'FF:FF:FF:FF:FF:FF' });
+    const reihenfolgeFremd = () => z.filter.filter(f => !String(f.comment || '').startsWith('rosenweg:')).map(f => f['.id']);
+    const fremdVorher = reihenfolgeFremd();
+    await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [B] });
+    assert.deepEqual(sperre(z, P1), [
+      ['forward', '9.2OG.3-RW9-Clients', 'accept', B], ['forward', '9.2OG.3-RW9-Clients', 'drop', null],
+      ['input', '9.2OG.3-RW9-Clients', 'accept', B], ['input', '9.2OG.3-RW9-Clients', 'drop', null],
+    ]);
+    assert.deepEqual(reihenfolgeFremd(), fremdVorher);
+    // neue accept-Regel steht direkt vor dem drop (place-before), alte erst danach entfernt
+    const w = schreibend(z).slice(-4);
+    assert.equal(w[0].methode, 'PUT');
+    assert.equal(w[0].body['src-mac-address'], B);
+    assert.ok(w[0].body['place-before']);
+    assert.ok(w.slice(2).every(l => l.methode === 'DELETE'));
+  });
+});
+
+test('MAC-Sperre: ohne MACs, Netzwechsel und Freigeben entfernen eigene Regeln', async () => {
+  await mitAttrappe(async (ros, z) => {
+    await ros.portVlanSetzen('r9-wohnungen', P1, [99, 8], { macs: [A] });
+    // Netz 8 weg: Regeln des alten Interfaces weg, bevor das Interface geht
+    await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] });
+    assert.equal(z.filter.some(f => f['in-interface'] === '9.2OG.3-Rosenweg-Guest'), false);
+    assert.equal(sperre(z, P1).length, 4);
+    // ohne MACs: Port offen, drop zuerst entfernt
+    const n = z.log.length;
+    const r = await ros.portVlanSetzen('r9-wohnungen', P1, 99, {});
+    assert.equal(r.mac_sperre.aktiv, false);
+    assert.deepEqual(sperre(z, P1), []);
+    const weg = z.log.slice(n).filter(l => l.methode === 'DELETE');
+    assert.equal(weg.length, 4);
+    assert.ok(vlanIf(z, '9.2OG.3-RW9-Clients'));
+    assert.equal((await ros.portLesen('r9-wohnungen', P1)).mac_sperre, null);
+    // Sperre wieder, dann freigeben (Portwechsel): alles weg
+    await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] });
+    await ros.portVlanSetzen('r9-wohnungen', P1, null);
+    assert.deepEqual(sperre(z, P1), []);
+    assert.equal(z.filter.length, 1, 'nur die Juro-Regel bleibt');
+  });
+});
+
+test('MAC-Sperre: falsch eingereihte, deaktivierte und fremd kommentierte Regeln', async () => {
+  await mitAttrappe(async (ros, z) => {
+    await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] });
+    const k = `rosenweg: MAC-Sperre ${P1}`;
+    // forward: drop von Hand vor das accept geschoben; input: drop deaktiviert
+    const fw = z.filter.filter(f => f.comment === k && f.chain === 'forward');
+    z.filter.splice(z.filter.indexOf(fw[1]), 1);
+    z.filter.splice(z.filter.indexOf(fw[0]), 0, fw[1]);
+    z.filter.find(f => f.comment === k && f.chain === 'input' && f.action === 'drop').disabled = 'true';
+    // Regel eines anderen Ports und eine juro:-Regel auf unserem Interface bleiben
+    z.filter.push({ '.id': '*x1', chain: 'forward', 'in-interface': 'x', action: 'drop', comment: 'rosenweg: MAC-Sperre sfp-sfpplus7' });
+    z.filter.push({ '.id': '*x2', chain: 'forward', 'in-interface': '9.2OG.3-RW9-Clients', action: 'drop', comment: 'juro: test' });
+    await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] });
+    // wirksam ist danach je Kette genau: accept A, dann drop
+    for (const kette of ['forward', 'input']) {
+      const eigen = z.filter.filter(f => f.comment === k && f.chain === kette && f.disabled !== 'true');
+      assert.deepEqual(eigen.map(f => f.action), ['accept', 'drop'], kette);
+      assert.equal(eigen[0]['src-mac-address'].split('/')[0], A);
+    }
+    assert.equal(z.filter.some(f => f.comment === k && f.disabled === 'true'), false);
+    assert.ok(z.filter.find(f => f['.id'] === '*x1'));
+    assert.ok(z.filter.find(f => f['.id'] === '*x2'));
+  });
+});
+
+test('MAC-Sperre fail-closed: ungültige MAC schreibt nichts, Fehler beim Filter lässt Interface ausserhalb der Bridge', async () => {
+  await mitAttrappe(async (ros, z) => {
+    await assert.rejects(ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: ['kaputt'] }), /MAC "kaputt" ungültig/);
+    assert.equal(schreibend(z).length, 0);
+    await assert.rejects(ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: ['EE:EE:EE:EE:EE:EE'] }), /failure: test/);
+    assert.ok(vlanIf(z, '9.2OG.3-RW9-Clients'));
+    assert.equal(bport(z, '9.2OG.3-RW9-Clients'), undefined, 'ohne Sperre nicht in der Bridge');
+    // nächster Lauf mit gültiger MAC holt alles nach
+    await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] });
+    assert.equal(bport(z, '9.2OG.3-RW9-Clients').bridge, 'RW9-Clients');
+    assert.equal(sperre(z, P1).length, 4);
+  });
+});
+
+test('MAC-Sperre: gleichzeitige Aufrufe laufen nacheinander', async () => {
+  await mitAttrappe(async (ros, z) => {
+    await Promise.all([
+      ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] }),
+      ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A, B] }),
+      ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [B] }),
+    ]);
+    assert.deepEqual(sperre(z, P1), [
+      ['forward', '9.2OG.3-RW9-Clients', 'accept', B], ['forward', '9.2OG.3-RW9-Clients', 'drop', null],
+      ['input', '9.2OG.3-RW9-Clients', 'accept', B], ['input', '9.2OG.3-RW9-Clients', 'drop', null],
+    ]);
+    assert.equal(z.vlan.filter(v => v.interface === P1).length, 1);
+  });
 });
