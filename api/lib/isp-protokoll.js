@@ -29,6 +29,10 @@ const REGELN = [
   [/^\/redirects\/(\d+)\/dns-einrichten$/, 'Weiterleitung', 'dns-eingerichtet'],
   [/^\/redirects\/(\d+)\/recheck-dns$/, 'Weiterleitung', 'dns-geprueft'],
   [/^\/redirects(?:\/(\d+))?$/, 'Weiterleitung'],
+  [/^\/portfreigaben\/(\d+)\/bewilligen$/, 'Portweiterleitung', 'bewilligt'],
+  [/^\/portfreigaben\/(\d+)\/ablehnen$/, 'Portweiterleitung', 'abgelehnt'],
+  [/^\/portfreigaben\/abgleich$/, 'Portweiterleitung', 'abgeglichen'],
+  [/^\/portfreigaben(?:\/me)?(?:\/(\d+))?$/, 'Portweiterleitung'],
 ];
 
 const AKTION_JE_METHODE = { POST: 'angelegt', PUT: 'geaendert', PATCH: 'geaendert', DELETE: 'geloescht' };

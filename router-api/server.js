@@ -12,6 +12,12 @@
 //   GET    /jobs/:id       -> Job-Status: pending|done|failed (mit result/error)
 //   DELETE /vlans/:vlan    -> Cleanup ip link + dnsmasq config + nftables rules
 //   GET    /vlans          -> Liste aktuelle eth0.X Interfaces
+//   PUT    /vlans/:vlan/portfreigaben -> {freigaben:[{id, oeffentlicher_port, ziel_ip, ziel_port,
+//                             protokoll tcp|udp|beide, umfang gbt|internet[, ziel_ip6]}]}
+//                             Soll-Liste je VLAN (nur VRF-Usernetze): DNAT .n0:<oeff.> ->
+//                             Geraet:<Port>, IPv6 Firewall-Oeffnung (siehe «Portfreigaben»).
+//                             Atomar (nft -f), neustartfest, ersetzt die bisherige Liste.
+//   GET    /vlans/:vlan/portfreigaben -> gespeicherte Soll-Liste + Anzahl Regeln
 //   GET    /health         -> hostname, aktive VLANs, ipv6_eth0 (globale SLAAC-Adresse
 //                             auf eth0 = Next Hop der UDM-Route fuer das /60 des Hauses,
 //                             nur aus dem Rosenweg-/48), ra_schutz (MAC der UDM, deren
@@ -43,6 +49,10 @@ const TOKEN = ALS_DIENST ? readToken() : '';
 
 function sh(cmd) {
   return execSync(cmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+}
+// Befehl mit stdin (nft -f -): die ganze Regel-Aenderung in einer Transaktion.
+function shEingabe(cmd, input) {
+  return execSync(cmd, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 function shTry(cmd) {
   try { return { ok: true, out: sh(cmd) }; }
@@ -541,7 +551,7 @@ function regelnFinden(listing, suchtexte) {
   return treffer;
 }
 // Suchtexte fuer die Regeln eines VLANs (alt: Interfacename; neu: Kommentar).
-function vlanSuchtexte(vlan) { return [`"eth0.${vlan}"`, `comment "un-${vlan}-`]; }
+function vlanSuchtexte(vlan) { return [`"eth0.${vlan}"`, `comment "un-${vlan}-`, `comment "pf-${vlan}-`]; }
 function einheitSuchtexte(einheit) { return [`comment "e${Number(einheit)}-`]; }
 
 // Altbestand ohne Einheit: dnsmasq-Konfig und nft-Regeln wie bis 14.12.2026.
@@ -682,6 +692,176 @@ function vrfVollstaendig(p) {
   return pruefungen.every(c => shTry(c).ok);
 }
 
+// ---------------------------- Portfreigaben ---------------------------------
+// Entscheid Stefan 14.12.2026: Bewohner geben Geraete in ihrem Usernetz frei.
+// Die Kern-API vergibt den oeffentlichen Port (Haus*1000+n) und schickt je VLAN
+// die vollstaendige Soll-Liste (PUT /vlans/:vlan/portfreigaben). Nur fuer
+// Usernetze im VRF (Einheit mit .n0); IPv4 ueber die .n0, IPv6 ohne NAT.
+//   nat_pre:  iifname eth0 ip daddr <.n0> <proto> dport <oeff.> dnat ip to <Geraet>:<Port>
+//             (raw_pre hat fuer daddr .n0 schon ct zone n gesetzt, mangle_pre die
+//             Marke n -> Routing in die VRF-Tabelle 1000+n)
+//   forward:  neue, per DNAT umgeleitete Verbindungen zum Geraet:<Port> in Zone n;
+//             gbt nur aus 100.64.0.0/10, internet von ueberall (die UDM leitet
+//             dann WAN:<oeff.> -> .n0:<oeff.> weiter; die Quelle bleibt erhalten)
+//   IPv6:     forward neu zu <ip6>:<Port>; gbt nur aus 2a02:16a:1400::/48
+// Antworten laufen ueber die bestehenden Regeln (un-<vlan>-fwd-aus / -fwd6-aus,
+// Rueckuebersetzung per Conntrack). Kommentare pf-<vlan>-<id>-…; Zustand in
+// PF_DIR/<vlan>.json, beim Start und nach jedem addVlan neu angewandt.
+const PF_DIR = '/etc/rosenweg-router-api/portfreigaben';
+const PF_MAX = 200;
+const PF_GBT_V4 = '100.64.0.0/10';
+const PF_GBT_V6 = '2a02:16a:1400::/48';
+
+function pfPort(v, was) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 65535 || String(v).trim() !== String(n)) throw new Error(`${was} muss 1-65535 sein`);
+  return n;
+}
+
+// Soll-Liste pruefen (Eingaben landen in nft-Regeln). z: Zustand des VLANs.
+function portfreigabenPruefen(liste, z) {
+  if (!z) throw new Error('VLAN unbekannt (kein Zustand)');
+  if (!hatEinheit(z) || !z.ausgang) throw new Error('Portfreigaben nur fuer Usernetze im VRF (mit Einheit)');
+  if (!Array.isArray(liste)) throw new Error('freigaben muss eine Liste sein');
+  if (liste.length > PF_MAX) throw new Error(`hoechstens ${PF_MAX} Portfreigaben je VLAN`);
+  const un = netzVon(z.gateway, Number(z.mask));
+  const ids = new Set();
+  const belegt = [];
+  return liste.map((f) => {
+    f = f || {};
+    const id = Number(f.id);
+    if (!Number.isInteger(id) || id < 1 || ids.has(id)) throw new Error('id fehlt, ungueltig oder doppelt');
+    ids.add(id);
+    const oeffentlicher_port = pfPort(f.oeffentlicher_port, 'oeffentlicher_port');
+    const ziel_port = pfPort(f.ziel_port, 'ziel_port');
+    if (!['tcp', 'udp', 'beide'].includes(f.protokoll)) throw new Error('protokoll muss tcp, udp oder beide sein');
+    if (!['gbt', 'internet'].includes(f.umfang)) throw new Error('umfang muss gbt oder internet sein');
+    if (typeof f.ziel_ip !== 'string' || !net.isIPv4(f.ziel_ip)) throw new Error('ziel_ip ist keine IPv4-Adresse');
+    if (!imNetz(f.ziel_ip, un)) throw new Error(`ziel_ip ${f.ziel_ip} liegt nicht im Usernetz ${un.cidr}`);
+    const zz = ipZuZahl(f.ziel_ip);
+    if (zz === un.start || zz === un.ende || f.ziel_ip === z.gateway) throw new Error('ziel_ip ist Netz-, Broadcast- oder Gateway-Adresse');
+    const protos = f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll];
+    for (const p of protos) {
+      if (belegt.includes(`${p}/${oeffentlicher_port}`)) throw new Error(`oeffentlicher_port ${oeffentlicher_port}/${p} doppelt`);
+      belegt.push(`${p}/${oeffentlicher_port}`);
+    }
+    const aus = { id, oeffentlicher_port, ziel_ip: f.ziel_ip, ziel_port, protokoll: f.protokoll, umfang: f.umfang };
+    if (f.ziel_ip6 !== undefined && f.ziel_ip6 !== null && f.ziel_ip6 !== '') {
+      if (!z.prefix6) throw new Error('ziel_ip6 nur, wenn das Usernetz IPv6 hat');
+      const h = v6Hextets(f.ziel_ip6), p = v6Hextets(z.prefix6.replace(/\/64$/, ''));
+      if (!h || !p || h.slice(0, 4).some((x, i) => x !== p[i])) throw new Error(`ziel_ip6 liegt nicht in ${z.prefix6}`);
+      if (h.slice(4).every(x => x === 0) || (h.slice(4, 7).every(x => x === 0) && h[7] === 1)) throw new Error('ziel_ip6 ist Netz- oder Gateway-Adresse');
+      aus.ziel_ip6 = h.map(x => x.toString(16)).join(':');
+    }
+    return aus;
+  });
+}
+
+function pfTag(vlan, id, teil) { return `pf-${Number(vlan)}-${Number(id)}-${teil}`; }
+
+// Reine Funktion: Regeln [chain, regel, tag] einer geprueften Soll-Liste.
+function pfRegeln(z, liste) {
+  const v = Number(z.vlan), iface = `eth0.${v}`;
+  const { zone } = vrfNamen(z.einheit);
+  const r = [];
+  for (const f of liste) {
+    const gbt = f.umfang === 'gbt';
+    for (const p of f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll]) {
+      r.push(['nat_pre', `iifname "eth0" ip daddr ${z.ausgang} ${p} dport ${f.oeffentlicher_port} dnat ip to ${f.ziel_ip}:${f.ziel_port}`, pfTag(v, f.id, `dnat-${p}`)]);
+      r.push(['forward', `iifname "eth0" oifname "${iface}" ct zone ${zone} ct status dnat ct state new ${gbt ? `ip saddr ${PF_GBT_V4} ` : ''}ip daddr ${f.ziel_ip} ${p} dport ${f.ziel_port} accept`, pfTag(v, f.id, `fwd-${p}`)]);
+      if (f.ziel_ip6) {
+        r.push(['forward', `iifname "eth0" oifname "${iface}" ct state new ${gbt ? `ip6 saddr ${PF_GBT_V6} ` : ''}ip6 daddr ${f.ziel_ip6} ${p} dport ${f.ziel_port} accept`, pfTag(v, f.id, `fwd6-${p}`)]);
+      }
+    }
+  }
+  return r;
+}
+
+// Reine Funktion: nft-Skript fuer `nft -f -`. Loescht alle bisherigen Regeln
+// pf-<vlan>-… (alt: regelnFinden) und setzt die Soll-Regeln — eine Transaktion:
+// scheitert eine Zeile, bleibt alles wie vorher (nichts halb offen).
+function pfSkript(z, liste, alt) {
+  const zeilen = [
+    'add table inet rosenweg',
+    'add chain inet rosenweg forward { type filter hook forward priority filter; policy drop; }',
+    'add chain inet rosenweg nat_pre { type nat hook prerouting priority dstnat; policy accept; }',
+  ];
+  for (const { chain, handle } of alt || []) zeilen.push(`delete rule inet rosenweg ${chain} handle ${Number(handle)}`);
+  for (const [chain, regel, tag] of pfRegeln(z, liste)) zeilen.push(`add rule inet rosenweg ${chain} ${regel} comment "${tag}"`);
+  return zeilen.join('\n') + '\n';
+}
+function pfSuchtexte(vlan) { return [`comment "pf-${Number(vlan)}-`]; }
+
+// Die gespeicherte Liste gilt nur fuer genau das Usernetz, fuer das sie gesetzt
+// wurde: Einheit, .n0, Netz und IPv6-Praefix werden mitgespeichert. Weicht etwas
+// ab (Einheit/.n0 gewechselt, Netz geaendert, kein VRF mehr), wird sie verworfen.
+function pfBindung(z) {
+  return { einheit: Number(z.einheit), ausgang: String(z.ausgang), gateway: String(z.gateway), mask: Number(z.mask), prefix6: z.prefix6 || null };
+}
+// Reine Funktion: passt die gespeicherte Bindung zum aktuellen Zustand?
+function pfBindungGleich(gespeichert, z) {
+  if (!gespeichert || !z || !hatEinheit(z) || !z.ausgang) return false;
+  return JSON.stringify(gespeichert) === JSON.stringify(pfBindung(z));
+}
+function pfZustandLesen(vlan) {
+  try {
+    const j = JSON.parse(fs.readFileSync(`${PF_DIR}/${Number(vlan)}.json`, 'utf8'));
+    return j && Array.isArray(j.freigaben) ? j : null;   // altes Format (blosse Liste): ohne Bindung -> verwerfen
+  } catch { return null; }
+}
+function pfZustandLoeschen(vlan) { try { fs.unlinkSync(`${PF_DIR}/${Number(vlan)}.json`); } catch {} }
+
+// Soll-Liste anwenden und (speichern=true) festhalten. Wirft bei Fehler; dann
+// gilt weiter die bisherige Liste (Regeln und Datei unveraendert).
+function portfreigabenAnwenden(vlan, liste, { speichern = true } = {}) {
+  vlan = Number(vlan);
+  const z = zustandLesen(vlan);
+  const soll = portfreigabenPruefen(liste, z);
+  const alt = regelnFinden(shTry('nft -a list table inet rosenweg').out || '', pfSuchtexte(vlan));
+  const datei = `${PF_DIR}/${vlan}.json`;
+  const tmp = `${datei}.neu`;
+  if (speichern) {
+    fs.mkdirSync(PF_DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, JSON.stringify({ bindung: pfBindung(z), freigaben: soll }) + '\n', { mode: 0o600 });
+  }
+  try { shEingabe('nft -f -', pfSkript(z, soll, alt)); }
+  catch (e) {
+    if (speichern) { try { fs.unlinkSync(tmp); } catch {} }
+    throw new Error(`nft: ${((e.stderr || '') + '').trim() || e.message}`);
+  }
+  if (speichern) {
+    if (soll.length) fs.renameSync(tmp, datei);
+    else { try { fs.unlinkSync(tmp); } catch {} pfZustandLoeschen(vlan); }
+  }
+  return { ok: true, vlan, freigaben: soll.length, entfernt: alt.length, regeln: pfRegeln(z, soll).length };
+}
+
+// Nach addVlan (Start, Provisioning): gespeicherte Freigaben wieder setzen, aber
+// nur, wenn sie noch zu diesem Usernetz passen. Sonst und wenn das Setzen
+// scheitert: alle pf-<vlan>-Regeln weg (fail-closed, nichts Veraltetes offen).
+function portfreigabenWiederherstellen(vlan, steps, z) {
+  const st = pfZustandLesen(vlan);
+  const hatDatei = fs.existsSync(`${PF_DIR}/${Number(vlan)}.json`);
+  if (!st || !pfBindungGleich(st.bindung, z)) {
+    const weg = regelnLoeschen(pfSuchtexte(vlan));
+    if (hatDatei) {
+      pfZustandLoeschen(vlan);
+      steps.push({ step: 'portfreigaben', ok: true, verworfen: 'Usernetz geaendert (Einheit/.n0/Netz/IPv6) oder kein VRF', entfernt: weg });
+      console.error(`router-api: Portfreigaben VLAN ${vlan} verworfen (Usernetz geaendert), ${weg} Regeln entfernt`);
+    } else if (weg) steps.push({ step: 'portfreigaben', ok: true, entfernt: weg });
+    return;
+  }
+  if (!st.freigaben.length) return;
+  try {
+    const r = portfreigabenAnwenden(vlan, st.freigaben, { speichern: false });
+    steps.push({ step: 'portfreigaben', ok: true, freigaben: r.freigaben });
+  } catch (e) {
+    const weg = regelnLoeschen(pfSuchtexte(vlan));
+    steps.push({ step: 'portfreigaben', ok: false, error: e.message, entfernt: weg });
+    console.error(`router-api: Portfreigaben VLAN ${vlan} nicht wiederhergestellt, ${weg} Regeln entfernt:`, e.message);
+  }
+}
+
 function startWiederherstellen({ nurVlans = null } = {}) {
   weiterleitungEin();
   nftGrundlage();
@@ -728,6 +908,9 @@ function addVlan(json, { ohneZustand = false } = {}) {
   const r = p.einheit !== undefined ? addVlanVrf(p, steps, umg6) : addVlanAlt(p, steps, umg6);
   if (p.prefix6) r.gateway6 = gateway6(p.prefix6);
   if (!ohneZustand) zustandSchreiben(p);
+  // Portfreigaben (nur VRF): nach dem VLAN, weil sie Interface/Zone/.n0 brauchen.
+  // Auch ohne Einheit aufrufen: dann werden alte Freigaben verworfen.
+  portfreigabenWiederherstellen(p.vlan, r.steps, p);
   return r;
 }
 
@@ -817,6 +1000,7 @@ function removeVlan(vlan) {
   // nftables: alle Regeln dieses VLANs in allen Ketten (alt: Interfacename, neu: Kommentar)
   steps.push({ step: 'nftables_rm', ok: true, removed: regelnLoeschen(vlanSuchtexte(vlan)) });
   zustandLoeschen(vlan);
+  pfZustandLoeschen(vlan);
   return { ok: true, vlan, iface, steps };
 }
 
@@ -931,6 +1115,26 @@ const server = http.createServer((req, res) => {
         if (!j) { res.writeHead(404); return res.end(JSON.stringify({ error: 'job_not_found' })); }
         return res.end(JSON.stringify({ job_id: jm[1], ...j }));
       }
+      const pm = /^\/vlans\/(\d+)\/portfreigaben$/.exec(path);
+      if (pm) {
+        const v = Number(pm[1]);
+        if (!Number.isInteger(v) || v < 1 || v > 4094) { res.writeHead(400); return res.end(JSON.stringify({ error: 'vlan invalid' })); }
+        if (req.method === 'GET') {
+          const listing = shTry('nft list table inet rosenweg').out || '';
+          return res.end(JSON.stringify({ vlan: v, freigaben: (pfZustandLesen(v) || { freigaben: [] }).freigaben,
+            regeln: listing.split('\n').filter(z => z.includes(`comment "pf-${v}-`)).length }));
+        }
+        if (req.method === 'PUT') {
+          // nicht gleichzeitig mit einem laufenden VLAN-Job (der baut Regeln um)
+          const jid = vlanJobs.get(v);
+          if (jid && jobs.has(jid) && jobs.get(jid).status === 'pending') {
+            res.writeHead(409); return res.end(JSON.stringify({ error: 'VLAN-Job laeuft noch, spaeter erneut' }));
+          }
+          try { portfreigabenPruefen(json.freigaben, zustandLesen(v)); }
+          catch (e) { res.writeHead(400); return res.end(JSON.stringify({ error: e.message })); }
+          return res.end(JSON.stringify(portfreigabenAnwenden(v, json.freigaben)));
+        }
+      }
       const dm = /^\/vlans\/(\d+)$/.exec(path);
       if (req.method === 'DELETE' && dm) {
         const v = Number(dm[1]);
@@ -961,4 +1165,5 @@ module.exports = {
   dnsmasqVrfConf, dnsmasqAltConf, altRegeln, altRegelnVeraltet, regelnFinden, vlanSuchtexte, einheitSuchtexte, netzVon,
   prefix6Pruefen, gateway6, eth0V6Parsen, v6Befehle, v6AbbauBefehle, v6Suchtexte, dnsmasqRaZeilen, SYSCTL_INHALT,
   macParsen, macPruefen, eui64LinkLocal, raSchutzBefehle, raSchutzTag,
+  portfreigabenPruefen, pfRegeln, pfSkript, pfSuchtexte, pfTag, pfBindung, pfBindungGleich,
 };

@@ -179,6 +179,109 @@ aus `f000`–`f18f`).
   provisionieren, dann gleicht die Kern-API sie ab) und den Verzeichniseintrag
   dem neuen Router zuordnen.
 
+### Portweiterleitungen (Portfreigaben)
+
+Entscheid Stefan 14.12.2026. Code: `api/lib/portfreigaben.js` (reine Funktionen,
+Tests `api/test/portfreigaben.test.js`), Routen in `api/server.js`
+(`/api/isp/portfreigaben…`), im CT `router-api` (`PUT /vlans/<vlan>/portfreigaben`,
+Tests `router-api/test/portfreigaben.test.js`). Tabelle `isp_portfreigaben`.
+
+**Ablauf:** Bewohner beantragt in «Mein Anschluss» (`isp-mein-zugang.html`,
+Abschnitt «Portweiterleitungen») → Status `beantragt`, die Technik bekommt eine
+WhatsApp-Meldung, eingerichtet wird **nichts**. Technik/Präsident bewilligt im
+Tab «Portweiterleitungen» von `isp-admin.html` (dann Router-CT und UDM, Status
+`aktiv` bzw. `fehler` mit Text) oder lehnt mit Grund ab (`abgelehnt`, Bewohner
+sieht den Grund). Löschen durch den Bewohner baut sofort ab. Die Technik kann
+auch direkt anlegen (gleich bewilligt). Höchstens 20 je Anschluss (Wohnung).
+
+**Ziele:**
+
+| Art | Ziel | Bedingung |
+|---|---|---|
+| Usernetz | Gerät im Usernetz (Antrag `kind subnet`, `deployed`) | Usernetz im VRF der Einheit (mit `.n0`); Altbestand ohne Einheit geht nicht |
+| Gerät | Gerät mit Reservierung im Adressblock des Anschlusses (z. B. `100.64.99.99`) | Reservierung muss bestehen; solange Freigaben darauf zeigen, lässt sie sich nicht lösen |
+
+**Öffentliche Portnummer** = Hausnummer × 1000 + laufende Nummer (Haus 9 →
+9001–9999, Haus 13 → 13001–13999). Vergabe schon beim Antrag (nächste freie des
+Hauses, Sperre per advisory lock, eindeutiger Teilindex ohne `abgelehnt`), damit
+Bewohner und Technik vor der Bewilligung genau sehen, was eingerichtet wird, und
+die Nummer sich nicht mehr ändert; Ablehnen gibt sie frei. Nie vergeben: Ports,
+die auf der UDM schon für anderes weitergeleitet sind (5060/5061, 8883,
+10000–10100, live geprüft), UDM-eigene (8443, 8843, 8880) und 8080 (router-api im
+CT). Ein direktes Gerät mit Umfang «nur im GBT» braucht keine Nummer (es ist
+unter seiner eigenen Adresse erreichbar).
+
+**Umfang:** `gbt` (nur aus dem Rosenweg-Netz: IPv4 `100.64.0.0/10`, IPv6
+`2a02:16a:1400::/48`) oder `internet` (schliesst GBT ein).
+
+**Usernetz (im Router-CT, nft-Tabelle `inet rosenweg`, Kommentare `pf-<vlan>-<id>-…`):**
+
+- `nat_pre`: `iifname "eth0" ip daddr <.n0> <proto> dport <öff.> dnat ip to <Gerät>:<Port>`.
+  `raw_pre` setzt für Ziel `.n0` schon `ct zone n`, `mangle_pre` die Marke `n`,
+  damit führt das Routing in die VRF-Tabelle `1000+n`.
+- `forward`: `ct zone n ct status dnat ct state new [ip saddr 100.64.0.0/10] ip daddr <Gerät> <proto> dport <Port> accept`.
+- IPv6 (ohne NAT): `forward … ct state new [ip6 saddr 2a02:16a:1400::/48] ip6 daddr <Gerät-IPv6> <proto> dport <Port> accept`.
+- Antworten über die bestehenden Regeln (`un-<vlan>-fwd-aus`, Conntrack).
+- Die Kern-API schickt je VLAN immer die **ganze** Soll-Liste; der CT ersetzt
+  alle `pf-<vlan>-…` in **einer** `nft -f`-Transaktion (scheitert sie, bleibt
+  alles wie vorher). Zustand `/etc/rosenweg-router-api/portfreigaben/<vlan>.json`
+  mit **Bindung** (Einheit, `.n0`, Gateway/Maske, IPv6-Präfix): nach jedem
+  `addVlan` (Start, Provisioning) neu gesetzt, aber nur, wenn die Bindung noch
+  passt; sonst (Einheit/`.n0`/Netz geändert, kein VRF mehr) wird die Liste
+  verworfen und alle `pf-<vlan>-…` entfernt. Scheitert das Setzen, werden die
+  Regeln ebenfalls entfernt (fail-closed). `DELETE /vlans/<vlan>` räumt mit ab.
+  Das Ersatzskript (`buildRouterLxcProvisionScript`) setzt keine Freigaben;
+  router-api holt sie beim nächsten Start nach, sonst «Abgleich» in isp-admin.
+- Getestet in Netz-Namensräumen (UDM, CT mit VRF aus `vrfBefehle`/`v6Befehle`,
+  Gerät): GBT-Quelle auf `.n0:9001` → Gerät `:80` mit erhaltener Quelladresse;
+  Internet-Quelle auf eine gbt-Freigabe blockiert; internet-Freigabe TCP und UDP
+  offen; IPv6 gbt nur aus dem /48, internet von überall; nicht freigegebene Ports
+  zu.
+
+**UDM** (nur Network-API, nur Einträge mit Namen `Rosenweg Portfreigabe…`, nie
+Juro oder fremde; Soll-Liste immer vollständig aus allen aktiven Freigaben, erst
+löschen, dann ändern, dann anlegen):
+
+- Die UDM Rosenweg läuft mit **zonenbasierter Firewall** (Network 11.1,
+  `site-feature-migration ZONE_BASED_FIREWALL`, `rest/firewallrule` leer). Zwischen
+  den Haus-Zonen gilt «Block All»; selbst innerhalb einer Haus-Zone ist ausser
+  «Rosenweg 9 → Rosenweg 9» (Internal All) nichts offen. Darum braucht auch ein
+  **direktes Gerät mit Umfang gbt** eine Regel: sonst ist es nur im eigenen
+  Client-Netz (ohne die UDM) erreichbar.
+- **Firewall-Policies** (`v2 …/firewall-policies`): Quelle = jede Zone «Rosenweg …»
+  (Häuser + Kooperation), Ziel = Zone des Haus-Client-Netzes (VLAN `haus*10+9`),
+  `matching_target IP`, Port `SPECIFIC`. IPv4: `.n0`:<öff. Port> (Usernetz) bzw.
+  Gerät:<Port>. IPv6: Gerät:<Port>, bei `internet` zusätzlich aus `External`. Je
+  Quelle/Ziel/Protokoll und genau gleicher Portmenge eine Policy mit allen
+  Adressen, die genau diese Ports haben — Adressen × Ports ist so nie mehr als
+  freigegeben. Name `Rosenweg Portfreigabe: <Quelle> → <Ziel> <proto> <ports>`.
+- **Portweiterleitung** (`rest/portforward`, nur `internet`, IPv4): WAN:<öff.> →
+  `.n0`:<öff.> (Usernetz) bzw. Gerät:<Port>; Felder wie die bestehenden
+  Weiterleitungen (`pfwd_interface all`, `wan`+`wan2`). Die UDM legt dazu selbst
+  «Allow Port Forward …» an. Name `Rosenweg Portfreigabe <öff.> (#<id>)`.
+- Erreichbar aus dem Internet unter `public.rosenweg4303.ch:<öff.>` (dynamische
+  Adresse, CNAME-Ziel) bzw. `[<IPv6>]:<Port>`.
+
+**IPv6-Besitznachweis (direkte Geräte):** zugelassen ist nur die feste
+SLAAC-Adresse aus der MAC der Reservierung (EUI-64) im /64 des Haus-Client-Netzes
+(das häufigste /64, das UniFi bei Clients dieses Netzes sieht; das Präfix kommt
+per PD). Privacy- oder zufällige Adressen werden abgelehnt («Gerät braucht eine
+feste IPv6-Adresse aus seiner MAC (EUI-64)»): was UniFi gerade sieht, beweist
+nichts über Adressen von Geräten, die offline sind. Bei jedem Abgleich
+(Einrichten, Löschen, «Abgleich», stündlich) wird neu geprüft (Reservierung noch
+da, Kennung passt zur MAC, /64 falls bekannt); bei Widerspruch wird die Freigabe
+deaktiviert (`fehler`) und geschlossen. Bei Usernetzen muss die IPv6 im /64 des
+Usernetzes liegen (der CT prüft das ebenfalls).
+
+**Fail-closed:** Einrichten = erst Router-CT (atomar), dann UDM; scheitert ein
+Schritt, werden beide auf die bisherigen aktiven Freigaben zurückgesetzt, Status
+`fehler` mit Text. Abbau = erst UDM, dann CT; Fehler lassen den Eintrag als
+`fehler` stehen (zählt nicht mehr als aktiv).
+
+**Ausrollen:** Kern-API (Tabelle legt sie selbst an) und `router-api` auf allen
+Usernetz-Router-CTs (neue Version, Dienst neu starten); keine Handarbeit an der
+UDM nötig.
+
 ## Entfernt
 - **NetBox** (`netbox.rosenweg4303.ch`) — Stack am 2026-06-19 entfernt (Crash-Loop → Ceph-Stall). Kachel in `netzwerk.html` + DNS + PVE-Token `netbox@pam!collector` noch aufzuräumen.
 
