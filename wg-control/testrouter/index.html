@@ -123,6 +123,22 @@ details { margin-top:12px; } summary { cursor:pointer; color:var(--grau); font-s
   </section>
 
   <section>
+    <h2>Anmeldung am Rosenweg</h2>
+    <dl id="apstand"></dl>
+    <div id="aplauf" class="hinweis" hidden></div>
+    <details id="apdetails"><summary>Mit einem Code anmelden</summary>
+      <form id="apform">
+        <p class="klein">Den Code erzeugt die Technik im Rosenweg-Portal unter «Access Points». Er gilt 30 Minuten und nur einmal.
+          Beim Anmelden werden Tunnel und WLAN neu eingerichtet; das WLAN «Rosenweg» ist dabei kurz weg.</p>
+        <label for="apcode">Code</label>
+        <input id="apcode" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" placeholder="XXXX-XXXX-XXXX" required>
+        <div class="zeile"><button>Anmelden</button></div>
+        <div id="apmeldung" class="hinweis" hidden></div>
+      </form>
+    </details>
+  </section>
+
+  <section>
     <h2>Uplink über WLAN</h2>
     <div id="uplinkstand" class="klein"></div>
     <div class="zeile">
@@ -366,9 +382,35 @@ $('zeitwahl').addEventListener('click', e => {
 });
 let breiteTakt = null; window.addEventListener('resize', () => { clearTimeout(breiteTakt); breiteTakt = setTimeout(zeichneAlles, 200); });
 
+// Anmeldung an der Rosenweg-API: Stand zeigen, Code einlösen.
+async function ladeAnmeldung() {
+  let a;
+  try { a = await rw('anmeldung'); } catch (e) { return; }
+  const art = a.modus === 'tunnel' ? 'ausser Haus (Tunnel)' : a.modus === 'siedlung' ? 'in der Siedlung' : '–';
+  const paare = [['Stand', a.angemeldet ? 'angemeldet' : (a.modus ? 'von Hand eingerichtet, nicht angemeldet' : 'nicht eingerichtet')]];
+  if (a.name) paare.push(['Name', a.name]);
+  if (a.modus) paare.push(['Betrieb', art], ['Netze / WLAN-Passwörter', a.netze + ' / ' + a.passwoerter]);
+  if (a.angemeldet) paare.push(['Letzter Abgleich', a.abgleich ? 'vor ' + dauer(Date.now() / 1000 - a.abgleich) : 'seit dem Neustart noch keiner']);
+  dl($('apstand'), paare);
+  const st = a.stand, frisch = st && Date.now() / 1000 - st.zeit < 900;
+  const zeigen = st && (st.zustand === 'laeuft' || st.zustand === 'abgewiesen' || frisch);
+  $('aplauf').hidden = !zeigen; $('aplauf').textContent = zeigen ? st.text : '';
+}
+$('apform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const zeig = t => { $('apmeldung').hidden = !t; $('apmeldung').textContent = t || ''; };
+  zeig('');
+  try {
+    const r = await rw('anmelden', { code: $('apcode').value });
+    if (r.fehler) return zeig(r.fehler);
+    $('apcode').value = ''; $('apdetails').open = false;
+    ladeAnmeldung();
+  } catch (err) { zeig(err.message === 'abgemeldet' ? 'Bitte neu anmelden.' : 'Der Router hat die Anmeldung nicht angenommen.'); }
+});
+
 function start() {
   $('anmeldung').hidden = true; $('seite').hidden = false; $('abmelden').hidden = false;
-  laden(); clearInterval(takt); takt = setInterval(laden, 10000);
+  laden(); ladeAnmeldung(); clearInterval(takt); takt = setInterval(() => { laden(); ladeAnmeldung(); }, 10000);
   ladeVerlauf(); clearInterval(verlaufTakt); verlaufTakt = setInterval(ladeVerlauf, 60000);
 }
 

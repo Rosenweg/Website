@@ -1,0 +1,170 @@
+#!/bin/sh
+# Rosenweg-Access-Point: Anmeldung an der Rosenweg-API und Abgleich der Vorgabe.
+#
+#   echo <code> | rosenweg-anmelden anmelden    Einmal-Code der Technik-Seite einlösen
+#   rosenweg-anmelden abgleich                  Vorgabe neu holen (ruft rosenweg-stats stündlich)
+#
+# Anmelden: Das Gerät erzeugt sein Tunnel-Schlüsselpaar selbst und schickt nur den öffentlichen
+# Teil mit. Es bekommt ein Geräte-Token und die Vorgabe (Netze, WLAN-Passwörter, Tunnel) und
+# richtet sich damit ein (rosenweg-ap-einrichten). Abgleich: holt die Vorgabe mit dem Token;
+# hat sich etwas geändert (z. B. ein WLAN-Passwort), wird neu eingerichtet.
+#
+# Geheimnisse liegen nur hier, Modus 600: tunnel.key, token, vorgabe.json. Nichts davon wird
+# ausgegeben oder ins Log geschrieben. Der Stand für die Oberfläche steht in /tmp/rosenweg-anmeldung.
+API=${ROSENWEG_API:-https://www.rosenweg4303.ch/api/accesspoints}
+ORDNER=/etc/rosenweg
+SCHLUESSEL=$ORDNER/tunnel.key
+TOKEN=$ORDNER/token
+VORGABE=$ORDNER/vorgabe.json
+STAND=/tmp/rosenweg-anmeldung
+ABGLEICH=/tmp/rosenweg-abgleich
+SPERRE=/tmp/rosenweg-anmelden.sperre
+TMP=/tmp/rosenweg-anmelden.$$
+umask 077
+
+# Die Texte enthalten weder Anführungszeichen noch Rückstriche.
+stand() {
+	printf '{"zustand":"%s","text":"%s","zeit":%s}\n' "$1" "$2" "$(date +%s)" > $STAND.neu && mv $STAND.neu $STAND
+}
+
+ende() {
+	rm -rf "$TMP" "$SPERRE"
+}
+
+# Nur ein Lauf zur Zeit. Eine Sperre, die älter als 10 Minuten ist, stammt von einem abgebrochenen Lauf.
+sperren() {
+	if ! mkdir "$SPERRE" 2>/dev/null; then
+		[ -n "$(find "$SPERRE" -maxdepth 0 -mmin +10 2>/dev/null)" ] || return 1
+		rm -rf "$SPERRE"; mkdir "$SPERRE" || return 1
+	fi
+	mkdir -p "$TMP" "$ORDNER"
+	trap ende EXIT
+	trap 'exit 1' INT TERM
+}
+
+# anfrage <pfad> <ausgabedatei> [weitere Angaben für uclient-fetch]; setzt $status (0 = keine Verbindung).
+anfrage() {
+	pfad=$1; aus=$2; shift 2
+	status=200
+	uclient-fetch -T 60 -O "$aus" "$@" "$API$pfad" >/dev/null 2>"$TMP/fehler" && return 0
+	status=$(sed -n 's/.*HTTP error \([0-9][0-9][0-9]\).*/\1/p' "$TMP/fehler" | head -n 1)
+	[ -n "$status" ] || status=0
+	return 1
+}
+
+# Liest die Antwort der API ($ANTWORT), prüft die Vorgabe und schreibt sie nach $NEU. Beim Abgleich fehlt
+# der Vorab-Schlüssel des Tunnels (die API gibt ihn nur beim Anmelden heraus): er wird aus der bisherigen
+# Vorgabe ($ALT) übernommen. Schreibt das Token (falls vorhanden) nach $TOKEN_NEU.
+# Ende 0: neue Vorgabe geschrieben, 3: unverändert, 1: unbrauchbar.
+vorgabe_lesen() {
+	ANTWORT=$1 NEU=$2 ALT=$3 TOKEN_NEU=$4 ucode -e '
+		import { readfile, writefile } from "fs";
+		function ordne(x) {
+			if (type(x) == "object") { let r = {}; for (let k in sort(keys(x))) r[k] = ordne(x[k]); return r; }
+			if (type(x) == "array") return map(x, ordne);
+			return x;
+		}
+		let a = null, alt = null;
+		try { a = json(readfile(getenv("ANTWORT"))); } catch (e) { exit(1); }
+		try { alt = json(readfile(getenv("ALT"))); } catch (e) { alt = null; }
+		let v = a?.vorgabe;
+		if (type(v) != "object" || !(v.modus in ["tunnel", "siedlung"]) || type(v.netze) != "array" || !length(v.netze)
+		    || type(v.ppsk) != "array" || !length(v.ppsk))
+			exit(1);
+		if (v.modus == "tunnel") {
+			if (type(v.tunnel) != "object" || !v.tunnel.server_schluessel || !v.tunnel.endpunkt) exit(1);
+			if (!v.tunnel.vorab_schluessel && alt?.tunnel?.vorab_schluessel
+			    && alt.tunnel.server_schluessel == v.tunnel.server_schluessel)
+				v.tunnel.vorab_schluessel = alt.tunnel.vorab_schluessel;
+		}
+		if (getenv("TOKEN_NEU")) {
+			if (type(a.token) != "string" || length(a.token) < 40 || match(a.token, /[^A-Za-z0-9_-]/)) exit(1);
+			writefile(getenv("TOKEN_NEU"), a.token + "\n");
+		}
+		if (alt && sprintf("%J", ordne(alt)) == sprintf("%J", ordne(v))) exit(3);
+		writefile(getenv("NEU"), sprintf("%J\n", v));
+	'
+}
+
+# Erst in einer Kopie der Einstellungen bauen: eine unbrauchbare Vorgabe bricht dort ab, bevor etwas geändert ist.
+anwenden() {
+	mkdir -p "$TMP/probe"
+	for k in network dhcp firewall wireless system; do cp /etc/config/$k "$TMP/probe/" 2>/dev/null; done
+	/usr/sbin/rosenweg-ap-einrichten --vorgabe "$1" --nach "$TMP/probe" >/dev/null 2>&1 || return 1
+	[ -f $VORGABE ] && cp -p $VORGABE $VORGABE.alt
+	mv "$1" $VORGABE
+	/usr/sbin/rosenweg-ap-einrichten >/dev/null 2>&1 || return 1
+	/etc/init.d/rosenweg-notbetrieb enable 2>/dev/null
+	return 0
+}
+
+case "$1" in
+anmelden)
+	read -r eingabe
+	code=$(printf '%s' "$eingabe" | tr 'a-z' 'A-Z' | tr -cd 'A-Z0-9')
+	if [ ${#code} -ne 12 ]; then stand fehler "Der Code hat zwölf Zeichen."; exit 1; fi
+	if ! sperren; then stand laeuft "Eine Anmeldung läuft bereits."; exit 1; fi
+	stand laeuft "Anmeldung läuft: Schlüssel erzeugen …"
+	wg genkey > "$TMP/tunnel.key" 2>/dev/null && oeffentlich=$(wg pubkey < "$TMP/tunnel.key" 2>/dev/null)
+	if [ -z "$oeffentlich" ]; then stand fehler "Der Tunnel-Schlüssel konnte nicht erzeugt werden."; exit 1; fi
+	stand laeuft "Anmeldung läuft: Code einlösen …"
+	if ! anfrage /anmelden "$TMP/antwort" --header='Content-Type: application/json' \
+		--post-data="{\"code\":\"$code\",\"public_key\":\"$oeffentlich\"}"; then
+		case "$status" in
+			0) stand fehler "Die Rosenweg-API ist nicht erreichbar. Hat der Router einen Uplink?" ;;
+			400) stand fehler "Der Code ist ungültig." ;;
+			403) stand fehler "Der Code ist unbekannt oder abgelaufen. Bitte einen neuen holen." ;;
+			429) stand fehler "Zu viele Versuche. Bitte später noch einmal." ;;
+			*) stand fehler "Die Anlage konnte den Zugang nicht anlegen (Fehler $status). Bitte einen neuen Code holen." ;;
+		esac
+		exit 1
+	fi
+	# Ab hier ist der Code verbraucht und der Zugang an der Anlage angelegt.
+	vorgabe_lesen "$TMP/antwort" "$TMP/vorgabe.json" /nicht/vorhanden "$TMP/token"
+	if [ $? -ne 0 ] || [ ! -s "$TMP/vorgabe.json" ]; then
+		stand fehler "Die Antwort der Anlage ist unvollständig. Bitte einen neuen Code holen."; exit 1
+	fi
+	stand laeuft "Anmeldung läuft: Tunnel und WLAN einrichten (das WLAN ist kurz weg) …"
+	[ -f $SCHLUESSEL ] && cp -p $SCHLUESSEL $SCHLUESSEL.alt
+	mv "$TMP/tunnel.key" $SCHLUESSEL
+	mv "$TMP/token" $TOKEN
+	if ! anwenden "$TMP/vorgabe.json"; then
+		stand fehler "Angemeldet, aber das Einrichten ist gescheitert. Die bisherigen Einstellungen gelten weiter."
+		logger -t rosenweg "Anmeldung: Einrichten gescheitert"
+		exit 1
+	fi
+	date +%s > $ABGLEICH
+	logger -t rosenweg "Am Rosenweg angemeldet, Vorgabe eingerichtet"
+	stand ok "Angemeldet. Tunnel und WLAN werden eingerichtet; das dauert bis zu zwei Minuten."
+	;;
+abgleich)
+	[ -s $TOKEN ] || exit 0	# von Hand eingerichtet oder noch nie angemeldet
+	sperren || exit 0
+	if ! anfrage /vorgabe "$TMP/antwort" --header="Authorization: Bearer $(cat $TOKEN)"; then
+		case "$status" in
+			401) stand abgewiesen "Die Anlage kennt diesen Access Point nicht mehr (gesperrt oder entfernt)."
+			     logger -t rosenweg "Abgleich: von der Anlage abgewiesen (401)" ;;
+			*) logger -t rosenweg "Abgleich: nicht möglich (Fehler $status), der bisherige Stand gilt weiter" ;;
+		esac
+		exit 1
+	fi
+	vorgabe_lesen "$TMP/antwort" "$TMP/vorgabe.json" $VORGABE ""
+	case $? in
+		3) date +%s > $ABGLEICH; exit 0 ;;
+		0) ;;
+		*) logger -t rosenweg "Abgleich: Antwort der Anlage unbrauchbar, der bisherige Stand gilt weiter"; exit 1 ;;
+	esac
+	if anwenden "$TMP/vorgabe.json"; then
+		date +%s > $ABGLEICH
+		logger -t rosenweg "Abgleich: Vorgabe hat sich geändert, neu eingerichtet"
+		stand ok "Die Vorgabe hat sich geändert und wurde neu eingerichtet."
+	else
+		logger -t rosenweg "Abgleich: neue Vorgabe liess sich nicht einrichten"
+		exit 1
+	fi
+	;;
+*)
+	echo "Aufruf: echo <code> | $0 anmelden   oder   $0 abgleich" >&2
+	exit 2
+	;;
+esac
