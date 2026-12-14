@@ -14,6 +14,7 @@ const { escapeHtml, createSemaphore, normalizePhone, safeId, geheimnisGleich, fe
 const stwegAppLib = require('./lib/stweg-app'); // Rosenweg STWEG: Rollen, Mitteilungen, Druck
 const pushMelden = require('./lib/push-melden'); // Push an die Rosenweg-Apps (FCM + eigene Verbindung)
 const druckApi = require('./lib/druckapi'); // Druck-API CT 111 und Gotenberg (Druck per Mail, Scanner-Zettel)
+const routerosLib = require('./lib/routeros'); // MikroTik RouterOS-REST (CRS309 r9-wohnungen als Anschluss-Switch)
 
 // STWEG-Gruppen-Mapping + pure Klassifizierer -> lib/groups.js
 const { STWEG_GROUPS, parseStweg, getUserStwegs, stwegFolderName, folderStwegNr, isTechnik, isPraesident, getAusschussStwegs, isAusschussForAny, canSeeVerwaltungKontakte,
@@ -24982,6 +24983,7 @@ app.get('/api/isp/unifi-options', authMiddleware, async (req, res) => {
         .map(x => ({
           name: x.name,
           model: x.model,
+          typ: 'unifi',
           mac: x.mac,
           ports: (x.port_table || []).map(p => ({
             idx: p.port_idx,
@@ -24991,6 +24993,15 @@ app.get('/api/isp/unifi-options', authMiddleware, async (req, res) => {
         }))
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     } catch (e) { out.switches_error = e.message; }
+    // MikroTik-Switches (RouterOS-REST, z. B. CRS309 r9-wohnungen) anhaengen.
+    // Ports: idx = Interface-Name (sfp-sfpplus1 ...), wird als switch_port gespeichert.
+    try {
+      const ros = await routerosLib.switchesAuflisten();
+      for (const sw of ros) {
+        if (sw.fehler) (out.routeros_errors ||= []).push({ switch: sw.name, error: sw.fehler });
+        out.switches.push(sw);
+      }
+    } catch (e) { out.routeros_error = e.message; }
     try {
       const n = await unifiGet('rest/networkconf');
       out.vlans = (n.data || [])
@@ -25072,6 +25083,21 @@ async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileI
   return { ok: true, switch: switchName, port: idx, mac: mac || null, vlan: vlan || null, portProfileId: portProfileId || null };
 }
 
+// Port-Konfiguration je nach Switch-Art: RouterOS (MikroTik, ROUTEROS_SWITCHES)
+// bekommt nur das Access-VLAN (pvid + untagged); MAC-Sperre gibt es dort noch
+// nicht und wird als skipped gemeldet. Port-Profile sind UniFi-only.
+async function switchPortSetzen(switchName, port, opts = {}) {
+  if (!switchName || !port) return { skipped: 'no_switch_or_port' };
+  if (routerosLib.istRouterosSwitch(switchName)) {
+    const r = await routerosLib.portVlanSetzen(switchName, String(port), opts.vlan || null);
+    const skipped = [];
+    if (opts.mac) skipped.push('mac_sperre_routeros');
+    if (opts.portProfileId && !opts.vlan) skipped.push('port_profil_routeros');
+    return skipped.length ? { ...r, skipped: skipped.join(',') } : r;
+  }
+  return unifiSetPortConfig(switchName, port, opts);
+}
+
 // UniFi: Static-DHCP-Reservation fuer eine MAC. UniFi-User-Record patchen.
 async function unifiSetStaticDhcp(mac, fixedIp, networkconfId, name) {
   if (!mac || !/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac)) return { skipped: 'mac_invalid' };
@@ -25109,6 +25135,8 @@ async function portFreigabeNachziehen(subscriberId) {
   const s = r.rows[0];
   if (!s || !s.switch_name || !s.switch_port) return { skipped: 'ohne_port' };
   if (!s.mac_dot1x) return { skipped: 'port_offen' };
+  // RouterOS: keine MAC-Freigabeliste (noch nicht gebaut), nichts nachzuziehen.
+  if (routerosLib.istRouterosSwitch(s.switch_name)) return { skipped: 'mac_sperre_routeros' };
   await unifiSetPortConfig(s.switch_name, s.switch_port, {
     mac: s.mac_dot1x, vlan: s.vlan, portProfileId: s.port_profile_id, zusatzMacs: await reservierteMacs(s.id) });
   return { ok: true };
@@ -25125,14 +25153,15 @@ async function syncSubscriberToUnifi(oldRow, newRow) {
     const newFixedIp = newRow?.fixed_ip;
 
     if (oldSw && oldPort && (oldSw !== newSw || String(oldPort) !== String(newPort))) {
-      try { await unifiSetPortConfig(oldSw, oldPort, {}); result.steps.push('clear_old_port'); }
+      try { await switchPortSetzen(oldSw, oldPort, {}); result.steps.push('clear_old_port'); }
       catch (e) { result.errors.push({ step: 'clear_old_port', error: e.message }); }
     }
     if (newSw && newPort) {
       try {
         const zusatzMacs = newRow?.id ? await reservierteMacs(newRow.id) : [];
-        await unifiSetPortConfig(newSw, newPort, { mac: newMac, vlan: newVlan, portProfileId: newProfile, zusatzMacs });
+        const pr = await switchPortSetzen(newSw, newPort, { mac: newMac, vlan: newVlan, portProfileId: newProfile, zusatzMacs });
         result.steps.push('port_config');
+        if (pr && pr.skipped) (result.skipped ||= []).push(...String(pr.skipped).split(','));
       } catch (e) { result.errors.push({ step: 'port_config', error: e.message }); }
     }
 
@@ -25211,7 +25240,9 @@ app.get('/api/isp/subscribers', authMiddleware, async (req, res) => {
       try {
         const [dev, sta] = await Promise.all([unifiGet('stat/device', 5000), unifiGet('stat/sta', 5000)]);
         const devices = dev.data || [], clients = sta.data || [];
-        for (const s of subs) s.live = ispSubscriberLive(s, devices, clients);
+        // RouterOS-Ports kennt UniFi nicht: dort (noch) ohne Live-Status.
+        for (const s of subs) s.live = routerosLib.istRouterosSwitch(s.switch_name)
+          ? { checked: false, state: 'routeros' } : ispSubscriberLive(s, devices, clients);
       } catch (e) { console.warn('[isp] live-status:', e.message); }
     }
     res.json({ subscribers: subs });
