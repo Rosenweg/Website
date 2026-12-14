@@ -30,6 +30,9 @@ const AP_NETZ = '100.65';
 const NOTBETRIEB_DNSMASQ = '/etc/rosenweg/dnsmasq.d';
 // In diesem VLAN holt sich der Router eine eigene Adresse: Oberfläche aus RK-Technik/-Clients.
 const TECHNIK_VLAN = 9;
+// Eigene Routing-Tabelle für die Verwaltungsadresse: Antworten von dort gehen über das VLAN
+// zurück, nicht durch den Tunnel (wg-control nähme sie von dieser Adresse nicht an).
+const VERWALTUNG_TABELLE = 109;
 
 let vorgabe_datei = '/etc/rosenweg/vorgabe.json', ziel = null, nur_schreiben = false;
 for (let i = 0; i < length(ARGV); i++) {
@@ -101,9 +104,9 @@ function entferne(konfig, pruefer) {
 	for (let name in weg)
 		uci.delete(konfig, name);
 }
-entferne('network', s => match(s['.name'], /^(c|devc|vx)[0-9]+$/) || s['.name'] in ['rw', 'rwpeer']);
+entferne('network', s => match(s['.name'], /^(c|devc|vx)[0-9]+(_6)?$/) || s['.name'] in ['rw', 'rwpeer']);
 entferne('dhcp', s => match(s['.name'], /^c[0-9]+$/));
-entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb', 'rrwvx', 'rrwssh']);
+entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb', 'rclweb6', 'rclicmp', 'rclicmp6', 'rrwvx', 'rrwssh']);
 entferne('wireless', s => match(s['.name'], /^rw[0-9]+(v[0-9]+|s[0-9]+)?$/));
 
 function satz(konfig, name, art, werte) {
@@ -144,6 +147,14 @@ if (modus == 'tunnel') {
 	satz('firewall', 'rcldns', 'rule', { name: 'Clients-DNS', src: 'clients', dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
 	satz('firewall', 'rcldhcp', 'rule', { name: 'Clients-DHCP', src: 'clients', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
 	satz('firewall', 'rclweb', 'rule', { name: 'Clients-Weboberflaeche', src: 'clients', dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
+	satz('firewall', 'rclicmp', 'rule', { name: 'Clients-Ping', src: 'clients', proto: 'icmp', family: 'ipv4', icmp_type: ['echo-request'], target: 'ACCEPT' });
+	// IPv6 wie IPv4: Oberfläche und Ping über die feste Adresse (nie über Link-Local), dazu Nachbarsuche.
+	let v6 = v.verwaltung?.adresse6 ? split(v.verwaltung.adresse6, '/')[0] : null;
+	if (v6 && match(v6, /^[0-9a-f:]+$/)) {
+		satz('firewall', 'rclweb6', 'rule', { name: 'Clients-Weboberflaeche-v6', src: 'clients', dest_ip: v6, dest_port: '80 443', proto: 'tcp', family: 'ipv6', target: 'ACCEPT' });
+		satz('firewall', 'rclicmp6', 'rule', { name: 'Clients-ICMPv6', src: 'clients', proto: 'icmp', family: 'ipv6',
+			icmp_type: ['echo-request', 'neighbour-solicitation', 'neighbour-advertisement', 'router-advertisement'], target: 'ACCEPT' });
+	}
 
 	let notbetrieb = ['# Von rosenweg-ap-einrichten. Greift nur, wenn rosenweg-notbetrieb die Adressen setzt.', 'localise-queries'];
 	for (let n in netze) {
@@ -165,8 +176,21 @@ if (modus == 'tunnel') {
 			vid: n.vlan, tunlink: 'rw', mtu: 1500
 		});
 		satz('network', `dev${c}`, 'device', { name: `br-${c}`, type: 'bridge', bridge_empty: 1, ports: [vx] });
-		if (n.vlan == TECHNIK_VLAN)
-			// Eigene Adresse vom Router des VLANs; Weg ins Internet und Namen bleiben beim Uplink.
+		let vw = v.verwaltung;
+		if (n.vlan == TECHNIK_VLAN && vw?.vlan == TECHNIK_VLAN && match(vw.adresse ?? '', /^100\.64\.9\.[0-9]+\/24$/)) {
+			// Feste Verwaltungsadresse aus der Vorgabe (<name>.ap.rosenweg4303.ch). Eigene Tabelle:
+			// der Weg ins Internet und die Namen bleiben beim Uplink.
+			let werte = { device: `br-${c}`, proto: 'static', ipaddr: vw.adresse, gateway: vw.gateway,
+				ip4table: VERWALTUNG_TABELLE, ip6table: VERWALTUNG_TABELLE, defaultroute: 0, peerdns: 0 };
+			if (match(vw.adresse6 ?? '', /^[0-9a-f:]+\/64$/))
+				werte.ip6addr = vw.adresse6;
+			satz('network', c, 'interface', werte);
+			// IPv6-Weg (Router-Anzeige des VLANs) in dieselbe Tabelle; keine eigene Adresse per DHCPv6.
+			satz('network', `${c}_6`, 'interface', { device: `br-${c}`, proto: 'dhcpv6', reqaddress: 'none', reqprefix: 'no',
+				ip6table: VERWALTUNG_TABELLE, peerdns: 0, delegate: 0 });
+		}
+		else if (n.vlan == TECHNIK_VLAN)
+			// Ohne feste Adresse (ältere Vorgabe): Adresse vom Router des VLANs.
 			satz('network', c, 'interface', { device: `br-${c}`, proto: 'dhcp', hostname: 'rosenweg-testrouter', defaultroute: 0, peerdns: 0, delegate: 0 });
 		else
 			satz('network', c, 'interface', { device: `br-${c}`, proto: 'none' });

@@ -29,6 +29,83 @@ const SCHLUESSEL_DATEI = '/etc/rosenweg/tunnel.key';
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 
+// ── Fester Name und feste Adresse (Entscheid Stefan 14.12.2026) ──────────────────────────
+// Jeder Access Point heisst <label>.ap.rosenweg4303.ch (öffentlich bei Cloudflare, A + AAAA)
+// und hat im VLAN 9 (RK-Clients) eine feste Adresse aus 100.64.9.150–199. Die IPv6-Adresse
+// steht parallel dazu im /64 des VLANs: .151 -> <präfix>::151.
+const DNS_ZONE = 'ap.rosenweg4303.ch';
+const VERWALTUNG = {
+  vlan: 9,
+  netz4: '100.64.9',
+  von: 150,
+  bis: 199,
+  gateway: '100.64.9.1',
+  praefix6: process.env.AP_VERWALTUNG_PRAEFIX6 || '2a02:16a:1400:12::',
+};
+// Abbilder: Releases «testrouter-<datum>-<commit>» für dieses Gerät (andere Modelle bekommen keins).
+const ABBILD_BOARD = 'tplink,tl-wr902ac-v3';
+const ABBILD_MUSTER = /^testrouter-\d{8}-[0-9a-f]{7,40}$/;
+
+/** DNS-Label aus dem Namen: klein, nur a-z 0-9 -, höchstens 40 Zeichen. */
+function dnsLabel(name) {
+  const l = String(name || '').toLowerCase()
+    .replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
+  return l || null;
+}
+/** Eindeutiger Name: bei Gleichheit mit einem anderen Access Point kommt die Nummer dazu. */
+function dnsNameFuer(zeile, andere) {
+  const label = dnsLabel(zeile.name) || `ap-${zeile.id}`;
+  const vergeben = new Set((andere || []).filter((a) => a.id !== zeile.id).map((a) => a.dns_name).filter(Boolean));
+  const name = `${label}.${DNS_ZONE}`;
+  return vergeben.has(name) ? `${label}-${zeile.id}.${DNS_ZONE}` : name;
+}
+/**
+ * Die erste freie Endziffer im Block. belegt: Adressen, die gerade jemand hat oder die fest
+ * vergeben sind (UniFi, Reservierungen); andere: die übrigen Access Points. -> Zahl oder null.
+ */
+function freieEndziffer(belegt, andere) {
+  const weg = new Set();
+  for (const ip of belegt || []) { const m = /^100\.64\.9\.(\d+)$/.exec(String(ip)); if (m) weg.add(Number(m[1])); }
+  for (const a of andere || []) if (Number.isInteger(a.verwaltung_ip)) weg.add(a.verwaltung_ip);
+  for (let n = VERWALTUNG.von; n <= VERWALTUNG.bis; n++) if (!weg.has(n)) return n;
+  return null;
+}
+/** Feld «verwaltung» der Vorgabe, oder null ohne Adresse. */
+function verwaltungBauen(zeile) {
+  const n = zeile?.verwaltung_ip;
+  if (!Number.isInteger(n) || n < VERWALTUNG.von || n > VERWALTUNG.bis || !zeile.dns_name) return null;
+  return {
+    vlan: VERWALTUNG.vlan,
+    adresse: `${VERWALTUNG.netz4}.${n}/24`,
+    gateway: VERWALTUNG.gateway,
+    adresse6: `${VERWALTUNG.praefix6}${n}/64`,
+    name: zeile.dns_name,
+  };
+}
+
+/**
+ * Welches Abbild soll ein Access Point haben? -> {kennung, url, sha256, groesse, nachts} oder null.
+ *   releases   [{kennung, url, sha256, groesse, datum}] neueste zuerst (nur vollständige)
+ *   freigaben  Set der Kennungen, mit denen ein Vorkoster 24 h ohne Unterbruch lief
+ * Vorkoster bekommen das neueste, alle anderen das neueste freigegebene. «halten» heisst: nichts,
+ * ausser Technik hat «jetzt aktualisieren» gedrückt. Nachts (03–05 Uhr) gilt immer, ausser bei «jetzt».
+ */
+// Freigabe: Vorkoster meldet ein Abbild 24 h lang, ohne Lücke über 2 h zwischen zwei Abgleichen.
+const FREIGABE_STABIL_MS = 24 * 3600 * 1000;
+const FREIGABE_LUECKE_MS = 2 * 3600 * 1000;
+
+function abbildWahl(zeile, releases, freigaben) {
+  if (!zeile || zeile.board !== ABBILD_BOARD) return null;
+  const liste = (releases || []).filter((r) => ABBILD_MUSTER.test(r.kennung) && /^[0-9a-f]{64}$/.test(r.sha256 || ''));
+  const jetzt = Boolean(zeile.update_jetzt);
+  if (zeile.update_modus === 'halten' && !jetzt) return null;
+  const ziel = zeile.vorkoster ? liste[0] : liste.find((r) => freigaben?.has(r.kennung));
+  if (!ziel) return null;
+  return { kennung: ziel.kennung, url: ziel.url, sha256: ziel.sha256, groesse: ziel.groesse, nachts: !jetzt };
+}
+
 /** Zwei Hex-Hashes vergleichen, ohne über die Laufzeit etwas zu verraten. */
 function gleich(a, b) {
   const x = Buffer.from(String(a || ''));
@@ -150,6 +227,7 @@ function ppskAusUnifi(netzconf, wlanconf) {
  * Siedlung alle, für die es ein Passwort gibt.
  */
 function vorgabeBauen(ap, ppsk, opts = {}) {
+  const verwaltung = verwaltungBauen(ap);
   const tunnelbetrieb = ap.modus === 'tunnel';
   let netze;
   if (tunnelbetrieb) {
@@ -166,6 +244,7 @@ function vorgabeBauen(ap, ppsk, opts = {}) {
     netze,
     ppsk: ppsk.filter((p) => fuehrt.has(p.vlan)).map((p) => ({ vlan: p.vlan, passwort: p.passwort })),
   };
+  if (verwaltung) vorgabe.verwaltung = verwaltung;
   if (tunnelbetrieb) {
     const t = ap.tunnel || {};
     vorgabe.tunnel = {
@@ -203,12 +282,21 @@ function fuerListe(ap, jetzt = Date.now()) {
     angemeldet_am: ap.angemeldet_am || null,
     letzter_abgleich_am: ap.letzter_abgleich_am || null,
     letzte_ip: ap.letzte_ip || null,
+    dns_name: ap.dns_name || null,
+    adresse: Number.isInteger(ap.verwaltung_ip) ? `${VERWALTUNG.netz4}.${ap.verwaltung_ip}` : null,
+    abbild: ap.abbild_kennung || null,
+    abbild_gemeldet_am: ap.abbild_gemeldet_am || null,
+    update_modus: ap.update_modus || 'auto',
+    update_jetzt: Boolean(ap.update_jetzt),
+    vorkoster: Boolean(ap.vorkoster),
     gesperrt_am: ap.gesperrt_am || null,
   };
 }
 
 module.exports = {
-  CODE_GUELTIG_MS, TOKEN_PRAEFIX, MODI,
+  CODE_GUELTIG_MS, TOKEN_PRAEFIX, MODI, DNS_ZONE, VERWALTUNG, ABBILD_BOARD, ABBILD_MUSTER,
+  FREIGABE_STABIL_MS, FREIGABE_LUECKE_MS,
+  dnsLabel, dnsNameFuer, freieEndziffer, verwaltungBauen, abbildWahl,
   gleich, neuerCode, codeNormal, codeHash, codeOk, neuesToken, tokenHash, istToken,
   wgSchluesselOk, nameOk, modusOk, anschlussOk, peerName,
   tunnelAusConf, netzeAusPeer, ppskAusUnifi, vorgabeBauen, vorgabeHash, fuerListe,

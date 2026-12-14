@@ -6,10 +6,16 @@
 //   POST   /api/accesspoints              { name, modus:'tunnel'|'siedlung', anschluss? } -> Einmal-Code
 //   POST   /api/accesspoints/:id/code     neuer Einmal-Code (Gerät neu anmelden, z. B. nach Zurücksetzen)
 //   POST   /api/accesspoints/:id/sperren  Token ungültig, Tunnel weg
+//   PATCH  /api/accesspoints/:id          { update_modus:'auto'|'halten', vorkoster:bool }
+//   POST   /api/accesspoints/:id/aktualisieren  Abbild sofort statt nachts
+// Für angemeldete Personen (Telefon-App):
+//   GET    /api/accesspoints/meiner       { name } des Access Points, an dem das Gerät hängt, sonst 404
 //   DELETE /api/accesspoints/:id          sperren und Eintrag entfernen
 // Für das Gerät (ohne Konto):
 //   POST   /api/accesspoints/anmelden     { code, public_key? } -> { token, vorgabe }
-//   GET    /api/accesspoints/vorgabe      Bearer rw_ap_… -> { vorgabe }
+//   GET    /api/accesspoints/vorgabe      Bearer rw_ap_… -> { vorgabe, abbild }
+//   Das Gerät meldet dabei (Kopfzeilen) X-Rosenweg-Abbild (Kennung aus /etc/rosenweg-abbild),
+//   X-Rosenweg-Board (z. B. tplink,tl-wr902ac-v3) und X-Rosenweg-Bssid (eigene BSSIDs, Komma).
 //
 // Was dahinter steht und warum, beschreibt lib/accesspoints.js.
 const express = require('express');
@@ -37,11 +43,30 @@ const SQL_TABELLE = `
     letzte_ip TEXT,
     gesperrt_am TIMESTAMPTZ
   );
-  CREATE UNIQUE INDEX IF NOT EXISTS accesspoints_token ON accesspoints (token_hash) WHERE token_hash IS NOT NULL;`;
+  CREATE UNIQUE INDEX IF NOT EXISTS accesspoints_token ON accesspoints (token_hash) WHERE token_hash IS NOT NULL;
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS dns_name TEXT;
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS verwaltung_ip INTEGER;
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS board TEXT;
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS bssids JSONB NOT NULL DEFAULT '[]';
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS abbild_kennung TEXT;
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS abbild_gemeldet_am TIMESTAMPTZ;
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS update_modus TEXT NOT NULL DEFAULT 'auto';
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS update_jetzt BOOLEAN NOT NULL DEFAULT false;
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS vorkoster BOOLEAN NOT NULL DEFAULT false;
+  CREATE UNIQUE INDEX IF NOT EXISTS accesspoints_dns ON accesspoints (dns_name) WHERE dns_name IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS accesspoints_verwaltung ON accesspoints (verwaltung_ip) WHERE verwaltung_ip IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS accesspoint_abbild_freigaben (
+    kennung TEXT PRIMARY KEY,
+    erste_meldung TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    letzte_meldung TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    freigegeben_am TIMESTAMPTZ,
+    durch TEXT
+  );`;
 
 const SPALTEN = ['name', 'modus', 'anschluss', 'status', 'code_hash', 'code_ablauf', 'token_hash', 'public_key',
-  'wg_peer_id', 'netze', 'tunnel', 'vorgabe_hash', 'erstellt_von', 'angemeldet_am', 'letzter_abgleich_am', 'letzte_ip', 'gesperrt_am'];
-const JSON_SPALTEN = new Set(['netze', 'tunnel']);
+  'wg_peer_id', 'netze', 'tunnel', 'vorgabe_hash', 'erstellt_von', 'angemeldet_am', 'letzter_abgleich_am', 'letzte_ip', 'gesperrt_am',
+  'dns_name', 'verwaltung_ip', 'board', 'bssids', 'abbild_kennung', 'abbild_gemeldet_am', 'update_modus', 'update_jetzt', 'vorkoster'];
+const JSON_SPALTEN = new Set(['netze', 'tunnel', 'bssids']);
 
 /** Die Tabelle. Tests geben stattdessen einen Speicher im Arbeitsspeicher mit. */
 function pgSpeicher(pool) {
@@ -78,6 +103,30 @@ function pgSpeicher(pool) {
       return r.rows[0] || null;
     },
     async entfernen(id) { await sicher(); await pool.query('DELETE FROM accesspoints WHERE id = $1', [id]); },
+    async abbildStand() {
+      await sicher();
+      return (await pool.query('SELECT kennung, erste_meldung, letzte_meldung, freigegeben_am FROM accesspoint_abbild_freigaben ORDER BY letzte_meldung DESC LIMIT 5')).rows;
+    },
+    async freigaben() {
+      await sicher();
+      return new Set((await pool.query('SELECT kennung FROM accesspoint_abbild_freigaben WHERE freigegeben_am IS NOT NULL')).rows.map((r) => r.kennung));
+    },
+    // Vorkoster meldet sich mit `kennung`: Lauf mitzählen. Lücke > ap.FREIGABE_LUECKE_MS beginnt neu,
+    // nach ap.FREIGABE_STABIL_MS ohne Lücke ist das Abbild freigegeben. -> true, wenn jetzt neu freigegeben.
+    async freigeben(kennung, durch, jetzt) {
+      await sicher();
+      const r = await pool.query(`
+        INSERT INTO accesspoint_abbild_freigaben AS f (kennung, erste_meldung, letzte_meldung, durch) VALUES ($1, $2::timestamptz, $2::timestamptz, $3)
+        ON CONFLICT (kennung) DO UPDATE SET
+          erste_meldung = CASE WHEN f.freigegeben_am IS NULL AND $2::timestamptz - f.letzte_meldung > make_interval(secs => $4::float8 / 1000.0)
+                               THEN $2::timestamptz ELSE f.erste_meldung END,
+          letzte_meldung = $2::timestamptz, durch = $3
+        RETURNING freigegeben_am, erste_meldung`, [kennung, jetzt, durch, ap.FREIGABE_LUECKE_MS]);
+      const z = r.rows[0];
+      if (z.freigegeben_am || jetzt - new Date(z.erste_meldung) < ap.FREIGABE_STABIL_MS) return false;
+      const u = await pool.query('UPDATE accesspoint_abbild_freigaben SET freigegeben_am = $2 WHERE kennung = $1 AND freigegeben_am IS NULL', [kennung, jetzt]);
+      return u.rowCount > 0;
+    },
   };
 }
 
@@ -95,6 +144,13 @@ function accesspointsRouter(deps = {}) {
   const wgControl = deps.wgControl || (async () => { throw new Error('wg-control nicht verbunden'); });
   const ppskLaden = deps.ppskLaden || (async () => { throw new Error('UniFi nicht verbunden'); });
   const jetzt = deps.jetzt || (() => Date.now());
+  // Feste Adresse/Name/Abbild: alles optional, ohne Anbindung bleibt es einfach weg.
+  const belegtLaden = deps.belegtLaden || (async () => []);
+  const dnsSetzen = deps.dnsSetzen || (async () => ({ ok: false, grund: 'nicht verbunden' }));
+  const dnsLoeschen = deps.dnsLoeschen || (async () => ({ ok: false, grund: 'nicht verbunden' }));
+  const releasesLaden = deps.releasesLaden || (async () => []);
+  const macZuIp = deps.macZuIp || (async () => null);
+  const freigaben = async () => (speicher.freigaben ? speicher.freigaben() : new Set());
   const protokoll = deps.protokoll || (async (req, eintrag) => {
     const { pool } = require('../lib/db');
     return require('../lib/admin-protokoll').eintragen(pool, null, req, eintrag);
@@ -127,6 +183,97 @@ function accesspointsRouter(deps = {}) {
     try { await wgControl('DELETE', `/peers/${encodeURIComponent(zeile.wg_peer_id)}`); return true; }
     catch (e) { console.error('[accesspoints] Tunnel nicht entfernt:', e.message); return false; }
   }
+
+  /**
+   * Fester Name und feste Adresse; einmal vergeben, bleiben sie. Der DNS-Eintrag wird bei jedem
+   * Vergeben gesetzt; scheitert Cloudflare, steht es im Log und der nächste Abgleich versucht es neu.
+   */
+  async function verwaltungSichern(zeile) {
+    if (!zeile || (zeile.dns_name && Number.isInteger(zeile.verwaltung_ip) && zeile.dns_ok !== false)) return zeile;
+    let neu = zeile;
+    if (!zeile.dns_name || !Number.isInteger(zeile.verwaltung_ip)) {
+      const andere = await speicher.alle();
+      let belegt = [];
+      try { belegt = await belegtLaden(); } catch (e) {
+        // Ohne Überblick keine Adresse vergeben: lieber später als doppelt.
+        console.error('[accesspoints] belegte Adressen:', e.message);
+        return zeile;
+      }
+      const nr = Number.isInteger(zeile.verwaltung_ip) ? zeile.verwaltung_ip : ap.freieEndziffer(belegt, andere);
+      if (nr == null) { console.error('[accesspoints] kein freier Platz im Block für', zeile.name); return zeile; }
+      neu = await speicher.aendern(zeile.id, { dns_name: zeile.dns_name || ap.dnsNameFuer(zeile, andere), verwaltung_ip: nr });
+    }
+    const v = ap.verwaltungBauen(neu);
+    if (v) {
+      try {
+        const r = await dnsSetzen(v.name, v.adresse.split('/')[0], v.adresse6.split('/')[0]);
+        if (!r?.ok) console.error('[accesspoints] DNS', v.name, r?.grund || '');
+      } catch (e) { console.error('[accesspoints] DNS', v.name, e.message); }
+    }
+    return neu;
+  }
+
+  /** Was das Gerät über sich meldet (Kopfzeilen), bereinigt. */
+  function meldung(req) {
+    const roh = (k) => String(req.headers[k] || '').trim();
+    const kennung = roh('x-rosenweg-abbild').slice(0, 80);
+    const board = roh('x-rosenweg-board');
+    const bssids = roh('x-rosenweg-bssid').toLowerCase().split(',').map((s) => s.trim())
+      .filter((s) => /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(s)).slice(0, 16);
+    return {
+      kennung: /^[\w .:+-]{1,80}$/.test(kennung) ? kennung : null,
+      board: /^[a-z0-9,._-]{3,60}$/.test(board) ? board : null,
+      bssids,
+    };
+  }
+
+  /** Meldung speichern, Freigabe durch Vorkoster, «jetzt» zurücksetzen; -> {zeile, abbild}. */
+  async function abbildAbgleich(req, zeile) {
+    const m = meldung(req);
+    const z = {};
+    if (m.kennung && m.kennung !== zeile.abbild_kennung) { z.abbild_kennung = m.kennung; }
+    if (m.kennung) z.abbild_gemeldet_am = new Date(jetzt());
+    if (m.board && m.board !== zeile.board) z.board = m.board;
+    if (m.bssids.length) z.bssids = m.bssids;
+    let neu = Object.keys(z).length ? await speicher.aendern(zeile.id, z) : zeile;
+    if (zeile.vorkoster && m.kennung && ap.ABBILD_MUSTER.test(m.kennung) && speicher.freigeben) {
+      if (await speicher.freigeben(m.kennung, zeile.name, new Date(jetzt()))) {
+        await vermerk(req, 'accesspoint-abbild-freigegeben', m.kennung, `Vorkoster ${zeile.name} lief damit 24 h ohne Unterbruch`);
+      }
+    }
+    let releases = [];
+    try { releases = await releasesLaden(); } catch (e) { console.error('[accesspoints] Releases:', e.message); }
+    let abbild = ap.abbildWahl(neu, releases, await freigaben());
+    if (neu.update_jetzt && abbild && m.kennung === abbild.kennung) {
+      neu = await speicher.aendern(zeile.id, { update_jetzt: false });
+      abbild = ap.abbildWahl(neu, releases, await freigaben());
+    }
+    // Hat das Gerät schon das gewünschte Abbild, gibt es nichts zu tun.
+    if (abbild && m.kennung === abbild.kennung) abbild = null;
+    return { zeile: neu, abbild };
+  }
+
+  // ── Telefon-App: an welchem Access Point hänge ich? ───────────────
+  // Zuerst über die Adresse: Absender-IP -> MAC (UniFi) -> wg-control (gelernt auf dem VXLAN
+  // eines Sondergeräts). Ohne Standort-Recht in der App. Schickt die App eine BSSID mit, gilt die auch.
+  router.get('/meiner', auth, grenze('meiner', 120, (req) => req.user?.email || absenderIp(req)), async (req, res) => {
+    try {
+      const alle = await speicher.alle();
+      let treffer = null;
+      const mac = await macZuIp(absenderIp(req)).catch(() => null);
+      if (mac) {
+        const l2 = await wgControl('GET', '/l2/geraete').catch(() => null);
+        const g = (l2?.geraete || []).find((x) => String(x.mac).toLowerCase() === String(mac).toLowerCase());
+        if (g) treffer = alle.find((a) => a.wg_peer_id && a.wg_peer_id === g.peer_id && a.status === 'aktiv');
+      }
+      const bssid = String(req.query.bssid || '').toLowerCase();
+      if (!treffer && /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(bssid)) {
+        treffer = alle.find((a) => a.status === 'aktiv' && Array.isArray(a.bssids) && a.bssids.includes(bssid));
+      }
+      if (!treffer || !treffer.dns_name) return res.status(404).json({ name: null });
+      res.json({ name: treffer.dns_name });
+    } catch (e) { fehler(res, e, 'meiner'); }
+  });
 
   // ── Gerät: anmelden ──────────────────────────────────────────────
   // Steht VOR den Routen mit :id, damit «anmelden» und «vorgabe» nie als Nummer gelesen werden.
@@ -177,7 +324,8 @@ function accesspointsRouter(deps = {}) {
       }
 
       const token = ap.neuesToken();
-      const stand = { ...zeile, netze, tunnel };
+      const mitVerwaltung = await verwaltungSichern(zeile);
+      const stand = { ...mitVerwaltung, netze, tunnel };
       const vorgabe = ap.vorgabeBauen(stand, ppsk, { mitVorabSchluessel: true, vorabSchluessel: vorab });
       const ohneVorab = ap.vorgabeBauen(stand, ppsk);
       await speicher.aendern(zeile.id, {
@@ -187,7 +335,8 @@ function accesspointsRouter(deps = {}) {
       });
       await vermerk(req, 'accesspoint-angemeldet', zeile.name,
         `${zeile.modus}, ${vorgabe.netze.length} Netze, ${vorgabe.ppsk.length} WLAN-Passwörter ausgeliefert, von ${absenderIp(req)}`);
-      res.json({ token, vorgabe });
+      const { abbild } = await abbildAbgleich(req, { ...stand, ...(await speicher.nachId(zeile.id)) });
+      res.json({ token, vorgabe, abbild });
     } catch (e) { fehler(res, e, 'anmelden'); }
   });
 
@@ -207,7 +356,8 @@ function accesspointsRouter(deps = {}) {
         // Lieber keine Antwort als eine leere Liste: das Gerät behält dann seinen Stand.
         return res.status(503).json({ error: 'Die WLAN-Passwörter sind im Moment nicht lesbar.' });
       }
-      const vorgabe = ap.vorgabeBauen(zeile, ppsk);
+      const { zeile: gemeldet, abbild } = await abbildAbgleich(req, await verwaltungSichern(zeile));
+      const vorgabe = ap.vorgabeBauen(gemeldet, ppsk);
       if (!vorgabe.ppsk.length) return res.status(503).json({ error: 'Die WLAN-Passwörter sind im Moment nicht lesbar.' });
       const h = ap.vorgabeHash(vorgabe);
       const geaendert = h !== zeile.vorgabe_hash;
@@ -216,13 +366,20 @@ function accesspointsRouter(deps = {}) {
         await vermerk(req, 'accesspoint-vorgabe-geaendert', zeile.name,
           `${vorgabe.netze.length} Netze, ${vorgabe.ppsk.length} WLAN-Passwörter neu ausgeliefert, an ${absenderIp(req)}`);
       }
-      res.json({ vorgabe, geaendert });
+      res.json({ vorgabe, geaendert, abbild });
     } catch (e) { fehler(res, e, 'vorgabe'); }
   });
 
   // ── Technik ──────────────────────────────────────────────────────
   router.get('/', technik, async (req, res) => {
-    try { res.json({ accesspoints: (await speicher.alle()).map((z) => ap.fuerListe(z, jetzt())) }); }
+    try {
+      const accesspoints = (await speicher.alle()).map((z) => ap.fuerListe(z, jetzt()));
+      let neuestes = null;
+      try { neuestes = (await releasesLaden()).find((r) => ap.ABBILD_MUSTER.test(r.kennung))?.kennung || null; }
+      catch (e) { console.error('[accesspoints] Releases:', e.message); }
+      const laeufe = speicher.abbildStand ? await speicher.abbildStand() : [];
+      res.json({ accesspoints, abbilder: { neuestes, laeufe, stabil_h: ap.FREIGABE_STABIL_MS / 3600e3 } });
+    }
     catch (e) { fehler(res, e, 'liste'); }
   });
 
@@ -245,7 +402,8 @@ function accesspointsRouter(deps = {}) {
         code_hash: c.code_hash, code_ablauf: c.code_ablauf, erstellt_von: String(req.user?.email || '').toLowerCase() || null, netze: [],
       });
       await vermerk(req, 'accesspoint-angelegt', name, `${modus}${modus === 'siedlung' ? `, Anschluss ${anschluss}` : ''}`);
-      res.status(201).json({ accesspoint: ap.fuerListe(zeile, jetzt()), code: c.code, gueltig_bis: c.code_ablauf.toISOString() });
+      const mitVerwaltung = await verwaltungSichern(zeile);
+      res.status(201).json({ accesspoint: ap.fuerListe(mitVerwaltung, jetzt()), code: c.code, gueltig_bis: c.code_ablauf.toISOString() });
     } catch (e) { fehler(res, e, 'anlegen'); }
   });
 
@@ -260,6 +418,35 @@ function accesspointsRouter(deps = {}) {
       await vermerk(req, 'accesspoint-code', zeile.name, 'neuer Einmal-Code ausgestellt');
       res.json({ accesspoint: ap.fuerListe(neu, jetzt()), code: c.code, gueltig_bis: c.code_ablauf.toISOString() });
     } catch (e) { fehler(res, e, 'code'); }
+  });
+
+  router.patch('/:id', technik, async (req, res) => {
+    try {
+      const id = idAus(req);
+      const zeile = id && await speicher.nachId(id);
+      if (!zeile) return res.status(404).json({ error: 'Access Point nicht gefunden' });
+      const z = {};
+      if (req.body?.update_modus !== undefined) {
+        if (!['auto', 'halten'].includes(req.body.update_modus)) return res.status(400).json({ error: 'update_modus: «auto» oder «halten»' });
+        z.update_modus = req.body.update_modus;
+      }
+      if (req.body?.vorkoster !== undefined) z.vorkoster = req.body.vorkoster === true;
+      if (!Object.keys(z).length) return res.status(400).json({ error: 'Nichts zu ändern' });
+      const neu = await speicher.aendern(id, z);
+      await vermerk(req, 'accesspoint-update-einstellung', zeile.name, JSON.stringify(z));
+      res.json({ accesspoint: ap.fuerListe(neu, jetzt()) });
+    } catch (e) { fehler(res, e, 'aendern'); }
+  });
+
+  router.post('/:id/aktualisieren', technik, async (req, res) => {
+    try {
+      const id = idAus(req);
+      const zeile = id && await speicher.nachId(id);
+      if (!zeile) return res.status(404).json({ error: 'Access Point nicht gefunden' });
+      const neu = await speicher.aendern(id, { update_jetzt: true });
+      await vermerk(req, 'accesspoint-aktualisieren', zeile.name, 'beim nächsten Abgleich statt nachts');
+      res.json({ accesspoint: ap.fuerListe(neu, jetzt()), hinweis: 'Das Gerät holt das Abbild beim nächsten Abgleich.' });
+    } catch (e) { fehler(res, e, 'aktualisieren'); }
   });
 
   async function sperren(req, zeile) {
@@ -294,6 +481,10 @@ function accesspointsRouter(deps = {}) {
       // Bleibt der Tunnel stehen, bleibt auch die Zeile: sonst wüsste niemand mehr, welcher Peer dazugehört.
       if (!tunnelWeg) return res.status(502).json({ error: 'Gesperrt, aber der Tunnel konnte nicht entfernt werden. Bitte später erneut löschen.' });
       await speicher.entfernen(id);
+      if (zeile.dns_name) {
+        try { const r = await dnsLoeschen(zeile.dns_name); if (!r?.ok) console.error('[accesspoints] DNS weg', zeile.dns_name, r?.grund || ''); }
+        catch (e) { console.error('[accesspoints] DNS weg', zeile.dns_name, e.message); }
+      }
       await vermerk(req, 'accesspoint-entfernt', zeile.name, 'Token ungültig, Tunnel entfernt, Eintrag gelöscht');
       res.json({ ok: true });
     } catch (e) { fehler(res, e, 'entfernen'); }
