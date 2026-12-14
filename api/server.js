@@ -8130,8 +8130,9 @@ setInterval(async () => {
   try {
     const n = await unifiGet('rest/networkconf');
     const stand = (n.data || []).map(x => x._id).sort().join(',');
-    if (gastNetzStand !== null && stand !== gastNetzStand) await gastnetzPortsNachziehen();
-    gastNetzStand = stand;
+    // Erster Lauf nach dem Start zieht immer nach; den Stand erst merken,
+    // wenn alle Ports gesetzt sind — sonst im naechsten Lauf nochmal.
+    if (stand !== gastNetzStand) { await gastnetzPortsNachziehen(); gastNetzStand = stand; }
   } catch (e) { /* UniFi kurz weg: naechster Lauf */ }
 }, 10 * 60 * 1000);
 setTimeout(ispRecheckPendingDns, 60 * 1000);
@@ -25037,14 +25038,24 @@ app.get('/api/isp/wohnungen-options', authMiddleware, async (req, res) => {
 // eigene Access Points es ausstrahlen koennen (kein eigenes Gastnetz noetig).
 const ISP_GAST_VLAN = parseInt(process.env.ISP_GAST_VLAN || '8', 10);
 
-async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileId, zusatzMacs, gastnetz } = {}) {
+// Port-Aenderungen je Switch nacheinander: jede schreibt die ganze
+// port_overrides-Liste, zwei gleichzeitige wuerden sich ueberschreiben.
+const portConfigKette = new Map();
+function unifiSetPortConfig(switchName, portIdx, opts = {}) {
+  const vorher = portConfigKette.get(switchName) || Promise.resolve();
+  const lauf = vorher.catch(() => {}).then(() => unifiSetPortConfigJetzt(switchName, portIdx, opts));
+  portConfigKette.set(switchName, lauf.catch(() => {}));
+  return lauf;
+}
+async function unifiSetPortConfigJetzt(switchName, portIdx, { mac, vlan, portProfileId, zusatzMacs, gastnetz } = {}) {
   if (!switchName || !portIdx) return { skipped: 'no_switch_or_port' };
   const idx = parseInt(portIdx, 10);
   if (!Number.isInteger(idx) || idx < 1) throw new Error('port_idx ungueltig');
   const [d, n] = await Promise.all([unifiGet('stat/device'), unifiGet('rest/networkconf').catch(() => null)]);
   // Ohne vollstaendige Netzliste keine Aenderung: VLAN und getaggte Netze
   // wuerden sonst auf Vermutungen gesetzt.
-  if (!n || !Array.isArray(n.data)) throw new Error('UniFi-Netzliste nicht lesbar');
+  const nurFreigeben = !vlan && !portProfileId && !gastnetz;
+  if ((!n || !Array.isArray(n.data)) && !nurFreigeben) throw new Error('UniFi-Netzliste nicht lesbar');
   const sw = (d.data || []).find(x => x.type === 'usw' && x.name === switchName);
   if (!sw) throw new Error(`Switch "${switchName}" nicht in UniFi gefunden`);
   const overrides = Array.isArray(sw.port_overrides) ? sw.port_overrides.map(o => ({ ...o })) : [];
@@ -25075,7 +25086,7 @@ async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileI
 
   // Unsere eigene Gastnetz-Einstellung (custom, Gastnetz einziges getaggtes
   // Netz) zuruecksetzen; Handarbeit der Technik bleibt unberuehrt.
-  const netzeAlle = n.data;
+  const netzeAlle = (n && Array.isArray(n.data)) ? n.data : [];
   const gastNetz = netzeAlle.find(x => Number(x.vlan) === ISP_GAST_VLAN);
   const eigenesGastTagging = () => {
     if (entry.tagged_vlan_mgmt !== 'custom' || !gastNetz) return false;
@@ -25083,8 +25094,10 @@ async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileI
     const erlaubt = netzeAlle.filter(x => !ex.has(x._id) && x._id !== entry.native_networkconf_id).map(x => x._id);
     return erlaubt.length === 1 && erlaubt[0] === gastNetz._id;
   };
+  // Vor jeder Aenderung am nativen Netz feststellen, ob das Tagging von uns ist.
+  const warEigenesGast = eigenesGastTagging();
   const gastTaggingWeg = () => {
-    if (eigenesGastTagging()) { entry.tagged_vlan_mgmt = 'block_all'; entry.excluded_networkconf_ids = []; }
+    if (warEigenesGast) { entry.tagged_vlan_mgmt = 'block_all'; entry.excluded_networkconf_ids = []; }
   };
 
   // VLAN / Port-Profile sind alternativ: Profile gewinnt wenn beides gesetzt.
@@ -27114,10 +27127,12 @@ async function unifiCreateUserNetwork(v) {
 // Alle Anschluesse mit Gastnetz neu setzen (nach neuem UniFi-Netz).
 async function gastnetzPortsNachziehen() {
   const r = await pool.query('SELECT id FROM isp_subscribers WHERE gastnetz AND switch_name IS NOT NULL AND switch_port IS NOT NULL');
+  let fehler = 0;
   for (const { id } of r.rows) {
     try { await portFreigabeNachziehen(id); }
-    catch (e) { console.warn(`[isp] Gastnetz-Port ${id}:`, e.message); }
+    catch (e) { fehler++; console.warn(`[isp] Gastnetz-Port ${id}:`, e.message); }
   }
+  if (fehler) throw new Error(`${fehler} Gastnetz-Port(s) nicht nachgezogen`);
   return r.rows.length;
 }
 
