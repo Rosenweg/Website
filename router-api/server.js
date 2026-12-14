@@ -58,7 +58,69 @@ function vlanFullyConfigured(vlan) {
   return true;
 }
 
-function addVlan({ vlan, gateway, mask, dhcp_from, dhcp_to }) {
+// ---------------------------- Neustartfest ------------------------------
+// Bis 14.12.2026 lebten Weiterleitung, nft-Regeln und VLAN-Interfaces nur zur
+// Laufzeit: nach einem Neustart/HA-Umzug war das Usernetz tot, die Kern-API
+// zeigte weiter «deployed». Jetzt: ip_forward fest in sysctl.d, je VLAN eine
+// Zustandsdatei, beim Start alles neu anwenden.
+const ZUSTAND_DIR = '/etc/rosenweg-router-api/vlans';
+
+function weiterleitungEin() {
+  try { fs.writeFileSync('/etc/sysctl.d/90-usernetz-router.conf', 'net.ipv4.ip_forward=1\n'); } catch (e) { console.error('sysctl.d:', e.message); }
+  return shTry('sysctl -q -w net.ipv4.ip_forward=1');
+}
+
+function nftGrundlage() {
+  // Tabelle und Ketten anlegen, falls sie fehlen (add ist idempotent).
+  shTry('nft add table inet rosenweg');
+  shTry(`nft 'add chain inet rosenweg forward { type filter hook forward priority filter; policy drop; }'`);
+  shTry(`nft 'add chain inet rosenweg nat_post { type nat hook postrouting priority srcnat; policy accept; }'`);
+  shTry(`nft 'add chain inet rosenweg input { type filter hook input priority filter; policy accept; }'`);
+}
+
+function zustandSchreiben(p) {
+  fs.mkdirSync(ZUSTAND_DIR, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(`${ZUSTAND_DIR}/${p.vlan}.json`, JSON.stringify(p) + '\n', { mode: 0o600 });
+}
+function zustandLoeschen(vlan) { try { fs.unlinkSync(`${ZUSTAND_DIR}/${Number(vlan)}.json`); } catch {} }
+
+// Altbestand ohne Zustandsdatei: aus Interface-Adresse und dnsmasq-Konfig ableiten.
+function zustandAusAltbestand(vlan) {
+  const a = shTry(`ip -4 -o addr show dev eth0.${vlan}`).out || '';
+  const m = /inet (\d+\.\d+\.\d+\.\d+)\/(\d+)/.exec(a);
+  let conf = '';
+  try { conf = fs.readFileSync(`/etc/dnsmasq.d/vlan-${vlan}.conf`, 'utf8'); } catch { return null; }
+  const r = /dhcp-range=([\d.]+),([\d.]+)/.exec(conf);
+  const g = /dhcp-option=tag:[^,]+,3,([\d.]+)/.exec(conf);
+  if (!r || !(m || g)) return null;
+  return { vlan, gateway: m ? m[1] : g[1], mask: m ? Number(m[2]) : null, dhcp_from: r[1], dhcp_to: r[2] };
+}
+
+function startWiederherstellen() {
+  weiterleitungEin();
+  nftGrundlage();
+  let dateien = [];
+  try { dateien = fs.readdirSync(ZUSTAND_DIR).filter(f => /^\d+\.json$/.test(f)); } catch {}
+  const vlans = new Set(dateien.map(f => Number(f.replace('.json', ''))));
+  // Altbestand uebernehmen
+  let confs = [];
+  try { confs = fs.readdirSync('/etc/dnsmasq.d').map(f => /^vlan-(\d+)\.conf$/.exec(f)).filter(Boolean).map(m => Number(m[1])); } catch {}
+  for (const v of confs) {
+    if (vlans.has(v)) continue;
+    const z = zustandAusAltbestand(v);
+    if (z && z.mask) { zustandSchreiben(z); vlans.add(v); console.log(`router-api: Altbestand VLAN ${v} uebernommen`); }
+    else console.error(`router-api: VLAN ${v} ohne Zustand (Maske unbekannt) — bitte neu provisionieren`);
+  }
+  for (const v of vlans) {
+    try {
+      const z = JSON.parse(fs.readFileSync(`${ZUSTAND_DIR}/${v}.json`, 'utf8'));
+      addVlan(z, { ohneZustand: true });
+      console.log(`router-api: VLAN ${v} wiederhergestellt`);
+    } catch (e) { console.error(`router-api: VLAN ${v} nicht wiederhergestellt:`, e.message); }
+  }
+}
+
+function addVlan({ vlan, gateway, mask, dhcp_from, dhcp_to }, { ohneZustand = false } = {}) {
   vlan = Number(vlan);
   if (!Number.isInteger(vlan) || vlan < 1 || vlan > 4094) throw new Error('vlan invalid');
   if (!gateway || !mask || !dhcp_from || !dhcp_to) throw new Error('gateway/mask/dhcp_from/dhcp_to Pflicht');
@@ -96,7 +158,9 @@ function addVlan({ vlan, gateway, mask, dhcp_from, dhcp_to }) {
   fs.writeFileSync('/etc/dnsmasq.d/00-forward.conf', 'server=/ad.rosenweg4303.ch/100.64.2.30\n');
   const ds = shTry('systemctl restart dnsmasq');
   steps.push({ step: 'dnsmasq', ok: ds.ok, error: ds.error });
-  // 3. nftables
+  // 3. Weiterleitung + nftables
+  weiterleitungEin();
+  nftGrundlage();
   const rules = [
     [`forward`, `iifname "${iface}" oifname "eth0" accept`],
     [`forward`, `iifname "eth0" oifname "${iface}" ct state established,related accept`],
@@ -107,6 +171,7 @@ function addVlan({ vlan, gateway, mask, dhcp_from, dhcp_to }) {
     if (!exists) shTry(`nft add rule inet rosenweg ${chain} ${rule}`);
   }
   steps.push({ step: 'nftables', ok: true });
+  if (!ohneZustand) zustandSchreiben({ vlan, gateway, mask, dhcp_from, dhcp_to });
   return { ok: true, vlan, gateway, mask, dhcp_from, dhcp_to, iface, steps };
 }
 
@@ -131,6 +196,7 @@ function removeVlan(vlan) {
   }
   for (const h of handles) shTry(`nft delete rule inet rosenweg forward handle ${h}`);
   steps.push({ step: 'nftables_rm', ok: true, removed: handles.length });
+  zustandLoeschen(vlan);
   return { ok: true, vlan, iface, steps };
 }
 
@@ -203,6 +269,11 @@ const server = http.createServer((req, res) => {
         // Schritt 1: Idempotenz — wenn VLAN bereits voll konfiguriert ist,
         // sofort done. Spart 1-3s systemctl-restart.
         if (vlanFullyConfigured(vlan)) {
+          // Zustand trotzdem festhalten, damit ein Neustart das VLAN wiederherstellt.
+          if (net.isIPv4(String(json.gateway || '')) && Number.isInteger(Number(json.mask))) {
+            try { zustandSchreiben({ vlan, gateway: json.gateway, mask: Number(json.mask), dhcp_from: json.dhcp_from, dhcp_to: json.dhcp_to }); } catch {}
+          }
+          weiterleitungEin();
           return res.end(JSON.stringify({
             ok: true, vlan, applied: false, skipped: 'already_configured',
           }));
@@ -240,4 +311,5 @@ const server = http.createServer((req, res) => {
   });
 });
 
+startWiederherstellen();
 server.listen(PORT, LISTEN, () => console.log(`router-api ${LISTEN}:${PORT}`));
