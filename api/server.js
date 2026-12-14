@@ -12714,16 +12714,46 @@ async function apMacZuIp(ip) {
   return c?.mac || null;
 }
 // Feste AP-Adresse in UniFi reservieren (nur rest/user, keine ISP-Reservierung, also keine Port-Sperre).
+// Fremdes wird nie angefasst: MAC eines Anschlusses/einer ISP-Reservierung, MAC mit anderer fester
+// Adresse oder Adresse schon für eine andere MAC fest vergeben -> ablehnen.
 async function apReservieren(mac, ip, name) {
+  mac = String(mac || '').toLowerCase();
+  if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(mac) || !/^100\.64\.9\.(1[5-9]\d)$/.test(ip)) return { ok: false, grund: 'MAC oder Adresse ungültig' };
+  const imIsp = await pool.query(
+    `SELECT 1 FROM isp_adress_reservierungen WHERE LOWER(mac) = $1
+     UNION SELECT 1 FROM isp_subscribers WHERE LOWER(mac_dot1x) = $1`, [mac]);
+  if (imIsp.rows.length) return { ok: false, grund: 'MAC gehört zu einem Anschluss oder einer ISP-Reservierung' };
+  const stationWlan = require('./lib/stationwlan');
+  const user = (await stationWlan.unifiHolen('rest/user')) || [];
+  const eigen = user.find((u) => String(u.mac).toLowerCase() === mac);
+  if (eigen?.use_fixedip && eigen.fixed_ip && eigen.fixed_ip !== ip) return { ok: false, grund: `MAC hat schon die feste Adresse ${eigen.fixed_ip}` };
+  if (user.some((u) => u.use_fixedip && u.fixed_ip === ip && String(u.mac).toLowerCase() !== mac)) return { ok: false, grund: 'Adresse ist schon für eine andere MAC fest vergeben' };
   const n = await unifiGet('rest/networkconf');
   const netz = (n?.data || []).find((x) => Number(x.vlan) === 9);
   if (!netz) return { ok: false, grund: 'VLAN 9 in UniFi nicht gefunden' };
   const r = await unifiSetStaticDhcp(mac, ip, netz._id, name);
   return r?.ok ? { ok: true } : { ok: false, grund: r?.skipped || 'UniFi' };
 }
-async function apReservierungLoesen(mac) {
+// Nur aufheben, was noch unsere Reservierung ist (gleiche MAC, gleiche feste Adresse).
+async function apReservierungLoesen(mac, ip) {
+  mac = String(mac || '').toLowerCase();
+  if (!ip) return { ok: false, grund: 'Adresse unbekannt' };
+  const stationWlan = require('./lib/stationwlan');
+  const user = (await stationWlan.unifiHolen('rest/user')) || [];
+  const eigen = user.find((u) => String(u.mac).toLowerCase() === mac);
+  if (!eigen?.use_fixedip || eigen.fixed_ip !== ip) return { ok: true, grund: 'keine eigene Reservierung mehr' };
   const r = await unifiSetStaticDhcp(mac, null, null);
   return r?.ok ? { ok: true } : { ok: false, grund: r?.skipped || 'UniFi' };
+}
+// UniFi-Geräte (für das IPv6-Präfix von VLAN 9 am Gateway), 5 Minuten gemerkt.
+let apGatewayGemerkt = { zeit: 0, liste: null };
+async function apGatewayLaden() {
+  const stationWlan = require('./lib/stationwlan');
+  if (!stationWlan.unifiBereit()) return null;
+  if (!apGatewayGemerkt.liste || Date.now() - apGatewayGemerkt.zeit > 5 * 60 * 1000) {
+    apGatewayGemerkt = { zeit: Date.now(), liste: (await stationWlan.unifiHolen('stat/device')) || [] };
+  }
+  return apGatewayGemerkt.liste;
 }
 // DNS bei Cloudflare: <name>.ap.rosenweg4303.ch, A + AAAA (Entscheid Stefan 14.12.2026, öffentlich).
 // Nur Einträge mit unserem Kommentar werden geändert oder gelöscht; fremde bleiben, wie sie sind.
@@ -12806,6 +12836,7 @@ app.use('/api/accesspoints', require('./routes/accesspoints').accesspointsRouter
   staLaden: apStaLaden,
   reservieren: apReservieren,
   reservierungLoesen: apReservierungLoesen,
+  gatewayLaden: apGatewayLaden,
   dnsSetzen: apDnsSetzen,
   dnsLoeschen: apDnsLoeschen,
   releasesLaden: apReleasesLaden,

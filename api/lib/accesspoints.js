@@ -110,19 +110,22 @@ function praefix64(adresse) {
 }
 
 /**
- * IPv6-Präfix von VLAN 9 aus den UniFi-Clients (stat/sta): das /64, das die meisten Clients mit
- * einer 100.64.9.x-Adresse haben. VLAN 9 holt es per Präfix-Delegation, es kann wechseln.
+ * IPv6-Präfix von VLAN 9 vom UniFi-Gateway selbst (stat/device, network_table[].ipv6_subnets).
+ * VLAN 9 holt es per Präfix-Delegation, es kann wechseln. Nicht aus Client-Adressen: die kann
+ * jeder Client selbst wählen. Nur ein /64 mit globaler Adresse gilt, sonst null.
  */
-function praefix6AusClients(sta) {
-  const zaehl = new Map();
-  for (const c of sta || []) {
-    if (!String(c.ip || '').startsWith(VERWALTUNG.netz4 + '.')) continue;
-    const eigene = new Set((c.ipv6_addresses || []).map(praefix64).filter(Boolean));
-    for (const p of eigene) zaehl.set(p, (zaehl.get(p) || 0) + 1);
+function praefix6AusGateway(geraete) {
+  for (const g of geraete || []) {
+    for (const n of g.network_table || []) {
+      if (Number(n.vlan) !== VERWALTUNG.vlan || !String(n.ip_subnet || '').startsWith(VERWALTUNG.netz4 + '.')) continue;
+      for (const s of n.ipv6_subnets || []) {
+        if (!/\/64$/.test(String(s))) continue;
+        const p = praefix64(s);
+        if (p) return p;
+      }
+    }
   }
-  let best = null;
-  for (const [p, n] of zaehl) if (!best || n > best[1]) best = [p, n];
-  return best ? best[0] : null;
+  return null;
 }
 
 /**
@@ -340,7 +343,7 @@ function fuerListe(ap, jetzt = Date.now()) {
 module.exports = {
   CODE_GUELTIG_MS, TOKEN_PRAEFIX, MODI, DNS_ZONE, VERWALTUNG, ABBILD_BOARD, ABBILD_MUSTER,
   FREIGABE_STABIL_MS, FREIGABE_LUECKE_MS,
-  dnsLabel, dnsNameFuer, freieEndziffer, verwaltungBauen, abbildWahl, praefix64, praefix6AusClients, reservierungsMac,
+  dnsLabel, dnsNameFuer, freieEndziffer, verwaltungBauen, abbildWahl, praefix64, praefix6AusGateway, reservierungsMac,
   gleich, neuerCode, codeNormal, codeHash, codeOk, neuesToken, tokenHash, istToken,
   wgSchluesselOk, nameOk, modusOk, anschlussOk, peerName,
   tunnelAusConf, netzeAusPeer, ppskAusUnifi, vorgabeBauen, vorgabeHash, fuerListe,

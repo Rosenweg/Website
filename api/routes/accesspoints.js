@@ -156,11 +156,12 @@ function accesspointsRouter(deps = {}) {
   const staLaden = deps.staLaden || (async () => null);
   const reservieren = deps.reservieren || (async () => ({ ok: false, grund: 'nicht verbunden' }));
   const reservierungLoesen = deps.reservierungLoesen || (async () => ({ ok: false, grund: 'nicht verbunden' }));
-  // IPv6-Präfix von VLAN 9 kommt per Präfix-Delegation und kann wechseln: aus UniFi lesen.
+  const gatewayLaden = deps.gatewayLaden || (async () => null);
+  // IPv6-Präfix von VLAN 9 kommt per Präfix-Delegation und kann wechseln: vom UniFi-Gateway lesen.
   // Ohne Antwort gilt das zuletzt gesehene, sonst der Standard aus lib/accesspoints.
   let praefixGemerkt = null;
   async function praefix6Holen() {
-    try { const p = ap.praefix6AusClients(await staLaden()); if (p) praefixGemerkt = p; }
+    try { const p = ap.praefix6AusGateway(await gatewayLaden()); if (p) praefixGemerkt = p; }
     catch (e) { console.error('[accesspoints] IPv6-Präfix:', e.message); }
     return praefixGemerkt;
   }
@@ -247,7 +248,7 @@ function accesspointsRouter(deps = {}) {
       if (!mac || mac === zeile.reserviert_mac) return zeile;
       const r = await reservieren(mac, ip, zeile.dns_name || zeile.name);
       if (!r?.ok) { console.error('[accesspoints] Reservierung', zeile.name, r?.grund || ''); return zeile; }
-      if (zeile.reserviert_mac) await reservierungLoesen(zeile.reserviert_mac).catch((e) => console.error('[accesspoints] alte Reservierung', e.message));
+      if (zeile.reserviert_mac) await reservierungLoesen(zeile.reserviert_mac, ip).catch((e) => console.error('[accesspoints] alte Reservierung', e.message));
       return await speicher.aendern(zeile.id, { reserviert_mac: mac });
     } catch (e) { console.error('[accesspoints] Reservierung', zeile.name, e.message); return zeile; }
   }
@@ -522,7 +523,7 @@ function accesspointsRouter(deps = {}) {
       if (!tunnelWeg) return res.status(502).json({ error: 'Gesperrt, aber der Tunnel konnte nicht entfernt werden. Bitte später erneut löschen.' });
       await speicher.entfernen(id);
       if (zeile.reserviert_mac) {
-        try { const r = await reservierungLoesen(zeile.reserviert_mac); if (!r?.ok) console.error('[accesspoints] Reservierung weg', zeile.name, r?.grund || ''); }
+        try { const r = await reservierungLoesen(zeile.reserviert_mac, Number.isInteger(zeile.verwaltung_ip) ? `${ap.VERWALTUNG.netz4}.${zeile.verwaltung_ip}` : null); if (!r?.ok) console.error('[accesspoints] Reservierung weg', zeile.name, r?.grund || ''); }
         catch (e) { console.error('[accesspoints] Reservierung weg', zeile.name, e.message); }
       }
       if (zeile.dns_name) {
