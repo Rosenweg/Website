@@ -463,9 +463,9 @@
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <label class="block text-xs text-gray-600">MAC (802.1X)</label>
+              <label class="block text-xs text-gray-600">MAC (alt, sperrt die Dose)</label>
               <input id="s-mac" type="text" value="${esc(s.mac_dot1x || '')}" placeholder="aa:bb:cc:dd:ee:ff" class="w-full border rounded px-2 py-1 font-mono" oninput="normalizeMacInput(this)">
-              <p class="text-xs text-gray-400 mt-0.5">Nur dieses Gerät am Port — UniFi Port-Security wird automatisch gesetzt.</p>
+              <p class="text-xs text-gray-400 mt-0.5">Neu über Adress-Reservierungen; liegt die fixe IP im Block der Einheit, wird sie automatisch zur Reservierung.</p>
             </div>
             <div>
               <label class="block text-xs text-gray-600">Fixe IP (optional)</label>
@@ -473,6 +473,7 @@
               <p class="text-xs text-gray-400 mt-0.5">Wenn gesetzt + MAC: UniFi schreibt statische DHCP-Reservation.</p>
             </div>
           </div>
+          <label class="flex items-center gap-2 text-sm"><input id="s-gast" type="checkbox" ${s.gastnetz ? 'checked' : ''}> Gastnetz Rosenweg (VLAN 8) getaggt an der Dose</label>
           <div><label class="block text-xs text-gray-600">Notizen</label><textarea id="s-notiz" rows="2" class="w-full border rounded px-2 py-1">${esc(s.notizen || '')}</textarea></div>
         </div>
         <div class="flex justify-end gap-2 mt-3">
@@ -530,6 +531,7 @@
       eigenleistung_chf: parseFloat(document.getElementById('s-eig').value) || null,
       eigenleistung_datum: document.getElementById('s-eig-d').value || null,
       mac_dot1x: document.getElementById('s-mac').value || null,
+      gastnetz: document.getElementById('s-gast').checked,
       notizen: document.getElementById('s-notiz').value || null,
     };
     try {

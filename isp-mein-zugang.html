@@ -182,6 +182,10 @@
         <dl class="grid grid-cols-[9rem_1fr] gap-x-3 gap-y-1 text-sm text-gray-700">
           ${zeilen.map(([k, v]) => `<dt class="text-gray-500">${esc(k)}</dt><dd class="font-mono">${esc(v)}</dd>`).join('')}
           ${adresse}
+          <dt class="text-gray-500">Gastnetz</dt><dd class="flex items-center gap-2 flex-wrap">
+            <span>${a.gastnetz ? 'an der Dose (VLAN 8, getaggt)' : 'aus'}</span>
+            ${a.switch && a.port ? `<button onclick="gastnetzSchalten(${a.id}, ${!a.gastnetz})" class="text-xs text-blue-600 hover:underline">${a.gastnetz ? 'abschalten' : 'zuschalten'}</button>` : ''}
+          </dd>
         </dl>
         <p class="text-xs text-gray-500 mt-2">${esc(a.grund || '')}</p>
         ${blockHtml(a)}
@@ -280,6 +284,16 @@
   async function reservierungLoesen(id, rid) {
     if (!confirm('Reservierung lösen? Das Gerät bekommt danach wieder eine beliebige Adresse.')) return;
     const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/reservierungen/${rid}`, { method: 'DELETE' });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    ladeAnschluss();
+  }
+
+  // Gastnetz Rosenweg an der eigenen Dose zu-/abschalten: kommt getaggt
+  // (VLAN 8), damit eigene Access Points es ausstrahlen koennen.
+  async function gastnetzSchalten(id, an) {
+    if (an && !confirm('Gastnetz Rosenweg an deiner Dose zuschalten?\n\nEs kommt getaggt als VLAN 8 — dein Router oder Access Point muss es einem eigenen WLAN zuordnen.')) return;
+    const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/gastnetz`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ an }) });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); return; }
     ladeAnschluss();
   }
