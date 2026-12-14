@@ -129,7 +129,8 @@ function fremdeReservierungen(block, users, eigene, hauptMac) {
     if (!u || !u.use_fixedip || !u.fixed_ip || !u.mac) continue;
     const ip = String(u.fixed_ip), mac = String(u.mac).toLowerCase();
     if (!imBlock.has(ip) || schon.has(ip) || mac === haupt) continue;
-    const bez = String(u.name || u.hostname || 'Aus UniFi übernommen').slice(0, 80);
+    // Gleiche Regel wie bei der Eingabe von Hand (reservierungAnlegen).
+    const bez = String(u.name || u.hostname || '').replace(/[<>\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) || 'Aus UniFi übernommen';
     aus.push({ ip, mac, bezeichnung: bez });
     schon.add(ip);
   }
