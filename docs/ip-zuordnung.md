@@ -61,7 +61,7 @@ Adresse: derselbe Faktor `n` in jeder Formel.
 | `.120`–`.129` | Einheit 12 |
 | `.130`–`.139` | Einheit 13 |
 | `.140`–`.149` | Einheit 14 |
-| `.150`–`.199` | frei — Reserve für Einheiten 15+ oder weitere Infrastruktur |
+| `.150`–`.199` | frei — Reserve für Einheiten 15+ oder weitere Infrastruktur. Nur in RK (VLAN 9): Verwaltungsadressen der Access Points (siehe unten) |
 | `.200`–`.254` | DHCP: Gäste, Handwerker, alles Flüchtige |
 
 ## DHCP: erledigt am 11. August 2026
@@ -121,6 +121,38 @@ landet, landet am Access Point ausser Haus in `100.65.99.0/24`.
   `100.65.<VLAN>.1`, das zugleich Namensdienst ist.
 * Access Points **in** der Siedlung (Betrieb «siedlung») brauchen nichts davon:
   sie reichen die VLANs durch, die Geräte bekommen ihre Hausnetz-Adresse.
+
+## Verwaltungsadressen der Access Points: `100.64.9.150`–`.199`
+
+Reserviert am 15. Dezember 2026. Jeder Rosenweg-Access-Point, der über die
+API angemeldet ist, bekommt im Technik-Netz RK (VLAN 9) eine feste Adresse und
+einen festen, eindeutigen Namen. Darüber erreicht man seine Oberfläche, auch
+wenn er ausser Haus steht und die VLANs über den Tunnel durchreicht.
+
+| Was | Wert |
+|---|---|
+| IPv4 | `100.64.9.150`–`100.64.9.199`, eine je Access Point, vergeben von der API (Seite «Access Points», `https://isp.rosenweg4303.ch/accesspoints.html`); belegte Adressen lässt sie aus |
+| Gateway | `100.64.9.1` |
+| IPv6 | eine feste Adresse aus dem `/64`, das VLAN 9 tatsächlich hat – derzeit `2a02:16a:1400:12::/64` (in der API: `AP_VERWALTUNG_PRAEFIX6`) |
+| Name | `<name>.ap.rosenweg4303.ch`, öffentlich eingetragen (A und AAAA); die IPv4-Adresse ist nur im Rosenweg-Netz erreichbar |
+
+Der Access Point trägt die Adresse fest ein (Feld `verwaltung` der Vorgabe),
+er holt sie nicht per DHCP.
+
+Stand in UniFi (abgefragt am 15. Dezember 2026):
+
+* **DHCP in VLAN 9 vergibt noch `.6`–`.254`** (siehe oben), der Block liegt also
+  mitten im DHCP-Bereich. Feste Reservierungen gibt es im Block keine; ein
+  Gerät hielt zum Zeitpunkt der Abfrage eine DHCP-Adresse daraus
+  (`100.64.9.174`). Der DHCP-Dienst prüft vor dem Vergeben, ob eine Adresse
+  antwortet; sauber ist es erst, wenn der Bereich in UniFi um den Block
+  gekürzt ist. Die API überspringt beim Zuteilen Adressen, die gerade belegt
+  oder fest reserviert sind. Offen bleibt: ist ein Access Point länger aus,
+  kann DHCP seine Adresse inzwischen einem anderen Gerät geben.
+* **IPv6 in VLAN 9 kommt per Präfix-Delegation vom WAN.** Eine feste
+  IPv6-Adresse gilt nur, solange das Präfix gleich bleibt; ändert es sich,
+  müssen Vorgabe und AAAA-Eintrag nachgezogen werden. Das Präfix weicht von
+  der Tabelle «Häuser» oben ab (dort für RK `2a02:16a:1400:1f00::/56`).
 
 ## Was es in UniFi wirklich gibt
 

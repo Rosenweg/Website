@@ -55,7 +55,7 @@ Felder: `name`, `modus`, `ssid`, `land`, `netze` (`vlan`, im Tunnelbetrieb `tunn
 
 ## Anmeldung über die Rosenweg-API
 
-Die Vorgabe soll nicht von Hand entstehen: Die Technik legt den Access Point unter `/accesspoints.html` an und bekommt einen
+Die Vorgabe soll nicht von Hand entstehen: Die Technik legt den Access Point unter `https://isp.rosenweg4303.ch/accesspoints.html` an und bekommt einen
 Einmal-Code (30 Minuten gültig). Das Gerät meldet sich damit an (`POST /api/accesspoints/anmelden`), im Tunnelbetrieb mit
 seinem öffentlichen WireGuard-Schlüssel – der private entsteht auf dem Gerät und verlässt es nie. Es bekommt ein
 Geräte-Token und die Vorgabe und holt sie danach regelmässig neu (`GET /api/accesspoints/vorgabe`), damit geänderte
