@@ -90,9 +90,16 @@
         <div id="vpn-list" class="bg-white rounded-lg shadow overflow-x-auto"></div>
         <div class="flex gap-3 mt-3 text-xs">
           <button onclick="vpnWohnsitzPruefen()" class="text-blue-600 hover:underline">Zugänge ohne Wohnsitz prüfen</button>
-          <button onclick="ispProtokoll()" class="text-blue-600 hover:underline">Protokoll: angesehene Passwörter und Konfigurationen</button>
+          <button onclick="ispProtokoll()" class="text-blue-600 hover:underline">Protokoll: Änderungen, angesehene Passwörter und Konfigurationen</button>
         </div>
         <div id="vpn-wohnsitz" class="mt-2"></div>
+        <div id="isp-protokoll" class="hidden mt-4 bg-white rounded-lg shadow p-3">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="font-semibold text-gray-800 text-sm">ISP-Protokoll <span class="text-xs font-normal text-gray-500">(letzte 100 Einträge)</span></h3>
+            <button onclick="document.getElementById('isp-protokoll').classList.add('hidden')" class="text-xs text-gray-500 hover:underline">Schliessen</button>
+          </div>
+          <div id="isp-protokoll-liste" class="overflow-x-auto"></div>
+        </div>
       </div>
 
       <!-- Mailserver/PMG -->
@@ -102,6 +109,7 @@
             <p class="font-semibold text-emerald-900 flex items-center gap-2">✓ PMG (Filter-Relay) <span class="text-xs bg-emerald-600 text-white px-2 py-0.5 rounded">live</span></p>
             <p class="text-xs text-emerald-800 mt-1">Proxmox Mail Gateway 8.2.11 — eingehende Mails für registrierte Domains werden gefiltert und an die eigenen Mailserver weitergeleitet.</p>
             <p class="text-xs mt-1"><strong>Host:</strong> pmg.rosenweg4303.ch · <strong>MX-Ziel</strong> für alle unten erfassten Domains</p>
+            <div id="pmg-dns" class="mt-1 space-y-0.5"></div>
           </div>
           <div class="bg-blue-50 border border-blue-200 rounded p-3 text-sm" id="mailcow-status">
             <p class="font-semibold text-blue-900 flex items-center gap-2">✉ Mailcow (Vollstack rosenweg9.ch) <span id="mailcow-badge" class="text-xs bg-amber-500 text-white px-2 py-0.5 rounded">in Setup</span></p>
@@ -170,6 +178,18 @@
 
   <script>
   const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  // Aufgeloeste Adressen eines Namens aus /api/isp/dns-info. Fehlt das AAAA, steht eine
+  // Warnung da statt einer leeren Zeile — IPv6 ist Pflicht.
+  function dnsAdressen(dnsInfo, name) {
+    const a = dnsInfo?.aufgeloest?.[name];
+    if (!a) return '';
+    const v4 = a.ipv4?.length ? `<code class="bg-white px-1 rounded">${esc(a.ipv4.join(', '))}</code>` : '<span class="text-amber-700">kein A</span>';
+    const v6 = a.ipv6?.length ? `<code class="bg-white px-1 rounded">${esc(a.ipv6.join(', '))}</code>`
+      : '<span class="text-amber-800 bg-amber-100 px-1 rounded font-semibold">⚠ kein AAAA — IPv6 fehlt, bitte bei Technik melden</span>';
+    return `<p class="text-[11px]"><strong>${esc(name)}</strong> → IPv4 ${v4} · IPv6 ${v6}</p>`;
+  }
+  // Schliesst genau den Dialog, in dem das Feld steht — nicht irgendein .fixed-Element der Seite.
+  const dialogSchliessen = feldId => document.getElementById(feldId)?.closest('.fixed.inset-0')?.remove();
   const fmtDt = s => s ? new Date(s).toLocaleString('de-CH') : '—';
 
   let user = null;
@@ -463,9 +483,9 @@
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <label class="block text-xs text-gray-600">MAC (802.1X)</label>
+              <label class="block text-xs text-gray-600">MAC (alt, sperrt die Dose)</label>
               <input id="s-mac" type="text" value="${esc(s.mac_dot1x || '')}" placeholder="aa:bb:cc:dd:ee:ff" class="w-full border rounded px-2 py-1 font-mono" oninput="normalizeMacInput(this)">
-              <p class="text-xs text-gray-400 mt-0.5">Nur dieses Gerät am Port — UniFi Port-Security wird automatisch gesetzt.</p>
+              <p class="text-xs text-gray-400 mt-0.5">Neu über Adress-Reservierungen; liegt die fixe IP im Block der Einheit, wird sie automatisch zur Reservierung.</p>
             </div>
             <div>
               <label class="block text-xs text-gray-600">Fixe IP (optional)</label>
@@ -473,6 +493,7 @@
               <p class="text-xs text-gray-400 mt-0.5">Wenn gesetzt + MAC: UniFi schreibt statische DHCP-Reservation.</p>
             </div>
           </div>
+          <label class="flex items-center gap-2 text-sm"><input id="s-gast" type="checkbox" ${s.gastnetz ? 'checked' : ''}> Gastnetz Rosenweg (VLAN 8) getaggt an der Dose</label>
           <div><label class="block text-xs text-gray-600">Notizen</label><textarea id="s-notiz" rows="2" class="w-full border rounded px-2 py-1">${esc(s.notizen || '')}</textarea></div>
         </div>
         <div class="flex justify-end gap-2 mt-3">
@@ -538,6 +559,7 @@
       eigenleistung_chf: parseFloat(document.getElementById('s-eig').value) || null,
       eigenleistung_datum: document.getElementById('s-eig-d').value || null,
       mac_dot1x: document.getElementById('s-mac').value || null,
+      gastnetz: document.getElementById('s-gast').checked,
       notizen: document.getElementById('s-notiz').value || null,
     };
     try {
@@ -726,7 +748,7 @@
     });
     if (!r.ok) { alert('Fehler: ' + await r.text()); btn.disabled = false; btn.textContent = t0; return; }
     const data = await r.json();
-    document.querySelector('.fixed')?.remove();
+    dialogSchliessen('ap-vlan');
     await loadVlans();
     // Server hat ggf. direkt provisioniert (subnet+vollstaendig). Ergebnis zeigen.
     if (data.provisioning) showProvisioningResult(id, data.provisioning);
@@ -920,7 +942,7 @@
     try {
       const r = await AuthentikAuth.apiFetch('/api/isp/fixed-ips', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
       if (!r.ok) throw new Error(await r.text());
-      document.querySelector('.fixed')?.remove();
+      dialogSchliessen('ip-addr');
       await loadIps();
     } catch (e) { alert('Fehler: ' + e.message); }
   }
@@ -1058,7 +1080,7 @@
       const method = id ? 'PUT' : 'POST';
       const r = await AuthentikAuth.apiFetch(url, { method, headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
       if (!r.ok) throw new Error((await r.json()).error || r.statusText);
-      document.querySelector('.fixed')?.remove();
+      dialogSchliessen('cvr-vlan');
       await loadRouters();
       await loadVlans();
     } catch (e) { alert('Fehler: ' + e.message); }
@@ -1444,7 +1466,7 @@
         try { const j = JSON.parse(msg); msg = j.error || msg; } catch {}
         throw new Error(msg.slice(0, 300));
       }
-      document.querySelector('.fixed')?.remove();
+      dialogSchliessen('rp-id');
       await loadRp();
     } catch (e) { alert('Fehler: ' + e.message); }
   }
@@ -1528,7 +1550,7 @@
     try {
       const r = await AuthentikAuth.apiFetch('/api/isp/redirects', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
       if (!r.ok) throw new Error(await r.text());
-      document.querySelector('.fixed')?.remove();
+      dialogSchliessen('rd-host');
       await loadRp();
     } catch (e) { alert('Fehler: ' + e.message); }
   }
@@ -1623,7 +1645,9 @@
     </div>`;
   }
   async function ispProtokoll() {
-    const box = document.getElementById('vpn-wohnsitz');
+    document.getElementById('isp-protokoll').classList.remove('hidden');
+    const box = document.getElementById('isp-protokoll-liste');
+    box.innerHTML = '<p class="text-xs text-gray-500">Lade…</p>';
     const r = await AuthentikAuth.apiFetch('/api/isp/protokoll?limit=100');
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { box.innerHTML = `<p class="text-xs text-red-600">${esc(d.error || r.status)}</p>`; return; }
@@ -1687,7 +1711,7 @@
       return;
     }
     const created = await r.json();
-    document.querySelector('.fixed.inset-0')?.remove();
+    dialogSchliessen('vpn-name');
     showCreatedConfig(created);
     await loadVpns();
   }
@@ -1773,7 +1797,18 @@
 
   // === Mailboxes ===
   // === Mail-Relays (PMG-Domains) ===
+  // DNS von PMG und öffentlichem Ziel im PMG-Kasten (fehlendes AAAA als Warnung).
+  async function zeigePmgDns() {
+    const box = document.getElementById('pmg-dns');
+    if (!box || box.dataset.geladen) return;
+    try {
+      const d = await (await AuthentikAuth.apiFetch('/api/isp/dns-info')).json();
+      box.innerHTML = Object.keys(d.aufgeloest || {}).map(n => dnsAdressen(d, n)).join('');
+      box.dataset.geladen = '1';
+    } catch { /* ohne Anzeige */ }
+  }
   async function loadRelays() {
+    zeigePmgDns();
     const r = await AuthentikAuth.apiFetch('/api/isp/mail-relays');
     if (!r.ok) return;
     mailRelays = (await r.json()).mail_relays || [];
@@ -1877,6 +1912,7 @@
         ${isEdit ? '' : `<div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs space-y-1">
           <p class="font-semibold text-blue-900">📋 DNS-Konfig für deine Domain:</p>
           <p><strong>MX 10:</strong> <code class="bg-white px-1 rounded">${esc(pmgMx)}.</code></p>
+          ${dnsAdressen(dnsInfo, pmgMx)}
           <p class="text-blue-700 pt-1">PMG nimmt Mails an, filtert (Spam/Antivirus) und reicht weiter an dein <code>target_host</code>. Prüfung alle 5 Min.</p>
         </div>`}
         <div class="space-y-2 text-sm">
@@ -1959,7 +1995,7 @@
         });
         if (!sr.ok) alert('Hinweis: Smarthost-Toggle fehlgeschlagen: ' + await sr.text());
       }
-      document.querySelector('.fixed')?.remove();
+      dialogSchliessen('rel-dom');
       await loadRelays();
     } catch (e) { alert('Fehler: ' + e.message); }
   }
@@ -1967,8 +2003,9 @@
     try {
       const r = await AuthentikAuth.apiFetch('/api/isp/mail-relays/' + id + '/recheck-dns', { method: 'POST' });
       const d = await r.json();
-      if (d.matches) alert('✓ MX verifiziert — Relay ist jetzt aktiv.');
-      else alert('⚠ MX zeigt nicht auf PMG.\n\nMX: ' + JSON.stringify(d.mx) + '\nErwartet: ' + d.target);
+      if (!r.ok) throw new Error(d.error || r.status);
+      if (d.matches) alert(d.updated?.approval_status === 'pending_admin' ? '✓ MX verifiziert — wartet auf Admin-Freigabe.' : '✓ MX verifiziert.');
+      else alert('⚠ MX zeigt nicht auf PMG.\n\nMX: ' + ((d.mx || []).map(m => m.exchange).join(', ') || 'keiner') + '\nErwartet: ' + (d.erwartet || 'pmg.rosenweg4303.ch'));
       await loadRelays();
     } catch (e) { alert('Fehler: ' + e.message); }
   }
@@ -2179,7 +2216,7 @@
       });
       if (!r.ok) throw new Error(await r.text());
       const d = await r.json();
-      document.querySelector('.fixed')?.remove();
+      dialogSchliessen('acm-relay');
       if (d.initial_password) prompt(`✓ Shared-Mailbox ${d.username} angelegt. Initial-Passwort:`, d.initial_password);
       else alert(`✓ Mailbox ${d.username} angelegt. Initial-PW liegt für den zugeordneten User bereit.`);
       await loadMailboxRequests();
