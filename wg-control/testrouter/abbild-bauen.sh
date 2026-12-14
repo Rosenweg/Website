@@ -24,6 +24,8 @@ lege 0755 rosenweg-ap-einrichten usr/sbin/rosenweg-ap-einrichten
 lege 0755 rosenweg-stats         usr/sbin/rosenweg-stats
 lege 0755 rosenweg-stats.init    etc/init.d/rosenweg-stats
 lege 0755 wlanschutz.init        etc/init.d/wlanschutz
+lege 0755 rosenweg-notbetrieb    usr/sbin/rosenweg-notbetrieb
+lege 0755 rosenweg-notbetrieb.init etc/init.d/rosenweg-notbetrieb
 lege 0644 rosenweg.uc            usr/share/rpcd/ucode/rosenweg
 lege 0644 rosenweg-acl.json      usr/share/rpcd/acl.d/rosenweg.json
 lege 0644 index.html             www/rosenweg/index.html
@@ -36,6 +38,7 @@ install -d "$DATEIEN/etc/uci-defaults"
 cat > "$DATEIEN/etc/uci-defaults/90-rosenweg" <<'EOF'
 /etc/init.d/rosenweg-stats enable
 /etc/init.d/wlanschutz enable
+/etc/init.d/rosenweg-notbetrieb enable
 uci set uhttpd.main.error_page=/cgi-bin/umleitung
 uci set uhttpd.main.redirect_https=0
 uci commit uhttpd
@@ -51,6 +54,8 @@ cat > "$DATEIEN/lib/upgrade/keep.d/rosenweg" <<'EOF'
 /usr/sbin/rosenweg-stats
 /etc/init.d/rosenweg-stats
 /etc/init.d/wlanschutz
+/usr/sbin/rosenweg-notbetrieb
+/etc/init.d/rosenweg-notbetrieb
 /usr/share/rpcd/ucode/rosenweg
 /usr/share/rpcd/acl.d/rosenweg.json
 /www/rosenweg/
