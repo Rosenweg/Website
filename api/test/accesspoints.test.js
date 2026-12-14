@@ -148,6 +148,14 @@ test('ppskAusUnifi: nur «Rosenweg», nur gültige VLANs und Längen, mehrere je
   assert.deepEqual(ap.ppskAusUnifi(netze, [{ name: 'Rosenweg', enabled: false, private_preshared_keys: wlan[1].private_preshared_keys }]), []);
 });
 
+test('netzeAusPeer: VXLAN-Zugang (l2_vlans) hat eine Adresse für alle VLANs, alte Zugänge je VLAN eine', () => {
+  assert.deepEqual(ap.netzeAusPeer({ vlan: 9, assigned_ip: '192.168.2.16', l2_vlans: [901, 9, 19] }),
+    [{ vlan: 9, tunnel_ip: '192.168.2.16' }, { vlan: 19, tunnel_ip: '192.168.2.16' }, { vlan: 901, tunnel_ip: '192.168.2.16' }]);
+  assert.deepEqual(ap.netzeAusPeer({ vlan: 9, assigned_ip: '192.168.2.16', netze: [{ ip: '192.168.2.17', vlan: 19 }] }),
+    [{ vlan: 9, tunnel_ip: '192.168.2.16' }, { vlan: 19, tunnel_ip: '192.168.2.17' }]);
+  assert.deepEqual(ap.netzeAusPeer({ vlan: 9, assigned_ip: 'kaputt', l2_vlans: [9] }), []);
+});
+
 test('vorgabeBauen: Tunnel führt nur VLANs mit Tunnel-Adresse, Siedlung alle mit Passwort', () => {
   const tunnel = ap.vorgabeBauen({ name: 'Testrouter', modus: 'tunnel', netze: [{ vlan: 9, tunnel_ip: '192.168.2.16' }, { vlan: 19, tunnel_ip: '192.168.2.17' }],
     tunnel: { server_schluessel: SERVER_KEY, endpunkt: 'k.example.ch', port: 51830, erlaubt: ['100.64.0.0/16'], dns: '100.64.2.1' } }, PPSK);

@@ -4,8 +4,10 @@
 //   rosenweg-ap-einrichten [--vorgabe /etc/rosenweg/vorgabe.json] [--nach <verzeichnis>] [--nur-schreiben]
 //
 // Zwei Betriebsarten (Feld «modus» der Vorgabe):
-//   «tunnel»   – ausserhalb der Siedlung: pro VLAN ein eigenes kleines Netz mit DHCP, das über den
-//                WireGuard-Tunnel (Sondergerät am wg-control) ins richtige VLAN geführt wird.
+//   «tunnel»   – ausserhalb der Siedlung: jedes VLAN läuft als VXLAN (VNI = VLAN) durch den
+//                WireGuard-Tunnel zum wg-control (CT 113) und endet dort im echten VLAN. Der Access
+//                Point brückt nur (kein DHCP, kein NAT): Adressen, IPv6 und Firewall kommen vom
+//                Router des VLANs wie im Haus (Entscheid Stefan 14.12.2026).
 //   «siedlung» – in der Siedlung: der Anschluss führt die VLANs getaggt, der Access Point brückt
 //                nur (kein DHCP, kein NAT, kein Tunnel).
 // In beiden Arten sendet er «Rosenweg» mit einem Passwort pro VLAN (PPSK).
@@ -16,13 +18,18 @@
 
 'use strict';
 
-import { readfile, writefile } from 'fs';
+import { readfile, writefile, mkdir } from 'fs';
 import { cursor } from 'uci';
 
-// Netze der Access Points im Tunnelbetrieb, laut Netzplan (docs/ip-zuordnung.md):
-// 100.65.<vlan>.0/24, der Access Point ist .1. 100.65.0.0/24 ist anderweitig belegt -
-// VLAN 0 gibt es hier nicht.
+// Gegenstelle der VXLAN im Tunnel: wg-control (CT 113).
+const VXLAN_GEGENSTELLE = '192.168.2.1';
+const VXLAN_PORT = 4789;
+// Notbetrieb ohne Tunnel (rosenweg-notbetrieb): eigene kleine Netze 100.65.<vlan>.0/24, laut
+// Netzplan (docs/ip-zuordnung.md) für die Access Points reserviert. Nur VLANs bis 254.
 const AP_NETZ = '100.65';
+const NOTBETRIEB_DNSMASQ = '/etc/rosenweg/dnsmasq.d';
+// In diesem VLAN holt sich der Router eine eigene Adresse: Oberfläche aus RK-Technik/-Clients.
+const TECHNIK_VLAN = 9;
 
 let vorgabe_datei = '/etc/rosenweg/vorgabe.json', ziel = null, nur_schreiben = false;
 for (let i = 0; i < length(ARGV); i++) {
@@ -54,9 +61,6 @@ for (let n in (v.netze ?? [])) {
 		abbruch(`Ungültiges VLAN: ${n.vlan}`);
 	if (modus == 'tunnel' && !match(n.tunnel_ip ?? '', /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/))
 		abbruch(`VLAN ${vlan}: Tunnel-Adresse fehlt.`);
-	// 100.65.<vlan>.0/24 geht nur bis 254; darüber gibt es im Tunnelbetrieb kein eigenes Netz.
-	if (modus == 'tunnel' && vlan > 254)
-		abbruch(`VLAN ${vlan}: im Tunnelbetrieb sind nur VLANs bis 254 möglich.`);
 	push(netze, { vlan, tunnel_ip: n.tunnel_ip });
 }
 if (!length(netze))
@@ -97,9 +101,9 @@ function entferne(konfig, pruefer) {
 	for (let name in weg)
 		uci.delete(konfig, name);
 }
-entferne('network', s => match(s['.name'], /^(c|devc)[0-9]+$/) || s['.name'] in ['rw', 'rwpeer']);
+entferne('network', s => match(s['.name'], /^(c|devc|vx)[0-9]+$/) || s['.name'] in ['rw', 'rwpeer']);
 entferne('dhcp', s => match(s['.name'], /^c[0-9]+$/));
-entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb']);
+entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb', 'rrwvx', 'rrwssh']);
 entferne('wireless', s => match(s['.name'], /^rw[0-9]+(v[0-9]+|s[0-9]+)?$/));
 
 function satz(konfig, name, art, werte) {
@@ -113,9 +117,11 @@ if (modus == 'tunnel') {
 	let schluessel = t.schluessel ?? trim(readfile(t.schluessel_datei) ?? '');
 	if (!schluessel)
 		abbruch(`Tunnel-Schlüssel ${t.schluessel_datei} ist leer oder fehlt.`);
+	// Eine Tunnel-Adresse genügt: alle VXLAN gehen von ihr aus. (Ältere Zugänge hatten je VLAN eine.)
+	let adressen = uniq(map(netze, n => n.tunnel_ip));
 	satz('network', 'rw', 'interface', {
 		proto: 'wireguard', private_key: schluessel, mtu: t.mtu ?? 1380,
-		addresses: map(netze, n => `${n.tunnel_ip}/32`)
+		addresses: map(adressen, a => `${a}/32`)
 	});
 	let gegen = {
 		public_key: t.server_schluessel, endpoint_host: t.endpunkt, endpoint_port: t.port,
@@ -126,38 +132,44 @@ if (modus == 'tunnel') {
 		gegen.preshared_key = t.vorab_schluessel;
 	satz('network', 'rwpeer', 'wireguard_rw', gegen);
 
-	satz('firewall', 'zclients', 'zone', { name: 'clients', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: map(netze, n => `c${n.vlan}`) });
-	satz('firewall', 'zrw', 'zone', { name: 'rw', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', mtu_fix: 1, network: ['rw'] });
-	satz('firewall', 'fclrw', 'forwarding', { src: 'clients', dest: 'rw' });
-	satz('firewall', 'fclwan', 'forwarding', { src: 'clients', dest: 'wan' });
-	satz('firewall', 'rcldns', 'rule', { name: 'Clients-DNS', src: 'clients', dest_port: 53, proto: 'tcp udp', target: 'ACCEPT' });
-	satz('firewall', 'rcldhcp', 'rule', { name: 'Clients-DHCP', src: 'clients', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
-	// Die Weboberfläche ist aus allen Client-Netzen erreichbar (Entscheid Stefan 13.12.2026): ohne Kabel und ohne
-	// WLAN-Uplink ist das eigene WLAN der einzige Weg, den Access Point einzurichten. Anmelden muss man sich trotzdem.
-	satz('firewall', 'rclweb', 'rule', { name: 'Clients-Weboberflaeche', src: 'clients', dest_port: '80 443', proto: 'tcp', target: 'ACCEPT' });
+	// Aus dem Tunnel darf nur wg-control herein: VXLAN und SSH (Fernwartung), sonst nichts.
+	satz('firewall', 'zrw', 'zone', { name: 'rw', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: ['rw'] });
+	satz('firewall', 'rrwvx', 'rule', { name: 'Tunnel-VXLAN', src: 'rw', src_ip: VXLAN_GEGENSTELLE, dest_port: VXLAN_PORT, proto: 'udp', target: 'ACCEPT' });
+	satz('firewall', 'rrwssh', 'rule', { name: 'Tunnel-SSH', src: 'rw', src_ip: VXLAN_GEGENSTELLE, dest_port: 22, proto: 'tcp', target: 'ACCEPT' });
 
+	// Eingehend in den Router aus den WLAN-Netzen (gebrückter Verkehr läuft hier nicht durch): nur
+	// Namensdienst, DHCP und Oberfläche, nur IPv4 – eine IPv4-Adresse hat der Router nur im
+	// Technik-VLAN und im Notbetrieb. Über die Link-Local-Adressen der Brücken bleibt alles zu.
+	satz('firewall', 'zclients', 'zone', { name: 'clients', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: map(netze, n => `c${n.vlan}`) });
+	satz('firewall', 'rcldns', 'rule', { name: 'Clients-DNS', src: 'clients', dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
+	satz('firewall', 'rcldhcp', 'rule', { name: 'Clients-DHCP', src: 'clients', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
+	satz('firewall', 'rclweb', 'rule', { name: 'Clients-Weboberflaeche', src: 'clients', dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
+
+	let notbetrieb = ['# Von rosenweg-ap-einrichten. Greift nur, wenn rosenweg-notbetrieb die Adressen setzt.', 'localise-queries'];
 	for (let n in netze) {
-		let c = `c${n.vlan}`;
-		satz('network', `dev${c}`, 'device', { name: `br-${c}`, type: 'bridge', bridge_empty: 1 });
-		satz('network', c, 'interface', { device: `br-${c}`, proto: 'static', ipaddr: [`${AP_NETZ}.${n.vlan}.1/24`] });
-		// force: sonst sucht dnsmasq beim Start auf jeder Brücke nach fremden DHCP-Servern (dauert hier Minuten)
-		satz('dhcp', c, 'dhcp', { interface: c, start: 20, limit: 100, leasetime: '2h', dhcpv6: 'disabled', ra: 'disabled', force: 1 });
-		// Aus dem Tunnel heraus erscheint jedes Gerät mit der Tunnel-Adresse seines VLANs – so landet es im richtigen Netz.
-		satz('firewall', `nat${c}`, 'nat', { name: `VLAN ${n.vlan}`, src: 'rw', src_ip: `${AP_NETZ}.${n.vlan}.0/24`, proto: 'all', target: 'SNAT', snat_ip: n.tunnel_ip });
+		if (n.vlan > 254) continue;
+		push(notbetrieb, `dhcp-range=set:nb${n.vlan},${AP_NETZ}.${n.vlan}.20,${AP_NETZ}.${n.vlan}.120,255.255.255.0,2m`);
+		push(notbetrieb, `interface-name=router.rosenweg,br-c${n.vlan}`);
+	}
+	if (!ziel) {
+		mkdir(NOTBETRIEB_DNSMASQ);
+		writefile(`${NOTBETRIEB_DNSMASQ}/notbetrieb.conf`, join('\n', notbetrieb) + '\n');
 	}
 
-	// Namen löst die Anlage auf (dort liegt auch die Haus-Kennung «location.»); nur der Tunnel-Endpunkt geht aussen herum.
-	let dns = null;
-	uci.foreach('dhcp', 'dnsmasq', s => { dns ??= s['.name']; });
-	if (dns) {
-		let server = [t.dns];
-		if (!match(t.endpunkt, /^[0-9.]+$/))
-			push(server, `/${t.endpunkt}/${t.dns_aussen ?? '9.9.9.9'}`);
-		for (let k, w in { noresolv: 1, domainneeded: 0, boguspriv: 0, rebind_protection: 0 })
-			uci.set('dhcp', dns, k, `${w}`);
-		uci.set('dhcp', dns, 'server', server);
-		// Fester Name für die Oberfläche; die Adresse gehört dem Access Point selbst und geht auch ohne Uplink.
-		uci.set('dhcp', dns, 'address', [`/router.rosenweg/${AP_NETZ}.${netze[0].vlan}.1`]);
+	for (let n in netze) {
+		let c = `c${n.vlan}`, vx = `vx${n.vlan}`;
+		// VXLAN über den Tunnel; MTU 1500 wie im Haus. Was nicht in den Tunnel passt, zerlegt der
+		// Kernel aussen (Entscheid Stefan 14.12.2026: aussen fragmentieren).
+		satz('network', vx, 'interface', {
+			proto: 'vxlan', peeraddr: VXLAN_GEGENSTELLE, ipaddr: n.tunnel_ip, port: VXLAN_PORT,
+			vid: n.vlan, tunlink: 'rw', mtu: 1500
+		});
+		satz('network', `dev${c}`, 'device', { name: `br-${c}`, type: 'bridge', bridge_empty: 1, ports: [vx] });
+		if (n.vlan == TECHNIK_VLAN)
+			// Eigene Adresse vom Router des VLANs; Weg ins Internet und Namen bleiben beim Uplink.
+			satz('network', c, 'interface', { device: `br-${c}`, proto: 'dhcp', hostname: 'rosenweg-testrouter', defaultroute: 0, peerdns: 0, delegate: 0 });
+		else
+			satz('network', c, 'interface', { device: `br-${c}`, proto: 'none' });
 	}
 }
 else {
@@ -167,15 +179,20 @@ else {
 		satz('network', `dev${c}`, 'device', { name: `br-${c}`, type: 'bridge', ports: [`${anschluss}.${n.vlan}`] });
 		satz('network', c, 'interface', { device: `br-${c}`, proto: 'none' });
 	}
-	// War das Gerät vorher im Tunnelbetrieb: Namensauflösung wieder dem Netz der Siedlung überlassen.
-	uci.foreach('dhcp', 'dnsmasq', s => {
-		for (let k in ['noresolv', 'server', 'address'])
-			uci.delete('dhcp', s['.name'], k);
-		uci.set('dhcp', s['.name'], 'domainneeded', '1');
-		uci.set('dhcp', s['.name'], 'boguspriv', '1');
-		uci.set('dhcp', s['.name'], 'rebind_protection', '1');
-	});
 }
+// Der Access Point vergibt in keiner Betriebsart Adressen in den Client-Netzen. Frühere Einstellungen
+// des Tunnelbetriebs mit eigenen Netzen (Namensauflösung über die Anlage) wieder zurücknehmen.
+uci.foreach('dhcp', 'dnsmasq', s => {
+	for (let k in ['noresolv', 'server', 'address'])
+		uci.delete('dhcp', s['.name'], k);
+	if (modus == 'tunnel')
+		uci.set('dhcp', s['.name'], 'confdir', NOTBETRIEB_DNSMASQ);
+	else
+		uci.delete('dhcp', s['.name'], 'confdir');
+	uci.set('dhcp', s['.name'], 'domainneeded', '1');
+	uci.set('dhcp', s['.name'], 'boguspriv', '1');
+	uci.set('dhcp', s['.name'], 'rebind_protection', '1');
+});
 
 // ---------- Funk ----------
 let funk = [];
@@ -210,6 +227,6 @@ printf('Eingerichtet: %s, %d Netze, %d Passwörter, %d Funkmodule.\n', modus == 
 if (!ziel && !nur_schreiben) {
 	// Stürzt das Gerät beim Umstellen ab, schaltet /etc/init.d/wlanschutz den Funk beim Neustart aus.
 	writefile('/etc/wlan-probe', '');
-	system('( /sbin/reload_config; sleep 120; rm -f /etc/wlan-probe ) >/dev/null 2>&1 &');
+	system('( /sbin/reload_config; /etc/init.d/dnsmasq restart; /etc/init.d/rosenweg-notbetrieb restart; sleep 120; rm -f /etc/wlan-probe ) >/dev/null 2>&1 &');
 	print('Die Einstellungen werden jetzt angewendet (bis zu zwei Minuten).\n');
 }

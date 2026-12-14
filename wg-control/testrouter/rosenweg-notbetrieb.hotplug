@@ -1,0 +1,4 @@
+#!/bin/sh
+# netifd fährt Schnittstellen nach «ifup»/reload_config selbst hoch: im Notbetrieb kein VXLAN.
+[ "$ACTION" = ifup ] && exec /usr/sbin/rosenweg-notbetrieb hotplug
+exit 0

@@ -1,0 +1,79 @@
+#!/bin/sh
+# Notbetrieb des Testrouters ohne Tunnel (Entscheid Stefan 14.12.2026).
+#
+# Im Tunnelbetrieb brückt der Router jedes VLAN per VXLAN zum wg-control und hat in den
+# WLAN-Netzen keine eigene Adresse. Steht der Tunnel länger als AUS_NACH Sekunden nicht (kein
+# Uplink, Sperre, Störung), kämen Geräte im WLAN «Rosenweg» an gar nichts mehr heran – auch nicht
+# an die Oberfläche, um einen Uplink einzurichten. Dann:
+#   1. VXLAN ab (nichts aus dem Notbetrieb darf in ein echtes VLAN gelangen),
+#   2. je Brücke br-c<vlan> die Adresse 100.65.<vlan>.1/24; dnsmasq vergibt dort Adressen mit
+#      2 Minuten Gültigkeit und nennt router.rosenweg (Vorlage: /etc/rosenweg/dnsmasq.d/).
+# Kommt der Tunnel zurück: zuerst die Adressen weg, dann VXLAN wieder an. Die Geräte holen sich
+# nach Ablauf der kurzen Leases ihre echte Adresse beim Router des VLANs.
+#
+# Zustand für Oberfläche und rosenweg-stats: /var/run/rosenweg-notbetrieb (vorhanden = aktiv).
+
+AUS_NACH=200        # Sekunden ohne Handshake (WireGuard erneuert alle ~2 min, nach 180 s gilt er als tot)
+TAKT=5
+ZUSTAND=/var/run/rosenweg-notbetrieb
+
+vlans() { uci -q show network | sed -n 's/^network\.vx\([0-9]*\)=interface$/\1/p'; }
+
+tunnel_alter() {
+	# Sekunden seit dem letzten Handshake; ohne Tunnel oder ohne Handshake sehr gross.
+	local hs jetzt
+	hs=$(wg show rw latest-handshakes 2>/dev/null | awk 'NR==1 {print $2}')
+	jetzt=$(date +%s)
+	[ -n "$hs" ] && [ "$hs" -gt 0 ] && echo $((jetzt - hs)) || echo 999999
+}
+
+an() {
+	logger -t rosenweg-notbetrieb "Tunnel weg: Notbetrieb an"
+	for v in $(vlans); do ip link set "vx$v" down 2>/dev/null; done
+	for v in $(vlans); do
+		[ "$v" -le 254 ] && ip addr replace "100.65.$v.1/24" dev "br-c$v" 2>/dev/null
+	done
+	touch "$ZUSTAND"
+}
+
+aus() {
+	logger -t rosenweg-notbetrieb "Tunnel zurück: Notbetrieb aus"
+	for v in $(vlans); do ip addr del "100.65.$v.1/24" dev "br-c$v" 2>/dev/null; done
+	for v in $(vlans); do ip link set "vx$v" up 2>/dev/null; done
+	rm -f "$ZUSTAND"
+}
+
+aufraeumen() {
+	# Unabhängig vom Merker: keine Notbetriebs-Adresse darf stehen bleiben. Erst danach dürfen
+	# die VXLAN wieder hoch (das übernimmt netifd bzw. aus()).
+	for b in $(ls /sys/class/net 2>/dev/null | grep '^br-c[0-9]*$'); do
+		v=${b#br-c}
+		ip addr del "100.65.$v.1/24" dev "$b" 2>/dev/null
+	done
+	rm -f "$ZUSTAND"
+}
+
+case "$1" in
+	aufraeumen) aufraeumen; for v in $(vlans); do ip link set "vx$v" up 2>/dev/null; done; exit 0 ;;
+	# Aufruf aus /etc/hotplug.d/iface: im Notbetrieb jedes VXLAN sofort wieder herunter.
+	hotplug) [ -e "$ZUSTAND" ] && case "$INTERFACE" in vx[0-9]*) ip link set "$INTERFACE" down 2>/dev/null ;; esac; exit 0 ;;
+esac
+
+aufraeumen
+# Nur im Tunnelbetrieb (es gibt vx-Schnittstellen).
+[ -n "$(vlans)" ] || exit 0
+# Nach dem Start bekommt der Tunnel Zeit, sich zu melden.
+sleep "$AUS_NACH"
+while :; do
+	alter=$(tunnel_alter)
+	if [ -e "$ZUSTAND" ]; then
+		if [ "$alter" -lt 150 ]; then aus
+		else
+			# netifd (z. B. nach «ifup rw») kann die VXLAN wieder hochfahren: im Notbetrieb bleiben sie unten.
+			for v in $(vlans); do ip link set "vx$v" down 2>/dev/null; done
+		fi
+	else
+		[ "$alter" -ge "$AUS_NACH" ] && an
+	fi
+	sleep "$TAKT"
+done
