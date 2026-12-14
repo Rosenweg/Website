@@ -6,7 +6,7 @@ COPY . /src
 RUN rsync -a \
       --exclude='/isp.html' --exclude='/isp-admin.html' --exclude='/isp-mein-zugang.html' \
       --exclude='/wlan.html' --exclude='/tv.html' --exclude='/netzwerk.html' \
-      --exclude='/verbindungen.html' --exclude='/dmarc.html' --exclude='/pbx-admin.html' \
+      --exclude='/verbindungen.html' --exclude='/dmarc.html' --exclude='/pbx-admin.html' --exclude='/accesspoints.html' \
       --exclude='/js/nav-isp.js' \
       --include='/css/***' --include='/img/***' --include='/js/***' \
       --include='/*.html' --include='/*.png' --include='/*.pdf' --include='/*.webmanifest' \

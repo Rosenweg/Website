@@ -38,6 +38,7 @@ const RosenwegNav = {
               <a href="/wlan.html" class="${a('wlan')} px-3 py-2 text-sm">WLAN</a>
               <a href="/tv.html" class="${a('tv')} px-3 py-2 text-sm">TV7</a>
               <a href="/dmarc.html" data-perm-any="technik,praesident" class="${a('dmarc')} px-3 py-2 text-sm">DMARC</a>
+              <a href="/accesspoints.html" data-perm-any="technik" class="${a('accesspoints')} px-3 py-2 text-sm">Access Points</a>
               <a href="/isp-admin.html" data-perm-any="technik,praesident" class="${a('isp-admin')} px-3 py-2 text-sm">ISP-Admin</a>
             </div>
 
@@ -62,6 +63,7 @@ const RosenwegNav = {
             <a href="/wlan.html" class="${aMobile('wlan')}">📶 WLAN</a>
             <a href="/tv.html" class="${aMobile('tv')}">📺 TV7</a>
             <a href="/dmarc.html" data-perm-any="technik,praesident" class="${aMobile('dmarc')}">🛡 DMARC</a>
+            <a href="/accesspoints.html" data-perm-any="technik" class="${aMobile('accesspoints')}">📡 Access Points</a>
             <a href="/isp-admin.html" data-perm-any="technik,praesident" class="${aMobile('isp-admin')}">⚙ ISP-Admin</a>
             <hr class="my-2 border-white/10">
             <a href="https://www.rosenweg4303.ch/" class="block px-3 py-2 text-sm text-slate-400 hover:text-white">↗ Hauptseite Rosenweg</a>
