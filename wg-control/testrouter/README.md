@@ -74,3 +74,20 @@ der regelmässige Abgleich; bis dahin wird `/etc/rosenweg/vorgabe.json` von Hand
   jeder Funk-Umstellung an und entfernt sie nach 90 Sekunden – stürzt der Router dabei ab, kommt er ohne Funk wieder hoch.
 - Die WLAN-Passwörter (PPSK) stehen nur auf dem Router in `/etc/config/wireless`, nicht in diesem Verzeichnis.
 - 8 MB Flash: keine weiteren Pakete nachinstallieren, das Abbild wurde eigens zusammengestellt.
+
+## Abbild aus dem Release einspielen
+
+Das Abbild baut der Workflow `.github/workflows/testrouter-abbild.yml` bei jeder Änderung an diesem Ordner auf
+`main` und legt es als Release `testrouter-<datum>-<commit>` ab (Datei `…-sysupgrade.bin`, dazu `.sha256` und
+`.manifest`). Von Hand gebaut wird nicht mehr; `abbild-bauen.sh` bleibt die eine Bauanleitung, die der Workflow ruft.
+
+1. Release-Datei und `.sha256` holen, Prüfsumme vergleichen (`sha256sum -c`).
+2. Einstellungen sichern: `sysupgrade -b` auf dem Gerät, Datei wegkopieren.
+3. **Nur beim ersten Mal** (das alte Abbild kennt die Behalten-Liste noch nicht): die Zeilen aus
+   `/lib/upgrade/keep.d/rosenweg` (siehe `abbild-bauen.sh`) vorher in `/etc/sysupgrade.conf` eintragen, sonst
+   gehen `/etc/rosenweg/vorgabe.json` und `/root/sicherung` verloren.
+4. Datei nach `/tmp` kopieren, dort noch einmal `sha256sum`, dann `sysupgrade -T` (Probe) und `sysupgrade`.
+5. Nach dem Neustart 3–5 Minuten warten; `cat /etc/rosenweg-abbild` nennt die Kennung des Release.
+
+Startet das Gerät danach nicht mehr, bleibt nur eine Wiederherstellung von Hand über das Kabel (bei TP-Link üblicherweise
+TFTP mit gedrückter Reset-Taste beim Einschalten; an diesem Gerät nicht ausprobiert).

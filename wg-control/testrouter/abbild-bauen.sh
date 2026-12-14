@@ -46,6 +46,9 @@ uci commit uhttpd
 exit 0
 EOF
 
+# Kennung des Abbilds (setzt der Workflow testrouter-abbild.yml): nach dem Einspielen auf dem Gerät nachlesbar.
+echo "${ABBILD_KENNUNG:-von Hand gebaut $(date -u +%Y-%m-%d)}" > "$DATEIEN/etc/rosenweg-abbild"
+
 # Was ein sysupgrade behalten soll (die Vorgabe mit den Passwörtern liegt nur auf dem Gerät).
 install -d "$DATEIEN/lib/upgrade/keep.d"
 cat > "$DATEIEN/lib/upgrade/keep.d/rosenweg" <<'EOF'
