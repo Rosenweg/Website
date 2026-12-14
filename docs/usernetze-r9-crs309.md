@@ -20,13 +20,13 @@ Es fehlen VRF, IPv6, eine eigene Ausgangsadresse pro Einheit und das `/28`-Raste
 
 ## Ziel
 
-Pro Einheit `n` von Haus 9 (VLAN 99, 9 Einheiten):
+Pro Einheit `n` von Haus 9 (VLAN 99, 9 Einheiten); Entscheid Stefan 14.12.: Grösse frei aus dem Pool, IPv6 aus `:f000::/52`:
 
 | Ebene | Wert | Beispiel 9.2OG.3 (`n` = 9) |
 |---|---|---|
 | Ausgang im Hausnetz | `100.64.99.<n·10>` | `100.64.99.90` |
-| Usernetz IPv4 | `192.168.99.<n·16>/28` | `192.168.99.144/28` |
-| Usernetz IPv6 | ein `/64`, siehe offene Frage 1 | |
+| Usernetz IPv4 | frei aus dem Pool `192.168.99.0/24`, `/24`–`/30` nach Antrag (wie heute, `allocateUserSubnet`) | z. B. `192.168.99.0/29` |
+| Usernetz IPv6 | ein `/64` aus dem `/60` der CRS309 | `2a02:16a:1400:f090::/64` |
 | WireGuard | aus dem Hausblock, später | `.91` |
 
 Die CRS309 hat heute schon das GBT (VLAN 99, 8, 9) auf sfp8, R9-Clients auf
@@ -41,22 +41,24 @@ heute per PVE-Trunk zu CT 509 gehen.
 /interface vlan add name=un-<vlan> interface=sfp-sfpplus8 vlan-id=<vlan> comment="rosenweg: Usernetz <einheit>"
 # eigenes VRF je Einheit: Usernetze verschiedener Einheiten sehen sich nicht
 /ip vrf add name=e<n> interfaces=un-<vlan>
-/ip address add address=192.168.99.<n·16+1>/28 interface=un-<vlan>
-/ip pool add name=un-<vlan> ranges=192.168.99.<n·16+2>-192.168.99.<n·16+14>
+/ip address add address=<gateway>/<maske> interface=un-<vlan>
+/ip pool add name=un-<vlan> ranges=<dhcp_from>-<dhcp_to>
 /ip dhcp-server add name=un-<vlan> interface=un-<vlan> address-pool=un-<vlan> lease-time=12h
-/ip dhcp-server network add address=192.168.99.<n·16>/28 gateway=192.168.99.<n·16+1> dns-server=192.168.99.<n·16+1>
+/ip dhcp-server network add address=<netz>/<maske> gateway=<gateway> dns-server=<gateway>
 # Ausgang: Default im VRF zeigt auf die UDM in main, Rückweg in main ins VRF
 /ip route add routing-table=e<n> dst-address=0.0.0.0/0 gateway=100.64.99.1@main
-/ip route add dst-address=192.168.99.<n·16>/28 gateway=un-<vlan>@e<n>
+/ip route add dst-address=<netz>/<maske> gateway=un-<vlan>@e<n>
 # eigene Ausgangsadresse der Einheit
 /ip address add address=100.64.99.<n·10>/24 interface=<vlan99-interface>
-/ip firewall nat add chain=srcnat src-address=192.168.99.<n·16>/28 action=src-nat to-addresses=100.64.99.<n·10>
+/ip firewall nat add chain=srcnat src-address=<netz>/<maske> action=src-nat to-addresses=100.64.99.<n·10>
 ```
 
-IPv6 pro Usernetz: Adresse `::1` aus dem `/64` der Einheit, RA/SLAAC auf
-`un-<vlan>`. Kein NAT. Eingehend wird nur `established,related` durchgelassen,
-wie die UDM es für IPv4 macht. Die UDM routet das Präfix statisch auf die
-CRS309 (Network-API).
+IPv6: Die CRS309 bekommt wie jeder Client-Router ein `/60` aus
+`2a02:16a:1400:f000::/52` (Entscheid 08.12., Vorschlag `f090::/60` für Haus 9).
+Die UDM Rosenweg routet es statisch auf die CRS309-Adresse in VLAN 99
+(Network-API). Jedes Usernetz bekommt ein `/64` daraus, `::1` als Gateway,
+RA/SLAAC auf `un-<vlan>`; damit sind höchstens 16 Usernetze möglich. Kein NAT.
+Eingehend nur `established,related`, wie die UDM es für IPv4 macht.
 
 DNS: Die CRS309 ist Forwarder (`/ip dns allow-remote-requests=yes`, nur aus
 den Usernetzen erlaubt), mit `ad.rosenweg4303.ch` → 100.64.2.30 als statischem
@@ -90,7 +92,7 @@ Passwort liegt als Docker-Secret wie heute `router_api_token`.
 3. Testusernetz auf der CRS309 anlegen, prüfen: DHCP, IPv4 über `.n0`,
    IPv6, Trennung zwischen zwei Einheiten, Rückweg.
 4. VLAN 901 (Test-Mueller) umziehen: Router-Eintrag 7 auf RouterOS stellen,
-   Antrag 3 neu ausrollen; Subnetz nach Raster neu berechnen.
+   Antrag 3 neu ausrollen (bleibt `192.168.99.0/29`, neu mit IPv6).
 5. Zugänge 9.EG.3 und 9.2OG.3 richtig in die Kern-API (siehe unten).
 6. CT 509 erst stoppen, wenn alles auf der CRS309 läuft und die Kern-API die
    Konfiguration dort selbst schreibt (Stefan, 14.12.). Danach eine Woche
@@ -115,13 +117,9 @@ Das Testusernetz 901 gehört zu Wohnung 57 (9.2OG.3).
 
 ## Offene Fragen
 
-1. **IPv6-Präfix des Usernetzes:** `ip-zuordnung.md` sieht
-   `2a02:16a:1400:09<n>1::/64` aus dem Haus-`/56` vor. Am 08.12. ist für
-   Client-Router entschieden worden: je ein `/60` aus `2a02:16a:1400:f000::/52`,
-   statisch geroutet. Welches gilt für die Usernetze?
-2. **`/28` fest oder wählbar?** Heute kann der Antrag `/24` bis `/30` wünschen.
-   Das Raster `n·16` passt nur für `/28` pro Einheit. Mehrere Usernetze pro
-   Einheit hätten so keinen Platz.
+1. ~~IPv6-Präfix~~: entschieden 14.12., `/60` aus `:f000::/52` für die CRS309.
+2. ~~Grösse~~: entschieden 14.12., frei aus dem Pool wie heute. Ein VRF je
+   Einheit kann mehrere Usernetze enthalten.
 3. **Einheitsnummer `n`:** Sie kommt aus `einheit_nr` der Wohnung, die erst
    teilweise erfasst ist (siehe Adressblock-Funktion).
 4. **Ausfall:** CT 509 läuft HA auf drei Knoten, die CRS309 ist ein einzelnes
