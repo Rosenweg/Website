@@ -29,8 +29,12 @@
       <section id="anschluss-box" class="bg-white rounded-lg shadow p-5 hidden">
         <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
           <h2 class="text-lg font-semibold">🔌 Mein Anschluss</h2>
-          <button onclick="ladeAnschluss()" class="text-xs text-blue-600 hover:underline">aktualisieren</button>
+          <div class="flex items-center gap-3">
+            <button onclick="ladeAnschluss()" class="text-xs text-blue-600 hover:underline">aktualisieren</button>
+            <button id="anschluss-reservieren" onclick="adresseReservierenDialog()" class="text-sm bg-indigo-600 text-white px-3 py-1.5 rounded disabled:opacity-40">+ Adresse reservieren</button>
+          </div>
         </div>
+        <p id="anschluss-reservieren-hinweis" class="text-xs text-amber-700 mb-2 hidden"></p>
         <div id="anschluss-liste" class="space-y-3"></div>
       </section>
 
@@ -47,7 +51,7 @@
       <section class="bg-white rounded-lg shadow p-5">
         <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
           <h2 class="text-lg font-semibold">🌐 Meine Netzwerk-Anträge</h2>
-          <button onclick="openVlanModal()" class="text-sm bg-blue-600 text-white px-3 py-1.5 rounded">+ VLAN beantragen</button>
+          <button onclick="openVlanModal()" class="text-sm bg-blue-600 text-white px-3 py-1.5 rounded">+ Netz beantragen</button>
         </div>
         <div id="vlan-list" class="space-y-2"></div>
       </section>
@@ -127,9 +131,15 @@
       subs = (await r.json()).subscribers || [];
     } catch { return; }
     meineAnschluesse = subs;
-    renderVlan();   // bestehende Reservierungen stehen in der Antragsliste
     if (subs.length === 0) { box.classList.add('hidden'); return; }
     box.classList.remove('hidden');
+    // Reservieren geht nur mit zugeteiltem Adressblock; ohne ihn bleibt der
+    // Knopf sichtbar, aber gesperrt, mit dem Grund daneben.
+    const mitBlock = subs.some(a => a.adressblock);
+    document.getElementById('anschluss-reservieren').disabled = !mitBlock;
+    const resHinweis = document.getElementById('anschluss-reservieren-hinweis');
+    resHinweis.textContent = mitBlock ? '' : (subs[0].adressblock_hinweis || 'Für deinen Anschluss ist noch kein Adressblock zugeteilt — Reservieren geht erst danach.');
+    resHinweis.classList.toggle('hidden', mitBlock);
     const farbe = { aktiv: ['bg-emerald-50 border-emerald-300', 'bg-emerald-500', 'In Betrieb'],
                     provisioniert: ['bg-amber-50 border-amber-300', 'bg-amber-500', 'Eingerichtet, noch nicht in Betrieb'],
                     fehler: ['bg-rose-50 border-rose-300', 'bg-rose-500', 'Stimmt etwas nicht'] };
@@ -205,13 +215,19 @@
         aktion = `<button onclick="reservierenDialog(${a.id}, '${esc(x.ip)}')" class="text-xs text-blue-600 hover:underline">reservieren</button>`;
       }
       const wer = x.zweck ? esc(x.zweck) + (x.name ? ' · ' + esc(x.name) : '') : esc(x.name || '');
+      // Eigene Reservierung: die Angaben fuer eine feste Einrichtung gleich dazu.
+      const angaben = x.eigene_reservierung_id && b.angaben ? ' ' + einstellungenHtml([['IP-Adresse', x.ip],
+          ['Subnetzmaske', b.angaben.maske ? b.angaben.maske + ' (/' + b.angaben.praefix + ')' : null],
+          ['Gateway', b.angaben.gateway], ['DNS', (b.angaben.dns || []).join(', ')]],
+        'Wer sein Gerät von Hand einrichtet statt per DHCP, trägt das hier ein. Per DHCP bekommt das Gerät diese Adresse automatisch.') : '';
       return `<tr class="border-t">
         <td class="py-1 pr-3 font-mono">${esc(x.ip)}</td>
         <td class="py-1 pr-3">${status}</td>
-        <td class="py-1 pr-3">${wer}${x.mac ? ` <span class="font-mono text-gray-400">${esc(x.mac)}</span>` : ''}</td>
+        <td class="py-1 pr-3">${wer}${x.mac ? ` <span class="font-mono text-gray-400">${esc(x.mac)}</span>` : ''}${angaben}</td>
         <td class="py-1 text-right">${aktion}</td></tr>`;
     }).join('');
-    return `<details class="mt-3">
+    const offen = b.adressen.some(x => x.eigene_reservierung_id) ? ' open' : '';
+    return `<details class="mt-3"${offen}>
       <summary class="cursor-pointer text-sm text-blue-700">Adressblock ${esc(b.adressen[0].ip)} – ${esc(b.adressen[b.adressen.length - 1].ip)} (Einheit ${esc(b.einheit_nr)}, ${esc(b.netz)})</summary>
       <table class="w-full text-xs mt-2">${zeilen}</table>
       <p class="text-xs text-gray-500 mt-2">Freie Adressen kannst du für ein Gerät reservieren (MAC + Bezeichnung). Damit wird das Gerät auch an der Netzwerkdose deiner Wohnung freigeschaltet; Lösen nimmt beides zurück. Die erste Adresse im Block gibt die Technik vor.</p>
@@ -568,23 +584,8 @@
   }
   function renderVlan() {
     const wrap = document.getElementById('vlan-list');
-    const reservierungenHtml = meineAnschluesse.flatMap(a => (a.adressblock ? a.adressblock.adressen : [])
-      .filter(x => x.eigene_reservierung_id)
-      .map(x => `<div class="border rounded p-3 bg-gray-50">
-        <div class="flex items-start justify-between flex-wrap gap-2">
-          <div><span class="text-xs bg-green-100 text-green-800 px-2 py-0.5 rounded">Reservierung</span>
-            <strong class="ml-2 text-sm">${esc(x.name || 'ohne Bezeichnung')}</strong></div>
-          <button onclick="reservierungLoesen(${a.id}, ${x.eigene_reservierung_id})" class="text-xs text-red-600 hover:underline">lösen</button>
-        </div>
-        <div class="text-xs text-gray-600 mt-1 flex items-center gap-2 flex-wrap">
-          <span class="font-mono">${esc(x.ip)}</span>${x.mac ? ` · <span class="font-mono">${esc(x.mac)}</span>` : ''} · ${esc(a.label)}
-          ${einstellungenHtml(a.adressblock.angaben ? [['IP-Adresse', x.ip], ['Subnetzmaske', a.adressblock.angaben.maske ? a.adressblock.angaben.maske + ' (/' + a.adressblock.angaben.praefix + ')' : null],
-            ['Gateway', a.adressblock.angaben.gateway], ['DNS', (a.adressblock.angaben.dns || []).join(', ')]] : null,
-            'Wer sein Gerät von Hand einrichtet statt per DHCP, trägt das hier ein. Per DHCP bekommt das Gerät diese Adresse automatisch.')}
-        </div>
-      </div>`));
-    if (vlanRequests.length === 0 && reservierungenHtml.length === 0) { wrap.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Anträge.</p>'; return; }
-    wrap.innerHTML = reservierungenHtml.join('') + vlanRequests.map(v => {
+    if (vlanRequests.length === 0) { wrap.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Anträge.</p>'; return; }
+    wrap.innerHTML = vlanRequests.map(v => {
       const mits = Array.isArray(v.mitnutzer_emails) ? v.mitnutzer_emails : [];
       const sharedBadge = v.is_mitnutzer && !v.is_owner
         ? '<span class="ml-2 text-[10px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded">Mitnutzer</span>'
@@ -667,16 +668,8 @@
         </div>`;
     const html = `<div data-modal="vlan-antrag" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
-        <h2 class="font-bold mb-3">Netzwerk beantragen</h2>
-        <div class="mb-3 text-sm">
-          <label class="block text-xs font-medium text-gray-700">Was möchtest du?</label>
-          <select id="vl-art" class="w-full border rounded px-2 py-1" onchange="vlArtChange()">
-            <option value="netz">Eigenes Netz beantragen</option>
-            <option value="adresse">Adresse reservieren (sofort, ohne Freigabe)</option>
-          </select>
-        </div>
-        <div id="vl-res-felder" class="space-y-3 text-sm hidden">${reservierFelderHtml()}</div>
-        <div id="vl-netz-teil">
+        <h2 class="font-bold mb-3">Netz beantragen</h2>
+        <p class="text-xs text-gray-500 mb-3">Eine einzelne Adresse für ein Gerät reservierst du oben unter «Mein Anschluss».</p>
         <div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs">
           <p class="font-semibold text-blue-900 mb-1">📋 Numerierungs-Schema</p>
           <p class="text-blue-800">User-VLANs nach <code class="bg-white px-1 rounded">&lt;HausNr&gt;&lt;NN&gt;</code>:</p>
@@ -715,8 +708,6 @@
             <p class="text-xs text-gray-500 mt-0.5">Kommagetrennte Emails. Mitnutzer sehen das Netz und können's zurückziehen.</p>
           </div>
         </div>
-        </div>
-        <p id="vl-res-hinweis" class="text-xs mt-2 text-red-600"></p>
         <div class="flex justify-end gap-2 mt-3">
           <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
           <button id="vl-absenden" onclick="saveVlan()" class="px-3 py-1.5 bg-blue-600 text-white rounded text-sm">Antrag stellen</button>
@@ -724,9 +715,9 @@
       </div></div>`;
     document.body.insertAdjacentHTML('beforeend', html);
   }
-  // Felder der Art "Adresse reservieren". Nur Anschluesse mit zugeteiltem Block;
+  // Felder des Dialogs "Adresse reservieren". Nur Anschluesse mit zugeteiltem Block;
   // die Liste bietet nur freie, nicht technikverwaltete Adressen an — die
-  // Regeln selbst prueft der Server (derselbe Weg wie der Knopf im Adressblock).
+  // Regeln selbst prueft der Server (derselbe Weg wie der Link im Adressblock).
   function reservierFelderHtml() {
     const mitBlock = meineAnschluesse.filter(a => a.adressblock);
     if (!mitBlock.length) {
@@ -755,25 +746,34 @@
     const hex = el.value.replace(/[^0-9a-fA-F]/g, '').toLowerCase().slice(0, 12);
     el.value = (hex.match(/.{1,2}/g) || []).join(':');
   }
-  function vlArtChange() {
-    const adresse = document.getElementById('vl-art').value === 'adresse';
-    document.getElementById('vl-res-felder').classList.toggle('hidden', !adresse);
-    document.getElementById('vl-netz-teil').classList.toggle('hidden', adresse);
-    document.getElementById('vl-absenden').textContent = adresse ? 'Reservieren' : 'Antrag stellen';
-    document.getElementById('vl-res-hinweis').textContent = '';
-    if (adresse) vrAdressen();
-  }
   function vlKindChange() {
     // Heute nur Hinweistext — kann später konditionale Felder ein/ausblenden.
   }
-  // Reservieren ueber den Antragsdialog: derselbe Server-Weg wie im
-  // Adressblock, gleiche Pruefungen, sofort wirksam (kein Freigabeschritt).
-  async function reservierenAusAntrag() {
-    const hinweis = document.getElementById('vl-res-hinweis');
+  // Eigener Dialog "Adresse reservieren" unter "Mein Anschluss". Derselbe
+  // Server-Weg wie der Link im Adressblock, gleiche Pruefungen, sofort
+  // wirksam (kein Freigabeschritt).
+  function adresseReservierenDialog() {
+    document.querySelectorAll('[data-modal="adresse-reservieren"]').forEach(el => el.remove());
+    const html = `<div data-modal="adresse-reservieren" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-1">Adresse reservieren</h2>
+        <p class="text-xs text-gray-500 mb-3">Sofort wirksam, ohne Freigabe. Das Gerät wird damit auch an der Netzwerkdose deines Anschlusses freigeschaltet.</p>
+        <div class="space-y-3 text-sm">${reservierFelderHtml()}</div>
+        <p id="vr-hinweis" class="text-xs mt-2 text-red-600"></p>
+        <div class="flex justify-end gap-2 mt-3">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button id="vr-absenden" onclick="reservierenAusDialog()" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm">Reservieren</button>
+        </div>
+      </div></div>`;
+    document.body.insertAdjacentHTML('beforeend', html);
+    vrAdressen();
+  }
+  async function reservierenAusDialog() {
+    const hinweis = document.getElementById('vr-hinweis');
     const id = parseInt(document.getElementById('vr-anschluss')?.value, 10);
     const ip = document.getElementById('vr-ip')?.value;
     if (!id || !ip) { hinweis.textContent = 'Bitte Anschluss und freie Adresse wählen.'; return; }
-    const knopf = document.getElementById('vl-absenden');
+    const knopf = document.getElementById('vr-absenden');
     knopf.disabled = true;
     try {
       const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/reservierungen`, {
@@ -782,12 +782,11 @@
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { hinweis.textContent = d.error || `Fehler (HTTP ${r.status})`; knopf.disabled = false; return; }
-      document.querySelector('[data-modal="vlan-antrag"]')?.remove();
+      document.querySelector('[data-modal="adresse-reservieren"]')?.remove();
       ladeAnschluss();
     } catch (e) { hinweis.textContent = 'Fehler: ' + e.message; knopf.disabled = false; }
   }
   async function saveVlan() {
-    if (document.getElementById('vl-art')?.value === 'adresse') return reservierenAusAntrag();
     // Aus dem aktuell sichtbaren Modal lesen, nicht global.
     const modal = document.querySelector('[data-modal="vlan-antrag"]') || document;
     const get = id => modal.querySelector('#' + id);
