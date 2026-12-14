@@ -44,14 +44,23 @@ Zugang in ein anderes Heim-VLAN: Schlüssel, Adresse und Tunnel bleiben, nur die
 `conntrack -D`, falls das Werkzeug installiert ist (auf CT 113 am 6.12.2026 nicht); ohne es laufen
 sie ins Leere, weil die Antwort-Übersetzung nicht mehr zum neuen Ausgang passt.
 
-**Sondergerät: ein Tunnel in mehrere Client-Netze (seit 13.12.2026).** `POST /peers` mit
-`{name, vlans, public_key}` legt einen Zugang an, der je VLAN eine eigene Tunneladresse bekommt.
-`vlans` ist eine Liste aus der VLAN-Tabelle des Dienstes oder `"alle"`. Jede Adresse bekommt ihre
-eigene Regel `from <adresse> table <vlan>`; die Antwort nennt sie unter `netze`. Gedacht für einen
-Router, der das WLAN „Rosenweg“ ausser Haus ausstrahlt (Testplatz der geteilten Telefone): Er
-ordnet jedem WLAN-Passwort (PPSK) ein internes Netz zu und schickt dessen Verkehr mit der Adresse
-des passenden VLANs los. Ein Telefon, das beim Anmelden das Passwort wechselt, wechselt so auch
-hier das VLAN, und über den Zugriff entscheidet wie im Haus die Firewall jedes VLANs.
+**Sondergerät: ein Tunnel, darin jedes VLAN als VXLAN (seit 14.12.2026, vorher je VLAN eine Tunneladresse mit NAT).**
+`POST /peers` mit `{name, vlans, public_key}` legt einen Zugang mit **einer** Tunneladresse an; die
+Antwort nennt die VLANs unter `l2_vlans`. `vlans` ist eine Liste oder `"alle"` (alle Client-VLANs
+plus `WG_L2_VLANS_EXTRA`, z. B. die Usernetze `901,1301`). Gedacht für einen Router, der das WLAN
+„Rosenweg“ ausser Haus ausstrahlt: Er führt jedes VLAN als VXLAN (VNI = VLAN, UDP 4789) durch den
+Tunnel; hier endet es in `vx<vlan>`, Port der VLAN-Brücke `brl2`, deren einziger Ausgang der Trunk
+`WG_L2_TRUNK` (Standard `eth16`, eigene Schnittstelle des CT ohne Adresse, VLANs getaggt) ist.
+Die Geräte am Router sind damit im echten Netz ihres VLANs: Adresse, IPv6 und Firewall kommen vom
+Router des VLANs wie im Haus. Rahmen bis 1500 Byte passen nicht in den Tunnel (MTU 1380): mit
+DF meldet das VXLAN dem Gerät die kleinere Grösse, ohne DF zerlegt der Kernel aussen.
+
+- `GET /l2/geraete` nennt die MAC-Adressen, die hinter einem Sondergerät gelernt wurden
+  (`{mac, vlan, peer_id, name}`) – daran erkennt die Kern-API, dass ein Gerät am Testrouter hängt.
+- VXLAN nimmt nur an, was aus `wg0` von der Adresse eines Sondergeräts kommt (nft-Kette
+  `inet wg-control eingang`); gewöhnliche Zugänge können keine Rahmen einspeisen.
+- Fehlt der Trunk, bleibt Ebene 2 aus; die übrigen Zugänge laufen weiter.
+- Ältere Sondergeräte mit `netze` (je VLAN eine Adresse) werden weiter bedient, bis sie neu angemeldet sind.
 
 Regeln dazu:
 
@@ -67,7 +76,7 @@ Regeln dazu:
     http://100.64.2.34:3001/peers
   ```
 - **Widerruf:** `DELETE /peers/:id` nimmt alle Adressen und Regeln weg.
-- Bewohner-VLANs (z. B. 911) kennt der Dienst nicht; sie sind nicht dabei.
+- Weitere VLANs (Usernetze wie 901, 1301) nur über `WG_L2_VLANS_EXTRA` und nur auf Ebene 2; der Trunk muss sie führen.
 
 **Schlüssel.** Bringt der Aufrufer `public_key` mit, erzeugt wg-control keinen
 privaten Schlüssel; `GET /peers/:id/config` und `/qr` antworten dann 409. Der

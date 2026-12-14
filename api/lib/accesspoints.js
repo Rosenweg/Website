@@ -102,9 +102,15 @@ function tunnelAusConf(text) {
   };
 }
 
-/** Netze eines Sondergeräts aus der Antwort von wg-control: [{vlan, tunnel_ip}]. */
+/**
+ * Netze eines Sondergeräts aus der Antwort von wg-control: [{vlan, tunnel_ip}].
+ * Seit 14.12.2026 führt ein Sondergerät jedes VLAN als VXLAN (l2_vlans) und hat nur eine
+ * Tunnel-Adresse; ältere Zugänge hatten je VLAN eine eigene (netze).
+ */
 function netzeAusPeer(peer) {
-  const roh = [{ ip: peer?.assigned_ip, vlan: peer?.vlan }, ...(Array.isArray(peer?.netze) ? peer.netze : [])];
+  const roh = Array.isArray(peer?.l2_vlans) && peer.l2_vlans.length
+    ? peer.l2_vlans.map((vlan) => ({ ip: peer.assigned_ip, vlan }))
+    : [{ ip: peer?.assigned_ip, vlan: peer?.vlan }, ...(Array.isArray(peer?.netze) ? peer.netze : [])];
   const gesehen = new Set();
   const netze = [];
   for (const n of roh) {

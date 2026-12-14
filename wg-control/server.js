@@ -5,11 +5,12 @@
 //   GET    /health                 ohne Auth
 //   POST   /peers                  body: {name, email, vlan}
 //                                  oder {name, vlans: [..]|"alle", public_key} — Sondergeraet,
-//                                  ein Tunnel in mehrere Client-Netze (siehe README)
+//                                  ein Tunnel, darin je VLAN ein VXLAN (Ebene 2, siehe README)
 //   GET    /peers
 //   GET    /peers/:id
 //   GET    /peers/:id/config       text/plain
 //   GET    /peers/:id/qr           image/png
+//   GET    /l2/geraete             MAC-Adressen hinter Sondergeraeten (gelernt auf den VXLAN)
 //   PATCH  /peers/:id              body: {vlan} — Heim-VLAN wechseln
 //   DELETE /peers/:id
 //
@@ -55,6 +56,23 @@ const VLAN_TO_IFACE = {
   189: 'eth15', // RW18
 };
 const ALL_VLANS = Object.keys(VLAN_TO_IFACE).map(Number);
+
+// ---------------------------- Ebene 2 (VXLAN) ----------------------------
+// Sondergeraete (Access Points ausser Haus) fuehren jedes VLAN als VXLAN durch
+// ihren WireGuard-Tunnel. Hier endet es: je VLAN ein vx<vlan> (VNI = VLAN) in
+// der VLAN-Bruecke L2_BRUECKE, deren einziger Anschluss nach aussen der Trunk
+// L2_TRUNK ist (eigene Schnittstelle des CT, ohne Adresse, VLANs getaggt).
+// Die Geraete am Access Point landen so im echten Netz ihres VLANs: Adresse,
+// IPv6 und Firewall kommen vom Router des VLANs wie im Haus.
+// Die VLAN-Schnittstellen eth1..eth15 (Ebene 3, alle anderen Zugaenge) bleiben
+// davon unberuehrt.
+const L2_TRUNK   = process.env.WG_L2_TRUNK || 'eth16';
+const L2_BRUECKE = 'brl2';
+const VXLAN_PORT = 4789;
+// Weitere VLANs nur fuer Ebene 2, z. B. Usernetze: WG_L2_VLANS_EXTRA=901,1301
+const L2_VLANS = [...new Set([...ALL_VLANS, ...String(process.env.WG_L2_VLANS_EXTRA || '')
+  .split(',').map((s) => parseInt(s.trim(), 10)).filter((v) => Number.isInteger(v) && v >= 2 && v <= 4094)])]
+  .sort((a, b) => a - b);
 
 if (!TOKEN) {
   console.error('FATAL: WG_CONTROL_TOKEN not set');
@@ -104,6 +122,7 @@ function wgPresharedKey() { return execSync('wg genpsk', { encoding: 'utf8' }).t
 // ausstrahlt, schickt den Verkehr jedes WLAN-Passworts mit der Adresse des
 // passenden VLANs los. So entscheidet weiterhin die Firewall jedes VLANs,
 // und es braucht nur einen Tunnel und einen Schluessel.
+const istL2 = (p) => Array.isArray(p.l2_vlans) && p.l2_vlans.length > 0;
 function peerAdressen(p) {
   return [{ ip: p.assigned_ip, vlan: p.vlan }, ...(Array.isArray(p.netze) ? p.netze : [])];
 }
@@ -231,6 +250,80 @@ function clearAllPeerRules() {
 function addPeerRule(peer)  { for (const a of peerAdressen(peer)) sh(`ip rule add from ${a.ip} table ${a.vlan}`); }
 function delPeerRule(peer)  { for (const a of peerAdressen(peer)) { try { sh(`ip rule del from ${a.ip} table ${a.vlan}`); } catch {} } }
 
+// ----------------------------------- Ebene 2 --------------------------------
+
+function linkDa(name) { try { sh(`ip link show ${name} 2>/dev/null`); return true; } catch { return false; } }
+
+// Baut Bruecke, VXLAN und Weiterleitungstabelle aus dem State; wiederholbar.
+// Ohne Trunk-Schnittstelle (CT noch nicht umgestellt) bleibt Ebene 2 aus.
+let l2Warnung = false;
+function ensureL2() {
+  const peers = state.peers.filter(istL2);
+  const noetig = new Set(peers.flatMap((p) => p.l2_vlans));
+  if (!linkDa(L2_TRUNK)) {
+    if (noetig.size && !l2Warnung) { console.warn(`[wg-control] Ebene 2: Trunk ${L2_TRUNK} fehlt, VXLAN bleibt aus`); l2Warnung = true; }
+    return;
+  }
+  if (!linkDa(L2_BRUECKE)) sh(`ip link add ${L2_BRUECKE} type bridge vlan_filtering 1 vlan_default_pvid 0`);
+  // Die Bruecke und ihre Anschluesse bekommen keine eigenen Adressen: der CT soll in diesen Netzen nicht auftauchen.
+  for (const dev of [L2_BRUECKE, L2_TRUNK]) { try { sh(`ip link set ${dev} addrgenmode none`); } catch {} }
+  sh(`ip link set ${L2_TRUNK} master ${L2_BRUECKE}`);
+  sh(`ip link set ${L2_BRUECKE} up`);
+  sh(`ip link set ${L2_TRUNK} up`);
+  for (const vlan of L2_VLANS) sh(`bridge vlan add vid ${vlan} dev ${L2_TRUNK}`);
+
+  for (const vlan of L2_VLANS) {
+    const vx = `vx${vlan}`;
+    if (!noetig.has(vlan)) { if (linkDa(vx)) sh(`ip link del ${vx}`); continue; }
+    if (!linkDa(vx)) {
+      // df unset: Rahmen bis 1500 Byte passen nicht in den Tunnel (MTU 1380) und werden aussen
+      // zerlegt; die Geraete merken davon nichts (Entscheid Stefan 14.12.2026).
+      sh(`ip link add ${vx} type vxlan id ${vlan} local ${WG_SERVER_IP} dstport ${VXLAN_PORT} df unset`);
+      try { sh(`ip link set ${vx} addrgenmode none`); } catch {}
+      sh(`ip link set ${vx} mtu 1500 master ${L2_BRUECKE}`);
+      sh(`bridge vlan del vid 1 dev ${vx} 2>/dev/null || true`);
+      sh(`bridge vlan add vid ${vlan} dev ${vx} pvid untagged`);
+      sh(`ip link set ${vx} up`);
+    }
+    // Ziele fuer Rundsendungen und unbekannte Adressen: jedes Sondergeraet mit diesem VLAN.
+    try { sh(`bridge fdb del 00:00:00:00:00:00 dev ${vx} 2>/dev/null; while bridge fdb del 00:00:00:00:00:00 dev ${vx} 2>/dev/null; do :; done`); } catch {}
+    for (const p of peers.filter((x) => x.l2_vlans.includes(vlan))) {
+      sh(`bridge fdb append 00:00:00:00:00:00 dev ${vx} dst ${p.assigned_ip}`);
+    }
+  }
+  ensureL2Filter(peers);
+}
+
+// VXLAN nimmt Rahmen von jeder Quelle an, die die VNI kennt. Darum: nur aus dem
+// Tunnel und nur von den Adressen der Sondergeraete. Gewoehnliche Zugaenge
+// (Telefone, Laptops) koennten sonst Rahmen in jedes VLAN einspeisen.
+function ensureL2Filter(peers) {
+  const quellen = peers.map((p) => p.assigned_ip);
+  const satz = quellen.length ? `{ ${quellen.join(', ')} }` : null;
+  sh(`bash -c 'nft list chain inet wg-control eingang >/dev/null 2>&1 || nft add chain inet wg-control eingang "{ type filter hook input priority filter - 5; policy accept; }"'`);
+  sh('nft flush chain inet wg-control eingang');
+  if (satz) sh(`nft add rule inet wg-control eingang iifname "${WG_INTERFACE}" ip saddr ${satz} udp dport ${VXLAN_PORT} accept`);
+  sh(`nft add rule inet wg-control eingang udp dport ${VXLAN_PORT} drop`);
+}
+
+// Welche Geraete stehen hinter welchem Sondergeraet? Aus den gelernten Eintraegen
+// der VXLAN: MAC -> Tunneladresse des Sondergeraets.
+function l2Geraete() {
+  if (!linkDa(L2_BRUECKE)) return [];
+  let roh;
+  try { roh = JSON.parse(sh(`bridge -j fdb show br ${L2_BRUECKE}`) || '[]'); } catch { return []; }
+  const nachIp = Object.fromEntries(state.peers.filter(istL2).map((p) => [p.assigned_ip, p]));
+  const aus = [];
+  for (const e of roh) {
+    const m = /^vx(\d+)$/.exec(e.ifname || '');
+    if (!m || !e.dst || !e.mac || e.mac === '00:00:00:00:00:00') continue;
+    const p = nachIp[e.dst];
+    if (!p) continue;
+    aus.push({ mac: e.mac.toLowerCase(), vlan: Number(m[1]), peer_id: p.id, name: p.name });
+  }
+  return aus;
+}
+
 // ----------------------------------- Live-Status ----------------------------
 
 function wgDump() {
@@ -259,6 +352,7 @@ function peerWithStatus(p, dump) {
     created_at: p.created_at,
     // nur beim Sondergeraet: alle Adressen mit ihrem VLAN (die erste ist assigned_ip/vlan)
     ...(Array.isArray(p.netze) && p.netze.length ? { netze: peerAdressen(p) } : {}),
+    ...(istL2(p) ? { l2_vlans: p.l2_vlans } : {}),
     endpoint: live?.endpoint || null,
     latest_handshake: live?.latest_handshake || null,
     rx_bytes: live?.rx_bytes || 0,
@@ -322,6 +416,8 @@ function applyAll() {
   ensureVlanRoutingTables();
   clearAllPeerRules();
   for (const p of state.peers) addPeerRule(p);
+  // Ein Fehler auf Ebene 2 darf die gewoehnlichen Zugaenge nicht mitreissen.
+  try { ensureL2(); } catch (e) { console.warn('[wg-control] Ebene 2:', e.message); }
 }
 
 // ----------------------------------- HTTP -----------------------------------
@@ -380,6 +476,10 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { peers: state.peers.map(p => peerWithStatus(p, dump)) });
     }
 
+    if (req.method === 'GET' && req.url === '/l2/geraete') {
+      return send(res, 200, { geraete: l2Geraete() });
+    }
+
     if ((m = routeMatch(req, 'GET', '/peers/:id'))) {
       const p = state.peers.find(x => x.id === m[0]);
       if (!p) return send(res, 404, { error: 'not found' });
@@ -412,20 +512,23 @@ const server = createServer(async (req, res) => {
       const body = JSON.parse((await readBody(req)) || '{}');
       const { name, email, allowed_ips, public_key } = body;
       let { vlan } = body;
-      // Sondergeraet: mehrere Client-Netze durch einen Tunnel. "alle" = jedes VLAN, das dieser
-      // Dienst kennt. Das erste VLAN der Liste wird das gewoehnliche (vlan/assigned_ip).
-      let mehr = [];
+      // Sondergeraet: ein Tunnel mit einer Adresse, darin je VLAN ein VXLAN (Ebene 2).
+      // "alle" = jedes VLAN, das dieser Dienst auf Ebene 2 fuehrt. Das gewoehnliche VLAN
+      // (vlan/assigned_ip, fuer den eigenen Verkehr des Geraets) ist das erste Client-VLAN der Liste.
+      let l2 = null;
       if (body.vlans !== undefined) {
-        const liste = body.vlans === 'alle' ? ALL_VLANS
+        const liste = body.vlans === 'alle' ? L2_VLANS
           : Array.isArray(body.vlans) ? body.vlans.map((v) => parseInt(v, 10)) : null;
-        if (!liste || !liste.length || liste.length > ALL_VLANS.length) return send(res, 400, { error: 'vlans: Liste von VLANs oder "alle"' });
-        const unbekannt = liste.find((v) => !VLAN_TO_IFACE[v]);
+        if (!liste || !liste.length || liste.length > L2_VLANS.length) return send(res, 400, { error: 'vlans: Liste von VLANs oder "alle"' });
+        const unbekannt = liste.find((v) => !L2_VLANS.includes(v));
         if (unbekannt !== undefined) return send(res, 400, { error: `unknown vlan ${unbekannt}` });
         if (new Set(liste).size !== liste.length) return send(res, 400, { error: 'vlans: jedes VLAN nur einmal' });
         // Ein Zugang in viele Netze ist so maechtig wie ein Zugangspunkt des Hauses. Sein
         // privater Schluessel entsteht auf dem Geraet und liegt nie hier (vgl. unten).
         if (!public_key) return send(res, 400, { error: 'vlans: nur mit public_key (Schluessel entsteht auf dem Geraet)' });
-        [vlan, ...mehr] = liste;
+        l2 = [...liste].sort((a, b) => a - b);
+        vlan = l2.find((v) => VLAN_TO_IFACE[v]);
+        if (vlan === undefined) return send(res, 400, { error: 'vlans: mindestens ein Client-VLAN noetig' });
       }
       const nameSauber = sauberName(name);
       if (!nameSauber) return send(res, 400, { error: 'name required' });
@@ -463,15 +566,13 @@ const server = createServer(async (req, res) => {
       }
 
       const erste = nextFreeIp();
-      const netze = [];
-      for (const v of mehr) netze.push({ ip: nextFreeIp([erste, ...netze.map((n) => n.ip)]), vlan: v });
       const peer = {
         id: randomUUID(),
         name: nameSauber,
         email: email ? String(email).toLowerCase() : null,
         vlan: parseInt(vlan, 10),
         assigned_ip: erste,
-        ...(netze.length ? { netze } : {}),
+        ...(l2 ? { l2_vlans: l2 } : {}),
         public_key: pub,
         private_key: priv,
         preshared_key: wgPresharedKey(),
@@ -487,6 +588,7 @@ const server = createServer(async (req, res) => {
       writeWgConf();
       syncWgInterface();
       addPeerRule(peer);
+      if (l2) { try { ensureL2(); } catch (e) { console.warn('[wg-control] Ebene 2:', e.message); } }
 
       return send(res, 200, { ...peerWithStatus(peer), config: renderClientConf(peer) });
     }
@@ -499,7 +601,7 @@ const server = createServer(async (req, res) => {
       const peer = state.peers.find(x => x.id === m[0]);
       if (!peer) return send(res, 404, { error: 'not found' });
       // Ein Sondergeraet ist in mehreren Netzen zugleich: da gibt es kein Heim-VLAN zu wechseln.
-      if (Array.isArray(peer.netze) && peer.netze.length) return send(res, 409, { error: 'Sondergeraet: VLANs stehen fest (loeschen und neu anlegen)' });
+      if ((Array.isArray(peer.netze) && peer.netze.length) || istL2(peer)) return send(res, 409, { error: 'Sondergeraet: VLANs stehen fest (loeschen und neu anlegen)' });
       const body = JSON.parse((await readBody(req)) || '{}');
       const vlan = parseInt(body.vlan, 10);
       if (!VLAN_TO_IFACE[vlan]) return send(res, 400, { error: `unknown vlan ${body.vlan}` });
@@ -523,6 +625,7 @@ const server = createServer(async (req, res) => {
       saveState(state);
       writeWgConf();
       try { syncWgInterface(); } catch {}
+      if (istL2(peer)) { try { ensureL2(); } catch (e) { console.warn('[wg-control] Ebene 2:', e.message); } }
       return send(res, 200, { ok: true });
     }
 
