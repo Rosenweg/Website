@@ -31,6 +31,7 @@ DNS (Cloudflare) → öffentliche Adresse (public.rosenweg4303.ch) → UDM-DNAT
 | `meg.rosenweg4303.ch` | CT 127 `100.64.2.50` | DB |
 | **`rosenweg9.ch`, `www.rosenweg9.ch`** | CT 122 `fe-stweg3` `100.64.2.45` (`$site=stweg3`) | `extra-routes.yml` (`rw9-lxc-svc`) |
 | `pwa.rosenweg4303.ch` | CT 130 `fe-pwa` `100.64.2.54` | `extra-routes.yml` (`pwa-lxc-svc`) |
+| `passwort.rosenweg4303.ch` | CT 152 `passwort` `http://100.64.2.65:3000`, Rate-Limit 20/s (Spitze 60) je Client-IP, keine Header-Middleware | `extra-routes.yml` (`passwort-lxc-svc`) |
 | `whatsapp.rosenweg4303.ch` | CT 116 `http://100.64.2.39:8090` | DB, id=25 |
 | `heizung.rosenweg9.ch`, `heizung.rosenweg4303.ch` | ioBroker `100.64.90.50:8082`, **immer** über Authentik | `extra-routes.yml` |
 | `contacts.rosenweg4303.ch` | CT 115 `http://100.64.2.38` (TLS endet am Edge, seit 18.11.2026) | `extra-routes.yml` (`contacts-zpush-svc`) |
@@ -73,6 +74,7 @@ Gilt für `frontends-lxc/nginx/{website,stweg,isp,pwa}.conf`:
 | Z-Push (Kontakte) | CT 115 / .38 | contacts.rosenweg4303.ch (Zertifikat am Edge, siehe `zpush/README.md`) |
 | Nextcloud | CT 104 / .36 | (eigenes LXC) |
 | Authentik (SSO) | CT 114 / .37 | OAuth/OIDC für alle Frontends |
+| Passwortmanager | CT 152 / .65 | passwort.rosenweg4303.ch (OIDC `passwort`, öffentlicher Client mit PKCE) |
 | PBX | CT 220 / .55 (pve3) | pbx.rosenweg4303.ch |
 
 ## Entfernt

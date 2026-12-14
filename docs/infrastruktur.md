@@ -79,6 +79,7 @@ ausserhalb über den Sprunghost `ssh -J stefan@10.0.10.149 …`.
 | 131 | core-messenger | pve2 | 100.64.2.56 | Messenger-Backend | – |
 | 146 | speedtest | pve2 | 100.64.2.64 | LibreSpeed (nginx + php-fpm, ohne Telemetrie/DB, kein Zugriffslog) für die Rosenweg-Internet-App; `https://speedtest.rosenweg4303.ch/backend/` (`empty.php`, `garbage.php`, `getIP.php`), nur intern (Name nur im internen DNS, Traefik `ipAllowList` 100.64.0.0/10) | [`../edge-traefik/README.md`](../edge-traefik/README.md) |
 | 151 | paket-proxy | pve2 | 100.64.2.71 | Paket-Proxy der eigenen GitHub-Runner: Reposilite (Maven Central, Google, Gradle-Plugins, JitPack) und nginx-Cache für pub.dev; nur intern | [`../paket-proxy/README.md`](../paket-proxy/README.md) |
+| 152 | passwort | pve1 (HA) | 100.64.2.65 | Passwortmanager `passwort.rosenweg4303.ch` (Docker: App :3000 + Postgres 18, nur Verschlüsseltes), OIDC-Anwendung `passwort` in Authentik; seit 12.12.2026 | Repo `Rosenweg/rosenweg-passwort`, `betrieb/AUSROLLEN.md` |
 | 260 | nfs-shared | pve2 | 100.64.2.35 | NFS | – |
 | 500–518 | rw*-usernetze-router | pve1 | 100.64.x.250 | je ein Router pro Haus (`router-api`) | `routing.md` |
 | 901 | iobroker-technik | – | 100.64.90.50 | ioBroker (Heizung), nur hinter Authentik | `edge-traefik/README.md` |
@@ -102,6 +103,7 @@ nachsehen.
 | API | `/opt/rosenweg-core/.env` (CT 128) |
 | Energie | `/opt/rosenweg-energy/.env` (CT 129) |
 | WhatsApp | `/opt/whatsapp-bot/.env` (CT 116) |
+| Passwortmanager | `/opt/rosenweg-passwort/.env` (CT 152): `POSTGRES_PASSWORD` |
 | Edge | `/etc/default/traefik`, `/etc/default/traefik-sync` (CT 245) |
 | PBX | `/etc/default/asterisk-env`, `/etc/default/pbx-api`, `/etc/asterisk/manager.conf` (CT 220) |
 | wg-control | `/etc/wg-control/env` (CT 113) |
@@ -150,6 +152,7 @@ aufgerufen.
 |---|---|---|---|
 | `rosenweg` | Container `postgres` in CT 128, nur Docker-intern | `rosenweg` | `DB_PASSWORD` in `/opt/rosenweg-core/.env` |
 | `energy` | Container `energy-db` in CT 129, Port 5432 nur für CT 128 (nftables) | `energy` | `ENERGY_DB_PASSWORD` in `/opt/rosenweg-energy/.env` **und** `/opt/rosenweg-core/.env` |
+| `passwort` | Container `db` in CT 152, nur Docker-intern | `passwort` | `POSTGRES_PASSWORD` in `/opt/rosenweg-passwort/.env` |
 
 ## Passwort-Sync
 
