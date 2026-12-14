@@ -1,7 +1,7 @@
 // node --test api/test/adressblock.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { apHaeuserAusGruppen, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler } = require('../lib/adressblock');
+const { belegtDurchAnderes, apHaeuserAusGruppen, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler } = require('../lib/adressblock');
 
 test('Beispiel aus der Doku: Haus 9, Einheit 9 = 100.64.99.90-99', () => {
   const b = blockBerechnen(9, 9);
@@ -107,4 +107,33 @@ test('geraetAmAnschluss: Kabel nur an eigener Dose, WLAN nur ueber AP im eigenen
   assert.equal(geraetAmAnschluss(sub, { is_wired: false, ap_mac: 'cc:cc:cc:cc:cc:cc' }, namen, aps, 9).code, 'fremder_ap');
   // ohne Port-Zuordnung: nichts freizuschalten
   assert.deepEqual(geraetAmAnschluss({}, { is_wired: false, ap_mac: 'bb:bb:bb:bb:bb:09' }, namen, aps, 9), { ok: true, weg: 'keiner' });
+});
+
+test('belegtDurchAnderes: eigene Adresse des Geraets ist frei, fremde nicht', () => {
+  const ip = '100.64.99.93', mac = 'e4:38:83:23:25:6f';
+  // Geraet benutzt die Adresse selbst (fest eingestellt): darf reservieren
+  assert.equal(belegtDurchAnderes([{ mac: 'E4:38:83:23:25:6F', ip }], [], ip, mac), null);
+  // dieselbe Reservierung gibt es in UniFi schon fuer diese MAC: auch ok
+  assert.equal(belegtDurchAnderes([], [{ mac, use_fixedip: true, fixed_ip: ip }], ip, mac), null);
+  // anderes Geraet benutzt oder reserviert die Adresse
+  assert.match(belegtDurchAnderes([{ mac: 'aa:bb:cc:dd:ee:ff', ip }], [], ip, mac), /anderen Gerät/);
+  assert.match(belegtDurchAnderes([], [{ mac: 'aa:bb:cc:dd:ee:ff', use_fixedip: true, fixed_ip: ip }], ip, mac), /schon reserviert/);
+  // MAC hat schon eine andere Adresse
+  assert.match(belegtDurchAnderes([], [{ mac, use_fixedip: true, fixed_ip: '100.64.99.95' }], ip, mac), /100\.64\.99\.95/);
+  assert.equal(belegtDurchAnderes(null, null, ip, mac), null);
+});
+
+test('fremdeReservierungen: UniFi-Eintraege im Block uebernehmen', () => {
+  const { fremdeReservierungen, blockBerechnen } = require('../lib/adressblock');
+  const block = blockBerechnen(9, 9);
+  const users = [
+    { mac: 'E4:38:83:23:25:6F', use_fixedip: true, fixed_ip: '100.64.99.91', name: 'Clientrouter' },
+    { mac: '0c:ea:14:ea:09:3a', use_fixedip: true, fixed_ip: '100.64.99.94', name: 'UNAS Pro' },
+    { mac: 'aa:aa:aa:aa:aa:aa', use_fixedip: true, fixed_ip: '100.64.99.90' }, // Technik
+    { mac: 'bb:bb:bb:bb:bb:bb', use_fixedip: true, fixed_ip: '100.64.99.31' }, // fremder Block
+    { mac: 'cc:cc:cc:cc:cc:cc', use_fixedip: false, fixed_ip: '100.64.99.95' },
+    { mac: 'dd:dd:dd:dd:dd:dd', use_fixedip: true, fixed_ip: '100.64.99.96' }, // Haupt-MAC
+  ];
+  const r = fremdeReservierungen(block, users, [{ id: 1, ip: '100.64.99.94' }], 'DD:DD:DD:DD:DD:DD');
+  assert.deepStrictEqual(r, [{ ip: '100.64.99.91', mac: 'e4:38:83:23:25:6f', bezeichnung: 'Clientrouter' }]);
 });
