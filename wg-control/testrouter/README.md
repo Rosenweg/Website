@@ -73,6 +73,13 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
   Einstellungen bleiben, wie sie sind – der Tunnel ist dann ohnehin an der Anlage entfernt.
 - Stand für die Oberfläche: `/tmp/rosenweg-anmeldung`, letzter Abgleich: `/tmp/rosenweg-abgleich`. Ohne Token
   (von Hand eingerichtet) tut der Abgleich nichts.
+- Kopfzeilen bei jeder Anfrage: `X-Rosenweg-Abbild` (Kennung aus `/etc/rosenweg-abbild`), `X-Rosenweg-Board`
+  (Gerätetyp) und `X-Rosenweg-Bssid` (eigene BSSIDs, kommagetrennt).
+- Autoupdate: Nennt die API beim Abgleich neben `vorgabe` ein `abbild` (`kennung`, `url`, `sha256`, `groesse`,
+  `nachts`) und läuft dieses nicht schon, holt das Gerät die Datei, prüft Grösse, SHA-256 und `sysupgrade -T` und
+  spielt sie ein. Angenommen wird nur eine Datei aus den Releases dieses Repos, deren Name zur Kennung passt.
+  Ohne `nachts: false` nur zwischen 03 und 05 Uhr; nie im selben Abgleich wie eine geänderte Vorgabe; höchstens
+  drei Versuche je Kennung (`/etc/rosenweg/abbild-versuch`).
 
 ## Eigenheiten
 
