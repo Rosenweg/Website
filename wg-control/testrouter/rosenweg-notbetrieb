@@ -46,12 +46,16 @@ aus() {
 aufraeumen() {
 	# Unabhängig vom Merker: keine Notbetriebs-Adresse darf stehen bleiben. Erst danach dürfen
 	# die VXLAN wieder hoch (das übernimmt netifd bzw. aus()).
-	for b in $(ls /sys/class/net 2>/dev/null | grep '^br-c[0-9]*$'); do
-		v=${b#br-c}
-		ip addr del "100.65.$v.1/24" dev "$b" 2>/dev/null
+	# NUR auf Brücken mit VXLAN: im alten Tunnelaufbau (ohne vx) ist 100.65.<vlan>.1 die echte,
+	# von netifd gesetzte Adresse und muss bleiben (am 14.12.2026 so gelöscht worden).
+	for v in $(vlans); do
+		ip addr del "100.65.$v.1/24" dev "br-c$v" 2>/dev/null
 	done
 	rm -f "$ZUSTAND"
 }
+
+# Ohne VXLAN (alter Tunnelaufbau, Siedlung) gibt es nichts zu tun – und nichts anzufassen.
+[ -n "$(vlans)" ] || exit 0
 
 case "$1" in
 	aufraeumen) aufraeumen; for v in $(vlans); do ip link set "vx$v" up 2>/dev/null; done; exit 0 ;;
@@ -60,8 +64,6 @@ case "$1" in
 esac
 
 aufraeumen
-# Nur im Tunnelbetrieb (es gibt vx-Schnittstellen).
-[ -n "$(vlans)" ] || exit 0
 # Nach dem Start bekommt der Tunnel Zeit, sich zu melden.
 sleep "$AUS_NACH"
 while :; do

@@ -16,6 +16,22 @@
 set -euo pipefail
 IB=${1:?Verzeichnis des ImageBuilders fehlt}
 HIER=$(cd "$(dirname "$0")" && pwd)
+
+# Seit 14.12.2026 ~20:12 UTC tragen die Paketlisten auf downloads.openwrt.org weitere Tags
+# (openwrt:section=...). GetABISuffix im ImageBuilder 25.12.6 nimmt dann alles nach dem ersten «=»
+# und baut Unsinn wie «openwrt:section» in die Paketliste ein («no such package ... world[openwrt:section]»).
+# Nur die abiversion herausziehen. Greift nur, solange der ImageBuilder die alte Zeile enthält.
+ALT="| grep openwrt:abiversion | awk -F= '{print \$\$2; exit}')"
+NEU="| grep -o 'openwrt:abiversion=[^ ,]*' | head -n1 | cut -d= -f2)"
+if grep -qF "$ALT" "$IB/Makefile"; then
+  python3 - "$IB/Makefile" "$ALT" "$NEU" <<'EOF'
+import sys
+f, alt, neu = sys.argv[1:4]
+h = open(f).read()
+open(f, 'w').write(h.replace(alt, neu))
+EOF
+  echo "ImageBuilder: GetABISuffix für neue Paket-Tags angepasst"
+fi
 DATEIEN=$(mktemp -d)
 trap 'rm -rf "$DATEIEN"' EXIT
 
@@ -49,23 +65,12 @@ EOF
 # Kennung des Abbilds (setzt der Workflow testrouter-abbild.yml): nach dem Einspielen auf dem Gerät nachlesbar.
 echo "${ABBILD_KENNUNG:-von Hand gebaut $(date -u +%Y-%m-%d)}" > "$DATEIEN/etc/rosenweg-abbild"
 
-# Was ein sysupgrade behalten soll (die Vorgabe mit den Passwörtern liegt nur auf dem Gerät).
+# Was ein sysupgrade behalten soll: nur Daten (Vorgabe mit Passwörtern, Schlüssel, /root). Skripte
+# und Seiten NICHT – sonst überdecken die alten Fassungen vom Gerät die neuen aus dem Release.
 install -d "$DATEIEN/lib/upgrade/keep.d"
 cat > "$DATEIEN/lib/upgrade/keep.d/rosenweg" <<'EOF'
 /etc/rosenweg/
 /etc/dropbear/authorized_keys
-/usr/sbin/rosenweg-ap-einrichten
-/usr/sbin/rosenweg-stats
-/etc/init.d/rosenweg-stats
-/etc/init.d/wlanschutz
-/usr/sbin/rosenweg-notbetrieb
-/etc/init.d/rosenweg-notbetrieb
-/etc/hotplug.d/iface/90-rosenweg-notbetrieb
-/usr/share/rpcd/ucode/rosenweg
-/usr/share/rpcd/acl.d/rosenweg.json
-/www/rosenweg/
-/www/index.html
-/www/cgi-bin/umleitung
 /root/
 EOF
 
