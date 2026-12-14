@@ -25097,7 +25097,12 @@ async function unifiSetPortConfigJetzt(switchName, portIdx, { mac, vlan, portPro
   // Vor jeder Aenderung am nativen Netz feststellen, ob das Tagging von uns ist.
   const warEigenesGast = eigenesGastTagging();
   const gastTaggingWeg = () => {
-    if (warEigenesGast) { entry.tagged_vlan_mgmt = 'block_all'; entry.excluded_networkconf_ids = []; }
+    // Ohne Netzliste laesst sich eigenes Tagging nicht erkennen: beim
+    // Freigeben dann jedes custom-Tagging schliessen (fail-closed).
+    const ohneListe = !(n && Array.isArray(n.data));
+    if (warEigenesGast || (ohneListe && entry.tagged_vlan_mgmt === 'custom')) {
+      entry.tagged_vlan_mgmt = 'block_all'; entry.excluded_networkconf_ids = [];
+    }
   };
 
   // VLAN / Port-Profile sind alternativ: Profile gewinnt wenn beides gesetzt.
