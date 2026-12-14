@@ -49,23 +49,12 @@ EOF
 # Kennung des Abbilds (setzt der Workflow testrouter-abbild.yml): nach dem Einspielen auf dem Gerät nachlesbar.
 echo "${ABBILD_KENNUNG:-von Hand gebaut $(date -u +%Y-%m-%d)}" > "$DATEIEN/etc/rosenweg-abbild"
 
-# Was ein sysupgrade behalten soll (die Vorgabe mit den Passwörtern liegt nur auf dem Gerät).
+# Was ein sysupgrade behalten soll: nur Daten (Vorgabe mit Passwörtern, Schlüssel, /root). Skripte
+# und Seiten NICHT – sonst überdecken die alten Fassungen vom Gerät die neuen aus dem Release.
 install -d "$DATEIEN/lib/upgrade/keep.d"
 cat > "$DATEIEN/lib/upgrade/keep.d/rosenweg" <<'EOF'
 /etc/rosenweg/
 /etc/dropbear/authorized_keys
-/usr/sbin/rosenweg-ap-einrichten
-/usr/sbin/rosenweg-stats
-/etc/init.d/rosenweg-stats
-/etc/init.d/wlanschutz
-/usr/sbin/rosenweg-notbetrieb
-/etc/init.d/rosenweg-notbetrieb
-/etc/hotplug.d/iface/90-rosenweg-notbetrieb
-/usr/share/rpcd/ucode/rosenweg
-/usr/share/rpcd/acl.d/rosenweg.json
-/www/rosenweg/
-/www/index.html
-/www/cgi-bin/umleitung
 /root/
 EOF
 
