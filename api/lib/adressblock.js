@@ -115,6 +115,28 @@ function belegungBerechnen(block, clients, users, eigene) {
   });
 }
 
+// Reservierungen, die jemand direkt in UniFi angelegt hat und die in diesem
+// Block liegen, uebernimmt ISP als Selbst-Reservierungen des Anschlusses
+// (Entscheid Stefan 14.12.2026) — sonst kann sie niemand im ISP loesen.
+// Technik-Adressen (.n0) und die Haupt-MAC des Anschlusses bleiben aussen vor.
+function fremdeReservierungen(block, users, eigene, hauptMac) {
+  if (!block) return [];
+  const imBlock = new Map(block.adressen.filter(a => !a.technik).map(a => [a.ip, a]));
+  const schon = new Set((eigene || []).map(e => String(e.ip)));
+  const haupt = String(hauptMac || '').toLowerCase();
+  const aus = [];
+  for (const u of users || []) {
+    if (!u || !u.use_fixedip || !u.fixed_ip || !u.mac) continue;
+    const ip = String(u.fixed_ip), mac = String(u.mac).toLowerCase();
+    if (!imBlock.has(ip) || schon.has(ip) || mac === haupt) continue;
+    // Gleiche Regel wie bei der Eingabe von Hand (reservierungAnlegen).
+    const bez = String(u.name || u.hostname || '').replace(/[<>\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) || 'Aus UniFi übernommen';
+    aus.push({ ip, mac, bezeichnung: bez });
+    schon.add(ip);
+  }
+  return aus;
+}
+
 // Haeuser je AP aus den UniFi-AP-Gruppen «Rosenweg <Nr>» (Stefan,
 // 13.12.2026: Zuordnung ueber die Gruppen, nicht ueber den AP-Namen). Ein AP
 // kann in mehreren Hausgruppen stecken; andere Gruppen (z. B. «All APs»)
@@ -173,4 +195,21 @@ function geraetAmAnschluss(sub, client, switchNamen, apHaeuser, haus) {
   return { ok: true, weg };
 }
 
-module.exports = { apHaeuserAusGruppen, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };
+// Ist die Adresse oder die MAC schon anderweitig vergeben? Ein Geraet, das
+// seine Adresse fest eingestellt hat und sie gerade benutzt, darf sie fuer
+// sich reservieren — belegt ist sie nur durch ein ANDERES Geraet
+// (Stefan 14.12.2026: WAN3 und Juro-Knoten in 9.2OG.3/9.EG.3).
+//   stas:  UniFi stat/sta  ({mac, ip})
+//   users: UniFi rest/user ({mac, use_fixedip, fixed_ip})
+// Liefert null oder den Grund fuer die Ablehnung.
+function belegtDurchAnderes(stas, users, ip, mac) {
+  const m = String(mac || '').toLowerCase();
+  const gleich = x => String(x.mac || '').toLowerCase() === m;
+  if ((stas || []).some(c => String(c.ip) === ip && !gleich(c))) return 'Die Adresse wird gerade von einem anderen Gerät benutzt';
+  if ((users || []).some(u => u.use_fixedip && String(u.fixed_ip) === ip && !gleich(u))) return 'Die Adresse ist schon reserviert';
+  const andere = (users || []).find(u => gleich(u) && u.use_fixedip && u.fixed_ip && String(u.fixed_ip) !== ip);
+  if (andere) return `Diese MAC hat schon eine Reservierung (${andere.fixed_ip})`;
+  return null;
+}
+
+module.exports = { fremdeReservierungen, belegtDurchAnderes, apHaeuserAusGruppen, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };
