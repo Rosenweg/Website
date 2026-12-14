@@ -390,7 +390,8 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
         for (const mac of freigabe) {
           const da = vorDrop.find(f => f.action === 'accept' && regelMac(f) === mac && !behalten.has(f['.id']));
           if (da) { behalten.add(da['.id']); continue; }
-          const neu = { chain: kette, 'in-interface': iface, 'src-mac-address': mac, action: 'accept', comment: kommentarSperre };
+          // RouterOS 7.22 verlangt beim Anlegen die Maske (nackte MAC: "invalid value for argument src-mac-address")
+          const neu = { chain: kette, 'in-interface': iface, 'src-mac-address': `${mac}/FF:FF:FF:FF:FF:FF`, action: 'accept', comment: kommentarSperre };
           const eintrag = { ...neu, '.id': await filterNeu(drop ? { ...neu, 'place-before': drop['.id'] } : neu) };
           fliste.splice(drop ? fliste.indexOf(drop) : fliste.length, 0, eintrag);
           behalten.add(eintrag['.id']);
