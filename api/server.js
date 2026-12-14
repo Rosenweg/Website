@@ -26677,7 +26677,32 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
       }
       return { ...v, ...pw, einstellungen, has_wlan_password: !!v.wlan_password, is_owner: isOwner, is_mitnutzer: isMitnutzer };
     });
-    res.json({ vlan_requests: rows, is_admin: istAdmin, nur_meine: istAdmin && !admin });
+    // Zugaenge mit Adressblock (direkt im Client-Netz des Hauses, ohne eigenes
+    // VLAN) stehen mit in der Liste, damit jedes Netz einer Einheit sichtbar
+    // ist (Stefan 14.12.2026). Nur lesend; verwaltet in Mein Anschluss/Anschluesse.
+    let zugaenge = [];
+    try {
+      const subs = await pool.query(
+        `SELECT s.id, s.status, w.id AS wohnung_id, w.bezeichnung AS wohnung, w.stweg, w.haus, w.einheit_nr,
+                (SELECT COUNT(*)::int FROM isp_adress_reservierungen r WHERE r.subscriber_id = s.id) AS reservierungen
+           FROM isp_subscribers s JOIN wohnungen w ON w.id = s.wohnung_id
+          WHERE w.haus IS NOT NULL AND w.einheit_nr IS NOT NULL
+            ${admin ? '' : `AND s.wohnung_id IN (
+              SELECT k.wohnung_id FROM wohnungen_kontakte k JOIN personen p ON p.id = k.person_id
+                JOIN wohnungen w2 ON w2.id = k.wohnung_id
+               WHERE ${ispZugang.wohntSql('k', 'w2')}
+                 AND ( LOWER(p.email) = $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(p.emails, '[]'::jsonb)) e WHERE LOWER(e) = $1) ))`}
+          ORDER BY w.haus, w.einheit_nr`, admin ? [] : [email]);
+      zugaenge = subs.rows.map(z => {
+        const b = adressblock.blockBerechnen(z.haus, z.einheit_nr);
+        if (!b) return null;
+        const technik = b.adressen.find(x => x.technik);
+        return { subscriber_id: z.id, status: z.status, wohnung_id: z.wohnung_id, wohnung: z.wohnung, stweg: z.stweg,
+          vlan: b.vlan, netz: b.netz, von: `${b.praefix}.${b.von}`, bis: `${b.praefix}.${b.bis}`,
+          technik_ip: technik ? technik.ip : null, reservierungen: z.reservierungen };
+      }).filter(Boolean);
+    } catch (e) { console.warn('[isp] Zugaenge fuer Antragsliste:', e.message); }
+    res.json({ vlan_requests: rows, zugaenge, is_admin: istAdmin, nur_meine: istAdmin && !admin });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
