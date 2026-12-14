@@ -57,7 +57,7 @@ DF meldet das VXLAN dem Gerät die kleinere Grösse, ohne DF zerlegt der Kernel 
 
 - `GET /l2/geraete` nennt die MAC-Adressen, die hinter einem Sondergerät gelernt wurden
   (`{mac, vlan, peer_id, name}`) – daran erkennt die Kern-API, dass ein Gerät am Testrouter hängt.
-- VXLAN nimmt nur an, was aus `wg0` von der Adresse eines Sondergeräts kommt (nft-Kette
+- VXLAN nimmt nur an, was aus `wg0` von der Adresse eines Sondergeräts mit einer seiner VNI kommt (nft-Kette
   `inet wg-control eingang`); gewöhnliche Zugänge können keine Rahmen einspeisen.
 - Fehlt der Trunk, bleibt Ebene 2 aus; die übrigen Zugänge laufen weiter.
 - Ältere Sondergeräte mit `netze` (je VLAN eine Adresse) werden weiter bedient, bis sie neu angemeldet sind.

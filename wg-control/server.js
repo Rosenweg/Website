@@ -260,6 +260,8 @@ let l2Warnung = false;
 function ensureL2() {
   const peers = state.peers.filter(istL2);
   const noetig = new Set(peers.flatMap((p) => p.l2_vlans));
+  // Zuerst der Filter (aus dem State, also auch nach DELETE ohne alte Eintraege), dann die Schnittstellen.
+  ensureL2Filter(peers);
   if (!linkDa(L2_TRUNK)) {
     if (noetig.size && !l2Warnung) { console.warn(`[wg-control] Ebene 2: Trunk ${L2_TRUNK} fehlt, VXLAN bleibt aus`); l2Warnung = true; }
     return;
@@ -290,20 +292,32 @@ function ensureL2() {
     for (const p of peers.filter((x) => x.l2_vlans.includes(vlan))) {
       sh(`bridge fdb append 00:00:00:00:00:00 dev ${vx} dst ${p.assigned_ip}`);
     }
+    // Gelernte Eintraege, die auf ein entferntes Sondergeraet zeigen, verwerfen.
+    const erlaubt = new Set(peers.filter((x) => x.l2_vlans.includes(vlan)).map((x) => x.assigned_ip));
+    try {
+      for (const e of JSON.parse(sh(`bridge -j fdb show dev ${vx}`) || '[]')) {
+        if (e.dst && !erlaubt.has(e.dst) && e.mac) { try { sh(`bridge fdb del ${e.mac} dev ${vx} dst ${e.dst}`); } catch {} }
+      }
+    } catch {}
   }
-  ensureL2Filter(peers);
 }
 
 // VXLAN nimmt Rahmen von jeder Quelle an, die die VNI kennt. Darum: nur aus dem
-// Tunnel und nur von den Adressen der Sondergeraete. Gewoehnliche Zugaenge
-// (Telefone, Laptops) koennten sonst Rahmen in jedes VLAN einspeisen.
+// Tunnel, nur von der Adresse eines Sondergeraets und nur mit den VNI (= VLANs),
+// die diesem Geraet zustehen. Gewoehnliche Zugaenge (Telefone, Laptops) koennten
+// sonst Rahmen in jedes VLAN einspeisen. Die VNI steht 4 Byte nach dem UDP-Kopf
+// (@th,96,24). Alles andere an UDP 4789 wird verworfen; diese Sperre steht ab
+// nftReady(), also bevor es ueberhaupt ein VXLAN gibt.
 function ensureL2Filter(peers) {
-  const quellen = peers.map((p) => p.assigned_ip);
-  const satz = quellen.length ? `{ ${quellen.join(', ')} }` : null;
-  sh(`bash -c 'nft list chain inet wg-control eingang >/dev/null 2>&1 || nft add chain inet wg-control eingang "{ type filter hook input priority filter - 5; policy accept; }"'`);
+  ensureL2Sperre();
   sh('nft flush chain inet wg-control eingang');
-  if (satz) sh(`nft add rule inet wg-control eingang iifname "${WG_INTERFACE}" ip saddr ${satz} udp dport ${VXLAN_PORT} accept`);
+  for (const p of peers) {
+    sh(`nft add rule inet wg-control eingang iifname "${WG_INTERFACE}" ip saddr ${p.assigned_ip} udp dport ${VXLAN_PORT} @th,96,24 { ${p.l2_vlans.join(', ')} } accept`);
+  }
   sh(`nft add rule inet wg-control eingang udp dport ${VXLAN_PORT} drop`);
+}
+function ensureL2Sperre() {
+  sh(`bash -c 'nft list chain inet wg-control eingang >/dev/null 2>&1 || { nft add chain inet wg-control eingang "{ type filter hook input priority filter - 5; policy accept; }" && nft add rule inet wg-control eingang udp dport ${VXLAN_PORT} drop; }'`);
 }
 
 // Welche Geraete stehen hinter welchem Sondergeraet? Aus den gelernten Eintraegen
@@ -412,6 +426,7 @@ function applyAll() {
   ensureWgUp();
   syncWgInterface();
   nftReady();
+  ensureL2Sperre();
   ensureMasqueradeRules();
   ensureVlanRoutingTables();
   clearAllPeerRules();
