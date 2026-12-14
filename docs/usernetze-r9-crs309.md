@@ -25,7 +25,7 @@ Pro Einheit `n` von Haus 9 (VLAN 99, 9 Einheiten); Entscheid Stefan 14.12.: Grö
 | Ebene | Wert | Beispiel 9.2OG.3 (`n` = 9) |
 |---|---|---|
 | Ausgang im Hausnetz | `100.64.99.<n·10>` | `100.64.99.90` |
-| Usernetz IPv4 | frei aus dem Pool `192.168.99.0/24`, `/24`–`/30` nach Antrag (wie heute, `allocateUserSubnet`) | z. B. `192.168.99.0/29` |
+| Usernetz IPv4 | immer in `192.168.99.0/24`, `/24`–`/30` nach Antrag. **Gleiches drittes Oktett für alle, Überschneidung zwischen Einheiten ist Absicht** (VRF trennt, Stefan 14.12.) | z. B. `192.168.99.0/29` |
 | Usernetz IPv6 | ein `/64` aus dem `/60` der CRS309 | `2a02:16a:1400:f090::/64` |
 | WireGuard | aus dem Hausblock, später | `.91` |
 
@@ -44,10 +44,13 @@ heute per PVE-Trunk zu CT 509 gehen.
 /ip address add address=<gateway>/<maske> interface=un-<vlan>
 /ip pool add name=un-<vlan> ranges=<dhcp_from>-<dhcp_to>
 /ip dhcp-server add name=un-<vlan> interface=un-<vlan> address-pool=un-<vlan> lease-time=12h
-/ip dhcp-server network add address=<netz>/<maske> gateway=<gateway> dns-server=<gateway>
-# Ausgang: Default im VRF zeigt auf die UDM in main, Rückweg in main ins VRF
+/ip dhcp-server network add address=<netz>/<maske> gateway=<gateway> dns-server=100.64.99.1
+# Ausgang: Default im VRF zeigt auf die UDM in main
 /ip route add routing-table=e<n> dst-address=0.0.0.0/0 gateway=100.64.99.1@main
-/ip route add dst-address=<netz>/<maske> gateway=un-<vlan>@e<n>
+# Rückweg: Usernetze verschiedener Einheiten überschneiden sich, darum keine
+# Route in main. Antworten kommen an .n0 an (pro Einheit eindeutig) und werden
+# vor dem Zurückübersetzen ins VRF der Einheit geschickt.
+/ip firewall mangle add chain=prerouting in-interface=<vlan99-interface> dst-address=100.64.99.<n·10> action=mark-routing new-routing-mark=e<n> passthrough=no
 # eigene Ausgangsadresse der Einheit
 /ip address add address=100.64.99.<n·10>/24 interface=<vlan99-interface>
 /ip firewall nat add chain=srcnat src-address=<netz>/<maske> action=src-nat to-addresses=100.64.99.<n·10>
@@ -60,9 +63,10 @@ Die UDM Rosenweg routet es statisch auf die CRS309-Adresse in VLAN 99
 RA/SLAAC auf `un-<vlan>`; damit sind höchstens 16 Usernetze möglich. Kein NAT.
 Eingehend nur `established,related`, wie die UDM es für IPv4 macht.
 
-DNS: Die CRS309 ist Forwarder (`/ip dns allow-remote-requests=yes`, nur aus
-den Usernetzen erlaubt), mit `ad.rosenweg4303.ch` → 100.64.2.30 als statischem
-Forward, wie heute in dnsmasq.
+DNS: Weil dieselbe Gateway-Adresse in mehreren VRFs vorkommt, ist die CRS309
+nicht DNS-Server. Die Usernetze bekommen die UDM (100.64.99.1); vorher prüfen,
+dass `ad.rosenweg4303.ch` dort zum DC (100.64.2.30) aufgelöst wird, wie heute
+per dnsmasq-Forward im CT.
 
 ### Kern-API
 
@@ -73,6 +77,7 @@ Kern-API dann mit der RouterOS-REST-API (`/rest/...`, HTTPS):
 | Schritt heute (LXC) | Schritt RouterOS |
 |---|---|
 | PVE-Trunk `net0` um VLAN ergänzen | VLAN auf sfp8 anlegen |
+| Subnetz: Kollision pro Router prüfen | Kollision nur innerhalb derselben Einheit prüfen (`allocateUserSubnet`) |
 | `POST /vlans` (Interface, dnsmasq, nft) | VRF, Adresse, Pool, DHCP, Routen, src-nat, IPv6, Firewall wie oben |
 | `DELETE /vlans/:id` | dieselben Einträge über ihren Kommentar finden und löschen |
 
