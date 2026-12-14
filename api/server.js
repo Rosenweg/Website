@@ -25034,13 +25034,13 @@ async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileI
   if (!entry) { entry = { port_idx: idx }; overrides.push(entry); }
 
   // MAC-Bindung (Port-Security)
-  // Weitere MACs kommen aus den Selbst-Reservierungen der Wohnung: an der Dose
-  // koennen mehrere Geraete haengen, ins Netz kommt nur, wer auf der Liste
-  // steht. Nur zusammen mit der Haupt-MAC -- ohne sie ist der Port offen, und
-  // eine Liste nur aus Reservierungen wuerde den Hauptanschluss aussperren.
-  if (mac && /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac)) {
-    const liste = [mac, ...(Array.isArray(zusatzMacs) ? zusatzMacs : [])]
-      .map(m => String(m || '').toLowerCase()).filter(m => /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(m));
+  // Die Liste besteht aus der (alten) Haupt-MAC und den Reservierungen, deren
+  // Geraet an dieser Dose steht (port_freigabe). Seit 14.12.2026 gibt es keine
+  // eigene Geraete-MAC mehr (Entscheid Stefan): sobald eine solche Reservierung
+  // besteht, ist der Port gesperrt; ohne jede ist er offen.
+  const liste = [mac, ...(Array.isArray(zusatzMacs) ? zusatzMacs : [])]
+    .map(m => String(m || '').toLowerCase()).filter(m => /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(m));
+  if (liste.length) {
     entry.port_security_enabled = true;
     entry.port_security_mac_address = [...new Set(liste)];
   } else {
@@ -25097,18 +25097,17 @@ async function unifiSetStaticDhcp(mac, fixedIp, networkconfId, name) {
 // des Ports). Ohne die Tabelle (frische DB) einfach keine.
 async function reservierteMacs(subscriberId) {
   try {
-    const r = await pool.query('SELECT LOWER(mac) AS mac FROM isp_adress_reservierungen WHERE subscriber_id = $1', [subscriberId]);
+    const r = await pool.query('SELECT LOWER(mac) AS mac FROM isp_adress_reservierungen WHERE subscriber_id = $1 AND port_freigabe', [subscriberId]);
     return r.rows.map(x => x.mac);
   } catch (e) { if (e.code === '42P01') return []; throw e; }
 }
 
-// Freigabeliste des eigenen Ports neu setzen (Haupt-MAC + Reservierungen).
-// Ohne Haupt-MAC ist der Port offen, dann ist nichts zu tun.
+// Freigabeliste des eigenen Ports neu setzen (Haupt-MAC + Reservierungen an
+// der Dose). Ohne jede MAC wird der Port offen.
 async function portFreigabeNachziehen(subscriberId) {
   const r = await pool.query('SELECT id, switch_name, switch_port, mac_dot1x, vlan, port_profile_id FROM isp_subscribers WHERE id = $1', [subscriberId]);
   const s = r.rows[0];
   if (!s || !s.switch_name || !s.switch_port) return { skipped: 'ohne_port' };
-  if (!s.mac_dot1x) return { skipped: 'port_offen' };
   await unifiSetPortConfig(s.switch_name, s.switch_port, {
     mac: s.mac_dot1x, vlan: s.vlan, portProfileId: s.port_profile_id, zusatzMacs: await reservierteMacs(s.id) });
   return { ok: true };
@@ -25347,10 +25346,13 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) 
     const apHaeuser = adressblock.apHaeuserAusGruppen(apGruppen);
     const client = stas.find(c => String(c.mac || '').toLowerCase() === mac);
     let amPort = adressblock.geraetAmAnschluss(sub, client, switchNamen, apHaeuser, block.haus);
+    // An die Dose gehoert nur, was per Kabel dort haengt (oder noch nicht
+    // gesehen wurde). WLAN-Geraete wuerden sonst die Dose sperren.
     if (!amPort.ok) {
       if (!technik) return [409, { error: amPort.grund }];
       amPort = { ok: true, weg: 'keiner' };   // Technik: Geraet steht woanders, keine Dosen-Freigabe
     }
+    const anDose = amPort.weg === 'port' && !(client && client.is_wired === false);
     const belegt = adressblock.belegtDurchAnderes(stas, users, ip, mac);
     if (belegt) return [409, { error: belegt }];
     const imDb = await pool.query(
@@ -25364,8 +25366,8 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) 
     // Erst in der DB sperren (UNIQUE ip), dann UniFi; scheitert UniFi, wird zurueckgenommen.
     try {
       const ins = await pool.query(
-        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von)
-         VALUES ($1,$2,$3,$4,$5) RETURNING id`, [id, ip, mac, bez, wer || null]);
+        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [id, ip, mac, bez, wer || null, anDose]);
       angelegt = ins.rows[0].id;
     } catch (e) {
       if (e.code === '23505') return [409, { error: 'Die Adresse ist schon reserviert' }];
@@ -25381,7 +25383,7 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) 
     }
     // Die Reservierung schaltet das Geraet an der Dose der Wohnung frei
     // (lib/adressblock.js geraetAmAnschluss, weg 'port').
-    if (amPort.weg === 'port') {
+    if (anDose) {
       try { await portFreigabeNachziehen(id); }
       catch (e) {
         console.warn('[isp] Port-Freigabe:', e.message);
@@ -25446,13 +25448,34 @@ async function fremdeUebernehmen(zeilen, sicht, eigene) {
   for (const z of zeilen) {
     const block = adressblock.blockBerechnen(z.haus, z.einheit_nr);
     const liste = eigene.get(z.id) || [];
-    const neu = adressblock.fremdeReservierungen(block, sicht && sicht.users, liste, z.mac);
     let geaendert = false;
-    for (const f of neu) {
+    // Alte Geraete-MAC (Feld entfaellt, Entscheid 14.12.2026): liegt ihre feste
+    // Adresse im Block, wird sie zur normalen Reservierung an der Dose.
+    if (block && z.mac && z.fixed_ip && block.adressen.some(a => !a.technik && a.ip === String(z.fixed_ip))
+        && !liste.some(e => String(e.ip) === String(z.fixed_ip))) {
       const r = await pool.query(
-        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von)
-         VALUES ($1, $2, $3, $4, 'unifi-uebernahme') ON CONFLICT (ip) DO NOTHING
-         RETURNING id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung`, [z.id, f.ip, f.mac, f.bezeichnung]);
+        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
+         VALUES ($1, $2, $3, 'Gerät an der Dose', 'geraete-mac-umzug', TRUE) ON CONFLICT (ip) DO NOTHING
+         RETURNING id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung`, [z.id, z.fixed_ip, z.mac]);
+      if (r.rows.length) {
+        await pool.query('UPDATE isp_subscribers SET mac_dot1x = NULL, fixed_ip = NULL, updated_at = NOW() WHERE id = $1', [z.id]);
+        liste.push(r.rows[0]); z.mac = null; z.fixed_ip = null; geaendert = true;
+        console.log(`[isp] Geraete-MAC von Anschluss ${z.id} als Reservierung ${r.rows[0].ip} uebernommen`);
+      }
+    }
+    const neu = adressblock.fremdeReservierungen(block, sicht && sicht.users, liste, z.mac);
+    // An der Dose nur, wenn UniFi das Geraet per Kabel genau an diesem Port sieht.
+    const switchNamen = new Map(((sicht && sicht.devices) || []).filter(d => d.mac)
+      .map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
+    for (const f of neu) {
+      const cl = ((sicht && sicht.clients) || []).find(c => String(c.mac || '').toLowerCase() === f.mac);
+      const anDose = !!(cl && cl.is_wired !== false && cl.sw_mac && z.switch_name && z.switch_port != null
+        && String(cl.sw_port) === String(z.switch_port)
+        && switchNamen.get(String(cl.sw_mac).toLowerCase()) === String(z.switch_name).trim().toLowerCase());
+      const r = await pool.query(
+        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
+         VALUES ($1, $2, $3, $4, 'unifi-uebernahme', $5) ON CONFLICT (ip) DO NOTHING
+         RETURNING id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung`, [z.id, f.ip, f.mac, f.bezeichnung, anDose]);
       if (r.rows.length) { liste.push(r.rows[0]); geaendert = true;
         console.log(`[isp] UniFi-Reservierung ${f.ip} (${f.mac}) an Anschluss ${z.id} uebernommen`); }
     }
@@ -33449,6 +33472,9 @@ async function initDB() {
         created_at TIMESTAMPTZ DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS idx_isp_adressres_sub ON isp_adress_reservierungen(subscriber_id);
+      -- Steht das Geraet an der Dose des Anschlusses? Nur dann kommt seine MAC
+      -- auf die Freigabeliste des Ports (und schaltet die Sperre ein).
+      ALTER TABLE isp_adress_reservierungen ADD COLUMN IF NOT EXISTS port_freigabe BOOLEAN NOT NULL DEFAULT TRUE;
 
       -- VPN-Konten pro User (Authentik-email-basiert).
       -- Backend kann WireGuard, Netbird, Tailscale o.ae. sein.
