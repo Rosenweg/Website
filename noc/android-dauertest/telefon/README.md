@@ -10,7 +10,7 @@ benutzt ihn nachts mit. Eingerichtet 5.12.2026. Im CT liegt dieser Ordner unter 
 
 `https://testtelefon.rosenweg4303.ch/` – nur im Hausnetz (Name nur im internen DNS, `ipAllowList`
 am Edge) und nur nach der Rosenweg-Anmeldung (Authentik-Anwendung `testtelefon`, Richtlinie
-`testtelefon-access`: `bewohner`, `technik`, `Präsident`). Alle Zuschauer sehen und bedienen
+`testtelefon-access`: nur `technik` und `Präsident`, Entscheid Stefan 13.12.2026). Alle Zuschauer sehen und bedienen
 **denselben** Schirm. Am Telefon selbst: „Mit Rosenweg-Konto anmelden“ (Karte und QR gehen am
 Emulator nicht). Nach dem Testen am Telefon wieder abmelden.
 
