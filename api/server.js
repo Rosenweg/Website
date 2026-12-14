@@ -47,6 +47,7 @@ const mailRelayMx = require('./lib/mail-relay-mx');
 const pmgRelaySync = require('./lib/pmg-relay-sync');
 const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
+const usernetzVrf = require('./lib/usernetz-vrf');
 const ispStoerung = require('./lib/isp-stoerung');
 const { taeglichUm } = require('./lib/tageszeit');
 const papierkorb = require('./lib/papierkorb');
@@ -27124,24 +27125,41 @@ function parseRequestedMask(s) {
   return v;
 }
 
-// Allokiert den nächsten freien Subnet-Block der vom User gewuenschten Groesse
-// aus dem Pool, ohne Konflikte mit anderen User-Subnets desselben Router-LXC.
-async function allocateUserSubnet(routerId, requestedMask, excludeRequestId = null) {
-  const rr = await pool.query('SELECT user_vlan_subnet_pool FROM isp_client_vlan_routers WHERE id = $1', [routerId]);
-  if (rr.rows.length === 0) throw new Error('Router-LXC nicht gefunden');
-  const poolCidr = String(rr.rows[0].user_vlan_subnet_pool || '');
-  const poolP = parseCidr(poolCidr);
-  if (!poolP) throw new Error('user_vlan_subnet_pool ungueltig: ' + poolCidr);
-  if (poolP.mask >= requestedMask) throw new Error(`Pool /${poolP.mask} kann kein /${requestedMask} liefern`);
-
-  const used = await pool.query(`
-    SELECT v.id, v.subnet_v4
+// Usernetze desselben Routers (approved/deployed) mit Wohnung (haus/einheit_nr),
+// fuer die Kollisionspruefung (lib/usernetz-vrf.js belegteSubnetze).
+async function routerUsernetze(routerId, excludeRequestId) {
+  const r = await pool.query(`
+    SELECT v.id, v.subnet_v4, w.haus, w.einheit_nr
       FROM isp_vlan_requests v
+      LEFT JOIN wohnungen w ON w.id = v.wohnung_id
      WHERE v.assigned_router_id = $1
        AND v.subnet_v4 IS NOT NULL
        AND v.status IN ('approved','deployed')
        ${excludeRequestId ? 'AND v.id <> $2' : ''}
   `, excludeRequestId ? [routerId, excludeRequestId] : [routerId]);
+  return r.rows;
+}
+
+// Allokiert den nächsten freien Subnet-Block der vom User gewuenschten Groesse
+// aus dem Pool. Hat der Antrag eine Einheit (VRF je Einheit, Entscheid Stefan
+// 14.12.2026), zaehlen nur Usernetze derselben Einheit; ohne Einheit alle
+// Usernetze desselben Router-LXC wie bisher.
+async function allocateUserSubnet(routerId, requestedMask, excludeRequestId = null) {
+  const rr = await pool.query('SELECT user_vlan_subnet_pool, client_vlan_id FROM isp_client_vlan_routers WHERE id = $1', [routerId]);
+  if (rr.rows.length === 0) throw new Error('Router-LXC nicht gefunden');
+  const poolCidr = String(rr.rows[0].user_vlan_subnet_pool || '');
+  const clientVlan = rr.rows[0].client_vlan_id;
+  const poolP = parseCidr(poolCidr);
+  if (!poolP) throw new Error('user_vlan_subnet_pool ungueltig: ' + poolCidr);
+  if (poolP.mask >= requestedMask) throw new Error(`Pool /${poolP.mask} kann kein /${requestedMask} liefern`);
+
+  let eigene = null;
+  if (excludeRequestId) {
+    const w = await pool.query(`SELECT w.haus, w.einheit_nr FROM isp_vlan_requests v
+      LEFT JOIN wohnungen w ON w.id = v.wohnung_id WHERE v.id = $1`, [excludeRequestId]);
+    eigene = usernetzVrf.usernetzEinheit(w.rows[0], clientVlan);
+  }
+  const used = { rows: usernetzVrf.belegteSubnetze(await routerUsernetze(routerId, excludeRequestId), eigene, clientVlan) };
 
   const ipToNum = ip => ip.split('.').reduce((n, o) => (n << 8) + (+o), 0) >>> 0;
   const numToIp = n => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff].join('.');
@@ -27453,18 +27471,22 @@ async function pveProvisionRouterLxc(v, router) {
   // 2) Router-LXC API anfunken: legt ip-link / dnsmasq.d / nft-Regeln idempotent an.
   //    Router-API antwortet entweder mit applied:false (Idempotenz-Hit) oder
   //    {job_id, status:'pending'}. In letzterem Fall pollen wir bis done/failed.
+  // Mit Einheit (Wohnung hat haus/einheit_nr im Hausnetz dieses Routers): VRF
+  // je Einheit, Ausgang ueber deren .n0 (lib/usernetz-vrf.js). Sonst Altbestand.
+  const einheit = usernetzVrf.usernetzEinheit({ haus: v.wohnung_haus, einheit_nr: v.wohnung_einheit_nr }, router.client_vlan_id);
   const initial = await routerApiCall(router.lxc_id, 'POST', '/vlans', {
     vlan: userVlan,
     gateway: v.dhcp_gateway,
     mask: cidr.mask,
     dhcp_from: v.dhcp_range_from,
     dhcp_to: v.dhcp_range_to,
+    ...(einheit ? { einheit: einheit.einheit, ausgang: einheit.ausgang } : {}),
   });
   let result = initial;
   if (initial.job_id) {
     result = await pollRouterJob(router.lxc_id, initial.job_id);
   }
-  return { node: ct.node, lxc_id: router.lxc_id, user_vlan: userVlan, router_api: result };
+  return { node: ct.node, lxc_id: router.lxc_id, user_vlan: userVlan, einheit: einheit ? einheit.einheit : null, router_api: result };
 }
 
 // Poll Router-LXC job until done/failed. Default-Timeout 90s: jeder einzelne
@@ -27484,91 +27506,30 @@ async function pollRouterJob(lxcId, jobId, { timeoutMs = 90_000, intervalMs = 15
   throw new Error(`router-job ${jobId} timeout nach ${timeoutMs}ms`);
 }
 
-// Bash-Skript für manuelles Provisioning auf dem Router-LXC.
+// Bash-Skript für manuelles Provisioning auf dem Router-LXC (lib/usernetz-vrf.js).
 // Wird vom Admin auf einem PVE-Host ausgefuehrt (er hat root + pct).
+// Das Hausnetz liegt ungetaggt auf eth0 (nicht eth0.<client_vlan>).
 function buildRouterLxcProvisionScript(v, router) {
   // Das Skript laeuft als root auf einem PVE-Host: jeden Wert, der hineinkommt,
   // nochmals streng pruefen (auch Altbestand aus der Zeit vor der Eingabepruefung).
   // Ungueltiges wird zu einem Platzhalter, an dem das Skript sichtbar scheitert.
-  const nurIp = (x) => (x && ipv4Streng(x) ? String(x) : '');
+  const nurIp = (x) => (x && ipv4Streng(x) ? String(x) : '<IP_UNGUELTIG>');
   const nurZahl = (x, ph) => (Number.isInteger(Number(x)) && x !== null && x !== '' ? String(Number(x)) : ph);
-  v = { ...v,
-    gewuenschter_name: String(v.gewuenschter_name || '').replace(/[^A-Za-z0-9 ._-]/g, '').slice(0, 32),
-    subnet_v4: v.subnet_v4 && cidrStreng(v.subnet_v4) ? String(v.subnet_v4) : '<SUBNET_UNGUELTIG>',
-    dhcp_gateway: nurIp(v.dhcp_gateway), dhcp_range_from: nurIp(v.dhcp_range_from), dhcp_range_to: nurIp(v.dhcp_range_to),
-    vlan_id: nurZahl(v.vlan_id, ''), id: nurZahl(v.id, '?') };
-  router = router ? { ...router, lxc_id: nurZahl(router.lxc_id, ''), client_vlan_id: nurZahl(router.client_vlan_id, '') } : router;
-  const cidr = parseCidr(v.subnet_v4);
-  const mask = cidr ? cidr.mask : 28;
-  const gw = v.dhcp_gateway || (cidr ? cidr.first_host : '');
-  const dhcpFrom = v.dhcp_range_from || '';
-  const dhcpTo = v.dhcp_range_to || '';
-  const lxcId = router?.lxc_id || '<LXC>';
-  const userVlan = v.vlan_id || '<VLAN>';
-  const clientVlan = router?.client_vlan_id || '<CLIENT_VLAN>';
-  const clientIf = `eth0.${clientVlan}`;
-  const userIf = `eth0.${userVlan}`;
-  return `#!/usr/bin/env bash
-# Provisioning für Netzwerk-Antrag #${v.id} (${v.gewuenschter_name || ''})
-#   User-VLAN:    ${userVlan}
-#   Subnet:       ${v.subnet_v4}
-#   Gateway:      ${gw}/${mask}
-#   DHCP-Range:   ${dhcpFrom} - ${dhcpTo}
-#   Router-LXC:   ${lxcId}  (Client-VLAN ${clientVlan})
-#
-# Auf einem PVE-Host ausführen wo CT ${lxcId} laeuft:
-#   ssh root@pveN  bash <(curl -s ...)   oder copy/paste.
-
-set -euo pipefail
-LXC=${lxcId}
-USER_VLAN=${userVlan}
-USER_IF=${userIf}
-USER_NET=${v.subnet_v4}
-USER_GW=${gw}
-MASK=${mask}
-DHCP_FROM=${dhcpFrom}
-DHCP_TO=${dhcpTo}
-CLIENT_VLAN=${clientVlan}
-CLIENT_IF=${clientIf}
-
-# 1. VLAN-Subinterface auf eth0 (sollte VLAN-aware sein)
-pct exec $LXC -- bash -c "
-  ip link show $USER_IF >/dev/null 2>&1 || ip link add link eth0 name $USER_IF type vlan id $USER_VLAN
-  ip link set $USER_IF up
-  ip addr replace \\\$USER_GW/$MASK dev $USER_IF
-" 2>&1 | sed 's/^/  /'
-
-# 2. dnsmasq-Config für dieses User-VLAN
-pct exec $LXC -- bash -c "
-  mkdir -p /etc/dnsmasq.d
-  cat > /etc/dnsmasq.d/vlan-$USER_VLAN.conf <<EOF
-interface=$USER_IF
-bind-interfaces
-dhcp-range=$DHCP_FROM,$DHCP_TO,12h
-dhcp-option=tag:$USER_IF,3,$USER_GW
-dhcp-option=tag:$USER_IF,6,1.1.1.1,1.0.0.1
-EOF
-  systemctl restart dnsmasq
-" 2>&1 | sed 's/^/  /'
-
-# 3. nftables: Isolation + Internet via Client-VLAN
-pct exec $LXC -- bash -c "
-  nft add table inet rosenweg 2>/dev/null || true
-  nft add chain inet rosenweg forward '{ type filter hook forward priority 0; policy drop; }' 2>/dev/null || true
-  nft add chain inet rosenweg nat_post '{ type nat hook postrouting priority 100; }' 2>/dev/null || true
-
-  # Forward: User-VLAN <-> Client-VLAN (Richtung Uplink) erlauben
-  nft add rule inet rosenweg forward iifname \\\"$USER_IF\\\" oifname \\\"$CLIENT_IF\\\" accept
-  nft add rule inet rosenweg forward iifname \\\"$CLIENT_IF\\\" oifname \\\"$USER_IF\\\" ct state established,related accept
-
-  # MASQUERADE Richtung Client-VLAN
-  nft add rule inet rosenweg nat_post oifname \\\"$CLIENT_IF\\\" masquerade
-" 2>&1 | sed 's/^/  /'
-
-echo
-echo \"[OK] VLAN $USER_VLAN auf CT \$LXC eingerichtet.\"
-echo \"     Teste DHCP von einem Gerät im VLAN $USER_VLAN.\"
-`;
+  const subnet = v.subnet_v4 && cidrStreng(v.subnet_v4) ? String(v.subnet_v4) : '<SUBNET_UNGUELTIG>';
+  const cidr = parseCidr(subnet);
+  const e = usernetzVrf.usernetzEinheit({ haus: v.wohnung_haus, einheit_nr: v.wohnung_einheit_nr }, router && router.client_vlan_id);
+  return usernetzVrf.routerLxcSkript({
+    id: nurZahl(v.id, '?'),
+    name: String(v.gewuenschter_name || '').replace(/[^A-Za-z0-9 ._-]/g, '').slice(0, 32),
+    vlan: nurZahl(v.vlan_id, '<VLAN>'),
+    subnet,
+    mask: cidr ? cidr.mask : 28,
+    gateway: v.dhcp_gateway ? nurIp(v.dhcp_gateway) : (cidr ? cidr.first_host : '<IP_UNGUELTIG>'),
+    dhcp_from: nurIp(v.dhcp_range_from),
+    dhcp_to: nurIp(v.dhcp_range_to),
+    lxc: nurZahl(router && router.lxc_id, '<LXC>'),
+    ...(e ? { einheit: e.einheit, ausgang: e.ausgang } : {}),
+  });
 }
 
 // Vorschau ohne tatsaechlich zu provisionieren.
@@ -27578,9 +27539,11 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
     const id = parseInt(req.params.id, 10);
     const ex = await pool.query(`
       SELECT v.*, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id,
-             cr.bezeichnung AS router_bezeichnung, cr.mgmt_ip AS router_mgmt_ip
+             cr.bezeichnung AS router_bezeichnung, cr.mgmt_ip AS router_mgmt_ip,
+             w.haus AS wohnung_haus, w.einheit_nr AS wohnung_einheit_nr
         FROM isp_vlan_requests v
         LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
+        LEFT JOIN wohnungen w ON w.id = v.wohnung_id
         WHERE v.id = $1`, [id]);
     if (ex.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const v = ex.rows[0];
@@ -27613,9 +27576,11 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
 async function runProvisioning(id) {
   const ex = await pool.query(`
     SELECT v.*, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id,
-           cr.bezeichnung AS router_bezeichnung
+           cr.bezeichnung AS router_bezeichnung,
+           w.haus AS wohnung_haus, w.einheit_nr AS wohnung_einheit_nr
       FROM isp_vlan_requests v
       LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
+      LEFT JOIN wohnungen w ON w.id = v.wohnung_id
       WHERE v.id = $1`, [id]);
   if (ex.rows.length === 0) throw new Error('Nicht gefunden');
   const v = ex.rows[0];
@@ -27666,10 +27631,22 @@ async function runProvisioning(id) {
   //    Fallback: wenn API nicht erreichbar, Script generieren das der Admin
   //    auf dem passenden PVE-Host laufen lassen kann.
   let script = null;
-  if (v.kind === 'subnet' && router && unifiNetId) {
+  // Ueberschneidung pruefen (auch bei von Hand gesetztem subnet_v4): mit Einheit
+  // nur gegen Usernetze derselben Einheit, sonst gegen alle des Routers.
+  let kollision = null;
+  if (v.kind === 'subnet' && router && v.subnet_v4) {
+    const eigene = usernetzVrf.usernetzEinheit({ haus: v.wohnung_haus, einheit_nr: v.wohnung_einheit_nr }, router.client_vlan_id);
+    kollision = usernetzVrf.subnetzKollision(String(v.subnet_v4), await routerUsernetze(v.assigned_router_id, v.id), eigene, router.client_vlan_id);
+    if (kollision) {
+      result.errors.push({ step: 'subnetz_kollision', error: `Subnetz ${v.subnet_v4} überschneidet ${kollision.subnet_v4} von Antrag #${kollision.id}${eigene ? ' (gleiche Einheit)' : ' (gleicher Router)'}` });
+    }
+  }
+  if (kollision) {
+    // nichts auf dem Router anlegen
+  } else if (v.kind === 'subnet' && router && unifiNetId) {
     try {
       const rlxc = await pveProvisionRouterLxc(v, router);
-      result.steps.push({ step: 'router_lxc', ok: true, node: rlxc.node, lxc_id: rlxc.lxc_id });
+      result.steps.push({ step: 'router_lxc', ok: true, node: rlxc.node, lxc_id: rlxc.lxc_id, einheit: rlxc.einheit });
     } catch (err) {
       result.errors.push({ step: 'router_lxc', error: err.message });
       // Fallback-Script für manuelle Ausführung

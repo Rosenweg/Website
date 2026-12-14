@@ -77,6 +77,40 @@ Gilt für `frontends-lxc/nginx/{website,stweg,isp,pwa}.conf`:
 | Passwortmanager | CT 152 / .65 | passwort.rosenweg4303.ch (OIDC `passwort`, öffentlicher Client mit PKCE) |
 | PBX | CT 220 / .55 (pve3) | pbx.rosenweg4303.ch |
 
+## Usernetz-Router (CT 500–518, `router-api`)
+
+Je Haus ein CT: `eth0` = Hausnetz ungetaggt (z. B. 100.64.99.9/24, Gateway
+100.64.99.1), Usernetze als `eth0.<vlan>`, Steuerung über `router-api/server.js`
+(Kern-API: `pveProvisionRouterLxc`). UniFi gibt die Usernetz-VLANs nur als
+`vlan-only` aus; Routing, DHCP, NAT und VRF macht allein der CT.
+
+- **Ohne Einheit** (Altbestand): Haupttabelle, dnsmasq (DHCP + DNS auf dem
+  Gateway), `masquerade` auf die eigene `.9`.
+- **Mit Einheit** `n` (Wohnung hat `haus`/`einheit_nr`, Entscheid Stefan
+  14.12.2026): eigenes VRF `vrf-e<n>` (Tabelle `1000+n`), damit Usernetze
+  verschiedener Einheiten sich überschneiden dürfen. Kollision prüft die
+  Kern-API nur noch innerhalb derselben Einheit.
+  - Hinweg: VRF-Tabelle `default via <Haus-Gateway> dev eth0 onlink`, `snat` auf
+    die `.n0` der Einheit. Die `.n0` ist nur Zusatzadresse auf `eth0`
+    (`noprefixroute`); die `.9` bleibt primär und Quelle des CT.
+  - Rückweg (nft-Tabelle `inet rosenweg`): `raw_pre` setzt `ct zone n` (Eingang
+    `eth0.<vlan>` bzw. Ziel `.n0`), Conntrack findet die Verbindung in Zone `n`,
+    `mangle_pre` setzt `meta mark n`, `nat_pre` übersetzt zurück, `ip rule pref
+    900+n fwmark n lookup 1000+n` führt ins VRF. `raw_out` hält Antworten des CT
+    von `.n0` in derselben Zone.
+  - DHCP: je VLAN eine eigene dnsmasq-Instanz `dnsmasq-usernetz@<vlan>` nur für
+    DHCP (`port=0`, an `eth0.<vlan>` gebunden). DNS (Option 6) ist das
+    Haus-Gateway. Der Haupt-dnsmasq kann im VRF nicht lauschen, weil dieselbe
+    Gateway-Adresse in mehreren VRFs vorkommt.
+  - Regeln tragen Kommentare `un-<vlan>-…` (je VLAN) und `e<n>-…` (je Einheit).
+    `DELETE /vlans/<vlan>` räumt VRF, `.n0`, `ip rule` und Einheit-Regeln erst ab,
+    wenn kein VLAN der Einheit mehr übrig ist.
+- Zustand je VLAN in `/etc/rosenweg-router-api/vlans/<vlan>.json`; beim Start
+  stellt `router-api` alles wieder her.
+- Beim Ausrollen prüfen: Modul `vrf` auf allen PVE-Hosts geladen
+  (`/etc/modules-load.d`), `.n0` in UniFi frei, PVE-Firewall/IP-Filter auf `net0`
+  lässt die `.n0` zu, UDM löst `ad.rosenweg4303.ch` zum DC auf.
+
 ## Entfernt
 - **NetBox** (`netbox.rosenweg4303.ch`) — Stack am 2026-06-19 entfernt (Crash-Loop → Ceph-Stall). Kachel in `netzwerk.html` + DNS + PVE-Token `netbox@pam!collector` noch aufzuräumen.
 
