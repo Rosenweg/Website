@@ -24,6 +24,28 @@
 //   ROUTEROS_TIMEOUT_MS = Zeitlimit pro Anfrage (Default 8000).
 // Ohne ROUTEROS_SWITCHES ist alles still aus: leere Liste, kein Fehler.
 //
+// MAC-Sperre (wie die UniFi-Port-Sperre): verlangt der Anschluss MACs, dürfen
+// über die eigenen VLAN-Interfaces des Ports nur Frames mit diesen Quell-MACs
+// in die Bridge. Umsetzung mit /interface/bridge/filter, je VLAN-Interface und
+// Kette (forward = durch die Bridge, input = an den Switch selbst, z. B.
+// 100.64.99.2 auf RW9-Clients):
+//   in-interface=<vlan-if> src-mac-address=<mac> action=accept   (je MAC)
+//   in-interface=<vlan-if> action=drop
+// alle mit Kommentar «rosenweg: MAC-Sperre <port>». DHCP, ARP, IPv6-ND des
+// Geräts laufen weiter, weil seine Frames die erlaubte Quell-MAC tragen.
+// Warum Bridge-Filter greifen (geprüft auf der CRS309, RouterOS 7.22): die
+// VLAN-Interfaces der Wohnungsports hängen als Bridge-Ports ohne HW-Offload
+// in den Bridges (kein H-Flag, vlan-filtering=no), werden also von der CPU
+// gebridged und laufen durch die Bridge-Firewall. Nebenwirkung: sobald es
+// irgendeine Bridge-Filterregel gibt, schaltet RouterOS den Bridge-Fast-Path
+// global ab (mehr CPU-Last). Deshalb gibt es Regeln nur, solange ein
+// Anschluss wirklich MACs verlangt.
+// Reihenfolge: neue accept-Regeln kommen per place-before direkt vor den
+// eigenen drop des gleichen Interfaces/der gleichen Kette, sonst ans Ende;
+// fremde Regeln (juro:, Handarbeit) werden nie verschoben oder geändert.
+// Bei einem neuen VLAN-Interface stehen die Regeln, bevor es in die Bridge
+// kommt; beim Entfernen gehen sie erst, wenn es nicht mehr in der Bridge ist.
+//
 // Alle Einträge, die die Kern-API anlegt, tragen den Kommentar «rosenweg: ...».
 // Nur solche Einträge werden geändert oder gelöscht. Einträge mit «juro:»
 // (Stefan/Juro) und Handarbeit ohne Präfix werden nie angefasst.
@@ -164,6 +186,30 @@ function vlanListe(vlans) {
   return out;
 }
 
+// MAC-Liste normalisieren (AA:BB:CC:DD:EE:FF); Ungültiges wirft (fail-closed).
+function macListe(macs) {
+  const roh = macs == null ? [] : (Array.isArray(macs) ? macs : [macs]);
+  const out = [];
+  for (const m of roh) {
+    if (m == null || m === '') continue;
+    const n = String(m).trim().toUpperCase().replace(/-/g, ':');
+    if (!/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(n)) throw new RouterosFehler(`MAC "${m}" ungültig`);
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+// src-mac-address einer Filterregel -> MAC oder null. RouterOS kann sie als
+// «MAC/MASKE» liefern; nur die volle Maske gilt als genau diese MAC.
+function regelMac(f) {
+  const roh = String((f && f['src-mac-address']) || '').trim().toUpperCase();
+  if (!roh) return null;
+  const [mac, maske] = roh.split('/');
+  if (maske && maske !== 'FF:FF:FF:FF:FF:FF') return '?';
+  return mac;
+}
+const SPERR_KETTEN = ['forward', 'input'];
+const sperrKommentar = port => `${KOMMENTAR_PREFIX} MAC-Sperre ${port}`;
+
 function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
   const konfig = () => (switches ? switches : konfigurationLesen(env));
 
@@ -176,15 +222,30 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
   const get = async (sw, pfad) => (await api(sw, 'GET', pfad)) || [];
   const id = x => encodeURIComponent(x['.id']);
 
+  // Schreibende Abläufe pro Switch nacheinander: zwei gleichzeitige Aufrufe
+  // (Anschluss speichern + Reservierung) würden sonst Soll/Ist gegen einen
+  // veralteten Stand rechnen und Filterregeln doppelt oder falsch einreihen.
+  const ketten = new Map();
+  function seriell(name, fn) {
+    const vorher = ketten.get(name) || Promise.resolve();
+    const lauf = vorher.catch(() => {}).then(fn);
+    const ende = lauf.catch(() => {});
+    ketten.set(name, ende);
+    ende.then(() => { if (ketten.get(name) === ende) ketten.delete(name); });
+    return lauf;
+  }
+
   function istRouterosSwitch(name) {
     return !!name && konfig().some(s => s.name === name);
   }
 
-  // Momentaufnahme: Ethernet, VLAN-Interfaces, Bridges, Bridge-Ports
+  // Momentaufnahme: Ethernet, VLAN-Interfaces, Bridges, Bridge-Ports,
+  // Bridge-Filter (Reihenfolge wie auf dem Gerät)
   async function lesen(sw) {
-    const [eth, vlan, bridges, bports] = await Promise.all([
+    const [eth, vlan, bridges, bports, filter] = await Promise.all([
       get(sw, '/interface/ethernet'), get(sw, '/interface/vlan'),
       get(sw, '/interface/bridge'), get(sw, '/interface/bridge/port'),
+      get(sw, '/interface/bridge/filter'),
     ]);
     const bport = name => bports.find(b => b.interface === name && !istWahr(b.dynamic));
     // Netz-Bridges: VLAN-Interface auf dem Uplink -> seine Bridge
@@ -194,7 +255,7 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
       const bp = bport(v.name);
       if (bp) netze.set(Number(v['vlan-id']), bp.bridge);
     }
-    return { eth, vlan, bridges, bports, bport, netze };
+    return { eth, vlan, bridges, bports, bport, netze, filter };
   }
 
   function portVlans(z, port) {
@@ -207,6 +268,15 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
     });
   }
 
+  // Eigene Sperrregeln eines Ports (nur unser Kommentar, keine dynamischen)
+  const eigeneSperre = (z, port) => z.filter.filter(f => f.comment === sperrKommentar(port) && !istWahr(f.dynamic));
+  // Freigegebene MACs laut Gerät (nur wirksame accept-Regeln), sonst null
+  function sperrMacs(z, port) {
+    const eigen = eigeneSperre(z, port).filter(f => !istWahr(f.disabled));
+    if (!eigen.some(f => f.action === 'drop')) return null;
+    return [...new Set(eigen.filter(f => f.action === 'accept').map(regelMac).filter(m => m && m !== '?'))].sort();
+  }
+
   function portInfo(z, sw, e) {
     return {
       idx: e.name, // Port-Kennung für isp-admin / isp_subscribers.switch_port
@@ -216,6 +286,7 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
       speed: e.speed || null,
       uplink: e.name === sw.uplink,
       vlans: portVlans(z, e.name),
+      mac_sperre: sperrMacs(z, e.name),
     };
   }
 
@@ -258,10 +329,18 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
   // Fremde Einträge (juro:, Handarbeit) bleiben; kollidieren sie mit einem
   // verlangten Netz, ist das ein Fehler. Alles wird vor der ersten Änderung
   // geprüft (fail-closed).
-  async function portVlanSetzen(switchName, port, vlans) {
+  // macs (opts.macs): Freigabeliste des Ports (MAC-Sperre, s. oben). Leer =
+  // Port offen, eigene Sperrregeln des Ports werden entfernt; ohne VLANs gibt
+  // es ohnehin nichts zu sperren.
+  async function portVlanSetzen(switchName, port, vlans, opts = {}) {
     const sw = switchFinden(switchName);
+    return seriell(sw.name, () => portVlanSetzenJetzt(sw, port, vlans, opts));
+  }
+  async function portVlanSetzenJetzt(sw, port, vlans, { macs } = {}) {
     if (!port) throw new RouterosFehler('Port fehlt');
     const ziel = vlanListe(vlans);
+    const verlangt = macListe(macs); // auch ohne VLANs prüfen (fail-closed)
+    const freigabe = ziel.length ? verlangt : [];
     if (port === sw.uplink) throw new RouterosFehler(`Port "${port}" ist der Uplink von ${sw.name}`);
     const z = await lesen(sw);
     if (!z.eth.some(e => e.name === port)) throw new RouterosFehler(`Port "${port}" auf ${sw.name} nicht gefunden`);
@@ -288,12 +367,61 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
     }
 
     const schritte = [];
+    const kommentarSperre = sperrKommentar(port);
+    const fliste = z.filter.slice(); // lokale Kopie, Reihenfolge wie Gerät
+    const behalten = new Set();
+    const filterNeu = async body => {
+      const r = await api(sw, 'PUT', '/interface/bridge/filter', body);
+      if (!r || !r['.id']) throw new RouterosFehler(`RouterOS ${sw.name}: Filterregel ohne .id zurück`);
+      return r['.id'];
+    };
+    const filterWeg = async f => {
+      await api(sw, 'DELETE', `/interface/bridge/filter/${id(f)}`);
+      const i = fliste.indexOf(f); if (i >= 0) fliste.splice(i, 1);
+    };
+    // Sperrregeln für ein VLAN-Interface auf Soll bringen (nur hinzufügen;
+    // Überzähliges räumt Schritt 3 weg, damit nie eine Lücke entsteht).
+    const sperreSetzen = async iface => {
+      for (const kette of SPERR_KETTEN) {
+        const eigen = fliste.filter(f => f.comment === kommentarSperre && !istWahr(f.dynamic) && !istWahr(f.disabled)
+          && f.chain === kette && f['in-interface'] === iface);
+        const drop = eigen.find(f => f.action === 'drop' && !regelMac(f));
+        const vorDrop = drop ? eigen.slice(0, eigen.indexOf(drop)) : eigen;
+        for (const mac of freigabe) {
+          const da = vorDrop.find(f => f.action === 'accept' && regelMac(f) === mac && !behalten.has(f['.id']));
+          if (da) { behalten.add(da['.id']); continue; }
+          const neu = { chain: kette, 'in-interface': iface, 'src-mac-address': mac, action: 'accept', comment: kommentarSperre };
+          const eintrag = { ...neu, '.id': await filterNeu(drop ? { ...neu, 'place-before': drop['.id'] } : neu) };
+          fliste.splice(drop ? fliste.indexOf(drop) : fliste.length, 0, eintrag);
+          behalten.add(eintrag['.id']);
+          schritte.push(`sperre_${iface}_${kette}_${mac}`);
+        }
+        if (drop) { behalten.add(drop['.id']); continue; }
+        const neu = { chain: kette, 'in-interface': iface, action: 'drop', comment: kommentarSperre };
+        const dropId = await filterNeu(neu);
+        fliste.push({ ...neu, '.id': dropId });
+        behalten.add(dropId);
+        schritte.push(`sperre_${iface}_${kette}_drop`);
+      }
+    };
+    // Eigene Sperrregeln entfernen, die nicht behalten werden (nur für iface,
+    // wenn angegeben). drop zuerst, damit erlaubte Geräte nie kurz gesperrt sind.
+    const sperreAufraeumen = async iface => {
+      const weg = fliste.filter(f => f.comment === kommentarSperre && !istWahr(f.dynamic) && !behalten.has(f['.id'])
+        && (iface == null || f['in-interface'] === iface));
+      weg.sort((a, b) => (a.action === 'drop' ? 0 : 1) - (b.action === 'drop' ? 0 : 1));
+      for (const f of weg) await filterWeg(f);
+      if (weg.length) schritte.push(`sperre_entfernt_${iface || port}_${weg.length}`);
+    };
+
     // 1. eigene VLAN-Interfaces für nicht mehr verlangte Netze entfernen
+    // (erst aus der Bridge, dann Sperrregeln, dann das Interface)
     for (const v of vorhanden) {
       if (!istUnser(v) || ziel.includes(Number(v['vlan-id']))) continue;
       for (const bp of z.bports.filter(b => b.interface === v.name && !istWahr(b.dynamic))) {
         await api(sw, 'DELETE', `/interface/bridge/port/${id(bp)}`);
       }
+      await sperreAufraeumen(v.name);
       await api(sw, 'DELETE', `/interface/vlan/${id(v)}`);
       schritte.push(`entfernt_${v.name}`);
     }
@@ -307,6 +435,8 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
         await api(sw, 'PUT', '/interface/vlan', { name, interface: port, 'vlan-id': String(p.vlan), comment: kommentar });
         schritte.push(`angelegt_${name}`);
       }
+      // Sperre steht, bevor das Interface (neu) in die Bridge kommt
+      if (freigabe.length) await sperreSetzen(name);
       const bp = v && z.bport(name);
       if (!bp) {
         await api(sw, 'PUT', '/interface/bridge/port', { bridge: p.bridge, interface: name, comment: kommentar });
@@ -316,7 +446,15 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
         schritte.push(`bridge_${name}_${p.bridge}`);
       }
     }
-    return { ok: true, switch: sw.name, port, vlans: ziel, schritte };
+    // 3. überzählige eigene Sperrregeln weg (alte MACs, alte Interfaces,
+    // Doppelte, falsch eingereihte; ohne MACs alle des Ports)
+    await sperreAufraeumen(null);
+
+    const ifaces = plan.map(p => (vorhanden.find(x => Number(x['vlan-id']) === p.vlan) || p).name);
+    return {
+      ok: true, switch: sw.name, port, vlans: ziel, schritte,
+      mac_sperre: { aktiv: freigabe.length > 0, macs: freigabe, interfaces: freigabe.length ? ifaces : [] },
+    };
   }
 
   return {
@@ -337,4 +475,5 @@ module.exports = {
   KOMMENTAR_PREFIX,
   einheitAusPort,
   vlanListe,
+  macListe,
 };

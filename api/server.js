@@ -25224,16 +25224,19 @@ async function routerosVlansFuerAnschluss({ vlan, portProfileId, gastnetz } = {}
 // Port-Konfiguration je nach Switch-Art. RouterOS (MikroTik, ROUTEROS_SWITCHES):
 // je verlangtem VLAN ein VLAN-Interface auf dem Port in der Bridge des Netzes;
 // ohne VLAN wird der Port freigegeben = alle eigenen VLAN-Interfaces weg (tot,
-// nicht offen). Eine verlangte MAC-Sperre kann RouterOS hier noch nicht und
-// wird als Fehler gemeldet (fehler), damit der Anschluss nicht sauber gilt.
+// nicht offen). MACs (Haupt-MAC + Reservierungen an der Dose) werden wie bei
+// UniFi zur MAC-Sperre: Bridge-Filter lassen nur diese Quell-MACs vom Port in
+// die Bridge (lib/routeros.js). Ohne MACs ist der Port offen. Schlaegt das
+// Setzen fehl, wirft portVlanSetzen; fehler kommt nur, wenn die verlangte
+// Sperre laut Rueckgabe trotzdem nicht steht.
 async function switchPortSetzen(switchName, port, opts = {}) {
   if (!switchName || !port) return { skipped: 'no_switch_or_port' };
   if (routerosLib.istRouterosSwitch(switchName)) {
     const vlans = await routerosVlansFuerAnschluss(opts);
-    const r = await routerosLib.portVlanSetzen(switchName, String(port), vlans);
     const macs = [opts.mac, ...(Array.isArray(opts.zusatzMacs) ? opts.zusatzMacs : [])].filter(Boolean);
-    if (vlans.length && macs.length) {
-      return { ...r, fehler: 'MAC-Sperre auf RouterOS nicht umgesetzt (mac_sperre_routeros)' };
+    const r = await routerosLib.portVlanSetzen(switchName, String(port), vlans, { macs });
+    if (vlans.length && macs.length && !(r && r.mac_sperre && r.mac_sperre.aktiv)) {
+      return { ...r, fehler: 'MAC-Sperre auf RouterOS nicht gesetzt (mac_sperre_routeros)' };
     }
     return r;
   }
@@ -25278,8 +25281,8 @@ async function portFreigabeNachziehen(subscriberId) {
   if (!s || !s.switch_name || !s.switch_port) return { skipped: 'ohne_port' };
   const r2 = await switchPortSetzen(s.switch_name, s.switch_port, {
     mac: s.mac_dot1x, vlan: s.vlan, portProfileId: s.port_profile_id, zusatzMacs: await reservierteMacs(s.id), gastnetz: !!s.gastnetz });
-  // RouterOS kennt (noch) keine MAC-Freigabeliste: VLANs sind gesetzt, die
-  // Sperre fehlt. Laut melden, aber Reservierungen nicht daran scheitern lassen.
+  // fehler: VLANs sind gesetzt, die verlangte Sperre aber nicht (sollte nicht
+  // vorkommen). Laut melden, aber Reservierungen nicht daran scheitern lassen.
   if (r2 && r2.fehler) { console.warn(`[isp] Anschluss ${s.id}: ${r2.fehler}`); return { ok: true, warnung: r2.fehler }; }
   return { ok: true };
 }
