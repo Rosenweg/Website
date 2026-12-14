@@ -403,3 +403,30 @@ test('Grenzen: Anmeldeversuche je Absender sind begrenzt', async () => {
     assert.equal(letzter.status, 429);
   } finally { await a.zu(); }
 });
+
+test('IPv6-Präfix von VLAN 9 aus UniFi-Clients und Reservierungs-MAC', () => {
+  assert.equal(ap.praefix64('2a02:16a:1400:12:abcd::5'), '2a02:16a:1400:12::');
+  assert.equal(ap.praefix64('2A02:016a:1400:0012:1:2:3:4'), '2a02:16a:1400:12::');
+  assert.equal(ap.praefix64('2a02:16a::1'), '2a02:16a:0:0::');
+  assert.equal(ap.praefix64('fe80::1'), null);
+  assert.equal(ap.praefix64('fd00::1'), null);
+  assert.equal(ap.praefix64('kaputt'), null);
+  const sta = [
+    { ip: '100.64.9.20', mac: 'aa:aa:aa:aa:aa:01', ipv6_addresses: ['2a02:16a:1400:12::20', '2a02:16a:1400:12:1::9', 'fe80::1'] },
+    { ip: '100.64.9.21', mac: 'aa:aa:aa:aa:aa:02', ipv6_addresses: ['2a02:16a:1400:12::21'] },
+    { ip: '100.64.10.5', mac: 'aa:aa:aa:aa:aa:03', ipv6_addresses: ['2a02:16a:1400:99::5', '2a02:16a:1400:99::6'] },
+    { ip: '100.64.9.150', mac: 'bb:bb:bb:bb:bb:01', ipv6_addresses: ['2a02:16a:1400:13::1'] },
+  ];
+  assert.equal(ap.praefix6AusClients(sta), '2a02:16a:1400:12::');
+  assert.equal(ap.praefix6AusClients([]), null);
+  const zeile = { id: 1, name: 'Testrouter', dns_name: 'testrouter', verwaltung_ip: 150, wg_peer_id: 'p1' };
+  assert.equal(ap.verwaltungBauen(zeile, '2a02:16a:1400:77::').adresse6, '2a02:16a:1400:77::150/64');
+  const l2 = [{ mac: 'bb:bb:bb:bb:bb:01', vlan: 9, peer_id: 'p1' }];
+  assert.equal(ap.reservierungsMac(zeile, sta, l2), 'bb:bb:bb:bb:bb:01');
+  // fremder Tunnel, falsches VLAN, nicht im Tunnel, zwei Geräte auf der Adresse, kein Peer: nie reservieren
+  assert.equal(ap.reservierungsMac(zeile, sta, [{ ...l2[0], peer_id: 'p2' }]), null);
+  assert.equal(ap.reservierungsMac(zeile, sta, [{ ...l2[0], vlan: 10 }]), null);
+  assert.equal(ap.reservierungsMac(zeile, sta, []), null);
+  assert.equal(ap.reservierungsMac(zeile, [...sta, { ip: '100.64.9.150', mac: 'cc:cc:cc:cc:cc:01' }], l2), null);
+  assert.equal(ap.reservierungsMac({ ...zeile, wg_peer_id: null }, sta, l2), null);
+});

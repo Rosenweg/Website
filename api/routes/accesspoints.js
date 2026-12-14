@@ -53,6 +53,8 @@ const SQL_TABELLE = `
   ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS update_modus TEXT NOT NULL DEFAULT 'auto';
   ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS update_jetzt BOOLEAN NOT NULL DEFAULT false;
   ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS vorkoster BOOLEAN NOT NULL DEFAULT false;
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS dns_stand TEXT;
+  ALTER TABLE accesspoints ADD COLUMN IF NOT EXISTS reserviert_mac TEXT;
   CREATE UNIQUE INDEX IF NOT EXISTS accesspoints_dns ON accesspoints (dns_name) WHERE dns_name IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS accesspoints_verwaltung ON accesspoints (verwaltung_ip) WHERE verwaltung_ip IS NOT NULL;
   CREATE TABLE IF NOT EXISTS accesspoint_abbild_freigaben (
@@ -65,7 +67,8 @@ const SQL_TABELLE = `
 
 const SPALTEN = ['name', 'modus', 'anschluss', 'status', 'code_hash', 'code_ablauf', 'token_hash', 'public_key',
   'wg_peer_id', 'netze', 'tunnel', 'vorgabe_hash', 'erstellt_von', 'angemeldet_am', 'letzter_abgleich_am', 'letzte_ip', 'gesperrt_am',
-  'dns_name', 'verwaltung_ip', 'board', 'bssids', 'abbild_kennung', 'abbild_gemeldet_am', 'update_modus', 'update_jetzt', 'vorkoster'];
+  'dns_name', 'verwaltung_ip', 'board', 'bssids', 'abbild_kennung', 'abbild_gemeldet_am', 'update_modus', 'update_jetzt', 'vorkoster',
+  'dns_stand', 'reserviert_mac'];
 const JSON_SPALTEN = new Set(['netze', 'tunnel', 'bssids']);
 
 /** Die Tabelle. Tests geben stattdessen einen Speicher im Arbeitsspeicher mit. */
@@ -150,6 +153,17 @@ function accesspointsRouter(deps = {}) {
   const dnsLoeschen = deps.dnsLoeschen || (async () => ({ ok: false, grund: 'nicht verbunden' }));
   const releasesLaden = deps.releasesLaden || (async () => []);
   const macZuIp = deps.macZuIp || (async () => null);
+  const staLaden = deps.staLaden || (async () => null);
+  const reservieren = deps.reservieren || (async () => ({ ok: false, grund: 'nicht verbunden' }));
+  const reservierungLoesen = deps.reservierungLoesen || (async () => ({ ok: false, grund: 'nicht verbunden' }));
+  // IPv6-Präfix von VLAN 9 kommt per Präfix-Delegation und kann wechseln: aus UniFi lesen.
+  // Ohne Antwort gilt das zuletzt gesehene, sonst der Standard aus lib/accesspoints.
+  let praefixGemerkt = null;
+  async function praefix6Holen() {
+    try { const p = ap.praefix6AusClients(await staLaden()); if (p) praefixGemerkt = p; }
+    catch (e) { console.error('[accesspoints] IPv6-Präfix:', e.message); }
+    return praefixGemerkt;
+  }
   const freigaben = async () => (speicher.freigaben ? speicher.freigaben() : new Set());
   const protokoll = deps.protokoll || (async (req, eintrag) => {
     const { pool } = require('../lib/db');
@@ -189,7 +203,7 @@ function accesspointsRouter(deps = {}) {
    * Vergeben gesetzt; scheitert Cloudflare, steht es im Log und der nächste Abgleich versucht es neu.
    */
   async function verwaltungSichern(zeile) {
-    if (!zeile || (zeile.dns_name && Number.isInteger(zeile.verwaltung_ip) && zeile.dns_ok !== false)) return zeile;
+    if (!zeile) return zeile;
     let neu = zeile;
     if (!zeile.dns_name || !Number.isInteger(zeile.verwaltung_ip)) {
       const andere = await speicher.alle();
@@ -203,14 +217,39 @@ function accesspointsRouter(deps = {}) {
       if (nr == null) { console.error('[accesspoints] kein freier Platz im Block für', zeile.name); return zeile; }
       neu = await speicher.aendern(zeile.id, { dns_name: zeile.dns_name || ap.dnsNameFuer(zeile, andere), verwaltung_ip: nr });
     }
-    const v = ap.verwaltungBauen(neu);
+    // DNS nur, wenn sich Name oder Adressen geändert haben (z. B. neues IPv6-Präfix).
+    const v = ap.verwaltungBauen(neu, await praefix6Holen());
     if (v) {
-      try {
-        const r = await dnsSetzen(v.name, v.adresse.split('/')[0], v.adresse6.split('/')[0]);
-        if (!r?.ok) console.error('[accesspoints] DNS', v.name, r?.grund || '');
-      } catch (e) { console.error('[accesspoints] DNS', v.name, e.message); }
+      const soll = `${v.name} ${v.adresse.split('/')[0]} ${v.adresse6.split('/')[0]}`;
+      if (neu.dns_stand !== soll) {
+        try {
+          const r = await dnsSetzen(v.name, v.adresse.split('/')[0], v.adresse6.split('/')[0]);
+          if (r?.ok) neu = await speicher.aendern(neu.id, { dns_stand: soll });
+          else console.error('[accesspoints] DNS', v.name, r?.grund || '');
+        } catch (e) { console.error('[accesspoints] DNS', v.name, e.message); }
+      }
     }
     return neu;
+  }
+
+  // Feste Adresse in UniFi auf die MAC des APs reservieren, damit DHCP sie nie einem anderen gibt,
+  // auch wenn der AP gerade weg ist. Nur bei sicherer MAC (UniFi + Tunnel stimmen überein).
+  async function reservierungSichern(zeile) {
+    if (!zeile?.wg_peer_id || !Number.isInteger(zeile.verwaltung_ip)) return zeile;
+    try {
+      const sta = await staLaden();
+      if (!sta) return zeile;
+      const ip = `${ap.VERWALTUNG.netz4}.${zeile.verwaltung_ip}`;
+      const an = sta.filter((c) => c.ip === ip);
+      if (!an.length || (zeile.reserviert_mac && an.every((c) => String(c.mac).toLowerCase() === zeile.reserviert_mac))) return zeile;
+      const l2 = await wgControl('GET', '/l2/geraete').catch(() => null);
+      const mac = ap.reservierungsMac(zeile, sta, l2?.geraete);
+      if (!mac || mac === zeile.reserviert_mac) return zeile;
+      const r = await reservieren(mac, ip, zeile.dns_name || zeile.name);
+      if (!r?.ok) { console.error('[accesspoints] Reservierung', zeile.name, r?.grund || ''); return zeile; }
+      if (zeile.reserviert_mac) await reservierungLoesen(zeile.reserviert_mac).catch((e) => console.error('[accesspoints] alte Reservierung', e.message));
+      return await speicher.aendern(zeile.id, { reserviert_mac: mac });
+    } catch (e) { console.error('[accesspoints] Reservierung', zeile.name, e.message); return zeile; }
   }
 
   /** Was das Gerät über sich meldet (Kopfzeilen), bereinigt. */
@@ -326,8 +365,9 @@ function accesspointsRouter(deps = {}) {
       const token = ap.neuesToken();
       const mitVerwaltung = await verwaltungSichern(zeile);
       const stand = { ...mitVerwaltung, netze, tunnel };
-      const vorgabe = ap.vorgabeBauen(stand, ppsk, { mitVorabSchluessel: true, vorabSchluessel: vorab });
-      const ohneVorab = ap.vorgabeBauen(stand, ppsk);
+      const praefix6 = await praefix6Holen();
+      const vorgabe = ap.vorgabeBauen(stand, ppsk, { mitVorabSchluessel: true, vorabSchluessel: vorab, praefix6 });
+      const ohneVorab = ap.vorgabeBauen(stand, ppsk, { praefix6 });
       await speicher.aendern(zeile.id, {
         status: 'aktiv', token_hash: ap.tokenHash(token), public_key: publicKey || null, wg_peer_id: peerId,
         netze, tunnel, vorgabe_hash: ap.vorgabeHash(ohneVorab), code_ablauf: null,
@@ -356,8 +396,8 @@ function accesspointsRouter(deps = {}) {
         // Lieber keine Antwort als eine leere Liste: das Gerät behält dann seinen Stand.
         return res.status(503).json({ error: 'Die WLAN-Passwörter sind im Moment nicht lesbar.' });
       }
-      const { zeile: gemeldet, abbild } = await abbildAbgleich(req, await verwaltungSichern(zeile));
-      const vorgabe = ap.vorgabeBauen(gemeldet, ppsk);
+      const { zeile: gemeldet, abbild } = await abbildAbgleich(req, await reservierungSichern(await verwaltungSichern(zeile)));
+      const vorgabe = ap.vorgabeBauen(gemeldet, ppsk, { praefix6: await praefix6Holen() });
       if (!vorgabe.ppsk.length) return res.status(503).json({ error: 'Die WLAN-Passwörter sind im Moment nicht lesbar.' });
       const h = ap.vorgabeHash(vorgabe);
       const geaendert = h !== zeile.vorgabe_hash;
@@ -481,6 +521,10 @@ function accesspointsRouter(deps = {}) {
       // Bleibt der Tunnel stehen, bleibt auch die Zeile: sonst wüsste niemand mehr, welcher Peer dazugehört.
       if (!tunnelWeg) return res.status(502).json({ error: 'Gesperrt, aber der Tunnel konnte nicht entfernt werden. Bitte später erneut löschen.' });
       await speicher.entfernen(id);
+      if (zeile.reserviert_mac) {
+        try { const r = await reservierungLoesen(zeile.reserviert_mac); if (!r?.ok) console.error('[accesspoints] Reservierung weg', zeile.name, r?.grund || ''); }
+        catch (e) { console.error('[accesspoints] Reservierung weg', zeile.name, e.message); }
+      }
       if (zeile.dns_name) {
         try { const r = await dnsLoeschen(zeile.dns_name); if (!r?.ok) console.error('[accesspoints] DNS weg', zeile.dns_name, r?.grund || ''); }
         catch (e) { console.error('[accesspoints] DNS weg', zeile.dns_name, e.message); }

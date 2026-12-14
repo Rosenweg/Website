@@ -12702,13 +12702,28 @@ async function apBelegtLaden() {
   return [...ips, ...r.rows.map((x) => String(x.ip).replace(/\/32$/, ''))].filter(Boolean);
 }
 let apStaGemerkt = { zeit: 0, liste: [] };
-async function apMacZuIp(ip) {
-  if (!ip) return null;
+async function apStaLaden() {
   const stationWlan = require('./lib/stationwlan');
   if (!stationWlan.unifiBereit()) return null;
   if (Date.now() - apStaGemerkt.zeit > 30 * 1000) apStaGemerkt = { zeit: Date.now(), liste: await stationWlan.unifiHolen('stat/sta') || [] };
-  const c = apStaGemerkt.liste.find((x) => x.ip === ip);
+  return apStaGemerkt.liste;
+}
+async function apMacZuIp(ip) {
+  if (!ip) return null;
+  const c = ((await apStaLaden()) || []).find((x) => x.ip === ip);
   return c?.mac || null;
+}
+// Feste AP-Adresse in UniFi reservieren (nur rest/user, keine ISP-Reservierung, also keine Port-Sperre).
+async function apReservieren(mac, ip, name) {
+  const n = await unifiGet('rest/networkconf');
+  const netz = (n?.data || []).find((x) => Number(x.vlan) === 9);
+  if (!netz) return { ok: false, grund: 'VLAN 9 in UniFi nicht gefunden' };
+  const r = await unifiSetStaticDhcp(mac, ip, netz._id, name);
+  return r?.ok ? { ok: true } : { ok: false, grund: r?.skipped || 'UniFi' };
+}
+async function apReservierungLoesen(mac) {
+  const r = await unifiSetStaticDhcp(mac, null, null);
+  return r?.ok ? { ok: true } : { ok: false, grund: r?.skipped || 'UniFi' };
 }
 // DNS bei Cloudflare: <name>.ap.rosenweg4303.ch, A + AAAA (Entscheid Stefan 14.12.2026, öffentlich).
 // Nur Einträge mit unserem Kommentar werden geändert oder gelöscht; fremde bleiben, wie sie sind.
@@ -12788,6 +12803,9 @@ app.use('/api/accesspoints', require('./routes/accesspoints').accesspointsRouter
   ppskLaden: apPpskLaden,
   belegtLaden: apBelegtLaden,
   macZuIp: apMacZuIp,
+  staLaden: apStaLaden,
+  reservieren: apReservieren,
+  reservierungLoesen: apReservierungLoesen,
   dnsSetzen: apDnsSetzen,
   dnsLoeschen: apDnsLoeschen,
   releasesLaden: apReleasesLaden,

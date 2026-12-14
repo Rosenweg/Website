@@ -166,7 +166,7 @@ async function laden() {
             : `<button class="knopf" data-tat="code" data-id="${Number(a.id)}" data-name="${esc(a.name)}">Neuer Code</button>
                <button class="knopf rot" data-tat="sperren" data-id="${Number(a.id)}" data-name="${esc(a.name)}">Sperren</button>`;
         return `<tr class="border-b last:border-0 align-top">
-            <td class="py-2 pr-2 font-medium">${esc(a.name)}${a.dns_name ? `<div class="klein text-slate-600 font-normal">${esc(a.dns_name)}</div>` : ''}${a.adresse ? `<div class="klein text-slate-600 font-normal">${esc(a.adresse)} (VLAN 9)</div>` : ''}<div class="text-xs text-slate-500 font-normal">angelegt ${esc(zeit(a.erstellt_am))}${a.erstellt_von ? ' von ' + esc(a.erstellt_von) : ''}</div></td>
+            <td class="py-2 pr-2 font-medium">${esc(a.name)}${a.dns_name ? `<div class="klein text-slate-600 font-normal">${esc(a.dns_name)}</div>` : ''}${a.adresse ? `<div class="klein text-slate-600 font-normal">${esc(a.adresse)} (VLAN 9${a.reserviert ? ', reserviert' : ''})</div>` : ''}<div class="text-xs text-slate-500 font-normal">angelegt ${esc(zeit(a.erstellt_am))}${a.erstellt_von ? ' von ' + esc(a.erstellt_von) : ''}</div></td>
             <td class="pr-2 py-2">${esc(MODUS[a.modus] || a.modus)}${a.anschluss ? `<div class="text-xs text-slate-500">Anschluss ${esc(a.anschluss)}</div>` : ''}</td>
             <td class="pr-2 py-2"><span class="marke ${farbe}">${esc(text)}</span>${code}</td>
             <td class="pr-2 py-2">${a.netze && a.netze.length ? a.netze.length + ' VLANs' : (a.modus === 'siedlung' && a.status === 'aktiv' ? 'alle mit Passwort' : '–')}</td>
