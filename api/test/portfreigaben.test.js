@@ -28,7 +28,8 @@ test('Nummernvergabe: Haus als Praefix + 3 Stellen, naechste freie, Sperrliste',
 
 test('Eingaben: Port, Protokoll, Umfang, Bezeichnung, IPv6', () => {
   const ok = pf.eingabePruefen({ ziel_ip: '100.64.99.99', ziel_port: '443', protokoll: 'TCP', umfang: 'internet', bezeichnung: ' NAS ' });
-  assert.deepEqual(ok, { ziel_ip: '100.64.99.99', ziel_ip6: null, ziel_port: 443, protokoll: 'tcp', umfang: 'internet', bezeichnung: 'NAS' });
+  assert.deepEqual(ok, { ziel_ip: '100.64.99.99', ziel_ip6: null, ziel_port: 443, protokoll: 'tcp', umfang: 'internet', bezeichnung: 'NAS',
+    quell_haeuser: pf.QUELL_HAEUSER });
   const basis = { ziel_ip: '100.64.99.99', ziel_port: 80, protokoll: 'tcp', umfang: 'gbt', bezeichnung: 'x' };
   for (const port of [0, 65536, -1, '80a', '8 0', 1.5, '', null, true]) {
     assert.throws(() => pf.eingabePruefen({ ...basis, ziel_port: port }), /1 bis 65535/, String(port));
@@ -102,7 +103,8 @@ test('UDM-Zonen: Haus-Zone ueber das Client-VLAN, GBT-Quellen = Rosenweg-Zonen',
   const z = pf.udmZonen(ZONEN, NETZE);
   assert.equal(z.hausZone.get(9)._id, 'z-9');
   assert.equal(z.hausZone.get(13)._id, 'z-13');
-  assert.equal(z.hausZone.has(0), false);
+  assert.equal(z.hausZone.get(0)._id, 'z-rk', 'RK-Clients (VLAN 9) = Kooperation = Haus 0');
+  assert.equal(z.hausZone.has(4), false);
   assert.deepEqual(z.gbt.map(x => x._id).sort(), ['z-13', 'z-9', 'z-rk']);
   assert.equal(z.extern._id, 'z-ext');
 });
@@ -267,8 +269,15 @@ test('Abbau: UDM zuerst, Router danach, Fehler werden gesammelt', async () => {
 });
 
 test('Router-Soll und Anzeige der erreichbaren Adressen', () => {
-  assert.deepEqual(pf.routerSoll([UN, GE]), [{ id: 1, oeffentlicher_port: 9001, ziel_ip: '192.168.99.5', ziel_port: 80,
-    protokoll: 'tcp', umfang: 'internet', ziel_ip6: '2a02:16a:1400:f090::5' }]);
+  const p64 = (h) => ({ 9: '2a02:16a:1400:99::/64', 13: '2a02:16a:1400:139::/64' })[h] || null;
+  assert.deepEqual(pf.routerSoll([{ ...UN, quell_haeuser: [13, 0] }, GE], p64), [{ id: 1, oeffentlicher_port: 9001, ziel_ip: '192.168.99.5', ziel_port: 80,
+    protokoll: 'tcp', umfang: 'internet', ziel_ip6: '2a02:16a:1400:f090::5',
+    quellen_v4: ['100.64.139.0/24', '100.64.9.0/24'],
+    quellen_v6: ['2a02:16a:1400:139::/64', '2a02:16a:1400:f130::/60', '2a02:16a:1400:f000::/60'] }]);
+  // ohne Haeuserwahl (Bestand): alle Haeuser + RK
+  const alle = pf.routerSoll([UN], p64)[0];
+  assert.equal(alle.quellen_v4.length, pf.QUELL_HAEUSER.length);
+  assert.ok(alle.quellen_v4.includes('100.64.99.0/24') && alle.quellen_v4.includes('100.64.189.0/24'));
   assert.deepEqual(pf.erreichbar(UN), [
     { wo: 'GBT', adresse: '100.64.99.90:9001' },
     { wo: 'Internet', adresse: 'public.rosenweg4303.ch:9001' },
@@ -313,4 +322,85 @@ test('Protokoll: Portweiterleitungen landen im ISP-Protokoll', () => {
   assert.equal(p.eintrag('POST', '/portfreigaben/5/bewilligen', {}, 200).aktion, 'bewilligt');
   assert.equal(p.eintrag('POST', '/portfreigaben/5/ablehnen', { grund: 'x' }, 200).aktion, 'abgelehnt');
   assert.equal(p.eintrag('DELETE', '/portfreigaben/me/5', {}, 200).ziel, 'Portweiterleitung #5');
+});
+
+test('Quell-Haeuser: Eingabe, Vorgabe alle, mindestens eines bei gbt', () => {
+  const basis = { ziel_ip: '100.64.99.99', ziel_port: 80, protokoll: 'tcp', umfang: 'gbt', bezeichnung: 'x' };
+  assert.deepEqual(pf.QUELL_HAEUSER, [1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 16, 17, 18, 0]);
+  assert.deepEqual(pf.eingabePruefen(basis).quell_haeuser, pf.QUELL_HAEUSER, 'ohne Angabe: alle');
+  assert.deepEqual(pf.eingabePruefen({ ...basis, quell_haeuser: ['RK', '13', 9, 13] }).quell_haeuser, [9, 13, 0]);
+  assert.deepEqual(pf.eingabePruefen({ ...basis, quell_haeuser: [0] }).quell_haeuser, [0]);
+  for (const x of [3, 7, 11, 15, 19, -1, 'x', '9; drop', 1.5, null]) {
+    assert.throws(() => pf.eingabePruefen({ ...basis, quell_haeuser: [x] }), /gibt es im GBT nicht/, String(x));
+  }
+  assert.throws(() => pf.eingabePruefen({ ...basis, quell_haeuser: '9' }), /Liste/);
+  assert.throws(() => pf.eingabePruefen({ ...basis, quell_haeuser: [] }), /Mindestens ein Haus/);
+  // internet: leer erlaubt (nur aus dem Internet)
+  assert.deepEqual(pf.eingabePruefen({ ...basis, umfang: 'internet', quell_haeuser: [] }).quell_haeuser, []);
+  // DB: NULL = alle, Unsinn faellt weg
+  assert.deepEqual(pf.quellHaeuserNormal(null), pf.QUELL_HAEUSER);
+  assert.deepEqual(pf.quellHaeuserNormal([0, 13, 3, 9]), [9, 13, 0]);
+  assert.equal(pf.quellText(pf.QUELL_HAEUSER), 'alle Häuser');
+  assert.equal(pf.quellText([9, 0]), 'Häuser 9, RK');
+  assert.equal(pf.quellText([13]), 'Haus 13');
+  assert.equal(pf.quellText([]), 'keine Häuser');
+});
+
+test('Quellnetze im Router-CT: Client-/24, Haus-/64 (fail-closed) und Usernetz-/60', () => {
+  const p64 = (h) => (h === 9 ? '2a02:16a:1400:99::/64' : null);
+  assert.deepEqual(pf.quellNetze([9, 13, 0], p64), {
+    v4: ['100.64.99.0/24', '100.64.139.0/24', '100.64.9.0/24'],
+    v6: ['2a02:16a:1400:99::/64', '2a02:16a:1400:f090::/60', '2a02:16a:1400:f130::/60', '2a02:16a:1400:f000::/60'],
+    v6_fehlt: [13, 0],
+  });
+  // Unsinn als /64 zaehlt als unbekannt
+  assert.deepEqual(pf.quellNetze([9], () => 'kaputt').v6_fehlt, [9]);
+  // Hinweis nur bei Usernetz mit IPv6
+  assert.match(pf.quellHinweis({ ...UN, quell_haeuser: [9, 13, 0] }, p64), /IPv6 aus Häusern 13, RK noch zu/);
+  assert.equal(pf.quellHinweis({ ...UN, quell_haeuser: [9] }, p64), null);
+  assert.equal(pf.quellHinweis({ ...UN, ziel_ip6: null, quell_haeuser: [13] }, p64), null);
+  assert.equal(pf.quellHinweis({ ...GE, quell_haeuser: [13] }, p64), null);
+});
+
+test('UDM-Soll: nur Zonen der gewaehlten Haeuser, nie mehr offen als gewaehlt', () => {
+  const zonen = pf.udmZonen(ZONEN, NETZE);
+  const quellen = (pol) => [...new Set(pol.map(p => p.source.zone_id))].sort();
+  // Usernetz Haus 9, nur aus Haus 13: v4 + v6 nur aus z-13, v6 zusaetzlich External (internet)
+  const pol = pf.udmPolicySoll([{ ...UN, quell_haeuser: [13] }], zonen);
+  assert.deepEqual(quellen(pol), ['z-13', 'z-ext']);
+  assert.deepEqual(pol.filter(p => p.source.zone_id === 'z-ext').map(p => p.ip_version), ['IPV6']);
+  // nur RK
+  assert.deepEqual(quellen(pf.udmPolicySoll([{ ...GE, quell_haeuser: [0] }], zonen)), ['z-rk']);
+  // internet ohne Haeuser: keine GBT-Policy, IPv6 nur aus External
+  assert.deepEqual(quellen(pf.udmPolicySoll([{ ...UN, quell_haeuser: [] }], zonen)), ['z-ext']);
+  // Haus ohne Zone (hier 4) faellt weg statt alles zu blockieren
+  assert.deepEqual(quellen(pf.udmPolicySoll([{ ...GE, quell_haeuser: [4, 9] }], zonen)), ['z-9']);
+  // Zwei Freigaben auf dasselbe Geraet, verschiedene Haeuser: je Quelle nur die eigenen Ports
+  const a = { ...GE, id: 11, protokoll: 'tcp', ziel_port: 80, quell_haeuser: [13] };
+  const b = { ...GE, id: 12, protokoll: 'tcp', ziel_port: 22, quell_haeuser: [9, 13] };
+  const pol2 = pf.udmPolicySoll([a, b], zonen);
+  const ports = (q) => pol2.filter(p => p.source.zone_id === q).map(p => p.destination.port).sort();
+  assert.deepEqual(ports('z-13'), ['22,80']);
+  assert.deepEqual(ports('z-9'), ['22']);
+  assert.deepEqual(ports('z-rk'), []);
+});
+
+test('Router-Soll-Vergleich: Schreibweise und Reihenfolge egal', () => {
+  const soll = pf.routerSoll([{ ...UN, quell_haeuser: [9] }], () => '2a02:16a:1400:99::/64');
+  const ist = [{ ...soll[0], ziel_ip6: '2a02:16a:1400:f090:0:0:0:5',
+    quellen_v6: ['2a02:16a:1400:f090:0:0:0:0/60', '2a02:16a:1400:99:0:0:0:0/64'] }];
+  assert.equal(pf.routerSollGleich(ist, soll), true);
+  assert.equal(pf.routerSollGleich([{ ...ist[0], quellen_v4: [] }], soll), false);
+  assert.equal(pf.routerSollGleich([{ ...ist[0], quellen_v4: undefined, quellen_v6: undefined }], soll), false, 'alter Zustand ohne Quellen');
+  assert.equal(pf.routerSollGleich([], soll), false);
+  assert.equal(pf.routerSollGleich([], []), true);
+});
+
+test('Routen: Haeuserwahl in DB, Antrag, Bewilligung, Abgleich und Router-Versionspruefung', () => {
+  assert.match(server, /ALTER TABLE isp_portfreigaben ADD COLUMN IF NOT EXISTS quell_haeuser INTEGER\[\]/);
+  assert.match(server, /UPDATE isp_portfreigaben SET quell_haeuser = ARRAY\[\$\{portfreigaben\.QUELL_HAEUSER\.join\(','\)\}\]::int\[\] WHERE quell_haeuser IS NULL/);
+  assert.match(server, /oeffentlicher_port, umfang, bezeichnung, quell_haeuser, status, erstellt_von/);
+  assert.match(route('post', '/api/isp/portfreigaben/:id/bewilligen'), /quellHaeuserPruefen/);
+  assert.match(route('post', '/api/isp/portfreigaben/abgleich'), /pfAllesAbgleichen\(\)/);
+  assert.match(server, /ist\.quellen !== true\) throw new Error\('router-api im CT ist zu alt/);
 });

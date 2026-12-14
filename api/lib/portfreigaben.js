@@ -8,7 +8,10 @@
 //   geraet:   Geraet mit Reservierung im Adressblock des Anschlusses direkt im
 //             Haus-Client-Netz (z. B. 100.64.99.99), ohne Usernetz-Router.
 // Umfang je Freigabe: «gbt» (nur aus dem Rosenweg-Netz) oder «internet»
-// (zusaetzlich aus dem Internet; schliesst gbt ein).
+// (zusaetzlich aus dem Internet). Dazu je Freigabe die Quell-Haeuser
+// (Entscheid Stefan 14.12.2026): aus welchen Haeusern des GBT zugegriffen werden
+// darf (1–18, die es gibt, und 0 = Kooperation/RK); bei gbt mindestens eines,
+// bei internet darf die Liste leer sein (dann nur aus dem Internet).
 //
 // Oeffentliche Portnummer = Hausnummer als Praefix + dreistellige laufende
 // Nummer: Haus 9 -> 9001-9999, Haus 13 -> 13001-13999 (haus*1000+n).
@@ -25,6 +28,8 @@
 
 const net = require('net');
 const crypto = require('crypto');
+const { HAEUSER } = require('./haeuser');
+const usernetzIpv6 = require('./usernetz-ipv6');
 
 const PROTOKOLLE = ['tcp', 'udp', 'beide'];
 const UMFAENGE = ['gbt', 'internet'];
@@ -37,6 +42,9 @@ const GBT_V4 = '100.64.0.0/10';
 const GBT_V6 = '2a02:16a:1400::/48';
 const OEFFENTLICHER_NAME = 'public.rosenweg4303.ch';
 const PRAEFIX = 'Rosenweg Portfreigabe';
+// Moegliche Quell-Haeuser: die Haeuser des GBT und 0 = Kooperation (RK).
+const RK = 0;
+const QUELL_HAEUSER = [...HAEUSER, RK];
 
 // Oeffentliche Ports, die nie vergeben werden: auf der UDM schon weitergeleitet
 // (Asterisk SIP/RTP, MQTTS), Dienste der UDM selbst (Gastportal 8880/8843,
@@ -86,7 +94,58 @@ function eingabePruefen(b) {
     ziel_ip6 = ip6Normal(roh6);
     if (!ziel_ip6) throw new Error('IPv6-Adresse des Geräts ist ungültig');
   }
-  return { ziel_ip, ziel_ip6, ziel_port, protokoll, umfang, bezeichnung };
+  const quell_haeuser = quellHaeuserPruefen(b.quell_haeuser, umfang);
+  return { ziel_ip, ziel_ip6, ziel_port, protokoll, umfang, bezeichnung, quell_haeuser };
+}
+
+// ------------------------------ Quell-Haeuser --------------------------------
+// Eingabe (Liste aus Zahlen/Texten, 'RK' = 0). Fehlt sie (undefined/null): alle.
+// Rueckgabe sortiert, ohne Doppel, RK zuletzt. Wirft mit deutschem Text.
+function quellHaeuserPruefen(v, umfang) {
+  if (v === undefined || v === null) return [...QUELL_HAEUSER];
+  if (!Array.isArray(v)) throw new Error('Häuser müssen eine Liste sein');
+  const aus = new Set();
+  for (const x of v) {
+    const n = String(x).trim().toUpperCase() === 'RK' ? RK : ganzzahl(x);
+    if (n === null || !QUELL_HAEUSER.includes(n)) throw new Error(`Haus «${String(x).slice(0, 10)}» gibt es im GBT nicht`);
+    aus.add(n);
+  }
+  if (umfang === 'gbt' && !aus.size) throw new Error('Mindestens ein Haus wählen, aus dem zugegriffen werden darf');
+  return quellHaeuserSortiert([...aus]);
+}
+function quellHaeuserSortiert(l) { return [...l].sort((a, b) => (a === RK) - (b === RK) || a - b); }
+// Wert aus der Datenbank: NULL (Bestand vor der Haeuserwahl) = alle.
+function quellHaeuserNormal(v) {
+  if (v === undefined || v === null) return [...QUELL_HAEUSER];
+  return quellHaeuserSortiert([...new Set((Array.isArray(v) ? v : []).map(Number))].filter(h => QUELL_HAEUSER.includes(h)));
+}
+function alleQuellHaeuser(l) { return QUELL_HAEUSER.every(h => (l || []).includes(h)); }
+function hausName(h) { return h === RK ? 'RK' : String(h); }
+// Fuer Anzeige und Meldungen: «alle Häuser», «keine Häuser» oder «9, 13, RK».
+function quellText(l) {
+  if (alleQuellHaeuser(l)) return 'alle Häuser';
+  if (!l || !l.length) return 'keine Häuser';
+  return `${l.length === 1 ? 'Haus' : 'Häuser'} ${l.map(hausName).join(', ')}`;
+}
+
+// Netze, aus denen ein Quell-Haus kommt (fuer die Regeln im Usernetz-Router-CT):
+//   IPv4: das Haus-Client-Netz 100.64.<haus*10+9>.0/24 (RK: 100.64.9.0/24). Geraete
+//         in Usernetzen kommen per SNAT von der .n0 ihrer Einheit, die liegt darin.
+//         Technik-/Dienste-Netze nicht: dort wohnt niemand.
+//   IPv6: das /64 des Haus-Client-Netzes (per PD, nur bekannt aus UniFi; fehlt es,
+//         wird das Haus fuer IPv6 NICHT freigegeben = fail-closed, v6_fehlt) und
+//         das /60 der Usernetze des Hauses (2a02:16a:1400:f<HH>0::/60, RK f000::/60).
+// praefix64Von(haus) -> '…/64' oder null.
+function quellNetze(haeuser, praefix64Von) {
+  const v4 = [], v6 = [], v6_fehlt = [];
+  for (const h of quellHaeuserNormal(haeuser)) {
+    v4.push(`100.64.${h * 10 + 9}.0/24`);
+    const p64 = praefix64Von ? praefix64Von(h) : null;
+    const ok64 = p64 && /\/64$/.test(p64) && hextets(p64.replace(/\/64$/, '')) ? p64 : null;
+    if (ok64) v6.push(ok64); else v6_fehlt.push(h);
+    v6.push(usernetzIpv6.hausOderRkPraefix60(h));
+  }
+  return { v4, v6, v6_fehlt };
 }
 
 function protokolle(p) { return p === 'beide' ? ['tcp', 'udp'] : [p]; }
@@ -258,12 +317,39 @@ function ip6Vorschlaege(mac, { praefix64 = null } = {}) {
 
 // ------------------------------ Router-CT ------------------------------------
 // Soll-Liste fuer router-api PUT /vlans/:vlan/portfreigaben (nur Usernetz).
-function routerSoll(freigaben) {
-  return (freigaben || []).filter(f => f && f.art === 'usernetz').map(f => ({
-    id: Number(f.id), oeffentlicher_port: Number(f.oeffentlicher_port), ziel_ip: f.ziel_ip,
-    ziel_port: Number(f.ziel_port), protokoll: f.protokoll, umfang: f.umfang,
-    ...(f.ziel_ip6 ? { ziel_ip6: f.ziel_ip6 } : {}),
-  })).sort((a, b) => a.id - b.id);
+// Immer mit quellen_v4/quellen_v6 (Netze der gewaehlten Haeuser, quellNetze):
+//   gbt:      nur aus diesen Netzen
+//   internet: von ausserhalb des GBT und aus diesen Netzen
+function routerSoll(freigaben, praefix64Von) {
+  return (freigaben || []).filter(f => f && f.art === 'usernetz').map(f => {
+    const q = quellNetze(f.quell_haeuser, praefix64Von);
+    return {
+      id: Number(f.id), oeffentlicher_port: Number(f.oeffentlicher_port), ziel_ip: f.ziel_ip,
+      ziel_port: Number(f.ziel_port), protokoll: f.protokoll, umfang: f.umfang,
+      ...(f.ziel_ip6 ? { ziel_ip6: f.ziel_ip6 } : {}),
+      quellen_v4: q.v4, quellen_v6: q.v6,
+    };
+  }).sort((a, b) => a.id - b.id);
+}
+// Hat der CT (GET /vlans/:vlan/portfreigaben -> freigaben) schon genau diese
+// Soll-Liste? Vergleich unabhaengig von der IPv6-Schreibweise und Reihenfolge.
+function routerSollGleich(ist, soll) {
+  const n6 = (x) => { const [a, l] = String(x).split('/'); return `${ip6Normal(a) || a}/${l}`; };
+  const form = (liste) => JSON.stringify((Array.isArray(liste) ? liste : []).map(f => [
+    Number(f.id), Number(f.oeffentlicher_port), f.ziel_ip, Number(f.ziel_port), f.protokoll, f.umfang,
+    f.ziel_ip6 ? ip6Normal(f.ziel_ip6) : null,
+    Array.isArray(f.quellen_v4) ? [...f.quellen_v4].sort() : null,
+    Array.isArray(f.quellen_v6) ? f.quellen_v6.map(n6).sort() : null,
+  ]).sort((x, y) => x[0] - y[0]));
+  return form(ist) === form(soll);
+}
+// Hinweis fuer den Status einer Usernetz-Freigabe mit IPv6: welche gewaehlten
+// Haeuser sind fuer IPv6 (noch) nicht offen, weil ihr Client-/64 unbekannt ist?
+function quellHinweis(f, praefix64Von) {
+  if (!f || f.art !== 'usernetz' || !f.ziel_ip6) return null;
+  const { v6_fehlt } = quellNetze(f.quell_haeuser, praefix64Von);
+  if (!v6_fehlt.length) return null;
+  return `IPv6 aus ${v6_fehlt.length === 1 ? 'Haus' : 'Häusern'} ${v6_fehlt.map(hausName).join(', ')} noch zu: IPv6-Netz des Hauses gerade unbekannt (wird beim nächsten Abgleich nachgezogen; Usernetze dieser Häuser sind offen)`;
 }
 
 // ---------------------------------- UDM --------------------------------------
@@ -299,8 +385,11 @@ function udmPortforwardSoll(freigaben) {
   return aus.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// Zonen der UDM: Haus-Zone = Zone mit dem Client-Netz des Hauses (VLAN haus*10+9);
-// GBT-Quellen = alle Zonen «Rosenweg …» (Haeuser + Kooperation); External fuer
+// Zonen der UDM: Haus-Zone = Zone mit dem Client-Netz des Hauses (VLAN haus*10+9;
+// RK-Clients VLAN 9 -> 0 = Kooperation). Auf der UDM Rosenweg (gelesen 14.12.2026)
+// ist das je Haus «Rosenweg <Haus>» und fuer VLAN 9 «Rosenweg Kooperation»; die
+// Zuordnung geht bewusst ueber das Client-VLAN, nicht ueber den Zonennamen.
+// gbt = alle Zonen «Rosenweg …» (nur noch fuer Uebersicht/Tests); External fuer
 // IPv6 aus dem Internet. zonen: GET v2 firewall/zone, netze: rest/networkconf.
 function udmZonen(zonen, netze) {
   const netzVlan = new Map((netze || []).map(n => [n._id, Number(n.vlan)]));
@@ -308,7 +397,7 @@ function udmZonen(zonen, netze) {
   for (const z of zonen || []) {
     for (const id of z.network_ids || []) {
       const v = netzVlan.get(id);
-      if (Number.isInteger(v) && v % 10 === 9 && v >= 19) hausZone.set((v - 9) / 10, z);
+      if (Number.isInteger(v) && v % 10 === 9 && v >= 9 && v <= 189) hausZone.set((v - 9) / 10, z);
     }
   }
   const gbt = (zonen || []).filter(z => /^Rosenweg( |$)/.test(String(z.name || ''))).sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -320,16 +409,17 @@ function kurzHash(s) { return crypto.createHash('sha1').update(s).digest('hex').
 
 // Firewall-Policies (zonenbasiert). Je Quelle-Zone, Ziel-Zone, Protokoll und genau
 // gleicher Portmenge eine Policy mit allen Ziel-Adressen, die genau diese Ports
-// haben: Adressen x Ports ergibt damit nie mehr als freigegeben ist.
-//   IPv4 (gbt und internet): Ziel .n0:<oeff. Port> bzw. Geraet:<Port>, Quellen GBT-Zonen.
+// haben: Adressen x Ports ergibt damit je Quelle nie mehr als freigegeben ist.
+//   Quellen: nur die Zonen der gewaehlten Quell-Haeuser (f.quell_haeuser, RK = 0).
+//     Hat ein gewaehltes Haus keine Zone, faellt es weg (fail-closed, nie offener).
+//   IPv4 (gbt und internet): Ziel .n0:<oeff. Port> bzw. Geraet:<Port>.
 //     Aus dem Internet oeffnet die Portweiterleitung selbst (UDM legt dazu
 //     «Allow Port Forward …» an).
-//   IPv6: Ziel Geraet:<Port>, Quellen GBT-Zonen, bei internet zusaetzlich External.
+//   IPv6: Ziel Geraet:<Port>, gleiche Quellen, bei internet zusaetzlich External.
 function udmPolicySoll(freigaben, zonenInfo) {
-  const { hausZone, gbt, extern } = zonenInfo || {};
+  const { hausZone, extern } = zonenInfo || {};
   const liste = (freigaben || []).filter(Boolean);
   if (!liste.length) return [];
-  if (!gbt || !gbt.length) throw new Error('UDM: keine Zone «Rosenweg …» gefunden');
   // (quelle, ziel, ip) -> { tcp:Set, udp:Set }
   const je = new Map();
   const dazu = (q, z, ip, proto, port) => {
@@ -344,11 +434,14 @@ function udmPolicySoll(freigaben, zonenInfo) {
     if (usernetz && !f.ausgang) throw new Error(`Freigabe #${f.id}: Ausgang (.n0) unbekannt`);
     const ip4 = usernetz ? f.ausgang : f.ziel_ip;
     const port4 = usernetz ? f.oeffentlicher_port : f.ziel_port;
+    // Zonen der gewaehlten Haeuser (mehrere Haeuser koennen dieselbe Zone haben)
+    const quellen = [...new Map(quellHaeuserNormal(f.quell_haeuser)
+      .map(h => hausZone.get(h)).filter(Boolean).map(q => [q._id, q])).values()];
+    if (f.ziel_ip6 && f.umfang === 'internet' && !extern) throw new Error('UDM: Zone External fehlt');
     for (const p of protokolle(f.protokoll)) {
-      for (const q of gbt) dazu(q, z, ip4, p, port4);
+      for (const q of quellen) dazu(q, z, ip4, p, port4);
       if (f.ziel_ip6) {
-        const q6 = f.umfang === 'internet' && extern ? [...gbt, extern] : gbt;
-        if (f.umfang === 'internet' && !extern) throw new Error('UDM: Zone External fehlt');
+        const q6 = f.umfang === 'internet' ? [...quellen, extern] : quellen;
         for (const q of q6) dazu(q, z, f.ziel_ip6, p, f.ziel_port);
       }
     }
@@ -538,6 +631,7 @@ function erreichbar(f) {
 
 module.exports = {
   PROTOKOLLE, UMFAENGE, STATUS, ARTEN, MAX_JE_ANSCHLUSS, GESPERRT, GBT_V4, GBT_V6, PRAEFIX, OEFFENTLICHER_NAME,
+  RK, QUELL_HAEUSER, quellHaeuserPruefen, quellHaeuserNormal, alleQuellHaeuser, quellText, quellNetze, quellHinweis, hausName, routerSollGleich,
   portPruefen, bezeichnungPruefen, eingabePruefen, protokolle,
   portBereich, portGesperrt, portBereicheAusText, naechsterFreierPort,
   zielImUsernetzFehler, ip6Normal, ip6UsernetzFehler, eui64Kennung, ip6GeraetFehler, ip6Vorschlaege,
