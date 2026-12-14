@@ -310,11 +310,16 @@ function ensureL2() {
 // nftReady(), also bevor es ueberhaupt ein VXLAN gibt.
 function ensureL2Filter(peers) {
   ensureL2Sperre();
-  sh('nft flush chain inet wg-control eingang');
+  // Eine einzige nft-Transaktion: scheitert sie, bleibt der alte Satz samt Sperre stehen.
+  const zeilen = ['flush chain inet wg-control eingang'];
   for (const p of peers) {
-    sh(`nft add rule inet wg-control eingang iifname "${WG_INTERFACE}" ip saddr ${p.assigned_ip} udp dport ${VXLAN_PORT} @th,96,24 { ${p.l2_vlans.join(', ')} } accept`);
+    const ip = String(p.assigned_ip);
+    const vnis = p.l2_vlans.map((v) => parseInt(v, 10)).filter((v) => Number.isInteger(v) && v >= 1 && v <= 4094);
+    if (!/^192\.168\.2\.\d{1,3}$/.test(ip) || !vnis.length) continue;
+    zeilen.push(`add rule inet wg-control eingang iifname "${WG_INTERFACE}" ip saddr ${ip} udp dport ${VXLAN_PORT} @th,96,24 { ${vnis.join(', ')} } accept`);
   }
-  sh(`nft add rule inet wg-control eingang udp dport ${VXLAN_PORT} drop`);
+  zeilen.push(`add rule inet wg-control eingang udp dport ${VXLAN_PORT} drop`);
+  execFileSync('nft', ['-f', '-'], { input: zeilen.join('\n') + '\n' });
 }
 function ensureL2Sperre() {
   sh(`bash -c 'nft list chain inet wg-control eingang >/dev/null 2>&1 || { nft add chain inet wg-control eingang "{ type filter hook input priority filter - 5; policy accept; }" && nft add rule inet wg-control eingang udp dport ${VXLAN_PORT} drop; }'`);
