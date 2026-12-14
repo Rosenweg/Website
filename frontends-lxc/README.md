@@ -88,8 +88,8 @@ Sperrliste; mit jedem neuen Repo-Ordner wurde dadurch etwas öffentlich (am
 
 | Typ | Inhalt des Docroots |
 |---|---|
-| `website` | `css/`, `img/`, `js/` und im Wurzelverzeichnis `*.html`, `*.png`, `*.pdf`, `*.webmanifest`, `*-sw.js`, `CNAME`, dazu genau `site-config.json`, `zaehler-config.json`, `access-manifest.json`. Ausgeschlossen bleiben die ISP-Seiten (`isp*.html`, `wlan.html`, `tv.html`, `netzwerk.html`, `verbindungen.html`, `dmarc.html`, `pbx-admin.html`) und `js/nav-isp.js`. |
-| `isp` | genau `isp.html`, `isp-admin.html`, `isp-mein-zugang.html`, `wlan.html`, `tv.html`, `netzwerk.html`, `verbindungen.html`, `dmarc.html`, `noc-fullscreen.html`, zwei Logos, `site-config.json`, dazu `js/`. `js/nav-isp.js` wird zu `js/nav.js`; `index.html` zeigt auf `isp.html`. |
+| `website` | `css/`, `img/`, `js/` und im Wurzelverzeichnis `*.html`, `*.png`, `*.pdf`, `*.webmanifest`, `*-sw.js`, `CNAME`, dazu genau `site-config.json`, `zaehler-config.json`, `access-manifest.json`. Ausgeschlossen bleiben die ISP-Seiten (`isp*.html`, `wlan.html`, `tv.html`, `netzwerk.html`, `verbindungen.html`, `dmarc.html`, `accesspoints.html`, `pbx-admin.html`) und `js/nav-isp.js`. |
+| `isp` | genau `isp.html`, `isp-admin.html`, `isp-mein-zugang.html`, `wlan.html`, `tv.html`, `netzwerk.html`, `verbindungen.html`, `dmarc.html`, `accesspoints.html`, `noc-fullscreen.html`, zwei Logos, `site-config.json`, dazu `js/`. `js/nav-isp.js` wird zu `js/nav.js`; `index.html` zeigt auf `isp.html`. |
 | `stweg` | aus `stweg1..7/` und `meg/` nur Web-Dateitypen (`html pdf png jpg jpeg svg webp ico js css`), **ohne** `data/`-Ordner und ohne `README.md`; dazu `js/`, `css/`, `site-config.json`, drei Logos, `waschkueche.html` (als `_waschkueche.html`) und `steuerung.html`. |
 | `pwa` | Inhalt von `pwa/` als Wurzel, dazu `js/`, `logo-rosenweg.png`, `site-config.json`. |
 

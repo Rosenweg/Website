@@ -47,7 +47,7 @@ assemble_website() {
   rsync -a \
     --exclude='/isp.html' --exclude='/isp-admin.html' --exclude='/isp-mein-zugang.html' \
     --exclude='/wlan.html' --exclude='/tv.html' --exclude='/netzwerk.html' \
-    --exclude='/verbindungen.html' --exclude='/dmarc.html' --exclude='/pbx-admin.html' \
+    --exclude='/verbindungen.html' --exclude='/dmarc.html' --exclude='/pbx-admin.html' --exclude='/accesspoints.html' \
     --exclude='/js/nav-isp.js' \
     --include='/css/***' --include='/img/***' --include='/js/***' \
     --include='/*.html' --include='/*.png' --include='/*.pdf' --include='/*.webmanifest' \
@@ -61,7 +61,7 @@ assemble_isp() {
   # Entspricht Dockerfile.isp (Whitelist).
   mkdir -p "$build/js"
   cp isp.html isp-admin.html isp-mein-zugang.html wlan.html tv.html \
-     netzwerk.html verbindungen.html dmarc.html noc-fullscreen.html \
+     netzwerk.html verbindungen.html dmarc.html accesspoints.html noc-fullscreen.html \
      logo-rosenweg.png logo-rosenweg-isp.png site-config.json "$build/"
   rsync -a js/ "$build/js/"
   # ISP-only-Nav überlagert die große Hauptseiten-Nav
