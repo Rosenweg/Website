@@ -61,8 +61,18 @@ seinem öffentlichen WireGuard-Schlüssel – der private entsteht auf dem Gerä
 Geräte-Token und die Vorgabe und holt sie danach regelmässig neu (`GET /api/accesspoints/vorgabe`), damit geänderte
 WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben Seite. Details: `api/lib/accesspoints.js`.
 
-**Stand:** Die API und die Technik-Seite sind gebaut. Auf dem Gerät fehlen noch die Eingabe des Codes in der Oberfläche und
-der regelmässige Abgleich; bis dahin wird `/etc/rosenweg/vorgabe.json` von Hand angelegt.
+**Auf dem Gerät** macht das `rosenweg-anmelden` (`/usr/sbin`):
+
+- Oberfläche, Abschnitt «Anmeldung am Rosenweg»: Code eingeben. Das Gerät erzeugt sein Schlüsselpaar
+  (`/etc/rosenweg/tunnel.key`), löst den Code ein, legt Token (`/etc/rosenweg/token`) und Vorgabe ab und ruft
+  `rosenweg-ap-einrichten`. Die Vorgabe wird zuerst in einer Kopie der Einstellungen probiert; scheitert das,
+  bleiben die bisherigen Einstellungen. Ohne Oberfläche: `echo <code> | rosenweg-anmelden anmelden`.
+- Abgleich: `rosenweg-stats` ruft stündlich `rosenweg-anmelden abgleich`. Neu eingerichtet wird nur, wenn sich die
+  Vorgabe geändert hat. Den Vorab-Schlüssel des Tunnels gibt die API nur beim Anmelden heraus; beim Abgleich bleibt
+  der vom Gerät. Antwortet die API mit 401 (gesperrt oder entfernt), zeigt die Oberfläche das an; die
+  Einstellungen bleiben, wie sie sind – der Tunnel ist dann ohnehin an der Anlage entfernt.
+- Stand für die Oberfläche: `/tmp/rosenweg-anmeldung`, letzter Abgleich: `/tmp/rosenweg-abgleich`. Ohne Token
+  (von Hand eingerichtet) tut der Abgleich nichts.
 
 ## Eigenheiten
 

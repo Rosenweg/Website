@@ -6,7 +6,7 @@
 
 'use strict';
 
-import { popen, readfile, writefile } from 'fs';
+import { popen, readfile, writefile, stat } from 'fs';
 import { cursor } from 'uci';
 
 const TUNNEL = 'rw';
@@ -416,6 +416,41 @@ const methods = {
 			let rc = fd.close();
 			if (rc != 0)
 				return { fehler: 'Das Passwort konnte nicht gesetzt werden.' };
+			return { ok: true };
+		}
+	},
+
+	// Anmeldung an der Rosenweg-API (macht /usr/sbin/rosenweg-anmelden). Hier nur der Stand, nie ein Geheimnis.
+	anmeldung: {
+		call: function() {
+			let st = null, v = null;
+			try { st = json(readfile('/tmp/rosenweg-anmeldung')); } catch (e) { st = null; }
+			try { v = json(readfile('/etc/rosenweg/vorgabe.json')); } catch (e) { v = null; }
+			return {
+				angemeldet: !!stat('/etc/rosenweg/token'),
+				name: v?.name ?? null,
+				modus: v?.modus ?? null,
+				netze: length(v?.netze ?? []),
+				passwoerter: length(v?.ppsk ?? []),
+				abgleich: +(trim(readfile('/tmp/rosenweg-abgleich') ?? '')) || null,
+				stand: st
+			};
+		}
+	},
+
+	// Einmal-Code der Technik-Seite einlösen. Läuft im Hintergrund weiter (Tunnel und WLAN werden neu
+	// eingerichtet); die Oberfläche fragt den Stand über «anmeldung» ab.
+	anmelden: {
+		args: { code: 'code' },
+		call: function(req) {
+			let code = req.args?.code;
+			if (type(code) != 'string')
+				return { fehler: 'Der Code fehlt.' };
+			code = replace(uc(code), /[^A-Z0-9]/g, '');
+			if (length(code) != 12)
+				return { fehler: 'Der Code hat zwölf Zeichen.' };
+			writefile('/tmp/rosenweg-anmeldung', sprintf('%J\n', { zustand: 'laeuft', text: 'Anmeldung läuft …', zeit: time() }));
+			system(`( echo ${code} | /usr/sbin/rosenweg-anmelden anmelden ) >/dev/null 2>&1 &`);
 			return { ok: true };
 		}
 	},

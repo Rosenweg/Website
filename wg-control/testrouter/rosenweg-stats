@@ -150,6 +150,9 @@ while :; do
 	[ $((i % 4)) -eq 0 ] && messen
 	[ $((i % 4)) -eq 2 ] && sperren_pruefen
 	[ $((i % 20)) -eq 10 ] && uplink_pruefen
+	# Stündlich (erstmals nach 5 Minuten) die Vorgabe mit der Rosenweg-API abgleichen; im Hintergrund,
+	# weil das Einrichten bei einer Änderung dauert. Ohne Geräte-Token tut der Aufruf nichts.
+	[ $((i % 240)) -eq 20 ] && [ -x /usr/sbin/rosenweg-anmelden ] && /usr/sbin/rosenweg-anmelden abgleich >/dev/null 2>&1 &
 	# Direkt nach dem Start gibt es noch keinen Uplink: erst nach einer Minute umleiten.
 	[ $i -ge 4 ] && portal_pruefen
 	i=$((i + 1))
