@@ -74,7 +74,9 @@ function attrappe() {
       if (req.method === 'PUT' && !id) {
         const body = JSON.parse(roh);
         if (body['vlan-id'] === '4000') return antwort(400, { error: 400, message: 'Bad Request', detail: 'failure: vlan already exists' });
-        if (body.chain && body['src-mac-address'] === 'EE:EE:EE:EE:EE:EE') return antwort(400, { error: 400, message: 'Bad Request', detail: 'failure: test' });
+        if (body.chain && String(body['src-mac-address'] || '').startsWith('EE:EE:EE:EE:EE:EE')) return antwort(400, { error: 400, message: 'Bad Request', detail: 'failure: test' });
+        // wie RouterOS 7.22: src-mac-address ohne Maske wird abgelehnt
+        if (body['src-mac-address'] && !String(body['src-mac-address']).includes('/')) return antwort(400, { error: 400, message: 'Bad Request', detail: 'invalid value for argument src-mac-address' });
         const { 'place-before': vor, ...rest } = body;
         const neu = { '.id': '*' + (z.naechsteId++).toString(16), ...rest };
         if (vor != null) {
@@ -82,8 +84,6 @@ function attrappe() {
           if (i < 0) return antwort(400, { error: 400, message: 'Bad Request', detail: 'no such item' });
           arr.splice(i, 0, neu);
         } else arr.push(neu);
-        // RouterOS gibt src-mac-address mit Maske zurück
-        if (neu['src-mac-address']) neu['src-mac-address'] += '/FF:FF:FF:FF:FF:FF';
         return antwort(201, neu);
       }
       const i = arr.findIndex(x => x['.id'] === id);
@@ -327,7 +327,7 @@ test('MAC-Sperre: MAC-Wechsel fügt neue vor drop ein, dann alte weg; Juro-Regel
     // neue accept-Regel steht direkt vor dem drop (place-before), alte erst danach entfernt
     const w = schreibend(z).slice(-4);
     assert.equal(w[0].methode, 'PUT');
-    assert.equal(w[0].body['src-mac-address'], B);
+    assert.equal(w[0].body['src-mac-address'], `${B}/FF:FF:FF:FF:FF:FF`);
     assert.ok(w[0].body['place-before']);
     assert.ok(w.slice(2).every(l => l.methode === 'DELETE'));
   });
