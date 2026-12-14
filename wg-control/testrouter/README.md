@@ -16,6 +16,9 @@ kennt keine Sperre nach Fehlversuchen – das root-Passwort muss lang sein.
 - `rosenweg-acl.json` – Rechte (`/usr/share/rpcd/acl.d/rosenweg.json`)
 - `rosenweg-stats`, `rosenweg-stats.init` – Hintergrunddienst: Kennzahlen für die Grafiken (jede Minute eine Zeile nach
   `/tmp/rosenweg-verlauf`, nur im Arbeitsspeicher, 12 Stunden) und die Umleitung ohne Uplink
+  Dazu jede Minute: wer sich 15 Minuten am Stück mit falschem WLAN-Passwort versucht, wird für eine Stunde gesperrt
+  (Zähler `/tmp/rosenweg-fehlversuche`). Und alle fünf Minuten: ist der WLAN-Uplink schwächer als −67 dBm und sendet
+  dasselbe Netz mindestens 10 dB stärker, wechselt der Access Point zu diesem Sender. Beides steht im Log (`logread -e rosenweg:`).
 - `start.html`, `umleitung.cgi` – Startseite (`/www/index.html`) und Umleitung für unbekannte Adressen
 - `logo-technik.png` – verkleinertes Logo (das Original ist für 8 MB Flash zu gross)
 - `einspielen.sh <adresse>` – kopiert alles auf den Router

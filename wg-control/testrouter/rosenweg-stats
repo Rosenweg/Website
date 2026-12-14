@@ -8,15 +8,43 @@
 #    der Access Point jede Namensanfrage mit seiner eigenen Adresse: Telefone und Laptops im WLAN «Rosenweg»
 #    zeigen dann «Im Netzwerk anmelden» und landen auf der Oberfläche, wo sich der Uplink einrichten lässt.
 #    Sobald ein Uplink da ist, verschwindet die Umleitung wieder.
+# 3. Jede Minute nach Geräten sehen, die sich immer wieder mit einem falschen Passwort am WLAN versuchen.
+#    Wer das 15 Minuten lang ohne Unterbruch tut, wird für eine Stunde gesperrt (Stefan 13.12.2026) -
+#    danach darf er es wieder versuchen. Eine geglückte Anmeldung setzt die Zählung zurück.
+# 4. Alle fünf Minuten den WLAN-Uplink ansehen: Ist er schwach und sendet dasselbe Netz in der Nähe deutlich
+#    stärker, wechselt der Access Point dorthin (Stefan 13.12.2026). Von selbst bliebe er am schwachen Sender
+#    hängen, bis die Verbindung ganz abreisst. Sein eigenes WLAN auf diesem Band wechselt den Kanal mit.
 DATEI=/tmp/rosenweg-verlauf
+UPLINK_GUT=-67		# ab diesem Signal (dBm) wird gar nicht erst gesucht
+UPLINK_MEHR=10		# um so viel (dB) muss ein anderer Sender stärker sein
+FEHL=/tmp/rosenweg-fehlversuche
+FEHL_DAUER=900		# so lange Fehlversuche am Stück (Sekunden)
+FEHL_PAUSE=180		# länger als das ohne Versuch: die Zählung beginnt neu
+FEHL_SPERRE=3600	# so lange gesperrt (Sekunden)
 PORTAL=/tmp/rosenweg-portal
+NOTBETRIEB=/var/run/rosenweg-notbetrieb
 zahl() { cat "$1" 2>/dev/null || echo 0; }
 
 portal_pruefen() {
 	# Adresse der Oberfläche: der Eintrag «router.rosenweg» (setzt rosenweg-ap-einrichten im Tunnelbetrieb).
 	adr=$(uci -q get dhcp.@dnsmasq[0].address | tr ' ' '\n' | sed -n 's|^/router\.rosenweg/||p' | head -n 1)
-	verz=$(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | head -n 1)
-	[ -n "$adr" ] && [ -n "$verz" ] || return 0	# Siedlungsbetrieb: keine eigenen Client-Netze, keine Umleitung
+	# Schicht-2-Betrieb (VXLAN): diesen Eintrag gibt es nicht. Eigene Netze hat der Access Point dort nur im
+	# Notbetrieb ohne Tunnel (Dienst rosenweg-notbetrieb, Merker $NOTBETRIEB): dann die erste Adresse 100.65.<vlan>.1
+	# einer VLAN-Brücke nehmen.
+	if [ -z "$adr" ] && [ -e $NOTBETRIEB ]; then
+		adr=$(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^br-c[0-9]+$/ && $4 ~ /^100\.65\.[0-9]+\.1\// { sub(/\/.*/, "", $4); print $4; exit }')
+	fi
+	verz=$(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | sed 's|,.*||' | head -n 1)
+	if [ -z "$adr" ] || [ -z "$verz" ]; then
+		# Keine eigenen Client-Netze (Siedlungsbetrieb, oder Schicht 2 mit Tunnel): keine Umleitung. War sie
+		# noch an, weil der Notbetrieb gerade endete, wird sie hier abgeräumt.
+		[ "$(cat $PORTAL 2>/dev/null)" = ein ] || return 0
+		[ -n "$verz" ] && rm -f "$verz/rosenweg-portal.conf"
+		echo aus > $PORTAL; ohne=0
+		logger -t rosenweg "Umleitung auf die Oberfläche: aus"
+		/etc/init.d/dnsmasq restart
+		return 0
+	fi
 	# Einschalten erst, wenn der Uplink eine Minute lang fehlt (vier Prüfungen): beim Umstellen des Uplinks
 	# oder Neustart des Funks ist er kurz weg, ohne dass jemand etwas einrichten müsste. Ausschalten sofort.
 	if ip route show default 2>/dev/null | grep -q .; then ohne=0; soll=aus; else ohne=$((ohne + 1)); soll=ein; fi
@@ -49,11 +77,79 @@ messen() {
 	if [ "$(wc -l < $DATEI)" -gt 800 ]; then tail -n 720 $DATEI > $DATEI.neu && mv $DATEI.neu $DATEI; fi
 }
 
-rm -f $PORTAL
+# Zeile in $FEHL: adresse beginn letzter_versuch stempel_fehlversuch stempel_anmeldung
+# Verglichen wird der Zeitstempel der jeweils letzten Logzeile: die Anzahl taugt nicht, weil das Log ein
+# Ringspeicher ist und bei Dauerversuchen gleich viele Zeilen hinten herausfallen wie vorn dazukommen.
+sperren_pruefen() {
+	jetzt=$(date +%s)
+	[ -f $FEHL ] || : > $FEHL
+	logread -e 'AP-STA-' 2>/dev/null | awk '
+		/AP-STA-POSSIBLE-PSK-MISMATCH/ { f[$NF] = $2 $3 "_" $4 }
+		/AP-STA-CONNECTED/ { for (i = 1; i < NF; i++) if ($i == "AP-STA-CONNECTED") ok[$(i + 1)] = $2 $3 "_" $4 }
+		END { for (m in f) print m, f[m], (m in ok) ? ok[m] : "-" }' > $FEHL.jetzt
+	awk -v jetzt="$jetzt" -v dauer=$FEHL_DAUER -v pause=$FEHL_PAUSE '
+		FILENAME == ARGV[1] { beginn[$1] = $2; letzter[$1] = $3; sf[$1] = $4; so[$1] = $5; next }
+		{
+			m = $1; b = 0; l = 0
+			if (m in beginn) {
+				b = beginn[m]; l = letzter[m]
+				if ($3 != so[m]) b = 0			# inzwischen richtig angemeldet
+				else if ($2 != sf[m]) {			# neuer Fehlversuch
+					if (b == 0 || jetzt - l > pause) b = jetzt
+					l = jetzt
+					if (jetzt - b >= dauer) { print "SPERREN", m; b = 0 }
+				}
+			}
+			print m, b, l, $2, $3
+		}' $FEHL $FEHL.jetzt > $FEHL.neu
+	for m in $(sed -n 's/^SPERREN //p' $FEHL.neu); do
+		for o in $(ubus list 'hostapd.*' 2>/dev/null); do
+			ubus call "$o" del_client "{\"addr\":\"$m\",\"reason\":5,\"deauth\":true,\"ban_time\":$((FEHL_SPERRE * 1000))}" >/dev/null 2>&1
+		done
+		logger -t rosenweg "Gerät $m: $((FEHL_DAUER / 60)) Minuten lang falsches WLAN-Passwort, für $((FEHL_SPERRE / 60)) Minuten gesperrt"
+	done
+	grep -v '^SPERREN ' $FEHL.neu > $FEHL
+	rm -f $FEHL.neu $FEHL.jetzt
+}
+
+# Die Suche nach Sendern stört die eigenen WLAN-Geräte auf dem Band für einen Augenblick. Darum nur bei
+# schwachem Signal, und wenn sie nichts Besseres findet, erst nach einer halben Stunde wieder.
+uplink_pruefen() {
+	if [ "$upause" -gt 0 ]; then upause=$((upause - 1)); return 0; fi
+	for o in $(ubus list 'wpa_supplicant.*' 2>/dev/null); do
+		st=$(ubus call "$o" control '{"command":"STATUS"}' 2>/dev/null | jsonfilter -e '@.result')
+		echo "$st" | grep -q '^wpa_state=COMPLETED$' || continue
+		bss=$(echo "$st" | sed -n 's/^bssid=//p'); netz=$(echo "$st" | sed -n 's/^ssid=//p')
+		sig=$(ubus call "$o" control '{"command":"SIGNAL_POLL"}' 2>/dev/null | jsonfilter -e '@.result' | sed -n 's/^AVG_RSSI=//p')
+		case "$sig" in -[0-9]*) ;; *) continue ;; esac
+		[ -n "$bss" ] && [ -n "$netz" ] || continue
+		[ "$sig" -ge $UPLINK_GUT ] && continue
+		ubus call "$o" control '{"command":"SCAN"}' >/dev/null 2>&1
+		sleep 12
+		besser=$(ubus call "$o" control '{"command":"SCAN_RESULTS"}' 2>/dev/null | jsonfilter -e '@.result' | awk -F'\t' -v netz="$netz" -v bss="$bss" -v sig="$sig" -v mehr=$UPLINK_MEHR '
+			$5 == netz && $1 != bss && $3 + 0 >= sig + mehr && (b == "" || $3 + 0 > s) { b = $1; s = $3 + 0 }
+			END { if (b != "") print b, s }')
+		if [ -z "$besser" ]; then upause=5; continue; fi
+		logger -t rosenweg "WLAN-Uplink «$netz»: $sig dBm, Sender ${besser% *} hat ${besser#* } dBm - wechsle dorthin"
+		ubus call "$o" control "{\"command\":\"ROAM ${besser% *}\"}" 2>/dev/null | grep -q OK \
+			|| ubus call "$o" control '{"command":"REASSOCIATE"}' >/dev/null 2>&1
+	done
+	return 0
+}
+
+rm -f $PORTAL $FEHL
+# Liegt das conf-dir von dnsmasq im Flash (Schicht-2-Betrieb: /etc/rosenweg/dnsmasq.d), übersteht eine
+# eingeschaltete Umleitung einen Neustart. Hier beginnt der Dienst immer mit «aus»: Rest wegräumen.
+for rest in $(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | sed 's|,.*||; s|$|/rosenweg-portal.conf|'); do
+	[ -e "$rest" ] && rm -f "$rest" && /etc/init.d/dnsmasq restart
+done
+upause=0
 ohne=0
 i=0
 while :; do
 	[ $((i % 4)) -eq 0 ] && messen
+	[ $((i % 4)) -eq 2 ] && sperren_pruefen
+	[ $((i % 20)) -eq 10 ] && uplink_pruefen
 	# Direkt nach dem Start gibt es noch keinen Uplink: erst nach einer Minute umleiten.
 	[ $i -ge 4 ] && portal_pruefen
 	i=$((i + 1))
