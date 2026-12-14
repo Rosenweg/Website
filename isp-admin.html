@@ -418,7 +418,7 @@
       ...opts.map(o => `<option value="${o.id}" ${s.wohnung_id === o.id ? 'selected' : ''}>STWEG ${esc(o.stweg)} · ${esc(o.bezeichnung)}</option>`)
     ].join('');
     const switchOpts = ['<option value="">— wählen —</option>',
-      ...(ufi.switches || []).map(sw => `<option value="${esc(sw.name)}" ${s.switch_name === sw.name ? 'selected' : ''}>${esc(sw.name)} (${esc(sw.model)})</option>`)
+      ...(ufi.switches || []).map(sw => `<option value="${esc(sw.name)}" ${s.switch_name === sw.name ? 'selected' : ''}>${esc(sw.name)} (${esc(sw.model)})${sw.typ === 'routeros' ? ' (MikroTik)' : ''}${sw.fehler ? ' – nicht erreichbar' : ''}</option>`)
     ].join('');
     // Dropdown enthaelt beide Welten: einfache VLAN-Tags + UniFi-Port-Profile.
     // Value-Format: "vlan:<id>" oder "profile:<_id>". Bei Save zerlegen wir's.
@@ -526,8 +526,16 @@
     const sw = (unifiOptionsCache?.switches || []).find(x => x.name === sel);
     const ports = sw?.ports || [];
     portSel.innerHTML = ['<option value="">— wählen —</option>',
-      ...ports.map(p => `<option value="${p.idx}" ${String(preset) === String(p.idx) ? 'selected' : ''}>${p.idx}: ${esc(p.name)} ${p.media ? '['+esc(p.media)+']' : ''}</option>`)
+      ...ports.map(p => sw.typ === 'routeros'
+        // MikroTik: Port-Kennung ist der Interface-Name (z. B. sfp6-9.EG.3); dahinter
+        // die VLAN-Interfaces des Ports mit ihrer Bridge (Netz). Uplink nicht waehlbar.
+        ? `<option value="${esc(p.idx)}" ${String(preset) === String(p.idx) ? 'selected' : ''} ${p.uplink ? 'disabled' : ''}>${esc(p.name)}${p.comment ? ' · ' + esc(p.comment) : ''}${p.uplink ? ' (Uplink)' : ''}${p.running ? ' [aktiv' + (p.speed ? ' ' + esc(p.speed) : '') + ']' : ''}${(p.vlans || []).length ? ' — ' + p.vlans.map(v => esc(v.vlan) + '→' + esc(v.bridge || 'keine Bridge') + (v.juro ? ' (Juro)' : '')).join(', ') : ''}</option>`
+        : `<option value="${p.idx}" ${String(preset) === String(p.idx) ? 'selected' : ''}>${p.idx}: ${esc(p.name)} ${p.media ? '['+esc(p.media)+']' : ''}</option>`)
     ].join('');
+    // Gespeicherter Port, den der Switch (gerade) nicht meldet, nicht still verlieren
+    if (preset && !ports.some(p => String(p.idx) === String(preset))) {
+      portSel.insertAdjacentHTML('beforeend', `<option value="${esc(preset)}" selected>${esc(preset)} (gespeichert)</option>`);
+    }
   }
   async function saveSub(id) {
     // Liest aus dem aktuell sichtbaren Subscriber-Modal (letztes data-modal="subscriber").
