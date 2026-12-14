@@ -12691,9 +12691,106 @@ async function apPpskLaden() {
   apPpskGemerkt = { zeit: Date.now(), liste };
   return liste;
 }
+// Feste Adresse je Access Point: was im Block 100.64.9.150–199 schon jemand hat (UniFi: aktiv
+// verbunden oder feste Adresse; ISP-Reservierungen). Lieber eine Adresse zu viel als belegt melden.
+async function apBelegtLaden() {
+  const stationWlan = require('./lib/stationwlan');
+  if (!stationWlan.unifiBereit()) throw new Error('UNIFI_API_KEY fehlt');
+  const [sta, user] = await Promise.all([stationWlan.unifiHolen('stat/sta'), stationWlan.unifiHolen('rest/user')]);
+  const ips = [...(sta || []).map((c) => c.ip), ...(user || []).filter((u) => u.use_fixedip).map((u) => u.fixed_ip)];
+  const r = await pool.query("SELECT ip::text AS ip FROM isp_adress_reservierungen WHERE ip::text LIKE '100.64.9.%'").catch(() => ({ rows: [] }));
+  return [...ips, ...r.rows.map((x) => String(x.ip).replace(/\/32$/, ''))].filter(Boolean);
+}
+let apStaGemerkt = { zeit: 0, liste: [] };
+async function apMacZuIp(ip) {
+  if (!ip) return null;
+  const stationWlan = require('./lib/stationwlan');
+  if (!stationWlan.unifiBereit()) return null;
+  if (Date.now() - apStaGemerkt.zeit > 30 * 1000) apStaGemerkt = { zeit: Date.now(), liste: await stationWlan.unifiHolen('stat/sta') || [] };
+  const c = apStaGemerkt.liste.find((x) => x.ip === ip);
+  return c?.mac || null;
+}
+// DNS bei Cloudflare: <name>.ap.rosenweg4303.ch, A + AAAA (Entscheid Stefan 14.12.2026, öffentlich).
+// Nur Einträge mit unserem Kommentar werden geändert oder gelöscht; fremde bleiben, wie sie sind.
+const AP_DNS_KOMMENTAR = 'Rosenweg Access Point, automatisch';
+async function apDnsSetzen(name, v4, v6) {
+  const tok = process.env.CLOUDFLARE_API_TOKEN;
+  if (!tok) return { ok: false, grund: 'CLOUDFLARE_API_TOKEN fehlt' };
+  const zone = await ispCfZoneFuer(name);
+  if (!zone) return { ok: false, grund: 'Zone nicht gefunden' };
+  const vorhanden = await ispCfRecords(zone.id, name);
+  if (vorhanden.some((r) => r.type === 'CNAME')) return { ok: false, grund: 'Es gibt einen CNAME — den fassen wir nicht an' };
+  const fehler = [];
+  for (const [typ, inhalt] of [['A', v4], ['AAAA', v6]]) {
+    if (!inhalt) continue;
+    const da = vorhanden.filter((r) => r.type === typ);
+    const eigen = da.find((r) => r.comment === AP_DNS_KOMMENTAR);
+    if (da.length && !eigen) { fehler.push(`${typ}: fremder Eintrag`); continue; }
+    if (eigen && eigen.content === inhalt) continue;
+    const r = await fetch(`https://api.cloudflare.com/client/v4/zones/${zone.id}/dns_records${eigen ? '/' + eigen.id : ''}`, {
+      method: eigen ? 'PUT' : 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: typ, name, content: inhalt, ttl: 300, proxied: false, comment: AP_DNS_KOMMENTAR }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!d.success) fehler.push(`${typ}: ${(d.errors || []).map((e) => e.message).join('; ') || r.status}`);
+  }
+  return fehler.length ? { ok: false, grund: fehler.join(', ') } : { ok: true };
+}
+async function apDnsLoeschen(name) {
+  const tok = process.env.CLOUDFLARE_API_TOKEN;
+  if (!tok) return { ok: false, grund: 'CLOUDFLARE_API_TOKEN fehlt' };
+  const zone = await ispCfZoneFuer(name);
+  if (!zone) return { ok: false, grund: 'Zone nicht gefunden' };
+  for (const r of (await ispCfRecords(zone.id, name)).filter((x) => x.comment === AP_DNS_KOMMENTAR)) {
+    await fetch(`https://api.cloudflare.com/client/v4/zones/${zone.id}/dns_records/${r.id}`, {
+      method: 'DELETE', headers: { Authorization: 'Bearer ' + tok }, signal: AbortSignal.timeout(10000),
+    });
+  }
+  return { ok: true };
+}
+// Releases der Access-Point-Abbilder (öffentliches Repo, ohne Token; 10 Minuten zwischengespeichert).
+let apReleasesGemerkt = { zeit: 0, liste: [] };
+const apSha256Gemerkt = new Map();
+async function apReleasesLaden() {
+  if (Date.now() - apReleasesGemerkt.zeit < 10 * 60 * 1000) return apReleasesGemerkt.liste;
+  const repo = 'Rosenweg/Website';
+  const r = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=30`, {
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'rosenweg-api' }, signal: AbortSignal.timeout(10000),
+  });
+  if (!r.ok) throw new Error(`GitHub ${r.status}`);
+  const muster = require('./lib/accesspoints').ABBILD_MUSTER;
+  const liste = [];
+  for (const rel of await r.json()) {
+    const kennung = rel.tag_name;
+    if (rel.draft || rel.prerelease || !muster.test(kennung)) continue;
+    const bin = (rel.assets || []).find((a) => a.name === `${kennung}-sysupgrade.bin`);
+    if (!bin) continue;
+    let sha = apSha256Gemerkt.get(kennung) || (/^sha256:([0-9a-f]{64})$/.exec(bin.digest || '') || [])[1];
+    if (!sha) {
+      const s = (rel.assets || []).find((a) => a.name === `${kennung}-sysupgrade.bin.sha256`);
+      if (s) {
+        const t = await fetch(s.browser_download_url, { headers: { 'User-Agent': 'rosenweg-api' }, signal: AbortSignal.timeout(10000) }).then((x) => x.text()).catch(() => '');
+        sha = (/\b([0-9a-f]{64})\b/.exec(t.toLowerCase()) || [])[1];
+      }
+    }
+    if (!sha) continue;
+    apSha256Gemerkt.set(kennung, sha);
+    liste.push({ kennung, sha256: sha, groesse: bin.size, datum: rel.published_at,
+      url: `https://github.com/${repo}/releases/download/${kennung}/${kennung}-sysupgrade.bin` });
+  }
+  liste.sort((a, b) => String(b.datum).localeCompare(String(a.datum)));
+  apReleasesGemerkt = { zeit: Date.now(), liste };
+  return liste;
+}
 app.use('/api/accesspoints', require('./routes/accesspoints').accesspointsRouter({
   rateLimitGuard,
   ppskLaden: apPpskLaden,
+  belegtLaden: apBelegtLaden,
+  macZuIp: apMacZuIp,
+  dnsSetzen: apDnsSetzen,
+  dnsLoeschen: apDnsLoeschen,
+  releasesLaden: apReleasesLaden,
   wgControl: async (methode, pfad, body) => {
     if (!WG_CONTROL_TOKEN) throw new Error('WG_CONTROL_TOKEN fehlt');
     return wgControl(methode, pfad, body).then((r) => r.json().catch(() => ({})));

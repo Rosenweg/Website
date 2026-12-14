@@ -15,6 +15,8 @@
         .knopf.haupt { background:#1e3a8a; color:#fff; }
         .feld { display:block; width:100%; margin-top:.2rem; padding:.4rem .5rem; border:1px solid #cbd5e1; border-radius:.5rem; background:#fff; }
         .marke { display:inline-block; padding:.1rem .5rem; border-radius:999px; font-size:.78rem; font-weight:600; }
+        .klein { font-family:ui-monospace, monospace; font-size:.75rem; }
+        .wahl { padding:.2rem .3rem; border:1px solid #cbd5e1; border-radius:.4rem; background:#fff; font-size:.8rem; }
         .code { font-family:ui-monospace, monospace; font-size:1.8rem; letter-spacing:.08em; font-weight:700; }
     </style>
 </head>
@@ -45,11 +47,17 @@
         </section>
 
         <section class="bg-white rounded-xl shadow p-5">
+            <h2 class="font-semibold mb-2">Abbild (OpenWrt) und Updates</h2>
+            <div id="abbilder" class="text-sm text-slate-700 space-y-1"></div>
+            <p class="text-xs text-slate-500 mt-2">Updates laufen nachts zwischen 3 und 5 Uhr. Der Vorkoster bekommt jedes neue Abbild zuerst; die anderen erst, wenn er damit 24 Stunden ohne Unterbruch lief. «Halten» stoppt die Updates für einen Access Point, «Jetzt» spielt sein Abbild sofort ein.</p>
+        </section>
+
+        <section class="bg-white rounded-xl shadow p-5">
             <h2 class="font-semibold mb-3">Angemeldete und wartende Access Points</h2>
             <div class="overflow-x-auto">
                 <table class="w-full text-sm">
                     <thead><tr class="text-left text-slate-500 border-b">
-                        <th class="py-2 pr-2">Name</th><th class="pr-2">Betriebsart</th><th class="pr-2">Stand</th><th class="pr-2">Netze</th><th class="pr-2">Letzter Abgleich</th><th></th>
+                        <th class="py-2 pr-2">Name</th><th class="pr-2">Betriebsart</th><th class="pr-2">Stand</th><th class="pr-2">Netze</th><th class="pr-2">Letzter Abgleich</th><th class="pr-2">Abbild und Update</th><th></th>
                     </tr></thead>
                     <tbody id="liste"></tbody>
                 </table>
@@ -111,8 +119,45 @@ function zeigeCode(d) {
     $('codekasten').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
+const kurz = k => { const m = /^testrouter-(\d{4})(\d{2})(\d{2})-([0-9a-f]{7})/.exec(k || ''); return m ? `${m[3]}.${m[2]}.${m[1]} · ${m[4]}` : (k || '–'); };
+
+function abbilderZeigen(a) {
+    if (!a) { $('abbilder').textContent = '–'; return; }
+    const zeilen = [`Neuestes Abbild: <b class="klein">${esc(kurz(a.neuestes))}</b>`];
+    const lauf = (a.laeufe || []).find(l => l.kennung === a.neuestes);
+    if (!a.neuestes) zeilen.push('Keine Abbilder gefunden (GitHub nicht erreichbar?).');
+    else if (!lauf) zeilen.push('<span class="marke bg-slate-200">noch nicht beim Vorkoster</span>');
+    else if (lauf.freigegeben_am) zeilen.push(`<span class="marke bg-green-100 text-green-800">freigegeben</span> am ${esc(zeit(lauf.freigegeben_am))} – geht an alle Access Points mit «Automatisch»`);
+    else {
+        const noch = Math.max(0, a.stabil_h - (Date.now() - new Date(lauf.erste_meldung)) / 3600e3);
+        zeilen.push(`<span class="marke bg-amber-100 text-amber-800">beim Vorkoster</span> seit ${esc(zeit(lauf.erste_meldung))}, Freigabe in etwa ${Math.ceil(noch)} h (letzte Meldung ${esc(zeit(lauf.letzte_meldung))})`);
+    }
+    const frei = (a.laeufe || []).find(l => l.freigegeben_am && l.kennung !== a.neuestes);
+    if (frei) zeilen.push(`Zuletzt freigegeben: <span class="klein">${esc(kurz(frei.kennung))}</span>`);
+    $('abbilder').innerHTML = zeilen.map(z => `<div>${z}</div>`).join('');
+}
+
+function updateZelle(a) {
+    if (a.status !== 'aktiv') return '–';
+    const id = Number(a.id);
+    const stand = a.abbild ? `<span class="klein">${esc(kurz(a.abbild))}</span>` : '<span class="text-slate-500">nicht gemeldet</span>';
+    const jetzt = a.update_jetzt
+        ? '<span class="text-xs text-amber-700">Update angefordert</span>'
+        : `<button class="knopf" data-tat="aktualisieren" data-id="${id}" data-name="${esc(a.name)}">Jetzt</button>`;
+    return `<div>${stand}</div>
+        <div class="flex flex-wrap items-center gap-2 mt-1">
+            <select class="wahl" data-tat="modus" data-id="${id}" aria-label="Update-Art für ${esc(a.name)}">
+                <option value="auto"${a.update_modus === 'auto' ? ' selected' : ''}>Automatisch</option>
+                <option value="halten"${a.update_modus === 'halten' ? ' selected' : ''}>Halten</option>
+            </select>
+            <label class="text-xs flex items-center gap-1"><input type="checkbox" data-tat="vorkoster" data-id="${id}"${a.vorkoster ? ' checked' : ''}> Vorkoster</label>
+            ${jetzt}
+        </div>`;
+}
+
 async function laden() {
     const d = await api('/');
+    abbilderZeigen(d.abbilder);
     $('liste').innerHTML = (d.accesspoints || []).map(a => {
         const [text, farbe] = STAND[a.status] || [a.status, 'bg-slate-200'];
         const code = a.code_offen_bis ? `<div class="text-xs text-slate-500">Code offen bis ${esc(zeit(a.code_offen_bis))}</div>` : '';
@@ -121,13 +166,14 @@ async function laden() {
             : `<button class="knopf" data-tat="code" data-id="${Number(a.id)}" data-name="${esc(a.name)}">Neuer Code</button>
                <button class="knopf rot" data-tat="sperren" data-id="${Number(a.id)}" data-name="${esc(a.name)}">Sperren</button>`;
         return `<tr class="border-b last:border-0 align-top">
-            <td class="py-2 pr-2 font-medium">${esc(a.name)}<div class="text-xs text-slate-500 font-normal">angelegt ${esc(zeit(a.erstellt_am))}${a.erstellt_von ? ' von ' + esc(a.erstellt_von) : ''}</div></td>
+            <td class="py-2 pr-2 font-medium">${esc(a.name)}${a.dns_name ? `<div class="klein text-slate-600 font-normal">${esc(a.dns_name)}</div>` : ''}${a.adresse ? `<div class="klein text-slate-600 font-normal">${esc(a.adresse)} (VLAN 9)</div>` : ''}<div class="text-xs text-slate-500 font-normal">angelegt ${esc(zeit(a.erstellt_am))}${a.erstellt_von ? ' von ' + esc(a.erstellt_von) : ''}</div></td>
             <td class="pr-2 py-2">${esc(MODUS[a.modus] || a.modus)}${a.anschluss ? `<div class="text-xs text-slate-500">Anschluss ${esc(a.anschluss)}</div>` : ''}</td>
             <td class="pr-2 py-2"><span class="marke ${farbe}">${esc(text)}</span>${code}</td>
             <td class="pr-2 py-2">${a.netze && a.netze.length ? a.netze.length + ' VLANs' : (a.modus === 'siedlung' && a.status === 'aktiv' ? 'alle mit Passwort' : '–')}</td>
             <td class="pr-2 py-2">${esc(zeit(a.letzter_abgleich_am))}${a.letzte_ip ? `<div class="text-xs text-slate-500">von ${esc(a.letzte_ip)}</div>` : ''}</td>
+            <td class="pr-2 py-2">${updateZelle(a)}</td>
             <td class="py-2 text-right space-x-1 whitespace-nowrap">${knoepfe}</td></tr>`;
-    }).join('') || '<tr><td class="py-3 text-slate-500" colspan="6">Noch keine Access Points.</td></tr>';
+    }).join('') || '<tr><td class="py-3 text-slate-500" colspan="7">Noch keine Access Points.</td></tr>';
 }
 
 $('liste').addEventListener('click', async e => {
@@ -141,6 +187,10 @@ $('liste').addEventListener('click', async e => {
             if (!confirm(`«${name}» sperren?\n\nDas Gerät bekommt keine Passwörter mehr, sein Tunnel wird entfernt. Die Passwörter, die es schon kennt, bleiben gültig, bis sie in UniFi geändert werden.`)) return;
             const d = await senden(`/${id}/sperren`, 'POST');
             melde(d.tunnel_entfernt ? `«${name}» ist gesperrt. ${d.hinweis}` : `«${name}» ist gesperrt, aber der Tunnel konnte nicht entfernt werden – bitte später «Entfernen» versuchen.`, !d.tunnel_entfernt);
+        } else if (tat === 'aktualisieren') {
+            if (!confirm(`Abbild auf «${name}» jetzt einspielen?\n\nDer Access Point startet dabei neu und ist ein paar Minuten weg.`)) return;
+            await senden(`/${id}/aktualisieren`, 'POST');
+            melde(`«${name}» holt das Abbild beim nächsten Abgleich.`);
         } else if (tat === 'entfernen') {
             if (!confirm(`«${name}» endgültig aus der Liste entfernen?`)) return;
             await senden(`/${id}`, 'DELETE');
@@ -148,6 +198,14 @@ $('liste').addEventListener('click', async e => {
         }
         await laden();
     } catch (err) { if (err.message !== 'auth') melde(err.message, true); }
+});
+
+$('liste').addEventListener('change', async e => {
+    const f = e.target.closest('[data-tat]'); if (!f) return;
+    const body = f.dataset.tat === 'modus' ? { update_modus: f.value } : f.dataset.tat === 'vorkoster' ? { vorkoster: f.checked } : null;
+    if (!body) return;
+    try { await senden(`/${f.dataset.id}`, 'PATCH', body); await laden(); }
+    catch (err) { if (err.message !== 'auth') { melde(err.message, true); await laden().catch(() => {}); } }
 });
 
 $('n_modus').addEventListener('change', () => $('n_anschluss_feld').classList.toggle('hidden', $('n_modus').value !== 'siedlung'));

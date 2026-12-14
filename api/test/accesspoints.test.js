@@ -156,6 +156,34 @@ test('netzeAusPeer: VXLAN-Zugang (l2_vlans) hat eine Adresse für alle VLANs, al
   assert.deepEqual(ap.netzeAusPeer({ vlan: 9, assigned_ip: 'kaputt', l2_vlans: [9] }), []);
 });
 
+test('Fester Name und Adresse: Label, Eindeutigkeit, freier Platz, Vorgabe', () => {
+  assert.equal(ap.dnsLabel('Keller Haus 9 (Süd)'), 'keller-haus-9-sued');
+  assert.equal(ap.dnsNameFuer({ id: 7, name: 'Testrouter' }, [{ id: 3, dns_name: 'testrouter.ap.rosenweg4303.ch' }]), 'testrouter-7.ap.rosenweg4303.ch');
+  assert.equal(ap.freieEndziffer(['100.64.9.150', '100.64.9.174', '100.64.19.151'], [{ verwaltung_ip: 151 }]), 152);
+  assert.equal(ap.freieEndziffer(Array.from({ length: 50 }, (_, i) => `100.64.9.${150 + i}`), []), null);
+  assert.deepEqual(ap.verwaltungBauen({ verwaltung_ip: 151, dns_name: 'testrouter.ap.rosenweg4303.ch' }),
+    { vlan: 9, adresse: '100.64.9.151/24', gateway: '100.64.9.1', adresse6: '2a02:16a:1400:12::151/64', name: 'testrouter.ap.rosenweg4303.ch' });
+  assert.equal(ap.verwaltungBauen({ verwaltung_ip: 12, dns_name: 'x' }), null);
+  const v = ap.vorgabeBauen({ name: 'T', modus: 'siedlung', anschluss: 'eth0', verwaltung_ip: 151, dns_name: 't.ap.rosenweg4303.ch' }, PPSK);
+  assert.equal(v.verwaltung.adresse, '100.64.9.151/24');
+});
+
+test('abbildWahl: nur passendes Board, Vorkoster neuestes, andere freigegebenes, halten, jetzt', () => {
+  const r = (k, s) => ({ kennung: k, sha256: s.repeat(64), groesse: 6160665, url: `https://github.com/Rosenweg/Website/releases/download/${k}/${k}-sysupgrade.bin` });
+  const releases = [r('testrouter-20261215-bbbbbbb', 'b'), r('testrouter-20261214-aaaaaaa', 'a')];
+  const frei = new Set(['testrouter-20261214-aaaaaaa']);
+  const board = 'tplink,tl-wr902ac-v3';
+  assert.equal(ap.abbildWahl({ board: 'anderes,geraet' }, releases, frei), null);
+  assert.equal(ap.abbildWahl({ board, vorkoster: true }, releases, frei).kennung, 'testrouter-20261215-bbbbbbb');
+  const normal = ap.abbildWahl({ board }, releases, frei);
+  assert.equal(normal.kennung, 'testrouter-20261214-aaaaaaa');
+  assert.equal(normal.nachts, true);
+  assert.equal(ap.abbildWahl({ board, update_modus: 'halten' }, releases, frei), null);
+  assert.equal(ap.abbildWahl({ board, update_modus: 'halten', update_jetzt: true }, releases, frei).nachts, false);
+  assert.equal(ap.abbildWahl({ board }, releases, new Set()), null);
+  assert.equal(ap.abbildWahl({ board, vorkoster: true }, [{ ...releases[0], sha256: 'kaputt' }], frei), null);
+});
+
 test('vorgabeBauen: Tunnel führt nur VLANs mit Tunnel-Adresse, Siedlung alle mit Passwort', () => {
   const tunnel = ap.vorgabeBauen({ name: 'Testrouter', modus: 'tunnel', netze: [{ vlan: 9, tunnel_ip: '192.168.2.16' }, { vlan: 19, tunnel_ip: '192.168.2.17' }],
     tunnel: { server_schluessel: SERVER_KEY, endpunkt: 'k.example.ch', port: 51830, erlaubt: ['100.64.0.0/16'], dns: '100.64.2.1' } }, PPSK);
