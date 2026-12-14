@@ -111,6 +111,74 @@ Je Haus ein CT: `eth0` = Hausnetz ungetaggt (z. B. 100.64.99.9/24, Gateway
   (`/etc/modules-load.d`), `.n0` in UniFi frei, PVE-Firewall/IP-Filter auf `net0`
   lässt die `.n0` zu, UDM löst `ad.rosenweg4303.ch` zum DC auf.
 
+### IPv6 der Usernetze
+
+Entscheid Stefan 14.12.2026 (Regel «IPv6 Pflicht, was IPv4 erlaubt, muss IPv6
+auch»): jedes Usernetz bekommt IPv6 gleichzeitig mit IPv4, ohne NAT. Die
+UniFi-Netze der Usernetze bleiben `vlan-only`.
+
+**Verzeichnis `2a02:16a:1400:f000::/52`** (Tabelle `isp_ipv6_praefixe`, Admin:
+`GET /api/isp/ipv6-praefixe`, Liste im Tab «Router-LXC» von `isp-admin`):
+
+| 4. Hextet | Zweck | Vergabe |
+|---|---|---|
+| `f000` (/60) | RK (Kooperation, Router CT 500, Client-VLAN 9) | `usernetz-router` |
+| `f010` … `f180` (je /60) | Usernetz-Router je Haus, Hausnummer **lesbar**: `f<HH>0` (Haus 1 → `f010`, 9 → `f090`, 13 → `f130`, 18 → `f180`) | `usernetz-router` |
+| `f190` … `f1f0` | Reserve Häuser | `reserve` |
+| `f200` … `fff0` | Client-Router der Einheiten (fortlaufend, kommt später) | `client-router` |
+
+Einträge nur über `ipv6PraefixEintragen` (Sperre, Bereichsprüfung, Überschneidung
+per `&&` in SQL, `verzeichnisPruefen` in `api/lib/usernetz-ipv6.js`); bei Konflikt
+wird abgelehnt. Das /60 eines Routers kommt aus dem Client-VLAN (`h*10+9` → Haus
+`h`, VLAN 9 → RK) oder aus `isp_client_vlan_routers.ipv6_praefix` (Override, nur
+aus `f000`–`f18f`).
+
+- **/64 je Usernetz:** 4. Hextet `f<HH><i>` mit Index `i` = 0–f (Haus 9, erstes
+  Usernetz: `2a02:16a:1400:f090::/64`). Vergabe beim Provisionieren: kleinster
+  freier Index, fest in `isp_vlan_requests.subnet_v6` (eindeutig für
+  approved/deployed). Gateway `::1` auf `eth0.<vlan>`.
+- **UDM:** statische Route `/60 → globale eth0-Adresse des CT` (SLAAC von der UDM,
+  `GET /health` → `ipv6_eth0`), über die Network-API `rest/routing`, Name
+  `rosenweg: usernetze CT <lxc>`, idempotent (gleicher Name oder gleiches Netz wird
+  abgeglichen). Ohne IPv6 auf eth0, ohne UniFi oder ohne freies /64 bricht das
+  Provisioning vor jeder Änderung am Router ab (Fehler im Ergebnis, Antrag bleibt
+  `approved`).
+- **Im CT** (`router-api`, `POST /vlans` mit `prefix6`):
+  - sysctl (auch in `/etc/sysctl.d/90-usernetz-router.conf`):
+    `net.ipv6.conf.eth0.accept_ra=2` **vor** `net.ipv6.conf.all.forwarding=1`.
+    Ohne `accept_ra=2` ignoriert ein weiterleitender CT die RAs der UDM, und beim
+    Einschalten löscht der Kernel die RA-Default-Routen aller Interfaces ausser
+    denen mit `accept_ra=2`.
+  - RA/SLAAC über die vorhandene dnsmasq-Instanz: `enable-ra`,
+    `dhcp-range=::,constructor:eth0.<vlan>,ra-only,64,12h`.
+    **RDNSS:** Altbestand ja (der Haupt-dnsmasq macht DNS, er kündigt sich selbst
+    an); VRF-Instanzen nein (`port=0`, kein DNS im VRF; die globale Adresse der UDM
+    ist nicht zuverlässig bekannt). Die Geräte nehmen dort das DNS aus DHCPv4 —
+    jedes Usernetz ist Dual-Stack.
+  - Ohne Einheit liegt das /64 in `main`. Mit Einheit: VRF-Tabelle `1000+n` bekommt
+    `default via <RA-Router fe80::…> dev eth0` (aus `ip -6 route show default`)
+    und `unreachable default`; Rückweg `ip -6 rule pref 900+n iif eth0 to <p>/64
+    lookup 1000+n` (`iif eth0`, damit andere VRFs nicht direkt hineinkommen) und
+    `raw_pre`: `iifname "eth0" ip6 daddr <p>/64 ct zone set n`, sonst findet
+    Conntrack die Antwort nicht.
+  - nft (`inet rosenweg`): raus `ip6 saddr <p>/64 accept`; rein nur
+    `ct state established,related` und ICMPv6 echo-request,
+    destination-unreachable, packet-too-big, time-exceeded, parameter-problem
+    (Abbild der UDM «rein nur established»). `nat_post` beginnt mit
+    `ip6 saddr 2a02:16a:1400:f000::/52 accept` (Kommentar `usernetz6-kein-nat`),
+    weil `masquerade` in der inet-Tabelle auch IPv6 übersetzen würde.
+  - Zustand je VLAN enthält `prefix6`; Neustart stellt IPv6 mit her, `DELETE`
+    und ein geändertes/entferntes `prefix6` räumen Adresse, `ip -6 rule` und
+    Regeln (`un-<vlan>-zone6`, `un-<vlan>-fwd6-…`) ab.
+- Getestet in Netz-Namensräumen (UDM mit RA, CT, drei Usernetze: zwei Einheiten im
+  VRF, ein Altbestand): SLAAC, IPv6 raus mit Client-Adresse (kein NAT), Antwort
+  zurück, Ping von aussen, neue TCP-Verbindung von aussen und zwischen Einheiten
+  blockiert, Default-Route bleibt beim Einschalten von forwarding, Abbau idempotent.
+- **CRS309-Umzug Haus 9:** `f090::/60` wandert mit. Beim Umzug die UDM-Route
+  `rosenweg: usernetze CT 509` auf den neuen Next Hop umstellen (bzw. neu
+  provisionieren, dann gleicht die Kern-API sie ab) und den Verzeichniseintrag
+  dem neuen Router zuordnen.
+
 ## Entfernt
 - **NetBox** (`netbox.rosenweg4303.ch`) — Stack am 2026-06-19 entfernt (Crash-Loop → Ceph-Stall). Kachel in `netzwerk.html` + DNS + PVE-Token `netbox@pam!collector` noch aufzuräumen.
 

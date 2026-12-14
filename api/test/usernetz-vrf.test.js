@@ -64,3 +64,30 @@ test('Ersatzskript mit Einheit: VRF, snat auf .n0, DHCP-Instanz, DNS = Haus-Gate
   assert.match(s, /"einheit":9,"ausgang":"100\.64\.99\.90"/);
   assert.doesNotMatch(s, /masquerade/);
 });
+
+test('Ersatzskript IPv6-Befehle entsprechen router-api v6Befehle (mit und ohne Einheit)', () => {
+  const { v6SkriptBefehle } = require('../lib/usernetz-vrf');
+  const r = require('../../router-api/server.js');
+  const basis = { vlan: 901, gateway: '192.168.99.1', mask: 29, dhcp_from: '192.168.99.2', dhcp_to: '192.168.99.6', prefix6: '2a02:16a:1400:f090::/64' };
+  for (const j of [basis, { ...basis, einheit: 9, ausgang: '100.64.99.90' }]) {
+    const p = r.eingabenPruefen(j);
+    const api = r.v6Befehle(p, { router: 'fe80::1' }).map(b => [b.pruef || null, b.cmd]);
+    const skript = v6SkriptBefehle(p).map(b => [b.pruef || null, b.cmd.replace('$R6', 'fe80::1')]);
+    assert.deepEqual(skript, api);
+  }
+});
+
+test('Ersatzskript mit IPv6: sysctl-Reihenfolge, RA, Zustand, UDM-Hinweis', () => {
+  const v6 = { prefix6: '2a02:16a:1400:f090::/64', praefix60: '2a02:16a:1400:f090::/60' };
+  const alt = routerLxcSkript({ ...BASIS, ...v6 });
+  assert.ok(alt.indexOf('net.ipv6.conf.eth0.accept_ra=2') < alt.indexOf('net.ipv6.conf.all.forwarding=1'));
+  assert.ok(alt.indexOf('ip -6 addr replace 2a02:16a:1400:f090::1/64 dev eth0.901') < alt.indexOf('systemctl restart dnsmasq'));
+  assert.match(alt, /^dhcp-range=::,constructor:eth0\.901,ra-only,64,12h$/m);
+  assert.match(alt, /"prefix6":"2a02:16a:1400:f090::\/64"\}' > \/etc\/rosenweg-router-api\/vlans\/901\.json/);
+  assert.match(alt, /rosenweg: usernetze CT 509/);
+  const vrf = routerLxcSkript({ ...BASIS, einheit: 9, ausgang: '100.64.99.90', ...v6 });
+  assert.match(vrf, /R6=\$\(ip -6 route show default/);
+  assert.match(vrf, /ip -6 route replace table 1009 default via \$R6 dev eth0/);
+  assert.match(vrf, /^dhcp-option=option6:dns-server$/m);
+  assert.match(routerLxcSkript(BASIS), /IPv6: +FEHLT/);
+});

@@ -96,18 +96,58 @@ function vrfSkriptBefehle(p) {
   ];
 }
 
+// IPv6-Befehle im CT fuer ein VLAN mit prefix6 (/64, vorher geprueft). Muss mit
+// router-api/server.js v6Befehle uebereinstimmen (Test); $R6 = RA-Router (fe80::)
+// auf eth0, ermittelt das Skript im CT.
+const V6_BEREICH = '2a02:16a:1400:f000::/52';
+function v6SkriptBefehle(p) {
+  if (!p.prefix6) return [];
+  const v = p.vlan, iface = `eth0.${v}`, mitVrf = p.einheit !== undefined && p.einheit !== null;
+  const gw6 = String(p.prefix6).replace(/::\/64$/, '::1');
+  const regel = (chain, r, tag, einf) => ({
+    pruef: `nft list chain inet rosenweg ${chain} | grep -qF 'comment "${tag}"'`,
+    cmd: `nft '${einf ? 'insert' : 'add'} rule inet rosenweg ${chain} ${r} comment "${tag}"'`,
+  });
+  const b = [
+    { cmd: `ip -6 addr replace ${gw6}/64 dev ${iface}` },
+    regel('nat_post', `oifname "eth0" ip6 saddr ${V6_BEREICH} accept`, 'usernetz6-kein-nat', true),
+  ];
+  let ein = `iifname "${iface}"`;
+  if (mitVrf) {
+    const n = Number(p.einheit), t = 1000 + n, pref = 900 + n;
+    ein = `iifname { "${iface}", "vrf-e${n}" }`;
+    b.push(
+      { cmd: `ip -6 route replace table ${t} unreachable default metric 4278198272` },
+      { cmd: `ip -6 route replace table ${t} default via $R6 dev eth0` },
+      { pruef: `ip -6 rule show pref ${pref} | grep -qF 'to ${p.prefix6} iif eth0 lookup ${t}'`, cmd: `ip -6 rule add pref ${pref} iif eth0 to ${p.prefix6} lookup ${t}` },
+      regel('raw_pre', `iifname "eth0" ip6 daddr ${p.prefix6} ct zone set ${n}`, `un-${v}-zone6`),
+    );
+  }
+  b.push(
+    regel('forward', `${ein} oifname "eth0" ip6 saddr ${p.prefix6} accept`, `un-${v}-fwd6-aus`),
+    regel('forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} ct state established,related accept`, `un-${v}-fwd6-ein`),
+    regel('forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept`, `un-${v}-fwd6-icmp`),
+  );
+  return b;
+}
+
 // Bash-Skript fuer den Router-CT, wenn router-api nicht erreichbar ist.
 // Laeuft als root auf dem PVE-Host (pct exec). Alle Werte sind vorher geprueft
 // (Aufrufer: buildRouterLxcProvisionScript). p: {id, name, vlan, subnet, gateway,
-// mask, dhcp_from, dhcp_to, lxc, einheit?, ausgang?}. Das Skript schreibt auch
+// mask, dhcp_from, dhcp_to, lxc, einheit?, ausgang?, prefix6?, praefix60?}. Das Skript schreibt auch
 // die Zustandsdatei der router-api, damit ein Neustart das Netz wiederherstellt.
 function routerLxcSkript(p) {
   const v = p.vlan, iface = `eth0.${v}`;
   const vrf = p.einheit !== undefined && p.einheit !== null;
+  const v6 = p.prefix6 ? { prefix6: p.prefix6 } : {};
   const zustand = JSON.stringify(vrf
-    ? { vlan: Number(v), gateway: p.gateway, mask: p.mask, dhcp_from: p.dhcp_from, dhcp_to: p.dhcp_to, einheit: p.einheit, ausgang: p.ausgang }
-    : { vlan: Number(v), gateway: p.gateway, mask: p.mask, dhcp_from: p.dhcp_from, dhcp_to: p.dhcp_to });
+    ? { vlan: Number(v), gateway: p.gateway, mask: p.mask, dhcp_from: p.dhcp_from, dhcp_to: p.dhcp_to, einheit: p.einheit, ausgang: p.ausgang, ...v6 }
+    : { vlan: Number(v), gateway: p.gateway, mask: p.mask, dhcp_from: p.dhcp_from, dhcp_to: p.dhcp_to, ...v6 });
   const zeile = (b) => (b.pruef ? `{ ${b.pruef}; } >/dev/null 2>&1 || ${b.cmd}` : b.cmd);
+  const ra = p.prefix6 ? `enable-ra\ndhcp-range=::,constructor:${iface},ra-only,64,12h\n` : '';
+  const v6Teil = p.prefix6 ? `# IPv6 ${p.prefix6}: Gateway ::1, kein NAT, rein nur established (+ ICMPv6)
+${v6SkriptBefehle(p).map(zeile).join('\n')}
+` : '';
   const kopf = `#!/usr/bin/env bash
 # Provisioning für Netzwerk-Antrag #${p.id} (${p.name || ''})
 #   User-VLAN:    ${v}
@@ -115,7 +155,7 @@ function routerLxcSkript(p) {
 #   Gateway:      ${p.gateway}/${p.mask}
 #   DHCP-Range:   ${p.dhcp_from} - ${p.dhcp_to}
 #   Router-LXC:   ${p.lxc}  (Hausnetz ungetaggt auf eth0)
-${vrf ? `#   Einheit:      ${p.einheit}  (VRF vrf-e${p.einheit}, Ausgang ${p.ausgang})\n` : `#   ohne Einheit: Haupttabelle, masquerade auf die eigene Adresse\n`}#
+${p.prefix6 ? `#   IPv6:         ${p.prefix6}  (Gateway ::1, SLAAC; /60 des Routers ${p.praefix60 || '?'})\n` : `#   IPv6:         FEHLT (kein subnet_v6) — IPv6 ist Pflicht, Provisioning über die Kern-API nachholen\n`}${vrf ? `#   Einheit:      ${p.einheit}  (VRF vrf-e${p.einheit}, Ausgang ${p.ausgang})\n` : `#   ohne Einheit: Haupttabelle, masquerade auf die eigene Adresse\n`}#
 # Ersatz, wenn router-api im CT nicht erreichbar ist. Auf einem PVE-Host
 # ausführen, auf dem CT ${p.lxc} läuft (copy/paste). Idempotent.
 
@@ -124,9 +164,12 @@ LXC=${p.lxc}
 
 pct exec $LXC -- bash -s <<'CT' 2>&1 | sed 's/^/  /'
 set -euo pipefail
-# Weiterleitung fest (überlebt Neustart)
-echo 'net.ipv4.ip_forward=1' > /etc/sysctl.d/90-usernetz-router.conf
+# Weiterleitung fest (überlebt Neustart). IPv6: accept_ra=2 VOR forwarding,
+# sonst verliert eth0 die RA-Default-Route der UDM.
+printf 'net.ipv4.ip_forward=1\nnet.ipv6.conf.eth0.accept_ra=2\nnet.ipv6.conf.all.forwarding=1\n' > /etc/sysctl.d/90-usernetz-router.conf
 sysctl -q -w net.ipv4.ip_forward=1
+sysctl -q -w net.ipv6.conf.eth0.accept_ra=2
+sysctl -q -w net.ipv6.conf.all.forwarding=1
 nft add table inet rosenweg
 nft 'add chain inet rosenweg forward { type filter hook forward priority filter; policy drop; }'
 nft 'add chain inet rosenweg nat_post { type nat hook postrouting priority srcnat; policy accept; }'
@@ -138,11 +181,14 @@ nft 'add chain inet rosenweg input { type filter hook input priority filter; pol
 HGW=$(ip -4 route show default | awk '$1=="default" && $2=="via" && $5=="eth0" {print $3; exit}')
 M0=$(ip -4 -o addr show dev eth0 | awk '!/secondary/ {split($4,a,"/"); print a[2]; exit}')
 [ -n "$HGW" ] && [ -n "$M0" ] || { echo "eth0 ohne Default-Route/Adresse" >&2; exit 1; }
-# Altbestand dieses VLANs (ohne VRF) aus dem Haupt-dnsmasq nehmen
+${p.prefix6 ? `# RA-Router (UDM, fe80::) für die IPv6-Default-Route im VRF
+R6=$(ip -6 route show default | grep -oE 'via fe80:[0-9a-f:]+ dev eth0' | head -1 | awk '{print $2}')
+[ -n "$R6" ] || { echo "eth0 ohne IPv6-Default-Route (RA der UDM fehlt)" >&2; exit 1; }
+` : ''}# Altbestand dieses VLANs (ohne VRF) aus dem Haupt-dnsmasq nehmen
 if [ -f /etc/dnsmasq.d/vlan-${v}.conf ]; then rm -f /etc/dnsmasq.d/vlan-${v}.conf; systemctl restart dnsmasq; fi
 # VRF, VLAN, Routen, .n0 (nur Zusatzadresse), Regeln
 ${vrfSkriptBefehle(p).map(zeile).join('\n')}
-# DHCP im VRF: eigene dnsmasq-Instanz nur für dieses VLAN, DNS = Haus-Gateway
+${v6Teil}# DHCP im VRF: eigene dnsmasq-Instanz nur für dieses VLAN, DNS = Haus-Gateway
 mkdir -p /etc/dnsmasq-usernetz
 cat > /etc/systemd/system/dnsmasq-usernetz@.service <<'EOF'
 [Unit]
@@ -166,7 +212,7 @@ dhcp-option=3,${p.gateway}
 dhcp-option=6,$HGW
 dhcp-leasefile=/var/lib/misc/dnsmasq-usernetz-${v}.leases
 pid-file=/run/dnsmasq-usernetz-${v}.pid
-EOF
+${ra}${p.prefix6 ? 'dhcp-option=option6:dns-server\n' : ''}EOF
 systemctl restart dnsmasq-usernetz@${v}.service
 `;
   } else {
@@ -174,7 +220,7 @@ systemctl restart dnsmasq-usernetz@${v}.service
 ip link show ${iface} >/dev/null 2>&1 || ip link add link eth0 name ${iface} type vlan id ${v}
 ip link set ${iface} up
 ip addr replace ${p.gateway}/${p.mask} dev ${iface}
-# dnsmasq (DHCP + DNS-Forwarder auf dem Gateway)
+${v6Teil}# dnsmasq (DHCP + DNS-Forwarder auf dem Gateway${p.prefix6 ? ', RA/SLAAC' : ''})
 mkdir -p /etc/dnsmasq.d
 cat > /etc/dnsmasq.d/vlan-${v}.conf <<EOF
 interface=${iface}
@@ -182,7 +228,7 @@ bind-interfaces
 dhcp-range=${p.dhcp_from},${p.dhcp_to},12h
 dhcp-option=tag:${iface},3,${p.gateway}
 dhcp-option=tag:${iface},6,${p.gateway}
-EOF
+${ra}EOF
 echo 'server=/ad.rosenweg4303.ch/100.64.2.30' > /etc/dnsmasq.d/00-forward.conf
 systemctl restart dnsmasq
 # nftables: Usernetz -> Hausnetz (eth0), masquerade
@@ -200,7 +246,10 @@ CT
 echo
 echo "[OK] VLAN ${v} auf CT $LXC eingerichtet."
 echo "     Teste DHCP von einem Gerät im VLAN ${v}."
-`;
+${p.prefix6 ? `echo "     IPv6: UDM braucht die statische Route ${p.praefix60 || '<ROUTER_/60>'} -> globale eth0-Adresse des CT:"
+pct exec $LXC -- ip -6 -o addr show dev eth0 scope global | grep -v temporary | awk '{print "       " $4}'
+echo "     (UniFi Network-API rest/routing, Name «rosenweg: usernetze CT ${p.lxc}»; die Kern-API legt sie beim Provisioning an)"
+` : ''}`;
 }
 
-module.exports = { usernetzEinheit, belegteSubnetze, subnetzKollision, vrfSkriptBefehle, routerLxcSkript, cidrBereich };
+module.exports = { usernetzEinheit, belegteSubnetze, subnetzKollision, vrfSkriptBefehle, v6SkriptBefehle, routerLxcSkript, cidrBereich };

@@ -118,7 +118,7 @@ test('dnsmasq im VRF: nur DHCP, an das VLAN gebunden, DNS = Haus-Gateway', () =>
 
 test('Abbau: nur .n0 entfernen, ip rule, Tabelle, VRF-Geraet', () => {
   const b = r.vrfAbbauBefehle(3, '100.64.99.30', 24).map(x => x.cmd);
-  assert.deepEqual(b, ['ip addr del 100.64.99.30/24 dev eth0', 'ip rule del pref 903', 'ip route flush table 1003', 'ip link delete vrf-e3']);
+  assert.deepEqual(b, ['ip addr del 100.64.99.30/24 dev eth0', 'ip rule del pref 903', 'ip route flush table 1003', 'ip -6 route flush table 1003', 'ip link delete vrf-e3']);
   assert.ok(!b.some(c => c.includes('100.64.99.9')));
   // ohne bekannte Maske keine Adresse anfassen
   assert.ok(!r.vrfAbbauBefehle(3, null, null).some(x => /addr del/.test(x.cmd)));
