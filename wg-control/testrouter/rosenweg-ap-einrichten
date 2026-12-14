@@ -138,11 +138,12 @@ if (modus == 'tunnel') {
 	satz('firewall', 'rrwssh', 'rule', { name: 'Tunnel-SSH', src: 'rw', src_ip: VXLAN_GEGENSTELLE, dest_port: 22, proto: 'tcp', target: 'ACCEPT' });
 
 	// Eingehend in den Router aus den WLAN-Netzen (gebrückter Verkehr läuft hier nicht durch): nur
-	// Namensdienst, DHCP und Oberfläche – gebraucht im Notbetrieb und im Technik-VLAN.
+	// Namensdienst, DHCP und Oberfläche, nur IPv4 – eine IPv4-Adresse hat der Router nur im
+	// Technik-VLAN und im Notbetrieb. Über die Link-Local-Adressen der Brücken bleibt alles zu.
 	satz('firewall', 'zclients', 'zone', { name: 'clients', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: map(netze, n => `c${n.vlan}`) });
-	satz('firewall', 'rcldns', 'rule', { name: 'Clients-DNS', src: 'clients', dest_port: 53, proto: 'tcp udp', target: 'ACCEPT' });
+	satz('firewall', 'rcldns', 'rule', { name: 'Clients-DNS', src: 'clients', dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
 	satz('firewall', 'rcldhcp', 'rule', { name: 'Clients-DHCP', src: 'clients', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
-	satz('firewall', 'rclweb', 'rule', { name: 'Clients-Weboberflaeche', src: 'clients', dest_port: '80 443', proto: 'tcp', target: 'ACCEPT' });
+	satz('firewall', 'rclweb', 'rule', { name: 'Clients-Weboberflaeche', src: 'clients', dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
 
 	let notbetrieb = ['# Von rosenweg-ap-einrichten. Greift nur, wenn rosenweg-notbetrieb die Adressen setzt.', 'localise-queries'];
 	for (let n in netze) {

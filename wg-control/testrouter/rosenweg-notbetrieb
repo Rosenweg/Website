@@ -43,9 +43,25 @@ aus() {
 	rm -f "$ZUSTAND"
 }
 
+aufraeumen() {
+	# Unabhängig vom Merker: keine Notbetriebs-Adresse darf stehen bleiben. Erst danach dürfen
+	# die VXLAN wieder hoch (das übernimmt netifd bzw. aus()).
+	for b in $(ls /sys/class/net 2>/dev/null | grep '^br-c[0-9]*$'); do
+		v=${b#br-c}
+		ip addr del "100.65.$v.1/24" dev "$b" 2>/dev/null
+	done
+	rm -f "$ZUSTAND"
+}
+
+case "$1" in
+	aufraeumen) aufraeumen; for v in $(vlans); do ip link set "vx$v" up 2>/dev/null; done; exit 0 ;;
+	# Aufruf aus /etc/hotplug.d/iface: im Notbetrieb jedes VXLAN sofort wieder herunter.
+	hotplug) [ -e "$ZUSTAND" ] && case "$INTERFACE" in vx[0-9]*) ip link set "$INTERFACE" down 2>/dev/null ;; esac; exit 0 ;;
+esac
+
+aufraeumen
 # Nur im Tunnelbetrieb (es gibt vx-Schnittstellen).
 [ -n "$(vlans)" ] || exit 0
-rm -f "$ZUSTAND"
 # Nach dem Start bekommt der Tunnel Zeit, sich zu melden.
 sleep "$AUS_NACH"
 while :; do

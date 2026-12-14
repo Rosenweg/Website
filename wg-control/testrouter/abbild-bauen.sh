@@ -26,6 +26,7 @@ lege 0755 rosenweg-stats.init    etc/init.d/rosenweg-stats
 lege 0755 wlanschutz.init        etc/init.d/wlanschutz
 lege 0755 rosenweg-notbetrieb    usr/sbin/rosenweg-notbetrieb
 lege 0755 rosenweg-notbetrieb.init etc/init.d/rosenweg-notbetrieb
+lege 0644 rosenweg-notbetrieb.hotplug etc/hotplug.d/iface/90-rosenweg-notbetrieb
 lege 0644 rosenweg.uc            usr/share/rpcd/ucode/rosenweg
 lege 0644 rosenweg-acl.json      usr/share/rpcd/acl.d/rosenweg.json
 lege 0644 index.html             www/rosenweg/index.html
@@ -56,6 +57,7 @@ cat > "$DATEIEN/lib/upgrade/keep.d/rosenweg" <<'EOF'
 /etc/init.d/wlanschutz
 /usr/sbin/rosenweg-notbetrieb
 /etc/init.d/rosenweg-notbetrieb
+/etc/hotplug.d/iface/90-rosenweg-notbetrieb
 /usr/share/rpcd/ucode/rosenweg
 /usr/share/rpcd/acl.d/rosenweg.json
 /www/rosenweg/
