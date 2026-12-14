@@ -22,13 +22,29 @@ FEHL_DAUER=900		# so lange Fehlversuche am Stück (Sekunden)
 FEHL_PAUSE=180		# länger als das ohne Versuch: die Zählung beginnt neu
 FEHL_SPERRE=3600	# so lange gesperrt (Sekunden)
 PORTAL=/tmp/rosenweg-portal
+NOTBETRIEB=/var/run/rosenweg-notbetrieb
 zahl() { cat "$1" 2>/dev/null || echo 0; }
 
 portal_pruefen() {
 	# Adresse der Oberfläche: der Eintrag «router.rosenweg» (setzt rosenweg-ap-einrichten im Tunnelbetrieb).
 	adr=$(uci -q get dhcp.@dnsmasq[0].address | tr ' ' '\n' | sed -n 's|^/router\.rosenweg/||p' | head -n 1)
-	verz=$(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | head -n 1)
-	[ -n "$adr" ] && [ -n "$verz" ] || return 0	# Siedlungsbetrieb: keine eigenen Client-Netze, keine Umleitung
+	# Schicht-2-Betrieb (VXLAN): diesen Eintrag gibt es nicht. Eigene Netze hat der Access Point dort nur im
+	# Notbetrieb ohne Tunnel (Dienst rosenweg-notbetrieb, Merker $NOTBETRIEB): dann die erste Adresse 100.65.<vlan>.1
+	# einer VLAN-Brücke nehmen.
+	if [ -z "$adr" ] && [ -e $NOTBETRIEB ]; then
+		adr=$(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^br-c[0-9]+$/ && $4 ~ /^100\.65\.[0-9]+\.1\// { sub(/\/.*/, "", $4); print $4; exit }')
+	fi
+	verz=$(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | sed 's|,.*||' | head -n 1)
+	if [ -z "$adr" ] || [ -z "$verz" ]; then
+		# Keine eigenen Client-Netze (Siedlungsbetrieb, oder Schicht 2 mit Tunnel): keine Umleitung. War sie
+		# noch an, weil der Notbetrieb gerade endete, wird sie hier abgeräumt.
+		[ "$(cat $PORTAL 2>/dev/null)" = ein ] || return 0
+		[ -n "$verz" ] && rm -f "$verz/rosenweg-portal.conf"
+		echo aus > $PORTAL; ohne=0
+		logger -t rosenweg "Umleitung auf die Oberfläche: aus"
+		/etc/init.d/dnsmasq restart
+		return 0
+	fi
 	# Einschalten erst, wenn der Uplink eine Minute lang fehlt (vier Prüfungen): beim Umstellen des Uplinks
 	# oder Neustart des Funks ist er kurz weg, ohne dass jemand etwas einrichten müsste. Ausschalten sofort.
 	if ip route show default 2>/dev/null | grep -q .; then ohne=0; soll=aus; else ohne=$((ohne + 1)); soll=ein; fi
@@ -122,6 +138,11 @@ uplink_pruefen() {
 }
 
 rm -f $PORTAL $FEHL
+# Liegt das conf-dir von dnsmasq im Flash (Schicht-2-Betrieb: /etc/rosenweg/dnsmasq.d), übersteht eine
+# eingeschaltete Umleitung einen Neustart. Hier beginnt der Dienst immer mit «aus»: Rest wegräumen.
+for rest in $(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | sed 's|,.*||; s|$|/rosenweg-portal.conf|'); do
+	[ -e "$rest" ] && rm -f "$rest" && /etc/init.d/dnsmasq restart
+done
 upause=0
 ohne=0
 i=0
