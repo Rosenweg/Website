@@ -16,6 +16,7 @@ header h1 { margin:0; font-size:1.25rem; }
 header span { opacity:.85; font-size:.9rem; }
 header button { margin-left:auto; background:transparent; color:#fff; border:1px solid rgba(255,255,255,.6); }
 main { max-width:860px; margin:0 auto; padding:14px; display:grid; gap:14px; }
+main > * { min-width:0; }
 section { background:#fff; border:1px solid var(--linie); border-radius:10px; padding:14px 16px; }
 h2 { margin:0 0 10px; font-size:1.05rem; }
 dl { display:grid; grid-template-columns:minmax(120px,max-content) 1fr; gap:4px 14px; margin:0; }
@@ -25,6 +26,7 @@ table { width:100%; border-collapse:collapse; font-size:.93rem; }
 th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--linie); }
 th { color:var(--grau); font-weight:600; }
 .rollen { overflow-x:auto; }
+.rollen th, .rollen td { white-space:nowrap; }
 button { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--rot); background:var(--rot); color:#fff; cursor:pointer; }
 button.neben { background:#fff; color:var(--rot); }
 button:disabled { opacity:.5; cursor:default; }
@@ -36,11 +38,12 @@ label { display:block; margin:10px 0 4px; color:var(--grau); font-size:.9rem; }
 #anmeldung { max-width:380px; margin:10vh auto; }
 [hidden] { display:none !important; }
 :root { --reihe1:#257de0; --reihe2:#f47230; --gitter:#e2e8f0; }
-.kacheln { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; }
+.kacheln { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr)); gap:10px; }
+.kachel { min-width:0; overflow-wrap:anywhere; }
 .kachel { background:#fff; border:1px solid var(--linie); border-radius:10px; padding:10px 14px; }
 .kachel b { display:block; font-size:1.45rem; font-weight:650; line-height:1.2; }
 .kachel span { color:var(--grau); font-size:.86rem; }
-.grafiken { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:18px 22px; }
+.grafiken { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); gap:18px 22px; }
 .grafik { position:relative; min-width:0; }
 .grafik h3 { margin:0; font-size:.95rem; font-weight:600; }
 .grafik .einheit { color:var(--grau); font-weight:400; }
@@ -50,7 +53,7 @@ label { display:block; margin:10px 0 4px; color:var(--grau); font-size:.9rem; }
 .grafik text { fill:var(--grau); font-size:11px; }
 .tipp { position:absolute; pointer-events:none; background:#fff; border:1px solid #cbd5e1; border-radius:8px; padding:5px 9px; font-size:.84rem; box-shadow:0 2px 8px rgba(15,23,42,.12); white-space:nowrap; z-index:2; }
 .tipp i { display:inline-block; width:10px; height:3px; border-radius:2px; vertical-align:middle; margin-right:5px; }
-.wahl { display:flex; gap:6px; margin-left:auto; }
+.wahl { display:flex; gap:6px; margin-left:auto; flex-wrap:wrap; }
 .wahl button { padding:3px 11px; font-size:.86rem; background:#fff; color:var(--text); border-color:#cbd5e1; }
 .wahl button.aktiv { background:var(--text); color:#fff; border-color:var(--text); }
 .titelzeile { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
@@ -284,12 +287,16 @@ function zeichne(ziel, titel, einheit, reihen, t, opt) {
     const s = el('span'); if (reihen.length > 1) { const i = el('i'); i.style.background = FARBE[n]; s.append(i); }
     s.append(((reihen.length > 1 ? r.name + ': ' : 'aktuell ') + zahl(letzte(r), opt.stellen) + ' ' + einheit).trim()); leg.append(s);
   });
-  const B = Math.max(ziel.clientWidth, 260), H = 150, L = 38, R = 8, O = 8, U = 20;
+  const B = Math.max(ziel.clientWidth, 200), H = 150, R = 8, O = 8, U = 20;
   const bild = svg('svg', { viewBox: `0 0 ${B} ${H}`, role: 'img', 'aria-label': titel });
   ziel.append(bild);
-  if (t.length < 2) { const tx = svg('text', { x: B / 2, y: H / 2, 'text-anchor': 'middle' }); tx.textContent = 'Noch zu wenig Messwerte – jede Minute kommt einer dazu.'; bild.append(tx); return; }
+  if (t.length < 2) {
+    ['Noch zu wenig Messwerte –', 'jede Minute kommt einer dazu.'].forEach((s, n) => { const tx = svg('text', { x: B / 2, y: H / 2 - 4 + n * 15, 'text-anchor': 'middle' }); tx.textContent = s; bild.append(tx); });
+    return;
+  }
   let max = 0; for (const r of reihen) for (const v of r.werte) if (v != null && v > max) max = v;
   max = opt.max || (opt.stufen ? Math.max(2, 2 * Math.ceil(max / 2)) : rund(max));
+  const L = 10 + 6.5 * zahl(max, max < 10 ? 1 : 0).length;
   const t0 = t[0], t1 = t[t.length - 1], x = v => L + (v - t0) / (t1 - t0 || 1) * (B - L - R), y = v => O + (1 - v / max) * (H - O - U);
   for (const anteil of [0, .5, 1]) {
     const yy = y(max * anteil);
