@@ -60,16 +60,33 @@ test('Ziel im Usernetz und IPv6 des Usernetzes', () => {
 
 test('IPv6 eines direkten Geraets: nur nachweislich dieses Geraet', () => {
   const mac = '94:2a:6f:1c:3b:af';
+  const P64 = '2a02:16a:1400:99::/64';
   assert.deepEqual(pf.eui64Kennung(mac), [0x962a, 0x6fff, 0xfe1c, 0x3baf]);
   // EUI-64 aus der MAC im Hausnetz
+  assert.equal(pf.ip6GeraetFehler('2a02:16a:1400:99:962a:6fff:fe1c:3baf', mac, { praefix64: P64 }), null);
   assert.equal(pf.ip6GeraetFehler('2a02:16a:1400:99:962a:6fff:fe1c:3baf', mac), null);
-  // von UniFi gemeldet (Privacy-Adresse)
-  assert.equal(pf.ip6GeraetFehler('2a02:16a:1400:99::abcd', mac, ['2a02:16a:1400:99:0:0:0:abcd']), null);
-  // fremdes Geraet
-  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::abcd', mac, []), /nicht nachweislich/);
+  // EUI-64, aber im /64 eines anderen Hauses
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:139:962a:6fff:fe1c:3baf', mac, { praefix64: P64 }), /Netz deines Hauses/);
+  // von UniFi nur unter dieser MAC gesehen und im /64 des Hauses: ja
+  const sicht = pf.v6Sichtungen([{ mac: mac.toUpperCase(), ipv6_addresses: ['2a02:16a:1400:99:0:0:0:abcd', 'fe80::1'] },
+    { mac: 'aa:bb:cc:dd:ee:01', ipv6_addresses: ['2a02:16a:1400:99::77'] }]);
+  assert.equal(pf.ip6GeraetFehler('2a02:16a:1400:99::abcd', mac, { sichtungen: sicht, praefix64: P64 }), null);
+  // gemeldet allein genuegt nicht (Haus-/64 unbekannt)
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::abcd', mac, { sichtungen: sicht }), /nicht nachweislich/);
+  // Adresse eines anderen Geraets: nie, auch nicht mit EUI-64-Ausrede
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::77', mac, { sichtungen: sicht, praefix64: P64 }), /anderen Gerät/);
+  const doppelt = pf.v6Sichtungen([{ mac, ipv6_addresses: ['2a02:16a:1400:99::abcd'] }, { mac: 'aa:bb:cc:dd:ee:02', last_ipv6: ['2a02:16a:1400:99::abcd'] }]);
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::abcd', mac, { sichtungen: doppelt, praefix64: P64 }), /anderen Gerät/);
+  // weder EUI-64 noch gesehen
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::abce', mac, { sichtungen: sicht, praefix64: P64 }), /nicht nachweislich/);
   assert.match(pf.ip6GeraetFehler('2001:db8::962a:6fff:fe1c:3baf', mac), /Rosenweg-Netz/);
   assert.match(pf.ip6GeraetFehler('2a02:16a:1400:f090:962a:6fff:fe1c:3baf', mac), /Usernetz/);
-  assert.deepEqual(pf.ip6Vorschlaege(['fe80::1', '2a02:16a:1400:99:0::5', '2a02:16a:1400:f090::5', 'x']), ['2a02:16a:1400:99::5']);
+  // Haus-/64 aus den Sichtungen: haeufigstes, bei Gleichstand unbekannt
+  assert.equal(pf.netzPraefix64([{ mac: 'a', ipv6_addresses: ['2a02:16a:1400:99::1'] }, { mac: 'b', ipv6_addresses: ['2a02:16a:1400:99::2'] },
+    { mac: 'c', ipv6_addresses: ['2a02:16a:1400:98::2'] }]), P64);
+  assert.equal(pf.netzPraefix64([{ mac: 'a', ipv6_addresses: ['2a02:16a:1400:99::1'] }, { mac: 'c', ipv6_addresses: ['2a02:16a:1400:98::2'] }]), null);
+  assert.deepEqual(pf.ip6Vorschlaege(mac, { sichtungen: sicht, praefix64: P64 }), ['2a02:16a:1400:99::abcd']);
+  assert.deepEqual(pf.ip6Vorschlaege(mac, { sichtungen: sicht }), []);
 });
 
 // UDM-Testdaten: Zonen wie auf der UDM Rosenweg (zonenbasiert)
@@ -254,4 +271,41 @@ test('Router-Soll und Anzeige der erreichbaren Adressen', () => {
     { wo: 'Internet', adresse: '[2a02:16a:1400:f090::5]:80' },
   ]);
   assert.deepEqual(pf.erreichbar(GE), [{ wo: 'GBT', adresse: '100.64.139.99:22' }]);
+});
+
+// Quelltext-Pruefung der Routen (wie isp-nur-bewohner.test.js)
+const fs = require('node:fs');
+const path = require('node:path');
+const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+const route = (methode, pfad) => {
+  const i = server.indexOf(`app.${methode}('${pfad}'`);
+  assert.ok(i >= 0, `${methode} ${pfad} fehlt`);
+  const j = server.indexOf('\napp.', i + 10);
+  return server.slice(i, j < 0 ? undefined : j);
+};
+
+test('Routen: Bewohner nur eigene Anschluesse/Usernetze, Technik-Routen nur Technik/Praesident', () => {
+  const me = route('post', '/api/isp/portfreigaben/me');
+  assert.match(me, /pfMeineZiele\(email\)/);
+  assert.match(me, /Das ist nicht dein Anschluss/);
+  assert.match(me, /Das ist nicht dein Usernetz/);
+  assert.doesNotMatch(me, /pfEinrichten/, 'Bewohner-Antrag richtet nichts ein');
+  assert.match(me, /notifyTechnik/);
+  assert.match(route('delete', '/api/isp/portfreigaben/me/:id'), /pfGehoertMir/);
+  for (const [m, p] of [['get', '/api/isp/portfreigaben'], ['post', '/api/isp/portfreigaben'],
+    ['post', '/api/isp/portfreigaben/:id/bewilligen'], ['post', '/api/isp/portfreigaben/:id/ablehnen'],
+    ['delete', '/api/isp/portfreigaben/:id'], ['post', '/api/isp/portfreigaben/abgleich']]) {
+    assert.match(route(m, p), /if \(!ispIsAdmin\(req\)\) return res\.status\(403\)/, `${m} ${p}`);
+  }
+  // Tabelle wie die anderen ISP-Tabellen
+  assert.match(server, /CREATE TABLE IF NOT EXISTS isp_portfreigaben \(/);
+  assert.match(server, /CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_pf_port ON isp_portfreigaben\(oeffentlicher_port\)\s+WHERE oeffentlicher_port IS NOT NULL AND status <> 'abgelehnt'/);
+});
+
+test('Protokoll: Portweiterleitungen landen im ISP-Protokoll', () => {
+  const p = require('../lib/isp-protokoll');
+  assert.equal(p.eintrag('POST', '/portfreigaben/me', { bezeichnung: 'NAS' }, 200).ziel, 'Portweiterleitung · NAS');
+  assert.equal(p.eintrag('POST', '/portfreigaben/5/bewilligen', {}, 200).aktion, 'bewilligt');
+  assert.equal(p.eintrag('POST', '/portfreigaben/5/ablehnen', { grund: 'x' }, 200).aktion, 'abgelehnt');
+  assert.equal(p.eintrag('DELETE', '/portfreigaben/me/5', {}, 200).ziel, 'Portweiterleitung #5');
 });

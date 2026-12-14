@@ -49,6 +49,7 @@ const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
 const usernetzVrf = require('./lib/usernetz-vrf');
 const usernetzV6 = require('./lib/usernetz-ipv6');
+const portfreigaben = require('./lib/portfreigaben');
 const ispStoerung = require('./lib/isp-stoerung');
 const { taeglichUm } = require('./lib/tageszeit');
 const papierkorb = require('./lib/papierkorb');
@@ -25589,6 +25590,11 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) 
 async function reservierungLoesen(id, rid, wer) {
   const r = await pool.query('SELECT id, mac, HOST(ip) AS ip FROM isp_adress_reservierungen WHERE id = $1 AND subscriber_id = $2', [rid, id]);
   if (!r.rows.length) return [404, { error: 'Reservierung nicht gefunden' }];
+  // Eine geloeste Adresse kann bald ein anderes Geraet bekommen: Freigaben darauf zuerst loeschen.
+  const pfAuf = await pool.query(
+    "SELECT COUNT(*)::int AS n FROM isp_portfreigaben WHERE subscriber_id = $1 AND ziel_ip = $2::inet AND status <> 'abgelehnt'",
+    [id, r.rows[0].ip]).catch(() => ({ rows: [{ n: 0 }] }));
+  if (pfAuf.rows[0].n > 0) return [409, { error: 'Auf diese Adresse zeigen noch Portweiterleitungen — zuerst diese löschen' }];
   try { await unifiSetStaticDhcp(r.rows[0].mac, null, null); }
   catch (e) { console.warn('[isp] Reservierung loesen UniFi:', e.message); return [502, { error: 'UniFi hat das Lösen nicht angenommen' }]; }
   await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [rid]);
@@ -25831,6 +25837,7 @@ app.delete('/api/isp/subscribers/:id', authMiddleware, async (req, res) => {
     const id = parseInt(req.params.id, 10);
     const old = await pool.query('SELECT * FROM isp_subscribers WHERE id = $1', [id]);
     await pool.query('DELETE FROM isp_subscribers WHERE id = $1', [id]);
+    pfUdmNachziehen('Anschluss ' + id);
     if (old.rows[0]) await syncSubscriberToUnifi(old.rows[0], null);
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -27102,6 +27109,9 @@ app.delete('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     }
 
     await pool.query('DELETE FROM isp_vlan_requests WHERE id = $1', [id]);
+    // Portfreigaben des Usernetzes sind mit weg (CASCADE; den Router-CT raeumt
+    // DELETE /vlans ab): UDM auf die verbliebenen aktiven Freigaben bringen.
+    pfUdmNachziehen('Netz-Antrag ' + id);
     res.json({ ok: true, deprovisioning });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -27582,6 +27592,495 @@ async function udmUsernetzRoute(router, praefix60, nexthop) {
   if (plan.aktion !== 'keine') console.log(`[isp] UDM-Route ${soll.name}: ${plan.aktion} ${praefix60} via ${soll['static-route_nexthop']}`);
   return { aktion: plan.aktion, name: soll.name, netz: praefix60, nexthop: soll['static-route_nexthop'] };
 }
+
+// ===================== Portweiterleitungen (lib/portfreigaben.js) =====================
+// Entscheid Stefan 14.12.2026: Bewohner beantragen in «Mein Anschluss» eine
+// Portweiterleitung (Geraet mit Reservierung am Anschluss oder Geraet im
+// Usernetz). Es wird NICHTS eingerichtet, bis Technik/Praesident bewilligt; dann
+// Router-CT (Usernetz) und UDM (Network-API), fail-closed. Loeschen durch den
+// Bewohner baut sofort ab. Der oeffentliche Port (Haus*1000+n) wird schon beim
+// Antrag reserviert: Bewohner und Technik sehen vor der Bewilligung genau, was
+// eingerichtet wird, und die Nummer aendert sich nicht mehr (Ablehnen gibt sie frei).
+const PF_SELECT = `SELECT p.id, p.subscriber_id, p.vlan_request_id, p.haus, HOST(p.ziel_ip) AS ziel_ip,
+    HOST(p.ziel_ip6) AS ziel_ip6, p.ziel_port, p.protokoll, p.oeffentlicher_port, p.umfang, p.bezeichnung,
+    p.status, p.fehler, p.ablehnung_grund, p.erstellt_von, p.bewilligt_von, p.bewilligt_am, p.created_at, p.updated_at,
+    COALESCE(ws.id, wv.id) AS wohnung_id, COALESCE(ws.bezeichnung, wv.bezeichnung) AS wohnung_bezeichnung,
+    wv.haus AS v_haus, wv.einheit_nr AS v_einheit_nr, v.vlan_id, v.gewuenschter_name AS usernetz_name,
+    v.antragsteller_email, v.mitnutzer_emails, cr.lxc_id AS router_lxc_id, cr.client_vlan_id AS router_client_vlan_id
+  FROM isp_portfreigaben p
+  LEFT JOIN isp_subscribers s ON s.id = p.subscriber_id
+  LEFT JOIN wohnungen ws ON ws.id = s.wohnung_id
+  LEFT JOIN isp_vlan_requests v ON v.id = p.vlan_request_id
+  LEFT JOIN wohnungen wv ON wv.id = v.wohnung_id
+  LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id`;
+
+// DB-Zeile -> Form fuer lib/portfreigaben.js (Router-Soll, UDM-Soll, Anzeige)
+function pfNormal(z) {
+  const art = z.vlan_request_id ? 'usernetz' : 'geraet';
+  let ausgang = null;
+  if (art === 'usernetz' && z.router_client_vlan_id !== null && z.router_client_vlan_id !== undefined) {
+    const e = usernetzVrf.usernetzEinheit({ haus: z.v_haus, einheit_nr: z.v_einheit_nr }, z.router_client_vlan_id);
+    ausgang = e ? e.ausgang : null;
+  }
+  return {
+    id: z.id, art, haus: Number(z.haus), ziel_ip: z.ziel_ip, ziel_ip6: z.ziel_ip6 ? portfreigaben.ip6Normal(z.ziel_ip6) : null,
+    ziel_port: Number(z.ziel_port), protokoll: z.protokoll, umfang: z.umfang,
+    oeffentlicher_port: z.oeffentlicher_port ? Number(z.oeffentlicher_port) : null,
+    ausgang, vlan: z.vlan_id ? Number(z.vlan_id) : null, lxc_id: z.router_lxc_id ? Number(z.router_lxc_id) : null, status: z.status,
+  };
+}
+function pfAntwort(z) {
+  const f = pfNormal(z);
+  return {
+    id: z.id, art: f.art, subscriber_id: z.subscriber_id, vlan_request_id: z.vlan_request_id,
+    wohnung_bezeichnung: z.wohnung_bezeichnung || null, usernetz_name: z.usernetz_name || null, haus: f.haus,
+    ziel_ip: f.ziel_ip, ziel_ip6: f.ziel_ip6, ziel_port: f.ziel_port, protokoll: f.protokoll, umfang: f.umfang,
+    oeffentlicher_port: f.oeffentlicher_port, ausgang: f.ausgang, bezeichnung: z.bezeichnung, status: z.status,
+    fehler: z.fehler || null, ablehnung_grund: z.ablehnung_grund || null, erstellt_von: z.erstellt_von || null,
+    bewilligt_von: z.bewilligt_von || null, bewilligt_am: z.bewilligt_am || null, created_at: z.created_at,
+    erreichbar: portfreigaben.erreichbar(f),
+  };
+}
+
+// Alle Schritte nacheinander (eine API-Instanz): Soll-Listen fuer CT und UDM
+// entstehen aus dem DB-Stand und duerfen sich nicht ueberholen.
+let pfKette = Promise.resolve();
+function pfExklusiv(fn) {
+  const p = pfKette.then(fn, fn);
+  pfKette = p.catch(() => {});
+  return p;
+}
+
+// UniFi Network v2-API (Zonen, Firewall-Policies); v1 ueber unifiGet/unifiCall.
+async function unifiV2(method, path, body, timeoutMs = 8000) {
+  if (!UNIFI_API_KEY) throw new Error('UniFi-API-Schlüssel fehlt');
+  const opts = { method, headers: { 'X-API-Key': UNIFI_API_KEY, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeoutMs) };
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  const r = await fetch(`${UNIFI_HOST}/proxy/network/v2/api/site/default/${path}`, opts);
+  const text = await r.text();
+  let json;
+  try { json = text ? JSON.parse(text) : {}; } catch { json = { raw: text }; }
+  if (!r.ok) throw new Error(`unifi v2 ${method} ${path} -> ${r.status} ${text.slice(0, 200)}`);
+  return json;
+}
+const pfListe = (j) => (Array.isArray(j) ? j : (j && Array.isArray(j.data) ? j.data : []));
+const pfUdm = {
+  zonen: async () => pfListe(await unifiV2('GET', 'firewall/zone')),
+  netze: async () => (await unifiGet('rest/networkconf', 8000)).data || [],
+  policies: async () => pfListe(await unifiV2('GET', 'firewall-policies')),
+  portforwards: async () => (await unifiGet('rest/portforward', 8000)).data || [],
+  pfLoeschen: (id) => unifiCall('DELETE', `rest/portforward/${encodeURIComponent(id)}`),
+  pfAendern: (id, b) => unifiCall('PUT', `rest/portforward/${encodeURIComponent(id)}`, b),
+  pfAnlegen: (b) => unifiCall('POST', 'rest/portforward', b),
+  policyLoeschen: (id) => unifiV2('DELETE', `firewall-policies/${encodeURIComponent(id)}`),
+  policyAendern: (id, b) => unifiV2('PUT', `firewall-policies/${encodeURIComponent(id)}`, b),
+  policyAnlegen: (b) => unifiV2('POST', 'firewall-policies', b),
+};
+async function pfUdmAbgleich(liste) { return portfreigaben.udmAbgleichen(liste, pfUdm); }
+async function pfRouterSetzen(f, liste) {
+  return routerApiCall(f.lxc_id, 'PUT', `/vlans/${Number(f.vlan)}/portfreigaben`, { freigaben: portfreigaben.routerSoll(liste) });
+}
+async function pfAktive() {
+  const r = await pool.query(`${PF_SELECT} WHERE p.status = 'aktiv' ORDER BY p.id`);
+  return r.rows.map(pfNormal);
+}
+// Aktive Freigaben, vor jedem Abgleich neu geprueft: direkte Geraete muessen ihre
+// Reservierung noch haben, und eine IPv6-Adresse muss weiterhin nachweislich dem
+// Geraet gehoeren (ip6GeraetFehler). Bei Widerspruch: Status fehler (deaktiviert),
+// faellt damit aus der Soll-Liste und wird beim folgenden Abgleich geschlossen.
+// Ohne UniFi-Sicht (Ausfall) bleibt die IPv6-Pruefung aus, statt alles abzuschalten.
+async function pfAktiveGeprueft() {
+  const aktive = await pfAktive();
+  const geraete = aktive.filter(f => f.art === 'geraet');
+  if (!geraete.length) return aktive;
+  const zeilen = (await pool.query(
+    `SELECT p.id, p.subscriber_id, LOWER(r.mac) AS mac FROM isp_portfreigaben p
+       LEFT JOIN isp_adress_reservierungen r ON r.subscriber_id = p.subscriber_id AND r.ip = p.ziel_ip
+      WHERE p.id = ANY($1::int[])`, [geraete.map(f => f.id)])).rows;
+  const sicht = await unifiSicht();
+  const raus = new Map();
+  for (const f of geraete) {
+    const z = zeilen.find(x => x.id === f.id);
+    if (!z || !z.mac) { raus.set(f.id, 'Reservierung der Adresse fehlt'); continue; }
+    if (f.ziel_ip6) {
+      const opt = pfV6Opt(sicht, f.haus);
+      if (!opt.unifi) continue;
+      const g = portfreigaben.ip6GeraetFehler(f.ziel_ip6, z.mac, opt);
+      if (g) raus.set(f.id, `IPv6: ${g}`);
+    }
+  }
+  for (const [id, grund] of raus) {
+    await pool.query("UPDATE isp_portfreigaben SET status = 'fehler', fehler = $1, updated_at = NOW() WHERE id = $2 AND status = 'aktiv'",
+      [`Deaktiviert bei der Prüfung: ${grund}`.slice(0, 2000), id]);
+    console.warn(`[isp] Portfreigabe #${id} deaktiviert: ${grund}`);
+  }
+  return aktive.filter(f => !raus.has(f.id));
+}
+
+// Nach dem Loeschen eines Anschlusses/Netz-Antrags (Freigaben per CASCADE weg).
+function pfUdmNachziehen(grund) {
+  pfExklusiv(async () => {
+    const n = (await pool.query("SELECT COUNT(*)::int AS n FROM isp_portfreigaben")).rows[0].n;
+    const r = await pfUdmAbgleich(await pfAktiveGeprueft());
+    if (n || r.portweiterleitungen.geloescht || r.policies.geloescht) console.log(`[isp] Portfreigaben UDM nach ${grund}:`, JSON.stringify(r));
+  }).catch(e => console.warn(`[isp] Portfreigaben UDM nach ${grund}:`, e.message));
+}
+
+// Grundlage fuer den IPv6-Besitznachweis direkter Geraete: alle Sichtungen von
+// UniFi (welche MAC hat welche Adresse) und das /64 des Haus-Client-Netzes.
+function pfV6Opt(sicht, haus) {
+  const clients = (sicht && sicht.clients) || [];
+  const vlan = adressblock.hausVlan(haus);
+  const netz = ((sicht && sicht.networks) || []).find(n => Number(n.vlan) === vlan);
+  const imNetz = netz ? clients.filter(c => c.network_id === netz._id) : [];
+  return { sichtungen: portfreigaben.v6Sichtungen(clients), praefix64: portfreigaben.netzPraefix64(imNetz), unifi: clients.length > 0 };
+}
+
+// Ziel eines Antrags: Anschluss (Geraet mit Reservierung) oder Usernetz.
+async function pfZielKontext({ subscriber_id, vlan_request_id }) {
+  const sid = subscriber_id ? parseInt(subscriber_id, 10) : null;
+  const vid = vlan_request_id ? parseInt(vlan_request_id, 10) : null;
+  if ((sid ? 1 : 0) + (vid ? 1 : 0) !== 1) return { fehler: 'Genau eines von subscriber_id oder vlan_request_id angeben' };
+  if (sid) {
+    const s = (await pool.query(
+      `SELECT s.id, s.wohnung_id, w.haus FROM isp_subscribers s JOIN wohnungen w ON w.id = s.wohnung_id WHERE s.id = $1`, [sid])).rows[0];
+    if (!s) return { fehler: 'Anschluss nicht gefunden', status: 404 };
+    const res = (await pool.query(
+      'SELECT HOST(ip) AS ip, LOWER(mac) AS mac, bezeichnung FROM isp_adress_reservierungen WHERE subscriber_id = $1 ORDER BY ip', [sid])).rows;
+    return { art: 'geraet', subscriber_id: s.id, wohnung_id: s.wohnung_id, haus: s.haus === null ? null : Number(s.haus), reservierungen: res };
+  }
+  const v = (await pool.query(
+    `SELECT v.id, v.kind, v.status, v.subnet_v4::text AS subnet_v4, HOST(v.dhcp_gateway) AS gateway,
+            v.subnet_v6::text AS subnet_v6, v.vlan_id, v.wohnung_id, v.antragsteller_email, v.mitnutzer_emails,
+            v.gewuenschter_name, w.haus, w.einheit_nr, cr.lxc_id, cr.client_vlan_id
+       FROM isp_vlan_requests v
+       LEFT JOIN wohnungen w ON w.id = v.wohnung_id
+       LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
+      WHERE v.id = $1`, [vid])).rows[0];
+  if (!v) return { fehler: 'Netz-Antrag nicht gefunden', status: 404 };
+  const e = v.client_vlan_id !== null && v.client_vlan_id !== undefined
+    ? usernetzVrf.usernetzEinheit({ haus: v.haus, einheit_nr: v.einheit_nr }, v.client_vlan_id) : null;
+  return { art: 'usernetz', vlan_request_id: v.id, wohnung_id: v.wohnung_id, haus: v.haus === null ? null : Number(v.haus), v, ausgang: e ? e.ausgang : null };
+}
+// Warum geht fuer dieses Usernetz (noch) keine Portweiterleitung? null = geht.
+function pfUsernetzGrund(k) {
+  const v = k.v;
+  if (v.kind !== 'subnet') return 'Nur für Usernetze (eigenes IP-Netz hinter dem Usernetz-Router)';
+  if (v.status !== 'deployed') return 'Das Usernetz ist noch nicht eingerichtet';
+  if (!v.subnet_v4 || !v.vlan_id || !v.lxc_id) return 'Dem Usernetz fehlen Netz, VLAN oder Router';
+  if (!k.ausgang) return 'Das Usernetz läuft noch ohne eigenes VRF der Einheit (Altbestand) — bitte Technik melden';
+  return null;
+}
+// Ziel gehoert zum Anschluss/Usernetz? null = in Ordnung, sonst Grund.
+function pfZielFehler(k, e, sicht) {
+  if (!portfreigaben.portBereich(k.haus)) return 'Für diese Wohnung ist keine Hausnummer (1–18) hinterlegt';
+  if (k.art === 'geraet') {
+    const res = (k.reservierungen || []).find(x => x.ip === e.ziel_ip);
+    if (!res) return 'Die Adresse ist keine Reservierung dieses Anschlusses — zuerst im Adressblock reservieren';
+    if (e.ziel_ip6) return portfreigaben.ip6GeraetFehler(e.ziel_ip6, res.mac, pfV6Opt(sicht, k.haus));
+    return null;
+  }
+  const grund = pfUsernetzGrund(k);
+  if (grund) return grund;
+  const f4 = portfreigaben.zielImUsernetzFehler(e.ziel_ip, k.v.subnet_v4, k.v.gateway);
+  if (f4) return f4;
+  if (e.ziel_ip6) return portfreigaben.ip6UsernetzFehler(e.ziel_ip6, k.v.subnet_v6);
+  return null;
+}
+
+// Antrag anlegen (Status beantragt, Port reserviert). Liefert [HTTP-Status, Antwort].
+async function pfAnlegen(k, eingabe, wer) {
+  let e;
+  try { e = portfreigaben.eingabePruefen(eingabe); } catch (err) { return [400, { error: err.message }]; }
+  const fehler = pfZielFehler(k, e, await unifiSicht());
+  if (fehler) return [409, { error: fehler }];
+  // Direktes Geraet nur im GBT braucht keine Nummer (erreichbar unter seiner Adresse).
+  const mitPort = k.art === 'usernetz' || e.umfang === 'internet';
+  // Fremde Weiterleitungen der UDM meiden (best effort; beim Einrichten wird nochmals geprueft)
+  let fremd = [];
+  if (mitPort) { try { fremd = portfreigaben.fremdePortBereiche(await pfUdm.portforwards()); } catch {} }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('isp_portfreigaben'))");
+    if (k.wohnung_id) {
+      const n = (await client.query(
+        `SELECT COUNT(*)::int AS n FROM isp_portfreigaben p
+           LEFT JOIN isp_subscribers s ON s.id = p.subscriber_id
+           LEFT JOIN isp_vlan_requests v ON v.id = p.vlan_request_id
+          WHERE COALESCE(s.wohnung_id, v.wohnung_id) = $1 AND p.status <> 'abgelehnt'`, [k.wohnung_id])).rows[0].n;
+      if (n >= portfreigaben.MAX_JE_ANSCHLUSS) {
+        await client.query('ROLLBACK');
+        return [409, { error: `Höchstens ${portfreigaben.MAX_JE_ANSCHLUSS} Portweiterleitungen je Anschluss` }];
+      }
+    }
+    const doppelt = (await client.query(
+      `SELECT id FROM isp_portfreigaben
+        WHERE COALESCE(subscriber_id, 0) = $1 AND COALESCE(vlan_request_id, 0) = $2 AND ziel_ip = $3::inet AND ziel_port = $4
+          AND (protokoll = $5 OR protokoll = 'beide' OR $5 = 'beide') AND status <> 'abgelehnt'`,
+      [k.subscriber_id || 0, k.vlan_request_id || 0, e.ziel_ip, e.ziel_port, e.protokoll])).rows[0];
+    if (doppelt) { await client.query('ROLLBACK'); return [409, { error: `Für dieses Gerät und diesen Port gibt es schon die Freigabe #${doppelt.id}` }]; }
+    let port = null;
+    if (mitPort) {
+      const b = portfreigaben.portBereich(k.haus);
+      const belegt = (await client.query(
+        "SELECT oeffentlicher_port AS p FROM isp_portfreigaben WHERE oeffentlicher_port BETWEEN $1 AND $2 AND status <> 'abgelehnt'",
+        [b.von, b.bis])).rows.map(r => r.p);
+      port = portfreigaben.naechsterFreierPort(k.haus, belegt, fremd);
+      if (!port) { await client.query('ROLLBACK'); return [409, { error: `Keine freie Portnummer mehr für Haus ${k.haus}` }]; }
+    }
+    const ins = await client.query(
+      `INSERT INTO isp_portfreigaben (subscriber_id, vlan_request_id, haus, ziel_ip, ziel_ip6, ziel_port, protokoll,
+                                      oeffentlicher_port, umfang, bezeichnung, status, erstellt_von)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'beantragt',$11) RETURNING id`,
+      [k.subscriber_id || null, k.vlan_request_id || null, k.haus, e.ziel_ip, e.ziel_ip6, e.ziel_port, e.protokoll,
+       port, e.umfang, e.bezeichnung, wer || null]);
+    await client.query('COMMIT');
+    const z = (await pool.query(`${PF_SELECT} WHERE p.id = $1`, [ins.rows[0].id])).rows[0];
+    return [200, pfAntwort(z)];
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (err.code === '23505') return [409, { error: 'Die Portnummer wurde gerade vergeben — bitte nochmals' }];
+    throw err;
+  } finally { client.release(); }
+}
+
+// Bewilligen = einrichten (Router-CT, dann UDM; fail-closed).
+async function pfEinrichten(id, wer) {
+  return pfExklusiv(async () => {
+    const z = (await pool.query(`${PF_SELECT} WHERE p.id = $1`, [id])).rows[0];
+    if (!z) return [404, { error: 'Portweiterleitung nicht gefunden' }];
+    if (!['beantragt', 'fehler'].includes(z.status)) return [409, { error: `Status «${z.status}» — nur beantragte oder fehlerhafte lassen sich einrichten` }];
+    // Ziel nochmals pruefen: Reservierung oder Usernetz koennen sich seit dem Antrag geaendert haben.
+    const k = await pfZielKontext({ subscriber_id: z.subscriber_id, vlan_request_id: z.vlan_request_id });
+    const grund = k.fehler || pfZielFehler(k, { ziel_ip: z.ziel_ip, ziel_ip6: z.ziel_ip6 ? portfreigaben.ip6Normal(z.ziel_ip6) : null }, await unifiSicht());
+    if (grund) {
+      await pool.query("UPDATE isp_portfreigaben SET status = 'fehler', fehler = $1, updated_at = NOW() WHERE id = $2", [grund, id]);
+      return [409, { error: grund }];
+    }
+    const neu = pfNormal(z);
+    const r = await portfreigaben.einrichtenAblauf({ neu, aktive: await pfAktiveGeprueft(), routerSetzen: pfRouterSetzen, udmAbgleich: pfUdmAbgleich });
+    if (!r.ok) {
+      const text = r.fehler + (r.rueckbau_fehler.length ? ` — Rückbau unvollständig: ${r.rueckbau_fehler.join('; ')}` : '');
+      await pool.query("UPDATE isp_portfreigaben SET status = 'fehler', fehler = $1, updated_at = NOW() WHERE id = $2", [text.slice(0, 2000), id]);
+      console.warn(`[isp] Portfreigabe #${id} nicht eingerichtet: ${text}`);
+      return [502, { error: `Nicht eingerichtet: ${text}` }];
+    }
+    await pool.query(
+      "UPDATE isp_portfreigaben SET status = 'aktiv', fehler = NULL, ablehnung_grund = NULL, bewilligt_von = $1, bewilligt_am = NOW(), updated_at = NOW() WHERE id = $2",
+      [wer || null, id]);
+    console.log(`[isp] Portfreigabe #${id} eingerichtet durch ${wer}: ${JSON.stringify(r.udm)}`);
+    const neuZ = (await pool.query(`${PF_SELECT} WHERE p.id = $1`, [id])).rows[0];
+    return [200, { ok: true, portfreigabe: pfAntwort(neuZ), udm: r.udm }];
+  });
+}
+
+// Loeschen (Bewohner oder Technik): aktive/fehlerhafte zuerst abbauen.
+async function pfLoeschen(id, wer) {
+  return pfExklusiv(async () => {
+    const z = (await pool.query(`${PF_SELECT} WHERE p.id = $1`, [id])).rows[0];
+    if (!z) return [404, { error: 'Portweiterleitung nicht gefunden' }];
+    if (z.status === 'aktiv' || z.status === 'fehler') {
+      const f = pfNormal(z);
+      const aktive = (await pfAktiveGeprueft()).filter(x => x.id !== f.id);
+      const fehler = await portfreigaben.abbauAblauf({ alt: f, aktive, routerSetzen: pfRouterSetzen, udmAbgleich: pfUdmAbgleich });
+      if (fehler.length) {
+        // Status fehler: zaehlt nicht mehr als aktiv (beim naechsten Abgleich ohnehin weg)
+        await pool.query("UPDATE isp_portfreigaben SET status = 'fehler', fehler = $1, updated_at = NOW() WHERE id = $2",
+          [`Abbau unvollständig: ${fehler.join('; ')}`.slice(0, 2000), id]);
+        return [502, { error: `Abbau unvollständig: ${fehler.join('; ')} — bitte nochmals löschen oder Technik melden` }];
+      }
+    }
+    await pool.query('DELETE FROM isp_portfreigaben WHERE id = $1', [id]);
+    console.log(`[isp] Portfreigabe #${id} (${z.status}) geloescht durch ${wer}`);
+    return [200, { ok: true }];
+  });
+}
+
+// Eigene Anschluesse (wohnt dort) und eigene Usernetze (Antragsteller/Mitnutzer).
+async function pfMeineZiele(email) {
+  const w = await pool.query(
+    `SELECT DISTINCT k.wohnung_id FROM wohnungen_kontakte k JOIN personen p ON p.id = k.person_id
+       JOIN wohnungen w ON w.id = k.wohnung_id
+      WHERE ${ispZugang.wohntSql('k', 'w')}
+        AND ( LOWER(p.email) = $1
+              OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(p.emails, '[]'::jsonb)) e WHERE LOWER(e) = $1) )`, [email]);
+  const wids = w.rows.map(r => r.wohnung_id).filter(Boolean);
+  const subs = wids.length ? (await pool.query(
+    `SELECT s.id, w.bezeichnung, w.haus FROM isp_subscribers s JOIN wohnungen w ON w.id = s.wohnung_id
+      WHERE s.wohnung_id = ANY($1::int[]) ORDER BY s.id`, [wids])).rows : [];
+  const netze = (await pool.query(
+    `SELECT v.id FROM isp_vlan_requests v
+      WHERE (LOWER(v.antragsteller_email) = $1 OR $1 = ANY(COALESCE(v.mitnutzer_emails, ARRAY[]::TEXT[])))
+        AND v.kind = 'subnet' ORDER BY v.id`, [email])).rows;
+  return { subs, netzIds: netze.map(r => r.id) };
+}
+async function pfGehoertMir(z, email) {
+  const { subs, netzIds } = await pfMeineZiele(email);
+  return (z.subscriber_id && subs.some(s => s.id === z.subscriber_id)) || (z.vlan_request_id && netzIds.includes(z.vlan_request_id));
+}
+
+// Stuendlich neu pruefen (IPv6-Besitz, Reservierungen) und die UDM nachziehen:
+// aendert auf der UDM nur eigene Eintraege und nur, wenn etwas abweicht.
+setInterval(() => pfUdmNachziehen('Stundenprüfung'), 60 * 60 * 1000).unref?.();
+
+app.get('/api/isp/portfreigaben/me', authMiddleware, async (req, res) => {
+  try {
+    const email = (req.user.email || '').toLowerCase();
+    const { subs, netzIds } = await pfMeineZiele(email);
+    const sicht = await unifiSicht();
+    const anschluesse = [];
+    for (const s of subs) {
+      const k = await pfZielKontext({ subscriber_id: s.id });
+      const v6 = pfV6Opt(sicht, k.haus);
+      anschluesse.push({ id: s.id, label: s.bezeichnung, haus: k.haus,
+        geraete: (k.reservierungen || []).map(r => ({ ip: r.ip, mac: r.mac, bezeichnung: r.bezeichnung,
+          ipv6_vorschlaege: portfreigaben.ip6Vorschlaege(r.mac, v6) })) });
+    }
+    const usernetze = [];
+    for (const id of netzIds) {
+      const k = await pfZielKontext({ vlan_request_id: id });
+      if (k.fehler) continue;
+      usernetze.push({ id, name: k.v.gewuenschter_name || `Netz #${id}`, haus: k.haus, subnet_v4: k.v.subnet_v4,
+        gateway: k.v.gateway, subnet_v6: k.v.subnet_v6, ausgang: k.ausgang, grund: pfUsernetzGrund(k) });
+    }
+    const r = (subs.length || netzIds.length) ? await pool.query(
+      `${PF_SELECT} WHERE p.subscriber_id = ANY($1::int[]) OR p.vlan_request_id = ANY($2::int[]) ORDER BY p.created_at DESC`,
+      [subs.map(s => s.id), netzIds]) : { rows: [] };
+    res.json({ portfreigaben: r.rows.map(pfAntwort), anschluesse, usernetze, max: portfreigaben.MAX_JE_ANSCHLUSS });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/isp/portfreigaben/me', authMiddleware, async (req, res) => {
+  try {
+    const email = (req.user.email || '').toLowerCase();
+    const b = req.body || {};
+    const { subs, netzIds } = await pfMeineZiele(email);
+    if (b.subscriber_id && !subs.some(s => s.id === parseInt(b.subscriber_id, 10))) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
+    if (b.vlan_request_id && !netzIds.includes(parseInt(b.vlan_request_id, 10))) return res.status(403).json({ error: 'Das ist nicht dein Usernetz' });
+    const k = await pfZielKontext(b);
+    if (k.fehler) return res.status(k.status || 400).json({ error: k.fehler });
+    const [status, antwort] = await pfAnlegen(k, b, req.user.email);
+    if (status === 200) {
+      const clamp = (s, n = 120) => String(s || '').replace(/[*_`~]/g, '').slice(0, n);
+      notifyTechnik(
+        `🆕 *Portweiterleitung beantragt* (#${antwort.id})\n` +
+        `${clamp(antwort.bezeichnung, 80)} — von ${clamp(req.user.email)}\n` +
+        `${antwort.art === 'usernetz' ? 'Usernetz' : 'Gerät'} ${antwort.ziel_ip}:${antwort.ziel_port}/${antwort.protokoll}` +
+        ` · ${antwort.umfang === 'internet' ? 'aus dem Internet' : 'nur im GBT'}` +
+        (antwort.oeffentlicher_port ? ` · Port ${antwort.oeffentlicher_port}` : '') +
+        `\n${SITE_URL}/isp-admin.html#portfreigaben`,
+        'portfreigabe',
+      ).catch(e => console.warn('[portfreigabe notify]', e.message));
+    }
+    res.status(status).json(antwort);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete('/api/isp/portfreigaben/me/:id', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
+    const z = (await pool.query('SELECT id, subscriber_id, vlan_request_id FROM isp_portfreigaben WHERE id = $1', [id])).rows[0];
+    if (!z) return res.status(404).json({ error: 'Portweiterleitung nicht gefunden' });
+    if (!(await pfGehoertMir(z, (req.user.email || '').toLowerCase()))) return res.status(403).json({ error: 'Das ist nicht deine Portweiterleitung' });
+    const [status, antwort] = await pfLoeschen(id, req.user.email);
+    res.status(status).json(antwort);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// --- Technik/Praesident ---
+app.get('/api/isp/portfreigaben', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const r = await pool.query(`${PF_SELECT}
+      ORDER BY CASE p.status WHEN 'beantragt' THEN 0 WHEN 'fehler' THEN 1 WHEN 'aktiv' THEN 2 ELSE 3 END, p.created_at DESC`);
+    res.json({ portfreigaben: r.rows.map(pfAntwort), offen: r.rows.filter(z => z.status === 'beantragt').length });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Technik legt direkt an (gleich bewilligt): fuer jeden Anschluss/jedes Usernetz.
+app.post('/api/isp/portfreigaben', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const k = await pfZielKontext(req.body || {});
+    if (k.fehler) return res.status(k.status || 400).json({ error: k.fehler });
+    const [status, antwort] = await pfAnlegen(k, req.body, req.user.email);
+    if (status !== 200) return res.status(status).json(antwort);
+    const [s2, a2] = await pfEinrichten(antwort.id, req.user.email);
+    res.status(s2).json({ ...a2, id: antwort.id });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/isp/portfreigaben/:id/bewilligen', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
+    const [status, antwort] = await pfEinrichten(id, req.user.email);
+    res.status(status).json(antwort);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/isp/portfreigaben/:id/ablehnen', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
+    const grund = String(req.body?.grund || '').trim();
+    if (!grund || grund.length > 500 || /[<>\u0000-\u0009\u000B-\u001F\u007F]/.test(grund)) {
+      return res.status(400).json({ error: 'Grund fehlt oder ist ungültig (höchstens 500 Zeichen)' });
+    }
+    const [status, antwort] = await pfExklusiv(async () => {
+      const z = (await pool.query(`${PF_SELECT} WHERE p.id = $1`, [id])).rows[0];
+      if (!z) return [404, { error: 'Portweiterleitung nicht gefunden' }];
+      if (!['beantragt', 'fehler'].includes(z.status)) return [409, { error: `Status «${z.status}» — aktive bitte löschen` }];
+      if (z.status === 'fehler') {
+        // war evtl. teilweise eingerichtet: erst sicher abbauen
+        const f = pfNormal(z);
+        const fehler = await portfreigaben.abbauAblauf({ alt: f, aktive: await pfAktiveGeprueft(), routerSetzen: pfRouterSetzen, udmAbgleich: pfUdmAbgleich });
+        if (fehler.length) return [502, { error: `Abbau unvollständig: ${fehler.join('; ')}` }];
+      }
+      await pool.query("UPDATE isp_portfreigaben SET status = 'abgelehnt', ablehnung_grund = $1, fehler = NULL, updated_at = NOW() WHERE id = $2", [grund, id]);
+      console.log(`[isp] Portfreigabe #${id} abgelehnt durch ${req.user.email}`);
+      return [200, { ok: true }];
+    });
+    res.status(status).json(antwort);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete('/api/isp/portfreigaben/:id', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
+    const [status, antwort] = await pfLoeschen(id, req.user.email);
+    res.status(status).json(antwort);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Alles neu abgleichen: UDM und jedes Usernetz mit Freigaben auf den DB-Stand
+// (z. B. nach einem Restore des Router-CT oder Handarbeit an der UDM).
+app.post('/api/isp/portfreigaben/abgleich', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const ergebnis = await pfExklusiv(async () => {
+      const aktive = await pfAktiveGeprueft();
+      const out = { udm: null, router: [], fehler: [] };
+      try { out.udm = await pfUdmAbgleich(aktive); } catch (e) { out.fehler.push(`UDM: ${e.message}`); }
+      const alle = (await pool.query(`${PF_SELECT} WHERE p.vlan_request_id IS NOT NULL`)).rows.map(pfNormal);
+      const vlans = new Map();
+      for (const f of alle) if (f.lxc_id && f.vlan && f.ausgang) vlans.set(`${f.lxc_id}/${f.vlan}`, f);
+      for (const f of vlans.values()) {
+        const liste = aktive.filter(x => portfreigaben.gleichesVlan(x, f));
+        try { await pfRouterSetzen(f, liste); out.router.push({ lxc_id: f.lxc_id, vlan: f.vlan, freigaben: liste.length }); }
+        catch (e) { out.fehler.push(`Router CT ${f.lxc_id} VLAN ${f.vlan}: ${e.message}`); }
+      }
+      return out;
+    });
+    res.status(ergebnis.fehler.length ? 502 : 200).json({ ok: !ergebnis.fehler.length, ...ergebnis });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
 
 // Poll Router-LXC job until done/failed. Default-Timeout 90s: jeder einzelne
 // HTTP-Aufruf bleibt schnell (8s), wir koennen also viele Polls in einem
@@ -34005,6 +34504,39 @@ async function initDB() {
         erstellt_am TIMESTAMPTZ DEFAULT NOW(),
         erstellt_von TEXT
       );
+
+      -- Portweiterleitungen (lib/portfreigaben.js, Entscheid Stefan 14.12.2026):
+      -- Ziel entweder ein Geraet mit Reservierung am Anschluss (subscriber_id) oder
+      -- ein Geraet im Usernetz (vlan_request_id). Bewohner beantragen, die Technik
+      -- bewilligt (erst dann Router-CT/UDM). Oeffentlicher Port = Haus*1000+n,
+      -- schon beim Antrag reserviert; abgelehnte geben ihn frei (Teilindex).
+      CREATE TABLE IF NOT EXISTS isp_portfreigaben (
+        id SERIAL PRIMARY KEY,
+        subscriber_id INTEGER REFERENCES isp_subscribers(id) ON DELETE CASCADE,
+        vlan_request_id INTEGER REFERENCES isp_vlan_requests(id) ON DELETE CASCADE,
+        haus INTEGER NOT NULL,
+        ziel_ip INET NOT NULL,
+        ziel_ip6 INET,
+        ziel_port INTEGER NOT NULL CHECK (ziel_port BETWEEN 1 AND 65535),
+        protokoll VARCHAR(5) NOT NULL CHECK (protokoll IN ('tcp','udp','beide')),
+        oeffentlicher_port INTEGER CHECK (oeffentlicher_port BETWEEN 1 AND 65535),
+        umfang VARCHAR(10) NOT NULL CHECK (umfang IN ('gbt','internet')),
+        bezeichnung VARCHAR(80) NOT NULL,
+        status VARCHAR(12) NOT NULL DEFAULT 'beantragt' CHECK (status IN ('beantragt','aktiv','abgelehnt','fehler')),
+        fehler TEXT,
+        ablehnung_grund TEXT,
+        erstellt_von TEXT,
+        bewilligt_von TEXT,
+        bewilligt_am TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        CONSTRAINT isp_pf_ziel_chk CHECK ((subscriber_id IS NULL) <> (vlan_request_id IS NULL))
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_pf_port ON isp_portfreigaben(oeffentlicher_port)
+        WHERE oeffentlicher_port IS NOT NULL AND status <> 'abgelehnt';
+      CREATE INDEX IF NOT EXISTS idx_isp_pf_sub ON isp_portfreigaben(subscriber_id);
+      CREATE INDEX IF NOT EXISTS idx_isp_pf_vlanreq ON isp_portfreigaben(vlan_request_id);
+      CREATE INDEX IF NOT EXISTS idx_isp_pf_status ON isp_portfreigaben(status);
 
       -- Approval-Workflow für Reverse-Proxy + Redirects:
       -- 1. Customer beantragt mit beliebigem Hostname (z.B. test.abc.ch)

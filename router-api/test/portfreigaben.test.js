@@ -85,3 +85,15 @@ test('VLAN-Abbau findet auch die Portfreigaben (Kommentar pf-<vlan>-)', () => {
   const listing = 'table inet rosenweg {\n  chain nat_pre {\n    iifname "eth0" ip daddr 100.64.99.90 tcp dport 9001 dnat ip to 192.168.99.5:80 comment "pf-901-7-dnat-tcp" # handle 41\n  }\n}';
   assert.deepEqual(r.regelnFinden(listing, r.vlanSuchtexte(901)), [{ chain: 'nat_pre', handle: 41 }]);
 });
+
+test('Gespeicherte Freigaben gelten nur fuer dasselbe Usernetz (Bindung)', () => {
+  const b = r.pfBindung(Z);
+  assert.deepEqual(b, { einheit: 9, ausgang: '100.64.99.90', gateway: '192.168.99.1', mask: 29, prefix6: '2a02:16a:1400:f090::/64' });
+  assert.equal(r.pfBindungGleich(b, Z), true);
+  assert.equal(r.pfBindungGleich(b, { ...Z, einheit: 8, ausgang: '100.64.99.80' }), false, 'Einheit/.n0 gewechselt');
+  assert.equal(r.pfBindungGleich(b, { ...Z, gateway: '192.168.98.1' }), false, 'Netz geaendert');
+  assert.equal(r.pfBindungGleich(b, { ...Z, mask: 28 }), false, 'Maske geaendert');
+  assert.equal(r.pfBindungGleich(b, { ...Z, prefix6: '2a02:16a:1400:f091::/64' }), false, 'IPv6-Praefix geaendert');
+  assert.equal(r.pfBindungGleich(b, { ...Z, einheit: undefined, ausgang: undefined }), false, 'kein VRF mehr');
+  assert.equal(r.pfBindungGleich(undefined, Z), false, 'altes Format ohne Bindung');
+});

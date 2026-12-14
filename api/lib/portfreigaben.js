@@ -193,32 +193,70 @@ function eui64Kennung(mac) {
   b[0] ^= 2;
   return [b[0] << 8 | b[1], b[2] << 8 | 0xff, 0xfe00 | b[3], b[4] << 8 | b[5]];
 }
-// IPv6 eines direkten Geraets: global im Rosenweg-/48, nicht aus dem Usernetz-
-// Bereich f000::/52, und sicher dieses Geraet: entweder meldet UniFi die Adresse
-// fuer die MAC der Reservierung (bekannte), oder die Kennung ist die EUI-64 der MAC.
-// So kann niemand die Firewall fuer das Geraet eines Nachbarn oeffnen.
-function ip6GeraetFehler(ip6, mac, bekannte = []) {
+// UniFi-Clients (stat/sta) -> [{ mac, ips: [kanonische globale Rosenweg-IPv6] }]
+function v6Sichtungen(clients) {
+  const aus = [];
+  for (const c of clients || []) {
+    if (!c || !c.mac) continue;
+    const roh = [...(Array.isArray(c.ipv6_addresses) ? c.ipv6_addresses : []), ...(c.last_ipv6 ? [].concat(c.last_ipv6) : [])];
+    const ips = [];
+    for (const a of roh) {
+      const h = hextets(a);
+      if (h && imRosenweg48(h) && !imUsernetzBereich(h)) { const t = ip6Text(h); if (!ips.includes(t)) ips.push(t); }
+    }
+    aus.push({ mac: String(c.mac).toLowerCase(), ips });
+  }
+  return aus;
+}
+function praefix64Von(ip6) { const h = hextets(ip6); return h ? `${ip6Text([...h.slice(0, 4), 0, 0, 0, 0])}/64` : null; }
+// /64 eines Haus-Client-Netzes: das haeufigste /64 der globalen Rosenweg-Adressen,
+// die UniFi bei Clients in diesem Netz sieht (Praefix kommt per PD, steht nicht
+// fest in networkconf). clients: stat/sta, gefiltert auf das Netz. null = unbekannt.
+function netzPraefix64(clients) {
+  const zahl = new Map();
+  for (const s of v6Sichtungen(clients)) {
+    for (const p of new Set(s.ips.map(praefix64Von))) zahl.set(p, (zahl.get(p) || 0) + 1);
+  }
+  let best = null, n = 0, gleichstand = false;
+  for (const [p, k] of zahl) { if (k > n) { best = p; n = k; gleichstand = false; } else if (k === n) gleichstand = true; }
+  return gleichstand ? null : best;
+}
+function imPraefix64(h, praefix64) {
+  const m = /^([0-9a-f:]+)\/64$/i.exec(String(praefix64 || ''));
+  const p = m ? hextets(m[1]) : null;
+  return !!p && h.slice(0, 4).every((x, i) => x === p[i]);
+}
+
+// IPv6 eines direkten Geraets: gehoert sie nachweislich diesem Geraet? Sonst
+// koennte jemand die Firewall fuer das Geraet eines Nachbarn oeffnen.
+//   immer: global im Rosenweg-/48, nicht aus dem Usernetz-Bereich f000::/52 und,
+//          wenn bekannt, im /64 des Haus-Client-Netzes (praefix64)
+//   und entweder: Kennung = EUI-64 der MAC der Reservierung
+//   oder:  /64 des Hauses bekannt, die Adresse liegt darin, UniFi sieht sie unter
+//          genau dieser MAC und unter keiner anderen
+// Eine von UniFi gemeldete Adresse allein genuegt nicht.
+//   sichtungen: v6Sichtungen(stat/sta)
+function ip6GeraetFehler(ip6, mac, { sichtungen = [], praefix64 = null } = {}) {
   const h = hextets(ip6);
   if (!h) return 'IPv6-Adresse ist ungültig';
   if (!imRosenweg48(h)) return `Die IPv6-Adresse liegt nicht im Rosenweg-Netz ${GBT_V6}`;
   if (imUsernetzBereich(h)) return 'Das ist eine Adresse aus einem Usernetz — dafür die Freigabe beim Usernetz anlegen';
+  if (praefix64 && !imPraefix64(h, praefix64)) return `Die IPv6-Adresse liegt nicht im Netz deines Hauses (${praefix64})`;
   const norm = ip6Text(h);
-  if ((bekannte || []).map(ip6Normal).includes(norm)) return null;
-  const eui = eui64Kennung(mac);
+  const m = String(mac || '').toLowerCase();
+  const andere = (sichtungen || []).filter(s => s.mac !== m && s.ips.includes(norm));
+  if (andere.length) return 'Diese IPv6-Adresse sieht UniFi bei einem anderen Gerät';
+  const eui = eui64Kennung(m);
   if (eui && eui.every((x, i) => x === h[4 + i])) return null;
-  return 'Diese IPv6-Adresse gehört nicht nachweislich zu diesem Gerät (UniFi kennt sie nicht, und sie ist nicht aus seiner MAC gebildet)';
+  const eigen = (sichtungen || []).some(s => s.mac === m && s.ips.includes(norm));
+  if (eigen && praefix64) return null;
+  return 'Diese IPv6-Adresse gehört nicht nachweislich zu diesem Gerät (weder aus seiner MAC gebildet noch von UniFi im Netz deines Hauses nur bei diesem Gerät gesehen)';
 }
-// Vorschlaege fuer das Formular: globale Rosenweg-Adressen, die UniFi fuer das Geraet meldet.
-function ip6Vorschlaege(bekannte) {
-  const aus = [];
-  for (const a of bekannte || []) {
-    const h = hextets(a);
-    if (h && imRosenweg48(h) && !imUsernetzBereich(h)) {
-      const t = ip6Text(h);
-      if (!aus.includes(t)) aus.push(t);
-    }
-  }
-  return aus;
+// Vorschlaege fuer das Formular: nur Adressen, die die Pruefung bestehen.
+function ip6Vorschlaege(mac, opt = {}) {
+  const m = String(mac || '').toLowerCase();
+  const eigen = ((opt.sichtungen || []).find(s => s.mac === m) || { ips: [] }).ips;
+  return eigen.filter(ip => ip6GeraetFehler(ip, m, opt) === null);
 }
 
 // ------------------------------ Router-CT ------------------------------------
@@ -499,6 +537,7 @@ module.exports = {
   portPruefen, bezeichnungPruefen, eingabePruefen, protokolle,
   portBereich, portGesperrt, portBereicheAusText, naechsterFreierPort,
   zielImUsernetzFehler, ip6Normal, ip6UsernetzFehler, eui64Kennung, ip6GeraetFehler, ip6Vorschlaege,
+  v6Sichtungen, netzPraefix64, praefix64Von,
   routerSoll, udmProto, udmPortforwardName, udmPortforwardSoll, udmZonen, udmPolicySoll,
   istEigen, policyGleich, portforwardGleich, udmPlan, fremdePortBereiche, erreichbar,
   udmAbgleichen, einrichtenAblauf, abbauAblauf, gleichesVlan,
