@@ -16,6 +16,22 @@
 set -euo pipefail
 IB=${1:?Verzeichnis des ImageBuilders fehlt}
 HIER=$(cd "$(dirname "$0")" && pwd)
+
+# Seit 14.12.2026 ~20:12 UTC tragen die Paketlisten auf downloads.openwrt.org weitere Tags
+# (openwrt:section=...). GetABISuffix im ImageBuilder 25.12.6 nimmt dann alles nach dem ersten «=»
+# und baut Unsinn wie «openwrt:section» in die Paketliste ein («no such package ... world[openwrt:section]»).
+# Nur die abiversion herausziehen. Greift nur, solange der ImageBuilder die alte Zeile enthält.
+ALT="| grep openwrt:abiversion | awk -F= '{print \$\$2; exit}')"
+NEU="| grep -o 'openwrt:abiversion=[^ ,]*' | head -n1 | cut -d= -f2)"
+if grep -qF "$ALT" "$IB/Makefile"; then
+  python3 - "$IB/Makefile" "$ALT" "$NEU" <<'EOF'
+import sys
+f, alt, neu = sys.argv[1:4]
+h = open(f).read()
+open(f, 'w').write(h.replace(alt, neu))
+EOF
+  echo "ImageBuilder: GetABISuffix für neue Paket-Tags angepasst"
+fi
 DATEIEN=$(mktemp -d)
 trap 'rm -rf "$DATEIEN"' EXIT
 
