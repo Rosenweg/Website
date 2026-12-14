@@ -2166,7 +2166,9 @@ app.get('/api/wifi', authMiddleware, async (req, res) => {
                 OR $1 = ANY(COALESCE(mitnutzer_emails, ARRAY[]::TEXT[])))
       `, [email]);
       for (const row of myVlans.rows) {
-        const net = row.unifi_network_id ? netMap[row.unifi_network_id] : null;
+        // Gespeicherte ID kann veraltet sein (UniFi vergibt heute UUIDs): sonst ueber das VLAN.
+        const net = (row.unifi_network_id && netMap[row.unifi_network_id])
+          || Object.values(netMap).find(n => row.vlan_id && Number(n.vlan) === Number(row.vlan_id)) || null;
         userWlans.push({
           hausNr: null,
           isUserVlan: true,
@@ -26552,7 +26554,7 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
       const pw = (isOwner || isMitnutzer) ? {} : { wlan_password: null };
       let einstellungen = null;
       if (['approved', 'deployed'].includes(v.status) && v.subnet_v4) {
-        const un = v.unifi_network_id ? unifiNetzListe.find(n => n._id === v.unifi_network_id) : null;
+        const un = antragNetz(v, unifiNetzListe);
         const ua = netzAngaben(un, null);
         const pr = parseInt(String(v.subnet_v4).split('/')[1], 10);
         einstellungen = {
@@ -26711,6 +26713,30 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
         if (used) return res.status(409).json({ error: `VLAN-ID ${b.vlan_id} ist bereits in UniFi konfiguriert` });
       } catch {}
     }
+    // Art subnet -> vlan bei einem ausgerollten Antrag (Stefan 14.12.2026):
+    // Geraete haengen dann direkt im VLAN, der Usernetz-Router faellt weg.
+    // Erst VLAN und Trunk vom Router nehmen, dann die Router-Felder leeren.
+    // UniFi-Netz und WLAN (PPSK) bleiben.
+    let artWechsel = null;
+    if (admin && v.kind === 'subnet' && b.kind === 'vlan' && v.assigned_router_id
+        && ['approved', 'deployed'].includes(v.status)) {
+      const rr = await pool.query('SELECT lxc_id, client_vlan_id, bezeichnung FROM isp_client_vlan_routers WHERE id = $1', [v.assigned_router_id]);
+      const router = rr.rows[0] || null;
+      artWechsel = { steps: [], errors: [] };
+      if (router && v.vlan_id) {
+        try { artWechsel.steps.push({ step: 'router_lxc', ok: true, detail: await routerApiCall(router.lxc_id, 'DELETE', `/vlans/${v.vlan_id}`) }); }
+        catch (e) { artWechsel.errors.push({ step: 'router_lxc', error: e.message }); }
+        try { artWechsel.steps.push({ step: 'pve_trunks', ok: true, detail: await pveRemoveTrunkFromRouter(router, v.vlan_id) }); }
+        catch (e) { artWechsel.errors.push({ step: 'pve_trunks', error: e.message }); }
+      }
+      if (artWechsel.errors.length) {
+        return res.status(502).json({ error: 'Router konnte nicht aufgeräumt werden — Art nicht geändert', art_wechsel: artWechsel });
+      }
+      for (const col of ['assigned_router_id', 'subnet_v4', 'dhcp_gateway', 'dhcp_range_from', 'dhcp_range_to']) {
+        if (b[col] === undefined) b[col] = '';
+      }
+      console.log(`[isp] Antrag ${id}: Art subnet -> vlan, Router ${v.assigned_router_id} aufgeraeumt durch ${email}`);
+    }
     for (const col of allowed) if (b[col] !== undefined) {
       if (col === 'mitnutzer_emails') {
         push(col, normalizeMitnutzerEmails(b[col], v.antragsteller_email));
@@ -26740,7 +26766,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
       const final = await pool.query('SELECT * FROM isp_vlan_requests WHERE id = $1', [id]);
       return res.json({ ...final.rows[0], provisioning });
     }
-    res.json(updated);
+    res.json(artWechsel ? { ...updated, art_wechsel: artWechsel } : updated);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -27099,8 +27125,30 @@ async function pveRemoveTrunkFromRouter(router, userVlan) {
 }
 
 // Vollstaendiges Deprovisioning: Router-LXC API + Trunk + PPSK + UniFi-Network
+// UniFi-Netz eines Antrags: ueber die gespeicherte ID, sonst ueber das VLAN
+// (alte Mongo-IDs sind seit dem UniFi-Update ungueltig, Befund 14.12.2026).
+function antragNetz(v, netze) {
+  const liste = Array.isArray(netze) ? netze : [];
+  return (v.unifi_network_id && liste.find(n => n._id === v.unifi_network_id))
+    || (v.vlan_id ? liste.find(n => Number(n.vlan) === Number(v.vlan_id)) : null) || null;
+}
+// Aktuelle Netz-ID holen und in der DB nachfuehren. null = Netz gibt es nicht.
+async function antragNetzIdAktuell(v) {
+  const n = await unifiGet('rest/networkconf');
+  const netz = antragNetz(v, n.data || []);
+  const id = netz ? netz._id : null;
+  if (id && id !== v.unifi_network_id) {
+    await pool.query('UPDATE isp_vlan_requests SET unifi_network_id = $1, updated_at = NOW() WHERE id = $2', [id, v.id]);
+    console.log(`[isp] Antrag ${v.id}: UniFi-Netz-ID nachgefuehrt (${v.unifi_network_id} -> ${id})`);
+    v.unifi_network_id = id;
+  }
+  return id;
+}
+
 async function runDeprovisioning(v, router) {
   const result = { steps: [], errors: [] };
+  try { await antragNetzIdAktuell(v); }
+  catch (err) { result.errors.push({ step: 'unifi_network_id', error: err.message }); }
   // 1) Router-LXC-API: DELETE /vlans/<id>
   if (router && v.vlan_id) {
     try {
@@ -27346,9 +27394,13 @@ async function runProvisioning(id) {
   } : null;
   const result = { steps: [], errors: [] };
 
-  // 1) UniFi Network anlegen (falls noch nicht passiert)
+  // 1) UniFi Network anlegen (falls noch nicht passiert). Eine gespeicherte,
+  // aber veraltete ID wird ueber das VLAN aufgeloest, damit kein zweites
+  // Netz mit demselben VLAN entsteht.
   let unifiNetId = v.unifi_network_id;
-  if (!unifiNetId) {
+  try { unifiNetId = await antragNetzIdAktuell(v); }
+  catch (err) { result.errors.push({ step: 'unifi_network_id', error: err.message }); }
+  if (!unifiNetId && !result.errors.length) {
     try {
       const created = await unifiCreateUserNetwork(v);
       unifiNetId = created._id || created.id || null;
@@ -27357,7 +27409,7 @@ async function runProvisioning(id) {
     } catch (err) {
       result.errors.push({ step: 'unifi_network', error: err.message });
     }
-  } else {
+  } else if (unifiNetId) {
     result.steps.push({ step: 'unifi_network', ok: true, skipped: 'already_exists', unifi_network_id: unifiNetId });
   }
 
