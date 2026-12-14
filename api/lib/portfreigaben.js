@@ -228,35 +228,32 @@ function imPraefix64(h, praefix64) {
 }
 
 // IPv6 eines direkten Geraets: gehoert sie nachweislich diesem Geraet? Sonst
-// koennte jemand die Firewall fuer das Geraet eines Nachbarn oeffnen.
-//   immer: global im Rosenweg-/48, nicht aus dem Usernetz-Bereich f000::/52 und,
-//          wenn bekannt, im /64 des Haus-Client-Netzes (praefix64)
-//   und entweder: Kennung = EUI-64 der MAC der Reservierung
-//   oder:  /64 des Hauses bekannt, die Adresse liegt darin, UniFi sieht sie unter
-//          genau dieser MAC und unter keiner anderen
-// Eine von UniFi gemeldete Adresse allein genuegt nicht.
-//   sichtungen: v6Sichtungen(stat/sta)
-function ip6GeraetFehler(ip6, mac, { sichtungen = [], praefix64 = null } = {}) {
+// koennte jemand die Firewall fuer das Geraet eines Nachbarn oeffnen. Einfach und
+// ohne Zeitfenster: nur die feste SLAAC-Adresse aus der MAC der Reservierung
+// (EUI-64) im /64 des Haus-Client-Netzes. Privacy-/zufaellige Adressen nicht —
+// was UniFi gerade sieht, beweist nichts ueber Adressen, die offline sind.
+//   praefix64: /64 des Haus-Client-Netzes (netzPraefix64) oder null
+//   praefixPflicht: ohne bekanntes /64 ablehnen (beim Antrag); beim Nachpruefen
+//                   aktiver Freigaben false (nur echte Widersprueche zaehlen)
+const EUI64_HINWEIS = 'Das Gerät braucht eine feste IPv6-Adresse aus seiner MAC (EUI-64); Privacy- oder zufällige Adressen gehen nicht';
+function ip6GeraetFehler(ip6, mac, { praefix64 = null, praefixPflicht = true } = {}) {
   const h = hextets(ip6);
   if (!h) return 'IPv6-Adresse ist ungültig';
   if (!imRosenweg48(h)) return `Die IPv6-Adresse liegt nicht im Rosenweg-Netz ${GBT_V6}`;
   if (imUsernetzBereich(h)) return 'Das ist eine Adresse aus einem Usernetz — dafür die Freigabe beim Usernetz anlegen';
-  if (praefix64 && !imPraefix64(h, praefix64)) return `Die IPv6-Adresse liegt nicht im Netz deines Hauses (${praefix64})`;
-  const norm = ip6Text(h);
-  const m = String(mac || '').toLowerCase();
-  const andere = (sichtungen || []).filter(s => s.mac !== m && s.ips.includes(norm));
-  if (andere.length) return 'Diese IPv6-Adresse sieht UniFi bei einem anderen Gerät';
-  const eui = eui64Kennung(m);
-  if (eui && eui.every((x, i) => x === h[4 + i])) return null;
-  const eigen = (sichtungen || []).some(s => s.mac === m && s.ips.includes(norm));
-  if (eigen && praefix64) return null;
-  return 'Diese IPv6-Adresse gehört nicht nachweislich zu diesem Gerät (weder aus seiner MAC gebildet noch von UniFi im Netz deines Hauses nur bei diesem Gerät gesehen)';
+  if (praefix64) {
+    if (!imPraefix64(h, praefix64)) return `Die IPv6-Adresse liegt nicht im Netz deines Hauses (${praefix64})`;
+  } else if (praefixPflicht) return 'Das IPv6-Netz deines Hauses ist gerade nicht bekannt — bitte später nochmals';
+  const eui = eui64Kennung(mac);
+  if (!eui || !eui.every((x, i) => x === h[4 + i])) return EUI64_HINWEIS;
+  return null;
 }
-// Vorschlaege fuer das Formular: nur Adressen, die die Pruefung bestehen.
-function ip6Vorschlaege(mac, opt = {}) {
-  const m = String(mac || '').toLowerCase();
-  const eigen = ((opt.sichtungen || []).find(s => s.mac === m) || { ips: [] }).ips;
-  return eigen.filter(ip => ip6GeraetFehler(ip, m, opt) === null);
+// Vorschlag fuer das Formular: die EUI-64-Adresse des Geraets im Haus-/64.
+function ip6Vorschlaege(mac, { praefix64 = null } = {}) {
+  const eui = eui64Kennung(mac);
+  const m = /^([0-9a-f:]+)\/64$/i.exec(String(praefix64 || ''));
+  const p = m ? hextets(m[1]) : null;
+  return eui && p ? [ip6Text([...p.slice(0, 4), ...eui])] : [];
 }
 
 // ------------------------------ Router-CT ------------------------------------
@@ -537,7 +534,7 @@ module.exports = {
   portPruefen, bezeichnungPruefen, eingabePruefen, protokolle,
   portBereich, portGesperrt, portBereicheAusText, naechsterFreierPort,
   zielImUsernetzFehler, ip6Normal, ip6UsernetzFehler, eui64Kennung, ip6GeraetFehler, ip6Vorschlaege,
-  v6Sichtungen, netzPraefix64, praefix64Von,
+  v6Sichtungen, netzPraefix64, praefix64Von, EUI64_HINWEIS,
   routerSoll, udmProto, udmPortforwardName, udmPortforwardSoll, udmZonen, udmPolicySoll,
   istEigen, policyGleich, portforwardGleich, udmPlan, fremdePortBereiche, erreichbar,
   udmAbgleichen, einrichtenAblauf, abbauAblauf, gleichesVlan,

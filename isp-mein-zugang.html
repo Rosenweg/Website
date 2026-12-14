@@ -38,6 +38,17 @@
         <div id="anschluss-liste" class="space-y-3"></div>
       </section>
 
+      <!-- Portweiterleitungen: Antrag hier, Bewilligung durch die Technik (isp-admin) -->
+      <section id="pf-box" class="bg-white rounded-lg shadow p-5 hidden">
+        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
+          <h2 class="text-lg font-semibold">🔀 Portweiterleitungen</h2>
+          <button id="pf-neu" onclick="pfDialog()" class="text-sm bg-indigo-600 text-white px-3 py-1.5 rounded disabled:opacity-40">+ Portweiterleitung beantragen</button>
+        </div>
+        <p class="text-xs text-gray-500 mb-2">Ein Gerät mit reservierter Adresse oder ein Gerät in deinem Usernetz von aussen erreichbar machen — nur im Rosenweg-Netz (GBT) oder auch aus dem Internet. Die Technik bewilligt jeden Antrag, erst dann wird er eingerichtet. Löschen wirkt sofort. Was für IPv4 gilt, gilt auch für IPv6 (dort ohne Umsetzung direkt auf die Adresse des Geräts).</p>
+        <p id="pf-hinweis" class="text-xs text-amber-700 mb-2 hidden"></p>
+        <div id="pf-liste" class="space-y-2"></div>
+      </section>
+
       <!-- VPN-Konten -->
       <section class="bg-white rounded-lg shadow p-5">
         <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
@@ -108,7 +119,7 @@
     if (!u) return;
     document.getElementById('auth-gate').classList.add('hidden');
     document.getElementById('content').classList.remove('hidden');
-    ladeAnschluss(); loadVpn(); loadVlan(); loadRp(); loadRelays(); loadMailboxes();
+    ladeAnschluss(); ladePortfreigaben(); loadVpn(); loadVlan(); loadRp(); loadRelays(); loadMailboxes();
   });
 
   // VPN
@@ -497,6 +508,152 @@
     if (!confirm('VPN-Konto löschen?')) return;
     await AuthentikAuth.apiFetch('/api/isp/vpn-accounts/' + id, { method: 'DELETE' });
     await loadVpn();
+  }
+
+  // Portweiterleitungen (/api/isp/portfreigaben/me). Die Regeln prueft der Server;
+  // der Dialog bietet nur an, was dazu gehoert (eigene Reservierungen, eigene Usernetze).
+  let pfDaten = { portfreigaben: [], anschluesse: [], usernetze: [], max: 20 };
+  const PF_STATUS = {
+    beantragt: ['bg-amber-100 text-amber-800', 'beantragt – wartet auf die Technik'],
+    aktiv: ['bg-green-100 text-green-800', 'aktiv'],
+    abgelehnt: ['bg-red-100 text-red-800', 'abgelehnt'],
+    fehler: ['bg-rose-100 text-rose-800', 'Fehler'],
+  };
+  async function ladePortfreigaben() {
+    const box = document.getElementById('pf-box');
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/portfreigaben/me');
+      if (!r.ok) return;
+      pfDaten = await r.json();
+    } catch { return; }
+    const ziele = pfDaten.anschluesse.some(a => a.geraete.length) || pfDaten.usernetze.some(u => !u.grund);
+    if (!pfDaten.anschluesse.length && !pfDaten.usernetze.length && !pfDaten.portfreigaben.length) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    document.getElementById('pf-neu').disabled = !ziele;
+    const hinweis = document.getElementById('pf-hinweis');
+    hinweis.textContent = ziele ? '' : 'Zuerst unter «Mein Anschluss» eine Adresse für das Gerät reservieren oder ein Usernetz einrichten lassen.';
+    hinweis.classList.toggle('hidden', ziele);
+    const liste = document.getElementById('pf-liste');
+    if (!pfDaten.portfreigaben.length) { liste.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Portweiterleitungen.</p>'; return; }
+    liste.innerHTML = pfDaten.portfreigaben.map(f => {
+      const [farbe, text] = PF_STATUS[f.status] || PF_STATUS.fehler;
+      const ziel = f.art === 'usernetz' ? `Usernetz ${esc(f.usernetz_name || '')}` : esc(f.wohnung_bezeichnung || 'Anschluss');
+      const proto = f.protokoll === 'beide' ? 'TCP+UDP' : f.protokoll.toUpperCase();
+      const wege = f.status === 'aktiv' || f.status === 'beantragt'
+        ? `<dl class="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-0.5 text-xs mt-1">${f.erreichbar.map(e =>
+            `<dt class="text-gray-500">${esc(e.wo === 'GBT' ? 'im GBT' : 'Internet')}</dt><dd class="font-mono">${esc(e.adresse)}</dd>`).join('')}</dl>
+           ${f.status === 'beantragt' ? '<p class="text-[11px] text-gray-500">So wird sie erreichbar sein, sobald die Technik bewilligt.</p>' : ''}`
+        : '';
+      return `<div class="border rounded p-3 bg-gray-50">
+        <div class="flex items-start justify-between flex-wrap gap-2">
+          <div>
+            <span class="text-xs ${farbe} px-2 py-0.5 rounded">${esc(text)}</span>
+            <strong class="ml-2 text-sm">${esc(f.bezeichnung)}</strong>
+            <span class="ml-2 text-xs text-gray-500">${ziel} · ${f.umfang === 'internet' ? 'aus dem Internet' : 'nur im GBT'}</span>
+          </div>
+          <button onclick="pfLoeschen(${Number(f.id)})" class="text-xs text-red-600 hover:underline">${f.status === 'aktiv' ? 'Löschen (sofort zu)' : 'Löschen'}</button>
+        </div>
+        <p class="text-xs text-gray-700 mt-1 font-mono">→ ${esc(f.ziel_ip)}:${esc(f.ziel_port)}${f.ziel_ip6 ? ` · [${esc(f.ziel_ip6)}]:${esc(f.ziel_port)}` : ''} · ${proto}${f.oeffentlicher_port ? ` · Port ${esc(f.oeffentlicher_port)}` : ''}</p>
+        ${wege}
+        ${f.ablehnung_grund ? `<p class="text-xs text-red-700 mt-1">Ablehnung: ${esc(f.ablehnung_grund)}</p>` : ''}
+        ${f.fehler ? `<p class="text-xs text-rose-700 mt-1">${esc(f.fehler)}</p>` : ''}
+      </div>`;
+    }).join('');
+  }
+  // Ziel-Auswahl: «a:<anschluss>:<ip>» fuer reservierte Geraete, «u:<antrag>» fuer Usernetze.
+  function pfDialog() {
+    document.querySelectorAll('[data-modal="portfreigabe"]').forEach(el => el.remove());
+    const optionen = [
+      ...pfDaten.anschluesse.flatMap(a => a.geraete.map(g =>
+        `<option value="a:${Number(a.id)}:${esc(g.ip)}">${esc(g.bezeichnung || g.ip)} — ${esc(g.ip)} (${esc(a.label || 'Anschluss')})</option>`)),
+      ...pfDaten.usernetze.map(u => `<option value="u:${Number(u.id)}"${u.grund ? ' disabled' : ''}>Usernetz ${esc(u.name)} — ${esc(u.subnet_v4 || '')}${u.grund ? ' (' + esc(u.grund) + ')' : ''}</option>`),
+    ];
+    const html = `<div data-modal="portfreigabe" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-1">Portweiterleitung beantragen</h2>
+        <p class="text-xs text-gray-500 mb-3">Wird erst nach der Bewilligung durch die Technik eingerichtet. Die öffentliche Portnummer vergibt das System (Hausnummer + laufende Nummer, z. B. 9001).</p>
+        <div class="space-y-3 text-sm">
+          <div><label class="block text-xs font-medium text-gray-700">Gerät bzw. Usernetz</label>
+            <select id="pf-ziel" class="w-full border rounded px-2 py-1" onchange="pfZielWechsel()">${optionen.join('')}</select></div>
+          <div id="pf-ip-zeile" class="hidden"><label class="block text-xs font-medium text-gray-700">IPv4-Adresse des Geräts im Usernetz</label>
+            <input id="pf-ip" class="w-full border rounded px-2 py-1 font-mono" placeholder="192.168.99.5" autocomplete="off" spellcheck="false">
+            <p id="pf-ip-info" class="text-xs text-gray-500 mt-0.5"></p></div>
+          <div class="grid grid-cols-2 gap-2">
+            <div><label class="block text-xs font-medium text-gray-700">Port am Gerät</label>
+              <input id="pf-port" type="number" min="1" max="65535" class="w-full border rounded px-2 py-1" placeholder="443"></div>
+            <div><label class="block text-xs font-medium text-gray-700">Protokoll</label>
+              <select id="pf-proto" class="w-full border rounded px-2 py-1"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="beide">TCP + UDP</option></select></div>
+          </div>
+          <div><label class="block text-xs font-medium text-gray-700">Erreichbar</label>
+            <select id="pf-umfang" class="w-full border rounded px-2 py-1">
+              <option value="gbt">nur im GBT (Rosenweg-Netz)</option>
+              <option value="internet">aus dem Internet (schliesst das GBT ein)</option>
+            </select></div>
+          <div><label class="block text-xs font-medium text-gray-700">IPv6-Adresse des Geräts <span class="text-gray-400">(optional; gleiche Freigabe für IPv6)</span></label>
+            <input id="pf-ip6" list="pf-ip6-vorschlaege" class="w-full border rounded px-2 py-1 font-mono text-xs" placeholder="2a02:16a:1400:…" autocomplete="off" spellcheck="false">
+            <datalist id="pf-ip6-vorschlaege"></datalist>
+            <p id="pf-ip6-info" class="text-xs text-gray-500 mt-0.5"></p></div>
+          <div><label class="block text-xs font-medium text-gray-700">Bezeichnung</label>
+            <input id="pf-bez" maxlength="80" class="w-full border rounded px-2 py-1" placeholder="z. B. NAS Webzugang"></div>
+        </div>
+        <p id="pf-fehler" class="text-xs mt-2 text-red-600"></p>
+        <div class="flex justify-end gap-2 mt-3">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button id="pf-absenden" onclick="pfSpeichern()" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm">Beantragen</button>
+        </div>
+      </div></div>`;
+    document.body.insertAdjacentHTML('beforeend', html);
+    pfZielWechsel();
+  }
+  function pfZielWechsel() {
+    const wert = document.getElementById('pf-ziel')?.value || '';
+    const [art, id, ip] = wert.split(':');
+    const ipZeile = document.getElementById('pf-ip-zeile');
+    const v = document.getElementById('pf-ip6-vorschlaege'), info6 = document.getElementById('pf-ip6-info');
+    if (art === 'u') {
+      const u = pfDaten.usernetze.find(x => x.id === Number(id));
+      ipZeile.classList.remove('hidden');
+      document.getElementById('pf-ip-info').textContent = u ? `Netz ${u.subnet_v4 || '?'}; von aussen über ${u.ausgang || '?'}:<Port>` : '';
+      v.innerHTML = '';
+      info6.textContent = u && u.subnet_v6 ? `Aus deinem Usernetz ${u.subnet_v6} (am Gerät nachsehen).` : 'Dein Usernetz hat noch kein IPv6.';
+    } else {
+      ipZeile.classList.add('hidden');
+      const a = pfDaten.anschluesse.find(x => x.id === Number(id));
+      const g = a ? a.geraete.find(x => x.ip === ip) : null;
+      const vs = g ? g.ipv6_vorschlaege : [];
+      v.innerHTML = vs.map(x => `<option value="${esc(x)}"></option>`).join('');
+      info6.textContent = 'Nur die feste IPv6-Adresse aus der MAC des Geräts (EUI-64) geht, keine Privacy- oder zufälligen Adressen.' + (vs.length ? ' Vorschlag: ' + vs[0] : '');
+    }
+  }
+  async function pfSpeichern() {
+    const fehler = document.getElementById('pf-fehler');
+    const [art, id, ip] = (document.getElementById('pf-ziel')?.value || '').split(':');
+    if (!art) { fehler.textContent = 'Bitte ein Gerät oder Usernetz wählen.'; return; }
+    const body = {
+      ...(art === 'u' ? { vlan_request_id: Number(id), ziel_ip: document.getElementById('pf-ip').value.trim() } : { subscriber_id: Number(id), ziel_ip: ip }),
+      ziel_port: document.getElementById('pf-port').value.trim(),
+      protokoll: document.getElementById('pf-proto').value,
+      umfang: document.getElementById('pf-umfang').value,
+      ziel_ip6: document.getElementById('pf-ip6').value.trim() || null,
+      bezeichnung: document.getElementById('pf-bez').value.trim(),
+    };
+    const knopf = document.getElementById('pf-absenden');
+    knopf.disabled = true;
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/portfreigaben/me', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { fehler.textContent = d.error || `Fehler (HTTP ${r.status})`; knopf.disabled = false; return; }
+      document.querySelector('[data-modal="portfreigabe"]')?.remove();
+      ladePortfreigaben();
+    } catch (e) { fehler.textContent = 'Fehler: ' + e.message; knopf.disabled = false; }
+  }
+  async function pfLoeschen(id) {
+    const f = pfDaten.portfreigaben.find(x => x.id === id);
+    if (!confirm(f && f.status === 'aktiv' ? 'Portweiterleitung löschen? Sie wird sofort geschlossen.' : 'Portweiterleitung löschen?')) return;
+    const r = await AuthentikAuth.apiFetch('/api/isp/portfreigaben/me/' + id, { method: 'DELETE' });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); }
+    ladePortfreigaben();
   }
 
   // VLAN

@@ -58,35 +58,29 @@ test('Ziel im Usernetz und IPv6 des Usernetzes', () => {
   assert.match(pf.ip6UsernetzFehler('2a02:16a:1400:f090::5', null), /kein IPv6/);
 });
 
-test('IPv6 eines direkten Geraets: nur nachweislich dieses Geraet', () => {
+test('IPv6 eines direkten Geraets: nur EUI-64 aus der MAC im Haus-/64', () => {
   const mac = '94:2a:6f:1c:3b:af';
   const P64 = '2a02:16a:1400:99::/64';
   assert.deepEqual(pf.eui64Kennung(mac), [0x962a, 0x6fff, 0xfe1c, 0x3baf]);
-  // EUI-64 aus der MAC im Hausnetz
   assert.equal(pf.ip6GeraetFehler('2a02:16a:1400:99:962a:6fff:fe1c:3baf', mac, { praefix64: P64 }), null);
-  assert.equal(pf.ip6GeraetFehler('2a02:16a:1400:99:962a:6fff:fe1c:3baf', mac), null);
-  // EUI-64, aber im /64 eines anderen Hauses
+  // Privacy-/zufaellige Adresse: nie, auch wenn UniFi sie gerade beim Geraet sieht
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::abcd', mac, { praefix64: P64 }), /EUI-64/);
+  // EUI-64 eines anderen Geraets
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99:a8bb:ccff:fedd:ee01', mac, { praefix64: P64 }), /EUI-64/);
+  // richtige Kennung, falsches /64
   assert.match(pf.ip6GeraetFehler('2a02:16a:1400:139:962a:6fff:fe1c:3baf', mac, { praefix64: P64 }), /Netz deines Hauses/);
-  // von UniFi nur unter dieser MAC gesehen und im /64 des Hauses: ja
-  const sicht = pf.v6Sichtungen([{ mac: mac.toUpperCase(), ipv6_addresses: ['2a02:16a:1400:99:0:0:0:abcd', 'fe80::1'] },
-    { mac: 'aa:bb:cc:dd:ee:01', ipv6_addresses: ['2a02:16a:1400:99::77'] }]);
-  assert.equal(pf.ip6GeraetFehler('2a02:16a:1400:99::abcd', mac, { sichtungen: sicht, praefix64: P64 }), null);
-  // gemeldet allein genuegt nicht (Haus-/64 unbekannt)
-  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::abcd', mac, { sichtungen: sicht }), /nicht nachweislich/);
-  // Adresse eines anderen Geraets: nie, auch nicht mit EUI-64-Ausrede
-  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::77', mac, { sichtungen: sicht, praefix64: P64 }), /anderen Gerät/);
-  const doppelt = pf.v6Sichtungen([{ mac, ipv6_addresses: ['2a02:16a:1400:99::abcd'] }, { mac: 'aa:bb:cc:dd:ee:02', last_ipv6: ['2a02:16a:1400:99::abcd'] }]);
-  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::abcd', mac, { sichtungen: doppelt, praefix64: P64 }), /anderen Gerät/);
-  // weder EUI-64 noch gesehen
-  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::abce', mac, { sichtungen: sicht, praefix64: P64 }), /nicht nachweislich/);
-  assert.match(pf.ip6GeraetFehler('2001:db8::962a:6fff:fe1c:3baf', mac), /Rosenweg-Netz/);
-  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:f090:962a:6fff:fe1c:3baf', mac), /Usernetz/);
+  // /64 unbekannt: beim Antrag ablehnen, beim Nachpruefen nur die Kennung zaehlt
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99:962a:6fff:fe1c:3baf', mac), /nicht bekannt/);
+  assert.equal(pf.ip6GeraetFehler('2a02:16a:1400:99:962a:6fff:fe1c:3baf', mac, { praefixPflicht: false }), null);
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99::abcd', mac, { praefixPflicht: false }), /EUI-64/);
+  assert.match(pf.ip6GeraetFehler('2001:db8::962a:6fff:fe1c:3baf', mac, { praefix64: P64 }), /Rosenweg-Netz/);
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:f090:962a:6fff:fe1c:3baf', mac, { praefix64: P64 }), /Usernetz/);
   // Haus-/64 aus den Sichtungen: haeufigstes, bei Gleichstand unbekannt
   assert.equal(pf.netzPraefix64([{ mac: 'a', ipv6_addresses: ['2a02:16a:1400:99::1'] }, { mac: 'b', ipv6_addresses: ['2a02:16a:1400:99::2'] },
     { mac: 'c', ipv6_addresses: ['2a02:16a:1400:98::2'] }]), P64);
   assert.equal(pf.netzPraefix64([{ mac: 'a', ipv6_addresses: ['2a02:16a:1400:99::1'] }, { mac: 'c', ipv6_addresses: ['2a02:16a:1400:98::2'] }]), null);
-  assert.deepEqual(pf.ip6Vorschlaege(mac, { sichtungen: sicht, praefix64: P64 }), ['2a02:16a:1400:99::abcd']);
-  assert.deepEqual(pf.ip6Vorschlaege(mac, { sichtungen: sicht }), []);
+  assert.deepEqual(pf.ip6Vorschlaege(mac, { praefix64: P64 }), ['2a02:16a:1400:99:962a:6fff:fe1c:3baf']);
+  assert.deepEqual(pf.ip6Vorschlaege(mac, {}), []);
 });
 
 // UDM-Testdaten: Zonen wie auf der UDM Rosenweg (zonenbasiert)

@@ -27685,10 +27685,10 @@ async function pfAktive() {
   return r.rows.map(pfNormal);
 }
 // Aktive Freigaben, vor jedem Abgleich neu geprueft: direkte Geraete muessen ihre
-// Reservierung noch haben, und eine IPv6-Adresse muss weiterhin nachweislich dem
-// Geraet gehoeren (ip6GeraetFehler). Bei Widerspruch: Status fehler (deaktiviert),
-// faellt damit aus der Soll-Liste und wird beim folgenden Abgleich geschlossen.
-// Ohne UniFi-Sicht (Ausfall) bleibt die IPv6-Pruefung aus, statt alles abzuschalten.
+// Reservierung noch haben (MAC kann gewechselt haben), und die IPv6-Adresse muss
+// weiterhin die EUI-64 dieser MAC sein (im Haus-/64, falls bekannt). Bei
+// Widerspruch: Status fehler (deaktiviert), faellt aus der Soll-Liste und wird
+// beim folgenden Abgleich geschlossen.
 async function pfAktiveGeprueft() {
   const aktive = await pfAktive();
   const geraete = aktive.filter(f => f.art === 'geraet');
@@ -27703,9 +27703,9 @@ async function pfAktiveGeprueft() {
     const z = zeilen.find(x => x.id === f.id);
     if (!z || !z.mac) { raus.set(f.id, 'Reservierung der Adresse fehlt'); continue; }
     if (f.ziel_ip6) {
-      const opt = pfV6Opt(sicht, f.haus);
-      if (!opt.unifi) continue;
-      const g = portfreigaben.ip6GeraetFehler(f.ziel_ip6, z.mac, opt);
+      // /64 nur pruefen, wenn bekannt (UniFi-Ausfall schaltet nichts ab); die
+      // EUI-64-Kennung muss immer zur MAC der Reservierung passen.
+      const g = portfreigaben.ip6GeraetFehler(f.ziel_ip6, z.mac, { ...pfV6Opt(sicht, f.haus), praefixPflicht: false });
       if (g) raus.set(f.id, `IPv6: ${g}`);
     }
   }
@@ -27726,14 +27726,15 @@ function pfUdmNachziehen(grund) {
   }).catch(e => console.warn(`[isp] Portfreigaben UDM nach ${grund}:`, e.message));
 }
 
-// Grundlage fuer den IPv6-Besitznachweis direkter Geraete: alle Sichtungen von
-// UniFi (welche MAC hat welche Adresse) und das /64 des Haus-Client-Netzes.
+// /64 des Haus-Client-Netzes fuer den IPv6-Nachweis direkter Geraete (nur EUI-64
+// aus der MAC der Reservierung, lib/portfreigaben.js ip6GeraetFehler). Das /64
+// kommt per PD; abgeleitet aus den Adressen, die UniFi bei Clients dieses Netzes sieht.
 function pfV6Opt(sicht, haus) {
   const clients = (sicht && sicht.clients) || [];
   const vlan = adressblock.hausVlan(haus);
   const netz = ((sicht && sicht.networks) || []).find(n => Number(n.vlan) === vlan);
   const imNetz = netz ? clients.filter(c => c.network_id === netz._id) : [];
-  return { sichtungen: portfreigaben.v6Sichtungen(clients), praefix64: portfreigaben.netzPraefix64(imNetz), unifi: clients.length > 0 };
+  return { praefix64: portfreigaben.netzPraefix64(imNetz) };
 }
 
 // Ziel eines Antrags: Anschluss (Geraet mit Reservierung) oder Usernetz.
