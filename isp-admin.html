@@ -506,8 +506,9 @@
     const ports = sw?.ports || [];
     portSel.innerHTML = ['<option value="">— wählen —</option>',
       ...ports.map(p => sw.typ === 'routeros'
-        // MikroTik: Port-Kennung ist der Interface-Name (sfp-sfpplus1 ...), Kommentar = Wohneinheit
-        ? `<option value="${esc(p.idx)}" ${String(preset) === String(p.idx) ? 'selected' : ''}>${esc(p.name)}${p.comment ? ' · ' + esc(p.comment) : ''}${p.running ? ' [aktiv' + (p.speed ? ' ' + esc(p.speed) : '') + ']' : ''}</option>`
+        // MikroTik: Port-Kennung ist der Interface-Name (z. B. sfp6-9.EG.3); dahinter
+        // die VLAN-Interfaces des Ports mit ihrer Bridge (Netz). Uplink nicht waehlbar.
+        ? `<option value="${esc(p.idx)}" ${String(preset) === String(p.idx) ? 'selected' : ''} ${p.uplink ? 'disabled' : ''}>${esc(p.name)}${p.comment ? ' · ' + esc(p.comment) : ''}${p.uplink ? ' (Uplink)' : ''}${p.running ? ' [aktiv' + (p.speed ? ' ' + esc(p.speed) : '') + ']' : ''}${(p.vlans || []).length ? ' — ' + p.vlans.map(v => esc(v.vlan) + '→' + esc(v.bridge || 'keine Bridge') + (v.juro ? ' (Juro)' : '')).join(', ') : ''}</option>`
         : `<option value="${p.idx}" ${String(preset) === String(p.idx) ? 'selected' : ''}>${p.idx}: ${esc(p.name)} ${p.media ? '['+esc(p.media)+']' : ''}</option>`)
     ].join('');
     // Gespeicherter Port, den der Switch (gerade) nicht meldet, nicht still verlieren

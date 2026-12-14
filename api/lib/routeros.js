@@ -2,19 +2,31 @@
 // «r9-wohnungen» als Anschluss-Switch neben den UniFi-Switches, später auch für
 // die Usernetze pro Einheit (VRF, VLAN, DHCP, NAT; docs/usernetze-r9-crs309.md).
 //
+// Aufbau auf dem Gerät: eine Bridge pro Netz (kein vlan-filtering). Jedes Netz
+// kommt als VLAN-Interface auf dem Uplink an und hängt dort in seiner Bridge,
+// z. B. SFP8-RW9-Clients (vlan-id 99) in RW9-Clients. Ein Wohnungsport bekommt
+// pro verlangtem Netz ein eigenes VLAN-Interface (getaggt), das in dieselbe
+// Bridge gehängt wird: 9.2OG.3-RW9-Clients (vlan 99) -> RW9-Clients.
+// Welche VLANs ein Port bekommt, sagt allein der Anschluss; die Bridge wird
+// über das Uplink-VLAN-Interface mit dieser vlan-id gefunden. Gibt es keine,
+// ist das ein Fehler (fail-closed), es wird nichts angelegt.
+//
 // Konfiguration (Env):
 //   ROUTEROS_SWITCHES = JSON-Liste
 //     [{ "name": "r9-wohnungen", "host": "100.64.99.2", "user": "rosenweg-api",
 //        "passwort_datei": "/run/secrets/routeros_r9_wohnungen",   // optional
-//        "bridge": "bridge",                                       // optional, Default bridge
-//        "tls_unsicher": true }]                                   // optional: selbstsigniertes Zertifikat
+//        "protokoll": "https",          // optional, https (Default) oder http
+//        "tls_unsicher": true,          // optional: selbstsigniertes Zertifikat
+//        "uplink": "sfp-sfpplus8",      // optional: Interface mit den Netz-VLANs
+//        "vlan_name": "{einheit}-{bridge}" }]  // optional: Namensschema, auch {port} {vlan}
 //   Passwort: aus passwort_datei, sonst /run/secrets/routeros_password, sonst
 //   Env ROUTEROS_PASSWORD (gleich wie router_api_token in server.js).
 //   ROUTEROS_TIMEOUT_MS = Zeitlimit pro Anfrage (Default 8000).
 // Ohne ROUTEROS_SWITCHES ist alles still aus: leere Liste, kein Fehler.
 //
-// Alle Einträge, die die Kern-API anlegt, tragen den Kommentar «rosenweg: ...»,
-// damit sie wiedergefunden werden und Handarbeit unterscheidbar bleibt.
+// Alle Einträge, die die Kern-API anlegt, tragen den Kommentar «rosenweg: ...».
+// Nur solche Einträge werden geändert oder gelöscht. Einträge mit «juro:»
+// (Stefan/Juro) und Handarbeit ohne Präfix werden nie angefasst.
 
 const fs = require('fs');
 const http = require('http');
@@ -59,13 +71,15 @@ function konfigurationLesen(env = process.env) {
       user: String(s.user || 'rosenweg-api'),
       passwort_datei: s.passwort_datei ? String(s.passwort_datei) : null,
       passwort: s.passwort != null ? String(s.passwort) : null, // nur für Tests, im Betrieb Secret-Datei
-      bridge: String(s.bridge || 'bridge'),
+      protokoll: String(s.protokoll || 'https').toLowerCase() === 'http' ? 'http' : 'https',
+      uplink: String(s.uplink || 'sfp-sfpplus8'),
+      vlan_name: String(s.vlan_name || '{einheit}-{bridge}'),
       tls_unsicher: s.tls_unsicher === true || s.tls_unsicher === 'true' || s.tls_unsicher === 1,
     }));
 }
 
-function basisUrl(host) {
-  return /^https?:\/\//i.test(host) ? host.replace(/\/+$/, '') : `https://${host}`;
+function basisUrl(host, protokoll = 'https') {
+  return /^https?:\/\//i.test(host) ? host.replace(/\/+$/, '') : `${protokoll}://${host}`;
 }
 
 // Fehlermeldung von RouterOS: {"error":400,"message":"Bad Request","detail":"..."}
@@ -79,7 +93,7 @@ function fehlerText(status, body) {
 }
 
 function anfrage(sw, methode, pfad, body, { timeoutMs, env = process.env } = {}) {
-  const url = new URL(basisUrl(sw.host) + '/rest' + pfad);
+  const url = new URL(basisUrl(sw.host, sw.protokoll) + '/rest' + pfad);
   const lib = url.protocol === 'https:' ? https : http;
   const passwort = sw.passwort != null ? sw.passwort : passwortLesen(sw, env);
   const daten = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
@@ -120,12 +134,35 @@ function anfrage(sw, methode, pfad, body, { timeoutMs, env = process.env } = {})
   });
 }
 
-// RouterOS-Listen (tagged/untagged/vlan-ids) kommen als "a,b,c".
-function liste(wert) {
-  if (Array.isArray(wert)) return wert.map(String).filter(Boolean);
-  return String(wert || '').split(',').map(x => x.trim()).filter(Boolean);
-}
 function istWahr(v) { return v === true || v === 'true'; }
+const istUnser = x => String((x && x.comment) || '').startsWith(KOMMENTAR_PREFIX);
+const istJuro = x => String((x && x.comment) || '').startsWith('juro:');
+
+// Einheit aus dem Portnamen: «sfp6-9.EG.3» -> «9.EG.3»; ohne Umbenennung bleibt
+// der Portname («sfp-sfpplus1»).
+function einheitAusPort(port) {
+  const rest = String(port).replace(/^(sfp-sfpplus|sfp|ether)\d+-/i, '');
+  return rest || String(port);
+}
+function vlanName(sw, port, bridge, vlan) {
+  return sw.vlan_name
+    .replace(/\{einheit\}/g, einheitAusPort(port))
+    .replace(/\{port\}/g, port)
+    .replace(/\{bridge\}/g, bridge)
+    .replace(/\{vlan\}/g, String(vlan));
+}
+// Zahl, Liste oder leer -> eindeutige Liste gültiger VLAN-IDs; Ungültiges wirft.
+function vlanListe(vlans) {
+  if (vlans == null || vlans === '') return [];
+  const roh = Array.isArray(vlans) ? vlans : [vlans];
+  const out = [];
+  for (const v of roh) {
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 1 || n > 4094) throw new RouterosFehler(`VLAN "${v}" ungültig`);
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
 
 function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
   const konfig = () => (switches ? switches : konfigurationLesen(env));
@@ -136,35 +173,65 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
     return sw;
   }
   const api = (sw, methode, pfad, body) => anfrage(sw, methode, pfad, body, { timeoutMs, env });
-  const get = (sw, pfad) => api(sw, 'GET', pfad);
+  const get = async (sw, pfad) => (await api(sw, 'GET', pfad)) || [];
+  const id = x => encodeURIComponent(x['.id']);
 
   function istRouterosSwitch(name) {
     return !!name && konfig().some(s => s.name === name);
   }
 
-  async function portsLesen(sw) {
-    const eth = await get(sw, '/interface/ethernet');
-    return (eth || []).map(p => ({
-      idx: p.name, // Port-Kennung für isp-admin / isp_subscribers.switch_port
-      name: p.name,
-      comment: p.comment || '',
-      running: istWahr(p.running),
-      speed: p.speed || null,
-    }));
+  // Momentaufnahme: Ethernet, VLAN-Interfaces, Bridges, Bridge-Ports
+  async function lesen(sw) {
+    const [eth, vlan, bridges, bports] = await Promise.all([
+      get(sw, '/interface/ethernet'), get(sw, '/interface/vlan'),
+      get(sw, '/interface/bridge'), get(sw, '/interface/bridge/port'),
+    ]);
+    const bport = name => bports.find(b => b.interface === name && !istWahr(b.dynamic));
+    // Netz-Bridges: VLAN-Interface auf dem Uplink -> seine Bridge
+    const netze = new Map();
+    for (const v of vlan) {
+      if (v.interface !== sw.uplink) continue;
+      const bp = bport(v.name);
+      if (bp) netze.set(Number(v['vlan-id']), bp.bridge);
+    }
+    return { eth, vlan, bridges, bports, bport, netze };
+  }
+
+  function portVlans(z, port) {
+    return z.vlan.filter(v => v.interface === port).map(v => {
+      const bp = z.bport(v.name);
+      return {
+        name: v.name, vlan: Number(v['vlan-id']), bridge: bp ? bp.bridge : null,
+        comment: v.comment || '', eigen: istUnser(v), juro: istJuro(v),
+      };
+    });
+  }
+
+  function portInfo(z, sw, e) {
+    return {
+      idx: e.name, // Port-Kennung für isp-admin / isp_subscribers.switch_port
+      name: e.name,
+      comment: e.comment || '',
+      running: istWahr(e.running),
+      speed: e.speed || null,
+      uplink: e.name === sw.uplink,
+      vlans: portVlans(z, e.name),
+    };
   }
 
   async function einenSwitchLesen(sw) {
-    const [res, rb, ports] = await Promise.all([
+    const [res, rb, z] = await Promise.all([
       get(sw, '/system/resource').catch(() => ({})),
       get(sw, '/system/routerboard').catch(() => ({})),
-      portsLesen(sw),
+      lesen(sw),
     ]);
     return {
       name: sw.name,
       model: (rb && rb.model) || (res && res['board-name']) || 'RouterOS',
       version: (res && res.version) || null,
       typ: 'routeros',
-      ports,
+      netze: [...z.netze].map(([vlan, bridge]) => ({ vlan, bridge })).sort((a, b) => a.vlan - b.vlan),
+      ports: z.eth.map(e => portInfo(z, sw, e)),
     };
   }
 
@@ -172,91 +239,84 @@ function erstelleRouteros({ switches, env = process.env, timeoutMs } = {}) {
   // fehler und leerer Portliste, statt die ganze Liste zu verhindern.
   async function switchesAuflisten() {
     return Promise.all(konfig().map(sw => einenSwitchLesen(sw).catch(e => ({
-      name: sw.name, model: 'RouterOS', typ: 'routeros', ports: [], fehler: e.message,
+      name: sw.name, model: 'RouterOS', typ: 'routeros', ports: [], netze: [], fehler: e.message,
     }))));
-  }
-
-  async function bridgePortFinden(sw, port) {
-    const bp = (await get(sw, '/interface/bridge/port')) || [];
-    const eintrag = bp.find(x => x.interface === port && x.bridge === sw.bridge && !istWahr(x.dynamic));
-    if (!eintrag) throw new RouterosFehler(`Port "${port}" ist auf ${sw.name} nicht in Bridge "${sw.bridge}"`);
-    return eintrag;
   }
 
   async function portLesen(switchName, port) {
     const sw = switchFinden(switchName);
-    const [eth, bp, vlans] = await Promise.all([
-      get(sw, '/interface/ethernet'),
-      bridgePortFinden(sw, port),
-      get(sw, '/interface/bridge/vlan'),
-    ]);
-    const e = (eth || []).find(x => x.name === port) || {};
-    const untaggedIn = (vlans || [])
-      .filter(v => v.bridge === sw.bridge && !istWahr(v.dynamic) && liste(v.untagged).includes(port))
-      .flatMap(v => liste(v['vlan-ids']).map(Number));
-    return {
-      switch: sw.name, port, comment: e.comment || '', running: istWahr(e.running), speed: e.speed || null,
-      pvid: bp.pvid != null ? Number(bp.pvid) : null, untagged_vlans: untaggedIn,
-    };
+    const z = await lesen(sw);
+    const e = z.eth.find(x => x.name === port);
+    if (!e) throw new RouterosFehler(`Port "${port}" auf ${sw.name} nicht gefunden`);
+    return { switch: sw.name, ...portInfo(z, sw, e) };
   }
 
-  // Port als Access-Port in VLAN vlan setzen: pvid am Bridge-Port und
-  // untagged-Mitgliedschaft in /interface/bridge/vlan. Aus anderen VLANs wird
-  // der Port als untagged entfernt; von uns angelegte VLAN-Einträge, die danach
-  // leer sind, werden gelöscht. vlan leer/null = Port freigeben (pvid 1).
-  async function portVlanSetzen(switchName, port, vlan) {
+  // Port auf genau diese Netze setzen (vlans: Zahl oder Liste; leer/null = Port
+  // freigeben). Pro Netz ein VLAN-Interface auf dem Port in der Bridge des
+  // Netzes; eigene (rosenweg:) VLAN-Interfaces anderer Netze werden entfernt.
+  // Freigeben entfernt alle eigenen -- der Port ist dann tot, nicht offen.
+  // Fremde Einträge (juro:, Handarbeit) bleiben; kollidieren sie mit einem
+  // verlangten Netz, ist das ein Fehler. Alles wird vor der ersten Änderung
+  // geprüft (fail-closed).
+  async function portVlanSetzen(switchName, port, vlans) {
     const sw = switchFinden(switchName);
     if (!port) throw new RouterosFehler('Port fehlt');
-    const ziel = vlan == null || vlan === '' ? null : Number(vlan);
-    if (ziel !== null && (!Number.isInteger(ziel) || ziel < 1 || ziel > 4094)) throw new RouterosFehler(`VLAN "${vlan}" ungültig`);
-    const bp = await bridgePortFinden(sw, port);
-    const vlans = ((await get(sw, '/interface/bridge/vlan')) || [])
-      .filter(v => v.bridge === sw.bridge && !istWahr(v.dynamic));
+    const ziel = vlanListe(vlans);
+    if (port === sw.uplink) throw new RouterosFehler(`Port "${port}" ist der Uplink von ${sw.name}`);
+    const z = await lesen(sw);
+    if (!z.eth.some(e => e.name === port)) throw new RouterosFehler(`Port "${port}" auf ${sw.name} nicht gefunden`);
+
+    const plan = ziel.map(v => {
+      const bridge = z.netze.get(v);
+      if (!bridge) throw new RouterosFehler(`VLAN ${v} hat auf ${sw.name} keine Bridge (kein VLAN-Interface auf ${sw.uplink} in einer Bridge)`);
+      if (istJuro(z.bridges.find(x => x.name === bridge))) throw new RouterosFehler(`Bridge "${bridge}" gehört Juro, wird nicht angefasst`);
+      return { vlan: v, bridge };
+    });
+    const vorhanden = z.vlan.filter(v => v.interface === port);
+    const namen = new Set();
+    for (const p of plan) {
+      const v = vorhanden.find(x => Number(x['vlan-id']) === p.vlan);
+      if (v && !istUnser(v)) throw new RouterosFehler(`VLAN ${p.vlan} auf ${port} ist ein fremder Eintrag (${v.name}${v.comment ? ', ' + v.comment : ''})`);
+      const bp = v && z.bport(v.name);
+      if (bp && bp.bridge !== p.bridge && istJuro(bp)) throw new RouterosFehler(`Bridge-Port ${v.name} gehört Juro`);
+      if (!v) {
+        p.name = vlanName(sw, port, p.bridge, p.vlan);
+        const belegt = z.vlan.some(x => x.name === p.name) || z.eth.some(x => x.name === p.name) || z.bridges.some(x => x.name === p.name);
+        if (belegt || namen.has(p.name)) throw new RouterosFehler(`Interface-Name "${p.name}" ist auf ${sw.name} schon vergeben`);
+        namen.add(p.name);
+      }
+    }
+
     const schritte = [];
+    // 1. eigene VLAN-Interfaces für nicht mehr verlangte Netze entfernen
+    for (const v of vorhanden) {
+      if (!istUnser(v) || ziel.includes(Number(v['vlan-id']))) continue;
+      for (const bp of z.bports.filter(b => b.interface === v.name && !istWahr(b.dynamic))) {
+        await api(sw, 'DELETE', `/interface/bridge/port/${id(bp)}`);
+      }
+      await api(sw, 'DELETE', `/interface/vlan/${id(v)}`);
+      schritte.push(`entfernt_${v.name}`);
+    }
 
-    // 1. aus alten VLANs entfernen
-    for (const v of vlans) {
-      const ids = liste(v['vlan-ids']).map(Number);
-      const untagged = liste(v.untagged);
-      if (!untagged.includes(port) || (ziel !== null && ids.includes(ziel))) continue;
-      const rest = untagged.filter(x => x !== port);
-      const unser = String(v.comment || '').startsWith(KOMMENTAR_PREFIX);
-      if (unser && rest.length === 0 && liste(v.tagged).length === 0) {
-        await api(sw, 'DELETE', `/interface/bridge/vlan/${encodeURIComponent(v['.id'])}`);
-        schritte.push(`vlan_${ids.join(',')}_geloescht`);
-      } else {
-        await api(sw, 'PATCH', `/interface/bridge/vlan/${encodeURIComponent(v['.id'])}`, { untagged: rest.join(',') });
-        schritte.push(`aus_vlan_${ids.join(',')}`);
+    // 2. verlangte Netze anlegen bzw. in die richtige Bridge hängen
+    for (const p of plan) {
+      const kommentar = `${KOMMENTAR_PREFIX} VLAN ${p.vlan}`;
+      const v = vorhanden.find(x => Number(x['vlan-id']) === p.vlan);
+      const name = v ? v.name : p.name;
+      if (!v) {
+        await api(sw, 'PUT', '/interface/vlan', { name, interface: port, 'vlan-id': String(p.vlan), comment: kommentar });
+        schritte.push(`angelegt_${name}`);
+      }
+      const bp = v && z.bport(name);
+      if (!bp) {
+        await api(sw, 'PUT', '/interface/bridge/port', { bridge: p.bridge, interface: name, comment: kommentar });
+        schritte.push(`bridge_${name}_${p.bridge}`);
+      } else if (bp.bridge !== p.bridge) {
+        await api(sw, 'PATCH', `/interface/bridge/port/${id(bp)}`, { bridge: p.bridge });
+        schritte.push(`bridge_${name}_${p.bridge}`);
       }
     }
-
-    // 2. ins neue VLAN aufnehmen
-    if (ziel !== null) {
-      const vorhanden = vlans.find(v => liste(v['vlan-ids']).map(Number).includes(ziel));
-      if (vorhanden) {
-        const untagged = liste(vorhanden.untagged);
-        if (!untagged.includes(port)) {
-          await api(sw, 'PATCH', `/interface/bridge/vlan/${encodeURIComponent(vorhanden['.id'])}`,
-            { untagged: [...untagged, port].join(',') });
-          schritte.push(`in_vlan_${ziel}`);
-        }
-      } else {
-        await api(sw, 'PUT', '/interface/bridge/vlan',
-          { bridge: sw.bridge, 'vlan-ids': String(ziel), untagged: port, comment: `${KOMMENTAR_PREFIX} ${port}` });
-        schritte.push(`vlan_${ziel}_angelegt`);
-      }
-    }
-
-    // 3. pvid am Bridge-Port; Kommentar nur setzen, wenn leer oder schon unserer
-    const pvid = ziel === null ? 1 : ziel;
-    const aenderung = {};
-    if (Number(bp.pvid) !== pvid) aenderung.pvid = String(pvid);
-    if (!bp.comment) aenderung.comment = `${KOMMENTAR_PREFIX} ${port}`;
-    if (Object.keys(aenderung).length) {
-      await api(sw, 'PATCH', `/interface/bridge/port/${encodeURIComponent(bp['.id'])}`, aenderung);
-      if (aenderung.pvid) schritte.push(`pvid_${pvid}`);
-    }
-    return { ok: true, switch: sw.name, port, vlan: ziel, schritte };
+    return { ok: true, switch: sw.name, port, vlans: ziel, schritte };
   }
 
   return {
@@ -275,4 +335,6 @@ module.exports = {
   passwortLesen,
   RouterosFehler,
   KOMMENTAR_PREFIX,
+  einheitAusPort,
+  vlanListe,
 };

@@ -24994,7 +24994,8 @@ app.get('/api/isp/unifi-options', authMiddleware, async (req, res) => {
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     } catch (e) { out.switches_error = e.message; }
     // MikroTik-Switches (RouterOS-REST, z. B. CRS309 r9-wohnungen) anhaengen.
-    // Ports: idx = Interface-Name (sfp-sfpplus1 ...), wird als switch_port gespeichert.
+    // Ports: idx = Interface-Name (z. B. sfp6-9.EG.3), wird als switch_port
+    // gespeichert; je Port die VLAN-Interfaces mit ihrer Bridge.
     try {
       const ros = await routerosLib.switchesAuflisten();
       for (const sw of ros) {
@@ -25083,17 +25084,52 @@ async function unifiSetPortConfig(switchName, portIdx, { mac, vlan, portProfileI
   return { ok: true, switch: switchName, port: idx, mac: mac || null, vlan: vlan || null, portProfileId: portProfileId || null };
 }
 
-// Port-Konfiguration je nach Switch-Art: RouterOS (MikroTik, ROUTEROS_SWITCHES)
-// bekommt nur das Access-VLAN (pvid + untagged); MAC-Sperre gibt es dort noch
-// nicht und wird als skipped gemeldet. Port-Profile sind UniFi-only.
+// VLANs eines Anschlusses fuer RouterOS: das VLAN des Anschlusses (Client-Netz
+// des Hauses, z. B. 99 fuer Haus 9) plus die Netze des UniFi-Port-Profils
+// (native + getaggte). Nichts ist fest verdrahtet, Gast-VLAN nur wenn verlangt.
+// Was sich nicht eindeutig aufloesen laesst, ist ein Fehler (fail-closed).
+async function routerosVlansFuerAnschluss({ vlan, portProfileId } = {}) {
+  const vlans = [];
+  if (vlan) vlans.push(Number(vlan));
+  if (portProfileId) {
+    const [p, n] = await Promise.all([unifiGet('rest/portconf'), unifiGet('rest/networkconf')]);
+    const prof = (p.data || []).find(x => x._id === portProfileId);
+    if (!prof) throw new Error(`Port-Profil ${portProfileId} nicht gefunden`);
+    const netze = (n.data || []).filter(x => x.vlan && x.enabled !== false);
+    let ids = [prof.native_networkconf_id].filter(Boolean);
+    if (prof.tagged_vlan_mgmt === 'auto') {
+      throw new Error(`Port-Profil "${prof.name}" laesst alle Netze getaggt durch -- auf RouterOS nicht umsetzbar`);
+    } else if (prof.tagged_vlan_mgmt === 'custom') {
+      const aus = new Set(prof.excluded_networkconf_ids || []);
+      ids.push(...netze.filter(x => !aus.has(x._id)).map(x => x._id));
+    } else if (prof.tagged_vlan_mgmt !== 'block_all') {
+      ids.push(...(prof.tagged_networkconf_ids || []));
+    }
+    for (const nid of ids) {
+      const net = netze.find(x => x._id === nid);
+      if (!net) throw new Error(`Port-Profil "${prof.name}": Netz ${nid} ohne VLAN -- auf RouterOS nicht umsetzbar`);
+      vlans.push(Number(net.vlan));
+    }
+    if (!ids.length) throw new Error(`Port-Profil "${prof.name}" hat kein VLAN -- auf RouterOS nicht umsetzbar`);
+  }
+  return [...new Set(vlans)];
+}
+
+// Port-Konfiguration je nach Switch-Art. RouterOS (MikroTik, ROUTEROS_SWITCHES):
+// je verlangtem VLAN ein VLAN-Interface auf dem Port in der Bridge des Netzes;
+// ohne VLAN wird der Port freigegeben = alle eigenen VLAN-Interfaces weg (tot,
+// nicht offen). Eine verlangte MAC-Sperre kann RouterOS hier noch nicht und
+// wird als Fehler gemeldet (fehler), damit der Anschluss nicht sauber gilt.
 async function switchPortSetzen(switchName, port, opts = {}) {
   if (!switchName || !port) return { skipped: 'no_switch_or_port' };
   if (routerosLib.istRouterosSwitch(switchName)) {
-    const r = await routerosLib.portVlanSetzen(switchName, String(port), opts.vlan || null);
-    const skipped = [];
-    if (opts.mac) skipped.push('mac_sperre_routeros');
-    if (opts.portProfileId && !opts.vlan) skipped.push('port_profil_routeros');
-    return skipped.length ? { ...r, skipped: skipped.join(',') } : r;
+    const vlans = await routerosVlansFuerAnschluss(opts);
+    const r = await routerosLib.portVlanSetzen(switchName, String(port), vlans);
+    const macs = [opts.mac, ...(Array.isArray(opts.zusatzMacs) ? opts.zusatzMacs : [])].filter(Boolean);
+    if (vlans.length && macs.length) {
+      return { ...r, fehler: 'MAC-Sperre auf RouterOS nicht umgesetzt (mac_sperre_routeros)' };
+    }
+    return r;
   }
   return unifiSetPortConfig(switchName, port, opts);
 }
@@ -25135,8 +25171,8 @@ async function portFreigabeNachziehen(subscriberId) {
   const s = r.rows[0];
   if (!s || !s.switch_name || !s.switch_port) return { skipped: 'ohne_port' };
   if (!s.mac_dot1x) return { skipped: 'port_offen' };
-  // RouterOS: keine MAC-Freigabeliste (noch nicht gebaut), nichts nachzuziehen.
-  if (routerosLib.istRouterosSwitch(s.switch_name)) return { skipped: 'mac_sperre_routeros' };
+  // RouterOS: MAC-Freigabeliste gibt es dort (noch) nicht -- laut melden.
+  if (routerosLib.istRouterosSwitch(s.switch_name)) throw new Error('MAC-Sperre auf RouterOS nicht umgesetzt (mac_sperre_routeros)');
   await unifiSetPortConfig(s.switch_name, s.switch_port, {
     mac: s.mac_dot1x, vlan: s.vlan, portProfileId: s.port_profile_id, zusatzMacs: await reservierteMacs(s.id) });
   return { ok: true };
@@ -25161,7 +25197,7 @@ async function syncSubscriberToUnifi(oldRow, newRow) {
         const zusatzMacs = newRow?.id ? await reservierteMacs(newRow.id) : [];
         const pr = await switchPortSetzen(newSw, newPort, { mac: newMac, vlan: newVlan, portProfileId: newProfile, zusatzMacs });
         result.steps.push('port_config');
-        if (pr && pr.skipped) (result.skipped ||= []).push(...String(pr.skipped).split(','));
+        if (pr && pr.fehler) result.errors.push({ step: 'port_config', error: pr.fehler });
       } catch (e) { result.errors.push({ step: 'port_config', error: e.message }); }
     }
 
