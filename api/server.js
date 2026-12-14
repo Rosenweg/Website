@@ -25115,10 +25115,13 @@ async function unifiSetPortConfigJetzt(switchName, portIdx, { mac, vlan, portPro
   if (!entry) { entry = { port_idx: idx }; overrides.push(entry); }
 
   // MAC-Bindung (Port-Security)
-  // Die Liste besteht aus der (alten) Haupt-MAC und den Reservierungen, deren
-  // Geraet an dieser Dose steht (port_freigabe). Seit 14.12.2026 gibt es keine
-  // eigene Geraete-MAC mehr (Entscheid Stefan): sobald eine solche Reservierung
-  // besteht, ist der Port gesperrt; ohne jede ist er offen.
+  // Die Liste besteht aus der (alten) Haupt-MAC und ALLEN Reservierungen des
+  // Anschlusses. Seit 14.12.2026 gibt es keine eigene Geraete-MAC mehr
+  // (Entscheid Stefan): sobald eine Reservierung besteht, ist der Port auf die
+  // reservierten Geraete gesperrt; ohne jede ist er offen. Frueher zaehlten nur
+  // Reservierungen «an der Dose» (port_freigabe) -- die Erkennung kommt aus
+  // UniFi und sieht hinter RouterOS-Ports nicht alles; so wurden an 9.2OG.3
+  // MTRR9Core1 und das UNAS ausgesperrt (Entscheid Stefan: alle zaehlen).
   const liste = [mac, ...(Array.isArray(zusatzMacs) ? zusatzMacs : [])]
     .map(m => String(m || '').toLowerCase()).filter(m => /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(m));
   if (liste.length) {
@@ -25270,7 +25273,7 @@ async function unifiSetStaticDhcp(mac, fixedIp, networkconfId, name) {
 // des Ports). Ohne die Tabelle (frische DB) einfach keine.
 async function reservierteMacs(subscriberId) {
   try {
-    const r = await pool.query('SELECT LOWER(mac) AS mac FROM isp_adress_reservierungen WHERE subscriber_id = $1 AND port_freigabe', [subscriberId]);
+    const r = await pool.query('SELECT LOWER(mac) AS mac FROM isp_adress_reservierungen WHERE subscriber_id = $1', [subscriberId]);
     return r.rows.map(x => x.mac);
   } catch (e) { if (e.code === '42P01') return []; throw e; }
 }
@@ -25561,9 +25564,9 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) 
       console.warn('[isp] Reservierung UniFi:', e.message);
       return [502, { error: 'UniFi hat die Reservierung nicht angenommen' }];
     }
-    // Die Reservierung schaltet das Geraet an der Dose der Wohnung frei
-    // (lib/adressblock.js geraetAmAnschluss, weg 'port').
-    if (anDose) {
+    // Jede Reservierung schaltet ihr Geraet am Port des Anschlusses frei
+    // (alle Reservierungen zaehlen, port_freigabe ist nur noch Auskunft).
+    {
       try { await portFreigabeNachziehen(id); }
       catch (e) {
         console.warn('[isp] Port-Freigabe:', e.message);

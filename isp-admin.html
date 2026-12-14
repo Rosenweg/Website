@@ -542,7 +542,7 @@
     }).join('');
     box.innerHTML = `<div class="font-medium mb-1">Adressen · ${esc(blk.netz)} (VLAN ${esc(blk.vlan)})</div>
       <table class="w-full text-xs"><tbody>${zeilen}</tbody></table>
-      <p class="text-xs text-gray-400 mt-1">Reservierungen an der Dose sperren den Port für alle anderen MACs.</p>`;
+      <p class="text-xs text-gray-400 mt-1">Sobald es Reservierungen gibt, ist der Port auf die reservierten Geräte gesperrt (alle anderen MACs kommen nicht durch).</p>`;
   }
   function adminReservierenDialog(id, ip) {
     document.querySelectorAll('[data-modal="admin-reservieren"]').forEach(el => el.remove());
