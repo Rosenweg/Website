@@ -338,7 +338,9 @@ function accesspointsRouter(deps = {}) {
         await peerWeg(zeile); // neu angemeldetes Gerät: der alte Tunnel gilt nicht mehr
         let peer;
         try {
-          peer = await wgControl('POST', '/peers', { name: ap.peerName(zeile), public_key: publicKey, vlans: 'alle' });
+          // Durch den Tunnel geht nur das Tunnelnetz selbst: der Hausverkehr läuft per VXLAN zu
+          // 192.168.2.1. Ohne Angabe gäbe wg-control «alles» (0.0.0.0/0), das nimmt ein AP nie.
+          peer = await wgControl('POST', '/peers', { name: ap.peerName(zeile), public_key: publicKey, vlans: 'alle', allowed_ips: ap.TUNNEL_NETZ });
         } catch (e) {
           console.error('[accesspoints] wg-control:', e.message);
           return res.status(502).json({ error: 'Der Tunnel konnte nicht angelegt werden. Bitte einen neuen Code holen.' });
@@ -347,7 +349,8 @@ function accesspointsRouter(deps = {}) {
         const t = ap.tunnelAusConf(peer?.config);
         if (!peer?.id || !netze.length || !t || !t.dns || !t.erlaubt.length) {
           if (peer?.id) await peerWeg({ wg_peer_id: peer.id });
-          console.error('[accesspoints] Antwort von wg-control unvollständig');
+          console.error('[accesspoints] Antwort von wg-control unvollständig:', JSON.stringify({
+            id: Boolean(peer?.id), netze: netze.length, tunnel: Boolean(t), dns: Boolean(t?.dns), erlaubt: t?.erlaubt?.length || 0 }));
           return res.status(502).json({ error: 'Der Tunnel konnte nicht angelegt werden. Bitte einen neuen Code holen.' });
         }
         peerId = String(peer.id);

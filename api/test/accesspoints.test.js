@@ -24,7 +24,7 @@ const SERVER_KEY = 'c2VydmVyc2VydmVyc2VydmVyc2VydmVyc2VydmVyc2U=';
 const GERAET_KEY = 'Z2VyYWV0Z2VyYWV0Z2VyYWV0Z2VyYWV0Z2VyYWV0Z2U=';
 const VORAB = 'dm9yYWJ2b3JhYnZvcmFidm9yYWJ2b3JhYnZvcmFidm8=';
 const CONF = ['[Interface]', 'PrivateKey = <PRIVATER_SCHLUESSEL>', 'Address = 192.168.2.16/32, 192.168.2.17/32', 'DNS = 100.64.2.1', '',
-  '[Peer]', `PublicKey = ${SERVER_KEY}`, `PresharedKey = ${VORAB}`, 'AllowedIPs = 100.64.0.0/16, 192.168.2.0/24',
+  '[Peer]', `PublicKey = ${SERVER_KEY}`, `PresharedKey = ${VORAB}`, 'AllowedIPs = 192.168.2.0/24',
   'Endpoint = kooperation.example.ch:51830', 'PersistentKeepalive = 25', ''].join('\n');
 const PPSK = [
   { vlan: 9, passwort: 'rk-clients-geheim', netz: 'RK-Clients' },
@@ -127,8 +127,10 @@ test('Peer-Name: nur unbedenkliche Zeichen (steht bei wg-control in der wg0.conf
 test('tunnelAusConf: liest die Konfiguration von wg-control, nie «alles» in den Tunnel', () => {
   const t = ap.tunnelAusConf(CONF);
   assert.deepEqual(t, { server_schluessel: SERVER_KEY, vorab_schluessel: VORAB, endpunkt: 'kooperation.example.ch', port: 51830,
-    erlaubt: ['100.64.0.0/16', '192.168.2.0/24'], dns: '100.64.2.1' });
-  assert.deepEqual(ap.tunnelAusConf(CONF.replace('100.64.0.0/16, 192.168.2.0/24', '0.0.0.0/0, ::/0, 100.64.0.0/16')).erlaubt, ['100.64.0.0/16']);
+    erlaubt: ['192.168.2.0/24'], dns: '100.64.2.1' });
+  assert.deepEqual(ap.tunnelAusConf(CONF.replace('AllowedIPs = 192.168.2.0/24', 'AllowedIPs = 0.0.0.0/0, ::/0, 100.64.0.0/16')).erlaubt, ['100.64.0.0/16']);
+  // So antwortet wg-control ohne allowed_ips (Fehler 15.12.2026): nichts bleibt übrig -> Anmeldung muss scheitern
+  assert.deepEqual(ap.tunnelAusConf(CONF.replace('AllowedIPs = 192.168.2.0/24', 'AllowedIPs = 0.0.0.0/0, ::/0')).erlaubt, []);
   assert.equal(ap.tunnelAusConf('Unsinn'), null);
   assert.equal(ap.tunnelAusConf(CONF.replace(SERVER_KEY, 'kaputt')), null);
 });
@@ -248,7 +250,7 @@ test('Anmelden im Tunnelbetrieb: Code nur einmal, Tunnel als Sondergerät, Token
     assert.equal(r.daten.vorgabe.tunnel.vorab_schluessel, VORAB, 'bei der Anmeldung kommt der Vorab-Schlüssel mit');
     assert.equal(r.daten.vorgabe.tunnel.server_schluessel, SERVER_KEY);
 
-    assert.deepEqual(a.wgRufe, [{ methode: 'POST', pfad: '/peers', body: { name: 'Access-Point 1 Testrouter Stefan', public_key: GERAET_KEY, vlans: 'alle' } }]);
+    assert.deepEqual(a.wgRufe, [{ methode: 'POST', pfad: '/peers', body: { name: 'Access-Point 1 Testrouter Stefan', public_key: GERAET_KEY, vlans: 'alle', allowed_ips: '192.168.2.0/24' } }]);
     const zeile = a.speicher.zeilen[0];
     assert.equal(zeile.status, 'aktiv');
     assert.equal(zeile.token_hash, ap.tokenHash(r.daten.token));
