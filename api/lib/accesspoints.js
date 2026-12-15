@@ -73,14 +73,14 @@ function freieEndziffer(belegt, andere) {
   return null;
 }
 /** Feld «verwaltung» der Vorgabe, oder null ohne Adresse. */
-function verwaltungBauen(zeile) {
+function verwaltungBauen(zeile, praefix6) {
   const n = zeile?.verwaltung_ip;
   if (!Number.isInteger(n) || n < VERWALTUNG.von || n > VERWALTUNG.bis || !zeile.dns_name) return null;
   return {
     vlan: VERWALTUNG.vlan,
     adresse: `${VERWALTUNG.netz4}.${n}/24`,
     gateway: VERWALTUNG.gateway,
-    adresse6: `${VERWALTUNG.praefix6}${n}/64`,
+    adresse6: `${praefix6 || VERWALTUNG.praefix6}${n}/64`,
     name: zeile.dns_name,
   };
 }
@@ -95,6 +95,52 @@ function verwaltungBauen(zeile) {
 // Freigabe: Vorkoster meldet ein Abbild 24 h lang, ohne Lücke über 2 h zwischen zwei Abgleichen.
 const FREIGABE_STABIL_MS = 24 * 3600 * 1000;
 const FREIGABE_LUECKE_MS = 2 * 3600 * 1000;
+
+/** Erste vier Gruppen einer globalen IPv6-Adresse als «a:b:c:d::», sonst null. */
+function praefix64(adresse) {
+  const a = String(adresse || '').trim().toLowerCase().split('/')[0];
+  if (!/^[0-9a-f:]+$/.test(a) || !/^[23]/.test(a)) return null;
+  const [links, rechts] = a.split('::');
+  const l = links ? links.split(':') : [];
+  const r = rechts !== undefined ? (rechts ? rechts.split(':') : []) : [];
+  if (rechts === undefined && l.length !== 8) return null;
+  const voll = [...l, ...Array(Math.max(0, 8 - l.length - r.length)).fill('0'), ...r];
+  if (voll.length !== 8 || voll.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  return voll.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':') + '::';
+}
+
+/**
+ * IPv6-Präfix von VLAN 9 vom UniFi-Gateway selbst (stat/device, network_table[].ipv6_subnets).
+ * VLAN 9 holt es per Präfix-Delegation, es kann wechseln. Nicht aus Client-Adressen: die kann
+ * jeder Client selbst wählen. Nur ein /64 mit globaler Adresse gilt, sonst null.
+ */
+function praefix6AusGateway(geraete) {
+  for (const g of geraete || []) {
+    for (const n of g.network_table || []) {
+      if (Number(n.vlan) !== VERWALTUNG.vlan || !String(n.ip_subnet || '').startsWith(VERWALTUNG.netz4 + '.')) continue;
+      for (const s of n.ipv6_subnets || []) {
+        if (!/\/64$/.test(String(s))) continue;
+        const p = praefix64(s);
+        if (p) return p;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * MAC, auf die die feste Adresse des APs in UniFi reserviert wird. Nur wenn beides passt:
+ * UniFi sieht an der Adresse genau diese MAC, und wg-control hat sie in VLAN 9 im Tunnel
+ * dieses APs gelernt. So wird nie ein fremdes Gerät reserviert, das gerade die Adresse hat.
+ */
+function reservierungsMac(zeile, sta, l2) {
+  const v = Number.isInteger(zeile?.verwaltung_ip) ? `${VERWALTUNG.netz4}.${zeile.verwaltung_ip}` : null;
+  if (!v || !zeile.wg_peer_id) return null;
+  const an = (sta || []).filter((c) => c.ip === v).map((c) => String(c.mac || '').toLowerCase());
+  if (an.length !== 1) return null;
+  const imTunnel = (l2 || []).some((g) => String(g.mac).toLowerCase() === an[0] && Number(g.vlan) === VERWALTUNG.vlan && g.peer_id === zeile.wg_peer_id);
+  return imTunnel && /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(an[0]) ? an[0] : null;
+}
 
 function abbildWahl(zeile, releases, freigaben) {
   if (!zeile || zeile.board !== ABBILD_BOARD) return null;
@@ -227,7 +273,7 @@ function ppskAusUnifi(netzconf, wlanconf) {
  * Siedlung alle, für die es ein Passwort gibt.
  */
 function vorgabeBauen(ap, ppsk, opts = {}) {
-  const verwaltung = verwaltungBauen(ap);
+  const verwaltung = verwaltungBauen(ap, opts.praefix6);
   const tunnelbetrieb = ap.modus === 'tunnel';
   let netze;
   if (tunnelbetrieb) {
@@ -289,6 +335,7 @@ function fuerListe(ap, jetzt = Date.now()) {
     update_modus: ap.update_modus || 'auto',
     update_jetzt: Boolean(ap.update_jetzt),
     vorkoster: Boolean(ap.vorkoster),
+    reserviert: Boolean(ap.reserviert_mac),
     gesperrt_am: ap.gesperrt_am || null,
   };
 }
@@ -296,7 +343,7 @@ function fuerListe(ap, jetzt = Date.now()) {
 module.exports = {
   CODE_GUELTIG_MS, TOKEN_PRAEFIX, MODI, DNS_ZONE, VERWALTUNG, ABBILD_BOARD, ABBILD_MUSTER,
   FREIGABE_STABIL_MS, FREIGABE_LUECKE_MS,
-  dnsLabel, dnsNameFuer, freieEndziffer, verwaltungBauen, abbildWahl,
+  dnsLabel, dnsNameFuer, freieEndziffer, verwaltungBauen, abbildWahl, praefix64, praefix6AusGateway, reservierungsMac,
   gleich, neuerCode, codeNormal, codeHash, codeOk, neuesToken, tokenHash, istToken,
   wgSchluesselOk, nameOk, modusOk, anschlussOk, peerName,
   tunnelAusConf, netzeAusPeer, ppskAusUnifi, vorgabeBauen, vorgabeHash, fuerListe,
