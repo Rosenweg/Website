@@ -28,6 +28,7 @@ const VXLAN_PORT = 4789;
 // Netzplan (docs/ip-zuordnung.md) für die Access Points reserviert. Nur VLANs bis 254.
 const AP_NETZ = '100.65';
 const NOTBETRIEB_DNSMASQ = '/etc/rosenweg/dnsmasq.d';
+const VXLAN_LISTE = '/etc/rosenweg/vxlan';
 // In diesem VLAN holt sich der Router eine eigene Adresse: Oberfläche aus RK-Technik/-Clients.
 const TECHNIK_VLAN = 9;
 // Eigene Routing-Tabelle für die Verwaltungsadresse: Antworten von dort gehen über das VLAN
@@ -114,7 +115,7 @@ function entferne(konfig, pruefer) {
 }
 entferne('network', s => match(s['.name'], /^(c|devc|vx)[0-9]+(_6)?$/) || s['.name'] in ['rw', 'rwpeer', 'notfall', 'devnotfall']);
 entferne('dhcp', s => match(s['.name'], /^c[0-9]+$/) || s['.name'] in ['notfall', 'nfdns']);
-entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb', 'rclweb6', 'rclicmp', 'rclicmp6', 'rrwvx', 'rrwssh',
+entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb', 'rclweb6', 'rclicmp', 'rclicmp6', 'rrwvx', 'rvxwan', 'rrwssh',
 	'znotfall', 'rnfdns', 'rnfdhcp', 'rnfweb', 'rnficmp']);
 entferne('wireless', s => match(s['.name'], /^rw[0-9]+(v[0-9]+|s[0-9]+)?$/) || s['.name'] == 'notfall');
 
@@ -152,6 +153,8 @@ if (modus == 'tunnel') {
 	// Aus dem Tunnel darf nur wg-control herein: VXLAN und SSH (Fernwartung), sonst nichts.
 	satz('firewall', 'zrw', 'zone', { name: 'rw', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: ['rw'] });
 	satz('firewall', 'rrwvx', 'rule', { name: 'Tunnel-VXLAN', src: 'rw', src_ip: VXLAN_GEGENSTELLE, dest_port: VXLAN_PORT, proto: 'udp', target: 'ACCEPT' });
+	// Die VXLAN hängen nicht fest am Tunnel (MTU): ohne Tunnel nähmen sie sonst den Uplink.
+	satz('firewall', 'rvxwan', 'rule', { name: 'VXLAN-nie-ueber-Uplink', dest: 'wan', dest_ip: VXLAN_GEGENSTELLE, dest_port: VXLAN_PORT, proto: 'udp', target: 'REJECT' });
 	satz('firewall', 'rrwssh', 'rule', { name: 'Tunnel-SSH', src: 'rw', src_ip: VXLAN_GEGENSTELLE, dest_port: 22, proto: 'tcp', target: 'ACCEPT' });
 
 	// Eingehend in den Router aus den WLAN-Netzen (gebrückter Verkehr läuft hier nicht durch): nur
@@ -178,20 +181,24 @@ if (modus == 'tunnel') {
 		push(notbetrieb, `dhcp-range=set:nb${n.vlan},${AP_NETZ}.${n.vlan}.20,${AP_NETZ}.${n.vlan}.120,255.255.255.0,2m`);
 		push(notbetrieb, `interface-name=router.rosenweg,br-c${n.vlan}`);
 	}
+	// VXLAN-Liste für rosenweg-notbetrieb: «VNI eigene-Adresse Gegenstelle Port» je Zeile. VNI = VLAN,
+	// MTU 1500 wie im Haus; was nicht in den Tunnel passt, zerlegt der Kernel aussen (Entscheid
+	// Stefan 14.12.2026).
+	let vxlan = map(netze, n => `${n.vlan} ${n.tunnel_ip} ${VXLAN_GEGENSTELLE} ${VXLAN_PORT}`);
+	if (!ziel)
+		writefile(VXLAN_LISTE, join('\n', vxlan) + '\n');
 	if (!ziel) {
 		mkdir(NOTBETRIEB_DNSMASQ);
 		writefile(`${NOTBETRIEB_DNSMASQ}/notbetrieb.conf`, join('\n', notbetrieb) + '\n');
 	}
 
 	for (let n in netze) {
-		let c = `c${n.vlan}`, vx = `vx${n.vlan}`;
-		// VXLAN über den Tunnel; MTU 1500 wie im Haus. Was nicht in den Tunnel passt, zerlegt der
-		// Kernel aussen (Entscheid Stefan 14.12.2026: aussen fragmentieren).
-		satz('network', vx, 'interface', {
-			proto: 'vxlan', peeraddr: VXLAN_GEGENSTELLE, ipaddr: n.tunnel_ip, port: VXLAN_PORT,
-			vid: n.vlan, tunlink: 'rw', mtu: 1500
-		});
-		satz('network', `dev${c}`, 'device', { name: `br-${c}`, type: 'bridge', bridge_empty: 1, ports: [vx] });
+		let c = `c${n.vlan}`;
+		// Die VXLAN selbst legt rosenweg-notbetrieb nach jedem «ifup rw» direkt im Kernel an (Liste
+		// unten), nicht netifd: 17 netifd-VXLAN mit je einem vxlan.sh liessen den TL-WR902AC
+		// (64 MB) beim Tunnelstart abstürzen (Messung 15.12.2026). Fällt der Tunnel weg, löscht der
+		// Hotplug sie – im Notbetrieb gelangt so nichts in ein echtes VLAN.
+		satz('network', `dev${c}`, 'device', { name: `br-${c}`, type: 'bridge', bridge_empty: 1 });
 		let vw = v.verwaltung;
 		if (n.vlan == TECHNIK_VLAN && vw?.vlan == TECHNIK_VLAN && match(vw.adresse ?? '', /^100\.64\.9\.[0-9]+\/24$/)) {
 			// Feste Verwaltungsadresse aus der Vorgabe (<name>.ap.rosenweg4303.ch). Eigene Tabelle:
@@ -214,6 +221,8 @@ if (modus == 'tunnel') {
 }
 else {
 	// Siedlung: reine Brücken zwischen Funk und getaggtem Anschluss. Adressen vergibt das Netz der Siedlung.
+	if (!ziel)
+		writefile(VXLAN_LISTE, '');
 	for (let n in netze) {
 		let c = `c${n.vlan}`;
 		satz('network', `dev${c}`, 'device', { name: `br-${c}`, type: 'bridge', ports: [`${anschluss}.${n.vlan}`] });

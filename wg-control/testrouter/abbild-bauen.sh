@@ -6,8 +6,9 @@
 # ImageBuilder: openwrt-imagebuilder-25.12.6-ramips-mt76x8.Linux-x86_64 von downloads.openwrt.org
 # (Prüfsumme aus sha256sums vergleichen). Ergebnis: bin/targets/ramips/mt76x8/*-rosenweg-*-sysupgrade.bin
 #
-# Inhalt: die Pakete des bisherigen Abbilds ohne LuCI, USB und PPP, dazu kmod-vxlan und vxlan
-# (Tunnelbetrieb über VXLAN, Entscheid Stefan 14.12.2026). Die Rosenweg-Dateien aus diesem Ordner
+# Inhalt: die Pakete des bisherigen Abbilds ohne LuCI, USB und PPP, dazu kmod-vxlan, vxlan,
+# ip-full und ip-bridge statt ip-tiny (Tunnelbetrieb über VXLAN, Entscheid Stefan 14.12.2026; die VXLAN
+# legt rosenweg-notbetrieb selbst mit «ip» an). Die Rosenweg-Dateien aus diesem Ordner
 # liegen fest im Abbild. Zusätzlich stehen sie in /etc/sysupgrade.conf, damit ein späteres
 # sysupgrade neuere Fassungen auf dem Gerät behält.
 #
@@ -97,7 +98,7 @@ cat > "$DATEIEN/lib/upgrade/keep.d/rosenweg" <<'EOF'
 /root/
 EOF
 
-PAKETE="base-files busybox ca-bundle dnsmasq dropbear firewall4 fstools ip-tiny iw jsonfilter
+PAKETE="base-files busybox ca-bundle dnsmasq dropbear firewall4 fstools ip-full ip-bridge iw jsonfilter
 kmod-gpio-button-hotplug kmod-leds-gpio kmod-mt7603 kmod-mt76x0e kmod-nft-offload kmod-wireguard wireguard-tools
 logd mtd netifd nftables-json odhcp6c odhcpd-ipv6only procd procd-seccomp resolveip
 rpcd rpcd-mod-file rpcd-mod-iwinfo rpcd-mod-rrdns rpcd-mod-ucode swconfig ubox ubus ubusd uci uclient-fetch
