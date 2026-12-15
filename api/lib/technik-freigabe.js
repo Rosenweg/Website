@@ -64,16 +64,20 @@ const sortiert = (liste) => [...new Set(liste)].sort();
 function sollAdressen(zeilen, clients = []) {
   const v4 = [];
   const v6 = [];
-  const reserviert = new Map();   // MAC -> reservierte IPv4
+  const macs = new Set();
   for (const z of zeilen || []) {
     if (istV4(z.fix)) v4.push(z.fix);
     if (istV4(z.ip)) v4.push(z.ip);
-    if (z.mac && istV4(z.ip)) reserviert.set(String(z.mac).toLowerCase(), z.ip);
+    if (z.mac) macs.add(String(z.mac).toLowerCase());
     if (z.praefix6 && istGlobalV6(z.praefix6)) v6.push(z.praefix6);
   }
   for (const c of clients || []) {
-    // MAC allein ist faelschbar: nur, wenn das Geraet auch die reservierte IPv4 hat.
-    if (!c || reserviert.get(String(c.mac || '').toLowerCase()) !== c.ip) continue;
+    // Bewusst nur die MAC (Stefan 15.12.2026): eine Pflicht «auch die reservierte IPv4»
+    // schuetzt nicht, denn die Reservierung vergibt die IPv4 selbst nach MAC (wer die
+    // MAC faelscht, bekommt sie per DHCP mit). Sie sperrte nur IPv6-only-Geraete und
+    // Geraete mit abweichender IPv4 aus. Hinter dem MikroTik r9-wohnungen sieht UniFi
+    // keinen Anschluss-Port, eine Port-Bindung ist darum nicht pruefbar.
+    if (!c || !macs.has(String(c.mac || '').toLowerCase())) continue;
     for (const a of c.ipv6_addresses || []) if (istGlobalV6(a)) v6.push(String(a).toLowerCase());
   }
   return { v4: sortiert(v4), v6: sortiert(v6) };

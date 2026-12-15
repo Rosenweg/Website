@@ -12,13 +12,13 @@ const zeilen = [
 const clients = [
   { mac: 'e4:38:83:23:25:6f', ip: '100.64.99.91', ipv6_addresses: ['2a02:16a:1400:15:e638:83ff:fe23:256f', 'fe80::1', 'fd00::5'] },
   { mac: '11:22:33:44:55:66', ip: '100.64.99.50', ipv6_addresses: ['2a02:16a:1400:15::99'] },   // fremdes Gerät
-  { mac: 'aa:bb:cc:00:00:01', ip: '100.64.12.7', ipv6_addresses: ['2a02:16a:1400:17::66'] },     // gefälschte MAC, falsche IPv4
+  { mac: 'aa:bb:cc:00:00:01', ip: '100.64.99.98', ipv6_addresses: ['2a02:16a:1400:15::66'] },    // reservierte MAC, andere IPv4: zählt
 ];
 
-test('Soll-Adressen: IPv4 aus Reservierung + fester IP, IPv6 nur global und nur eigene MACs', () => {
+test('Soll-Adressen: IPv4 aus Reservierung + fester IP, IPv6 global über die reservierte MAC (ohne IPv4-Pflicht)', () => {
   const s = t.sollAdressen(zeilen, clients);
   assert.deepEqual(s.v4, ['100.64.139.100', '100.64.99.91', '100.64.99.99']);
-  assert.deepEqual(s.v6, ['2a02:16a:1400:15:e638:83ff:fe23:256f', '2a02:16a:1400:f200::/60']);
+  assert.deepEqual(s.v6, ['2a02:16a:1400:15::66', '2a02:16a:1400:15:e638:83ff:fe23:256f', '2a02:16a:1400:f200::/60']);
 });
 
 test('SQL: nur aktive Konten, exakte Gruppe, keine archivierten Kontakte, keine Verwalter', () => {
