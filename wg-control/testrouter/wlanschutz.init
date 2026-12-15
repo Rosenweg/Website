@@ -24,6 +24,8 @@ boot() {
 		uci set wireless.radio0.disabled=1
 		uci set wireless.radio1.disabled=1
 	fi
+	# Notfall-WLAN («Rosenweg» offen, nur Oberfläche) an: so bleibt der Router ohne Kabel einstellbar.
+	uci -q get wireless.notfall >/dev/null && uci set wireless.notfall.disabled=0
 	uci commit wireless
 	[ -d /etc/rosenweg ] && { touch /etc/rosenweg/funk-aus; echo 0 > $ZAEHLER; }
 }
