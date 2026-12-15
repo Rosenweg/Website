@@ -218,6 +218,14 @@ uci.foreach('dhcp', 'dnsmasq', s => {
 	uci.set('dhcp', s['.name'], 'rebind_protection', '1');
 });
 
+// Die Uplinks (Kabel «wan», WLAN «wwan») liefern dem Router den Namensdienst: ohne ihn findet er
+// weder den Tunnel-Endpunkt noch die API. Der alte Aufbau holte die Namen durch den Tunnel und
+// setzte deshalb peerdns=0 – zusammen mit dem Löschen von «server» oben blieb der Router am
+// 15.12.2026 ganz ohne DNS (kein Tunnel, kein Abgleich, Notbetrieb).
+for (let u in ['wan', 'wan6', 'wwan'])
+	if (uci.get('network', u) && uci.get('network', u, 'peerdns') == '0')
+		uci.delete('network', u, 'peerdns');
+
 // ---------- Funk ----------
 let funk = [];
 uci.foreach('wireless', 'wifi-device', s => { push(funk, { name: s['.name'], band: s.band }); });

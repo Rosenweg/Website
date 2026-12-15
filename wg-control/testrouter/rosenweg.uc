@@ -318,7 +318,9 @@ const methods = {
 			uci.set('network', 'wwan', 'interface');
 			uci.set('network', 'wwan', 'proto', 'dhcp');
 			uci.set('network', 'wwan', 'metric', '20');
-			uci.set('network', 'wwan', 'peerdns', '0');
+			// Namen löst der Router über den Uplink auf (Tunnel-Endpunkt, API). peerdns=0 stammte aus dem
+			// alten Aufbau mit Namensdienst durch den Tunnel und liess ihn ohne DNS (Absturz 15.12.2026).
+			uci.delete('network', 'wwan', 'peerdns');
 			uci.set('network', 'wwan', 'hostname', 'rosenweg-testrouter');
 			uci.set('network', 'wan', 'metric', '10');
 			uci.commit('network');
