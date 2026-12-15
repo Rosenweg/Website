@@ -112,10 +112,11 @@ function entferne(konfig, pruefer) {
 	for (let name in weg)
 		uci.delete(konfig, name);
 }
-entferne('network', s => match(s['.name'], /^(c|devc|vx)[0-9]+(_6)?$/) || s['.name'] in ['rw', 'rwpeer']);
-entferne('dhcp', s => match(s['.name'], /^c[0-9]+$/));
-entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb', 'rclweb6', 'rclicmp', 'rclicmp6', 'rrwvx', 'rrwssh']);
-entferne('wireless', s => match(s['.name'], /^rw[0-9]+(v[0-9]+|s[0-9]+)?$/));
+entferne('network', s => match(s['.name'], /^(c|devc|vx)[0-9]+(_6)?$/) || s['.name'] in ['rw', 'rwpeer', 'notfall', 'devnotfall']);
+entferne('dhcp', s => match(s['.name'], /^c[0-9]+$/) || s['.name'] == 'notfall');
+entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb', 'rclweb6', 'rclicmp', 'rclicmp6', 'rrwvx', 'rrwssh',
+	'znotfall', 'rnfdns', 'rnfdhcp', 'rnfweb', 'rnficmp']);
+entferne('wireless', s => match(s['.name'], /^rw[0-9]+(v[0-9]+|s[0-9]+)?$/) || s['.name'] == 'notfall');
 
 function satz(konfig, name, art, werte) {
 	uci.set(konfig, name, art);
@@ -177,6 +178,7 @@ if (modus == 'tunnel') {
 		push(notbetrieb, `dhcp-range=set:nb${n.vlan},${AP_NETZ}.${n.vlan}.20,${AP_NETZ}.${n.vlan}.120,255.255.255.0,2m`);
 		push(notbetrieb, `interface-name=router.rosenweg,br-c${n.vlan}`);
 	}
+	push(notbetrieb, 'interface-name=router.rosenweg,br-notfall');
 	if (!ziel) {
 		mkdir(NOTBETRIEB_DNSMASQ);
 		writefile(`${NOTBETRIEB_DNSMASQ}/notbetrieb.conf`, join('\n', notbetrieb) + '\n');
@@ -261,6 +263,25 @@ for (let f in funk) {
 	for (let p in ppsk)
 		satz('wireless', `${kurz}s${i++}`, 'wifi-station', { iface: kurz, mac: ['00:00:00:00:00:00'], vid: p.vlan, key: p.passwort });
 }
+// ---------- Notfall-WLAN (Entscheid Stefan 15.12.2026) ----------
+// «Rosenweg» offen, nur auf 2,4 GHz, ohne VLANs: führt allein zur Oberfläche (100.65.255.1, router.rosenweg),
+// nirgends sonst hin. Es sendet nur, wenn kein Uplink da ist oder das WLAN «Rosenweg» ausgeschaltet ist
+// (rosenweg-stats schaltet es, wlanschutz beim Start). Das Netz 100.65.255.0/24 gehört zum Bereich der
+// Access Points (docs/ip-zuordnung.md).
+const NOTFALL_ADRESSE = '100.65.255.1';
+satz('network', 'devnotfall', 'device', { name: 'br-notfall', type: 'bridge', bridge_empty: 1 });
+satz('network', 'notfall', 'interface', { device: 'br-notfall', proto: 'static', ipaddr: `${NOTFALL_ADRESSE}/24` });
+satz('dhcp', 'notfall', 'dhcp', { interface: 'notfall', start: 20, limit: 100, leasetime: '2m' });
+satz('firewall', 'znotfall', 'zone', { name: 'notfall', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: ['notfall'] });
+satz('firewall', 'rnfdns', 'rule', { name: 'Notfall-DNS', src: 'notfall', dest_port: 53, proto: 'tcp udp', target: 'ACCEPT' });
+satz('firewall', 'rnfdhcp', 'rule', { name: 'Notfall-DHCP', src: 'notfall', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
+satz('firewall', 'rnfweb', 'rule', { name: 'Notfall-Weboberflaeche', src: 'notfall', dest_port: '80 443', proto: 'tcp', target: 'ACCEPT' });
+satz('firewall', 'rnficmp', 'rule', { name: 'Notfall-Ping', src: 'notfall', proto: 'icmp', family: 'ipv4', icmp_type: ['echo-request'], target: 'ACCEPT' });
+let funk24 = filter(funk, f => f.band == '2g')[0] ?? funk[0];
+let notfall_an = readfile('/etc/rosenweg/funk-aus') != null || readfile('/tmp/rosenweg-notfall') == 'ein\n';
+satz('wireless', 'notfall', 'wifi-iface', { device: funk24.name, mode: 'ap', ssid, encryption: 'none', network: 'notfall',
+	isolate: 1, disabled: notfall_an ? 0 : 1 });
+
 // Die werkseitigen offenen Netze «OpenWrt» dürfen nie mit eingeschaltet werden.
 entferne('wireless', s => s['.type'] == 'wifi-iface' && match(s['.name'], /^default_radio/));
 

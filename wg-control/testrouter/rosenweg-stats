@@ -14,6 +14,7 @@
 # 5. Absturzspur (15.12.2026): Solange eine riskante Umstellung läuft (/etc/wlan-probe) oder der Speicher
 #    sehr knapp ist (< 4 MB, dann höchstens minütlich), alle 15 Sekunden den Zustand nach /etc/rosenweg/spur schreiben (Flash, übersteht den
 #    Absturz). Beim Start wandert die Spur des letzten Laufs nach /etc/rosenweg/spur.vorher.
+# 7. Notfall-WLAN schalten (siehe notfall_pruefen).
 # 6. Nach 10 Minuten Laufzeit den Startzähler von wlanschutz zurücksetzen (Neustart-Schleife erkennen).
 # 4. Alle fünf Minuten den WLAN-Uplink ansehen: Ist er schwach und sendet dasselbe Netz in der Nähe deutlich
 #    stärker, wechselt der Access Point dorthin (Stefan 13.12.2026). Von selbst bliebe er am schwachen Sender
@@ -47,6 +48,31 @@ spur_schreiben() {
 		awk '/^Name:/ {n = $2} /^VmRSS:/ {print $2, n}' /proc/[0-9]*/status 2>/dev/null | sort -rn | head -n 8 | tr '\n' ';'; echo
 		logread 2>/dev/null | tail -n 25
 	} > $SPUR.neu 2>/dev/null && mv $SPUR.neu $SPUR
+}
+
+# Notfall-WLAN («Rosenweg» offen, nur Oberfläche; rosenweg-ap-einrichten legt es an). An, wenn eine Minute
+# kein Uplink da ist oder das WLAN «Rosenweg» aus ist (/etc/rosenweg/funk-aus); aus, wenn der Uplink fünf
+# Minuten steht und «Rosenweg» läuft. Umschalten heisst «wifi reload» – darum mit Verzögerung und wlan-probe.
+NOTFALL=/tmp/rosenweg-notfall
+notfall_pruefen() {
+	uci -q get wireless.notfall >/dev/null || return 0
+	if [ -e /etc/rosenweg/funk-aus ] || ! ip route show default 2>/dev/null | grep -q .; then
+		nf_mit=0; nf_ohne=$((nf_ohne + 1))
+		[ -e /etc/rosenweg/funk-aus ] || [ "$nf_ohne" -ge 4 ] || return 0
+		soll=ein
+	else
+		nf_ohne=0; nf_mit=$((nf_mit + 1))
+		[ "$nf_mit" -ge 20 ] || return 0
+		soll=aus
+	fi
+	ist=aus; [ "$(uci -q get wireless.notfall.disabled)" = 0 ] && ist=ein
+	echo "$soll" > $NOTFALL
+	[ "$soll" = "$ist" ] && return 0
+	logger -t rosenweg "Notfall-WLAN: $soll"
+	uci set "wireless.notfall.disabled=$([ "$soll" = ein ] && echo 0 || echo 1)"
+	uci commit wireless
+	touch /etc/wlan-probe
+	( /sbin/wifi reload; sleep 90; rm -f /etc/wlan-probe ) >/dev/null 2>&1 &
 }
 
 portal_pruefen() {
@@ -170,6 +196,7 @@ for rest in $(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | sed
 	[ -e "$rest" ] && rm -f "$rest" && /etc/init.d/dnsmasq restart
 done
 upause=0
+nf_ohne=0; nf_mit=0
 ohne=0
 i=0
 while :; do
@@ -184,6 +211,7 @@ while :; do
 	[ $((i % 240)) -eq 20 ] && [ -x /usr/sbin/rosenweg-anmelden ] && /usr/sbin/rosenweg-anmelden abgleich >/dev/null 2>&1 &
 	# Direkt nach dem Start gibt es noch keinen Uplink: erst nach einer Minute umleiten.
 	[ $i -ge 4 ] && portal_pruefen
+	[ $i -ge 4 ] && notfall_pruefen
 	i=$((i + 1))
 	sleep 15
 done

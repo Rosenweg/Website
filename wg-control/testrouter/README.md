@@ -97,6 +97,10 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
 - DNS: Der Router löst Namen über die Uplinks auf (Tunnel-Endpunkt, API). `peerdns=0` auf `wan`/`wwan` (alter
   Aufbau) liess ihn am 15.12.2026 ohne DNS; Einrichtung und erster Start des Abbilds entfernen es. Im
   Notbetrieb mit Uplink versucht `rosenweg-notbetrieb` alle 3 Minuten `ifup rw` (Endpunkt neu auflösen).
+- Notfall-WLAN: «Rosenweg» **offen** auf 2,4 GHz, ohne VLANs, Netz `100.65.255.0/24` (Router `100.65.255.1`,
+  `router.rosenweg`). Erreichbar ist nur die Oberfläche (DHCP, DNS, Web, Ping), nichts wird weitergeleitet.
+  Es sendet, wenn eine Minute kein Uplink da ist oder das WLAN «Rosenweg» aus ist (`funk-aus`, auch nach
+  wlanschutz), und geht aus, wenn der Uplink fünf Minuten steht (`rosenweg-stats`, Stand `/tmp/rosenweg-notfall`).
 - Es werden nur VLANs mit WLAN-Passwort (plus VLAN 9 Verwaltung) angelegt; jedes weitere kostete Speicher.
 - Die WLAN-Passwörter (PPSK) stehen nur auf dem Router in `/etc/config/wireless`, nicht in diesem Verzeichnis.
 - 8 MB Flash: keine weiteren Pakete nachinstallieren, das Abbild wurde eigens zusammengestellt.
