@@ -20,32 +20,29 @@
 'use strict';
 
 const net = require('net');
+const { wohntSql } = require('./isp-zugang');
 
 const GRUPPE_V4 = 'Technik IPv4';
 const GRUPPE_V6 = 'Technik IPv6';
 
-// Nur aktive Konten mit genau der Gruppe «technik»; nur gueltige, nicht archivierte
-// Kontakte. Verwalter zaehlen nicht (wohnen nicht dort), Eigentuemer nur, wenn die
-// Wohnung keinen aktuellen Mieter/Bewohner hat (sonst wuerde das Netz des Mieters frei).
+// Nur aktive Konten mit genau der Gruppe «technik». Wohnen wie ueberall im ISP
+// (lib/isp-zugang.js wohntSql): nicht archiviert, schon gueltig, Mieter/Bewohner oder
+// Eigentuemer nur bei bewohnt_von = eigentuemer; Verwalter nie. Geloeschte Wohnungen
+// und Kontakte (deleted_at) zaehlen nicht.
 const SQL_TECHNIK = `
   SELECT DISTINCT host(s.fixed_ip) AS fix, host(a.ip) AS ip, LOWER(a.mac) AS mac, x.praefix::text AS praefix6
     FROM users u
     JOIN personen p ON LOWER(p.email) = LOWER(u.email)
-    JOIN wohnungen_kontakte k ON k.person_id = p.id
-         AND k.archiviert_am IS NULL
-         AND (k.gueltig_ab IS NULL OR k.gueltig_ab <= CURRENT_DATE)
-    JOIN isp_subscribers s ON s.wohnung_id = k.wohnung_id AND s.status = 'aktiv'
+    JOIN wohnungen_kontakte k ON k.person_id = p.id AND k.deleted_at IS NULL
+    JOIN wohnungen w ON w.id = k.wohnung_id AND w.deleted_at IS NULL
+    JOIN isp_subscribers s ON s.wohnung_id = w.id AND s.status = 'aktiv'
     LEFT JOIN isp_adress_reservierungen a ON a.subscriber_id = s.id
     LEFT JOIN isp_ipv6_praefixe x ON x.subscriber_id = s.id
    WHERE u.active IS TRUE
      AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(
                    CASE WHEN jsonb_typeof(u.groups_json::jsonb) = 'array' THEN u.groups_json::jsonb ELSE '[]'::jsonb END) g
                   WHERE LOWER(g) = 'technik')
-     AND (k.rolle IN ('mieter', 'bewohner')
-          OR (k.rolle = 'eigentuemer' AND NOT EXISTS (
-                SELECT 1 FROM wohnungen_kontakte m
-                 WHERE m.wohnung_id = k.wohnung_id AND m.rolle IN ('mieter', 'bewohner')
-                   AND m.archiviert_am IS NULL AND m.id <> k.id)))`;
+     AND ${wohntSql('k', 'w')}`;
 
 const istV4 = (a) => net.isIPv4(String(a || ''));
 // Nur globale IPv6 (2000::/3): link-local und ULA haben in Firewall-Gruppen nichts verloren.
