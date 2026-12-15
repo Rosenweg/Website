@@ -50,7 +50,8 @@ function sollAusKonten(konten) {
     if (!k.sudo || !LOGIN_MUSTER.test(login) || NIE_ANFASSEN.has(login)) continue;
     const schluessel = [];
     for (const s of k.schluessel || []) {
-      if (s.quelle === 'sitzung' || !ROUTEROS_TYPEN.has(s.typ) || !s.blob_b64) continue;
+      // Sitzungsschluessel nur mit Kerberos-Nachweis (Station, AD-Anmeldung).
+      if ((s.quelle === 'sitzung' && s.nachweis !== 'kerberos') || !ROUTEROS_TYPEN.has(s.typ) || !s.blob_b64) continue;
       schluessel.push({ zeile: `${s.typ} ${s.blob_b64}`, fp: fpNorm(fingerabdruck(s.blob_b64)) });
     }
     if (schluessel.length) soll.push({ login, schluessel });

@@ -11,7 +11,7 @@ const konten = [
   { login: 'stefan.mueller', sudo: true, schluessel: [
     { quelle: 'manuell', typ: 'ssh-ed25519', blob_b64: ED },
     { quelle: 'manuell', typ: 'ecdsa-sha2-nistp256', blob_b64: 'AAAA' },     // RouterOS kann kein ECDSA
-    { quelle: 'sitzung', typ: 'ssh-ed25519', blob_b64: 'AAAAC3Nz' },         // Sitzung zählt nie
+    { quelle: 'sitzung', typ: 'ssh-ed25519', blob_b64: 'AAAAC3Nz' },         // Sitzung ohne Nachweis zählt nicht
   ] },
   { login: 'lesend', sudo: false, schluessel: [{ quelle: 'manuell', typ: 'ssh-ed25519', blob_b64: ED }] },
   { login: 'admin', sudo: true, schluessel: [{ quelle: 'manuell', typ: 'ssh-ed25519', blob_b64: ED }] },
@@ -22,7 +22,7 @@ test('Fingerabdruck im RouterOS-Format (SHA256, base64 mit Padding)', () => {
   assert.match(fpEd, /^SHA256:[A-Za-z0-9+/]{43}=$/);
 });
 
-test('Soll: nur sudo, nur RouterOS-Typen, keine Sitzungsschlüssel, nie admin, nicht ohne Schlüssel', () => {
+test('Soll: nur sudo, nur RouterOS-Typen, Sitzungsschlüssel nur mit Kerberos, nie admin, nicht ohne Schlüssel', () => {
   const soll = r.sollAusKonten(konten);
   assert.deepEqual(soll.map(s => s.login), ['stefan.mueller']);
   assert.equal(soll[0].schluessel.length, 1);
@@ -100,4 +100,11 @@ test('Abgleich trocken: plant nur, schreibt nichts', async () => {
   });
   assert.deepEqual(b[0].geplant.map(x => x.split(' ')[0]), ['benutzer-anlegen', 'schluessel-dazu']);
   assert.ok(aufrufe.every(m => m === 'GET'));
+});
+
+test('Sitzungsschlüssel mit Kerberos-Nachweis kommt auf den Switch', () => {
+  const soll = r.sollAusKonten([{ login: 'andreas.debona', sudo: true, schluessel: [
+    { quelle: 'sitzung', nachweis: 'kerberos', typ: 'ssh-ed25519', blob_b64: ED },
+  ] }]);
+  assert.deepEqual(soll.map(s => s.login), ['andreas.debona']);
 });
