@@ -10,14 +10,23 @@ const zeilen = [
   { fix: '100.64.139.100', ip: null, mac: null, praefix6: '2a02:16a:1400:f200::/60' },
 ];
 const clients = [
-  { mac: 'e4:38:83:23:25:6f', ipv6_addresses: ['2a02:16a:1400:15:e638:83ff:fe23:256f', 'fe80::1', 'fd00::5'] },
-  { mac: '11:22:33:44:55:66', ipv6_addresses: ['2a02:16a:1400:15::99'] },   // fremdes Gerät
+  { mac: 'e4:38:83:23:25:6f', ip: '100.64.99.91', ipv6_addresses: ['2a02:16a:1400:15:e638:83ff:fe23:256f', 'fe80::1', 'fd00::5'] },
+  { mac: '11:22:33:44:55:66', ip: '100.64.99.50', ipv6_addresses: ['2a02:16a:1400:15::99'] },   // fremdes Gerät
+  { mac: 'aa:bb:cc:00:00:01', ip: '100.64.12.7', ipv6_addresses: ['2a02:16a:1400:17::66'] },     // gefälschte MAC, falsche IPv4
 ];
 
 test('Soll-Adressen: IPv4 aus Reservierung + fester IP, IPv6 nur global und nur eigene MACs', () => {
   const s = t.sollAdressen(zeilen, clients);
   assert.deepEqual(s.v4, ['100.64.139.100', '100.64.99.91', '100.64.99.99']);
   assert.deepEqual(s.v6, ['2a02:16a:1400:15:e638:83ff:fe23:256f', '2a02:16a:1400:f200::/60']);
+});
+
+test('SQL: nur aktive Konten, exakte Gruppe, keine archivierten Kontakte, keine Verwalter', () => {
+  assert.match(t.SQL_TECHNIK, /u\.active IS TRUE/);
+  assert.match(t.SQL_TECHNIK, /LOWER\(g\) = 'technik'/);
+  assert.doesNotMatch(t.SQL_TECHNIK, /ILIKE/);
+  assert.match(t.SQL_TECHNIK, /archiviert_am IS NULL/);
+  assert.doesNotMatch(t.SQL_TECHNIK, /'verwalter'/);
 });
 
 test('Schrumpf-Schutz', () => {

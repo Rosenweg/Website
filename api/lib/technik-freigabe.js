@@ -24,15 +24,28 @@ const net = require('net');
 const GRUPPE_V4 = 'Technik IPv4';
 const GRUPPE_V6 = 'Technik IPv6';
 
+// Nur aktive Konten mit genau der Gruppe «technik»; nur gueltige, nicht archivierte
+// Kontakte. Verwalter zaehlen nicht (wohnen nicht dort), Eigentuemer nur, wenn die
+// Wohnung keinen aktuellen Mieter/Bewohner hat (sonst wuerde das Netz des Mieters frei).
 const SQL_TECHNIK = `
   SELECT DISTINCT host(s.fixed_ip) AS fix, host(a.ip) AS ip, LOWER(a.mac) AS mac, x.praefix::text AS praefix6
     FROM users u
     JOIN personen p ON LOWER(p.email) = LOWER(u.email)
     JOIN wohnungen_kontakte k ON k.person_id = p.id
+         AND k.archiviert_am IS NULL
+         AND (k.gueltig_ab IS NULL OR k.gueltig_ab <= CURRENT_DATE)
     JOIN isp_subscribers s ON s.wohnung_id = k.wohnung_id AND s.status = 'aktiv'
     LEFT JOIN isp_adress_reservierungen a ON a.subscriber_id = s.id
     LEFT JOIN isp_ipv6_praefixe x ON x.subscriber_id = s.id
-   WHERE u.groups_json::text ILIKE '%"technik"%'`;
+   WHERE u.active IS TRUE
+     AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(
+                   CASE WHEN jsonb_typeof(u.groups_json::jsonb) = 'array' THEN u.groups_json::jsonb ELSE '[]'::jsonb END) g
+                  WHERE LOWER(g) = 'technik')
+     AND (k.rolle IN ('mieter', 'bewohner')
+          OR (k.rolle = 'eigentuemer' AND NOT EXISTS (
+                SELECT 1 FROM wohnungen_kontakte m
+                 WHERE m.wohnung_id = k.wohnung_id AND m.rolle IN ('mieter', 'bewohner')
+                   AND m.archiviert_am IS NULL AND m.id <> k.id)))`;
 
 const istV4 = (a) => net.isIPv4(String(a || ''));
 // Nur globale IPv6 (2000::/3): link-local und ULA haben in Firewall-Gruppen nichts verloren.
@@ -46,15 +59,16 @@ const sortiert = (liste) => [...new Set(liste)].sort();
 function sollAdressen(zeilen, clients = []) {
   const v4 = [];
   const v6 = [];
-  const macs = new Set();
+  const reserviert = new Map();   // MAC -> reservierte IPv4
   for (const z of zeilen || []) {
     if (istV4(z.fix)) v4.push(z.fix);
     if (istV4(z.ip)) v4.push(z.ip);
-    if (z.mac) macs.add(String(z.mac).toLowerCase());
+    if (z.mac && istV4(z.ip)) reserviert.set(String(z.mac).toLowerCase(), z.ip);
     if (z.praefix6 && istGlobalV6(z.praefix6)) v6.push(z.praefix6);
   }
   for (const c of clients || []) {
-    if (!c || !macs.has(String(c.mac || '').toLowerCase())) continue;
+    // MAC allein ist faelschbar: nur, wenn das Geraet auch die reservierte IPv4 hat.
+    if (!c || reserviert.get(String(c.mac || '').toLowerCase()) !== c.ip) continue;
     for (const a of c.ipv6_addresses || []) if (istGlobalV6(a)) v6.push(String(a).toLowerCase());
   }
   return { v4: sortiert(v4), v6: sortiert(v6) };
