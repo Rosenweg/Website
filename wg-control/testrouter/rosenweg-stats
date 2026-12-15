@@ -15,6 +15,7 @@
 #    sehr knapp ist (< 4 MB, dann höchstens minütlich), alle 15 Sekunden den Zustand nach /etc/rosenweg/spur schreiben (Flash, übersteht den
 #    Absturz). Beim Start wandert die Spur des letzten Laufs nach /etc/rosenweg/spur.vorher.
 # 7. Notfall-WLAN schalten (siehe notfall_pruefen).
+# 8. Jede Minute verwaiste DHCP-Clients beenden (siehe verwaiste_dhcp).
 # 6. Nach 10 Minuten Laufzeit den Startzähler von wlanschutz zurücksetzen (Neustart-Schleife erkennen).
 # 4. Alle fünf Minuten den WLAN-Uplink ansehen: Ist er schwach und sendet dasselbe Netz in der Nähe deutlich
 #    stärker, wechselt der Access Point dorthin (Stefan 13.12.2026). Von selbst bliebe er am schwachen Sender
@@ -54,6 +55,19 @@ spur_schreiben() {
 # kein Uplink da ist oder das WLAN «Rosenweg» aus ist (/etc/rosenweg/funk-aus); aus, wenn der Uplink fünf
 # Minuten steht und «Rosenweg» läuft. Umschalten heisst «wifi reload» – darum mit Verzögerung und wlan-probe.
 NOTFALL=/tmp/rosenweg-notfall
+verwaiste_dhcp() {
+	# Startet netifd neu (z. B. nach Speichermangel), bleiben seine odhcp6c/udhcpc als Waisen
+	# (Elternprozess 1) zurück. Ein verwaistes odhcp6c hält den ubus-Namen odhcp6c.<gerät> fest;
+	# jeder Neustart durch netifd scheitert dann mit «ubus error: Invalid argument» – alle 2 s,
+	# ohne Ende (15.12.2026: c9_6, Dauerlast 4). Ohne netifd als Eltern gehört er niemandem mehr.
+	local p
+	for p in $(pgrep -x odhcp6c; pgrep -x udhcpc); do
+		[ "$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)" = 1 ] || continue
+		logger -t rosenweg-stats "verwaister DHCP-Client beendet: $(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | cut -c1-80)"
+		kill "$p" 2>/dev/null
+	done
+}
+
 notfall_pruefen() {
 	uci -q get wireless.notfall >/dev/null || return 0
 	if [ -e /etc/rosenweg/funk-aus ] || ! ip route show default 2>/dev/null | grep -q .; then
@@ -205,6 +219,7 @@ while :; do
 	# 10 Minuten ohne Absturz: der Startzähler von wlanschutz beginnt neu.
 	[ $i -eq 40 ] && [ "$(cat /etc/rosenweg/starts 2>/dev/null || echo 0)" != 0 ] && echo 0 > /etc/rosenweg/starts
 	[ $((i % 4)) -eq 2 ] && sperren_pruefen
+	[ $((i % 4)) -eq 1 ] && verwaiste_dhcp
 	[ $((i % 20)) -eq 10 ] && uplink_pruefen
 	# Stündlich (erstmals nach 5 Minuten) die Vorgabe mit der Rosenweg-API abgleichen; im Hintergrund,
 	# weil das Einrichten bei einer Änderung dauert. Ohne Geräte-Token tut der Aufruf nichts.
