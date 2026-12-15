@@ -817,12 +817,17 @@ async function kontenMitSchluesseln(hostname, adresse = null) {
       WHERE u.active = true AND u.username IS NOT NULL
       ORDER BY u.username`);
   const konten = [];
+  const gesehen = new Set();
   for (const row of u.rows) {
     const login = String(row.username).toLowerCase();
     if (!loginErlaubt(login)) continue;
+    // Gleicher Login in anderer Schreibweise: mehrdeutig, keinem ein Konto geben.
+    if (gesehen.has(login)) { const i = konten.findIndex((k) => k.login === login); if (i >= 0) konten.splice(i, 1); continue; }
+    gesehen.add(login);
     const z = await zugriffErmitteln(row.username, host);
-    if (!z.erlaubt) continue;
-    konten.push({ login, sudo: !!z.sudo, schluessel: await schluesselVonUser(row.id) });
+    // Rechte und Schlüssel müssen vom selben Benutzer stammen.
+    if (!z.erlaubt || !z.user || z.user.id !== row.id) continue;
+    konten.push({ login, sudo: !!z.sudo, schluessel: await schluesselVonUser(z.user.id) });
   }
   return konten;
 }
