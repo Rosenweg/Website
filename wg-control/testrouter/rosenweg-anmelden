@@ -58,6 +58,29 @@ bssids() {
 		| sort -u | head -n 8 | tr '\n' ',' | sed 's/,$//'
 }
 
+# WLAN-Sender «Rosenweg» (rw2/rw5) für ein Update aus- und wieder einschalten. War das WLAN schon aus
+# (/etc/rosenweg/funk-aus, wlanschutz oder Oberfläche), bleibt es so.
+FUNK_PAUSE=/tmp/rosenweg-funk-pause
+funk_pause() {
+	[ -e /etc/rosenweg/funk-aus ] && return 0
+	local i
+	for i in rw2 rw5 rw6; do uci -q get wireless.$i >/dev/null && uci set wireless.$i.disabled=1; done
+	uci commit wireless; touch $FUNK_PAUSE
+	logger -t rosenweg "Update: WLAN «Rosenweg» kurz aus (Speicher)"
+	wifi reload; sleep 60   # Speicher setzt sich erst nach rund einer Minute
+}
+funk_merken() {
+	[ -e $FUNK_PAUSE ] || return 0
+	local i
+	for i in rw2 rw5 rw6; do uci -q get wireless.$i >/dev/null && uci set wireless.$i.disabled=0; done
+	uci commit wireless
+}
+funk_zurueck() {
+	[ -e $FUNK_PAUSE ] || return 0
+	funk_merken; rm -f $FUNK_PAUSE; wifi reload
+	logger -t rosenweg "Update: WLAN «Rosenweg» wieder an"
+}
+
 # anfrage <pfad> <ausgabedatei> [weitere Angaben für uclient-fetch]; setzt $status (0 = keine Verbindung).
 anfrage() {
 	pfad=$1; aus=$2; shift 2
@@ -146,29 +169,38 @@ abbild_pruefen() {
 		return 0
 	fi
 	# Die Datei liegt im Arbeitsspeicher (/tmp): ohne genug Platz träfe der OOM-Killer hostapd oder netifd,
-	# bevor sysupgrade läuft. Dann diesmal nicht – und ohne einen Versuch zu zählen.
+	# bevor sysupgrade läuft (15.12.2026 so geschehen). Mit «Rosenweg» auf beiden Bändern reicht es auf dem
+	# TL-WR902AC nicht: dann die WLAN-Sender «Rosenweg» für das Update aus (der Uplink bleibt). Reicht es
+	# auch dann nicht – diesmal nicht, ohne einen Versuch zu zählen.
+	noetig=$((groesse / 1024 + 6144))
 	frei=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
-	if [ "${frei:-0}" -lt $((groesse / 1024 + 6144)) ]; then
-		logger -t rosenweg "Update auf $kennung: zu wenig Speicher frei (${frei} kB), später"; return 0
+	[ "${frei:-0}" -lt "$noetig" ] && funk_pause
+	frei=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
+	if [ "${frei:-0}" -lt "$noetig" ]; then
+		funk_zurueck; logger -t rosenweg "Update auf $kennung: zu wenig Speicher frei (${frei} kB), später"; return 0
 	fi
 	echo "$kennung $((versuche + 1))" > $ABBILD_VERSUCH
 	logger -t rosenweg "Update auf $kennung: Datei holen (Versuch $((versuche + 1)))"
 	rm -f /tmp/fw.bin
 	if ! uclient-fetch -q -T 120 -O /tmp/fw.bin "$url" 2>/dev/null; then
-		logger -t rosenweg "Update auf $kennung: Datei liess sich nicht holen"; rm -f /tmp/fw.bin; return 1
+		logger -t rosenweg "Update auf $kennung: Datei liess sich nicht holen"; rm -f /tmp/fw.bin; funk_zurueck; return 1
 	fi
 	if [ "$(wc -c < /tmp/fw.bin)" != "$groesse" ] || [ "$(sha256sum /tmp/fw.bin | cut -c1-64)" != "$summe" ]; then
-		logger -t rosenweg "Update auf $kennung: Grösse oder Prüfsumme stimmt nicht, nicht eingespielt"; rm -f /tmp/fw.bin; return 1
+		logger -t rosenweg "Update auf $kennung: Grösse oder Prüfsumme stimmt nicht, nicht eingespielt"; rm -f /tmp/fw.bin; funk_zurueck; return 1
 	fi
 	if ! sysupgrade -T /tmp/fw.bin >/dev/null 2>&1; then
-		logger -t rosenweg "Update auf $kennung: sysupgrade lehnt die Datei ab, nicht eingespielt"; rm -f /tmp/fw.bin; return 1
+		logger -t rosenweg "Update auf $kennung: sysupgrade lehnt die Datei ab, nicht eingespielt"; rm -f /tmp/fw.bin; funk_zurueck; return 1
 	fi
 	logger -t rosenweg "Update auf $kennung: geprüft, wird eingespielt"
 	stand laeuft "Update auf $kennung wird eingespielt. Der Router startet neu; das dauert etwa zehn Minuten."
+	# Das neue Abbild übernimmt die Einstellungen: dort soll «Rosenweg» wieder senden (nur gespeichert,
+	# nicht geladen – sonst bräuchte das WLAN jetzt wieder den Speicher).
+	funk_merken
 	sync
 	sysupgrade /tmp/fw.bin
 	# Hierher kommt der Ablauf nur, wenn sysupgrade nicht gestartet ist.
 	logger -t rosenweg "Update auf $kennung: sysupgrade ist nicht gestartet"
+	funk_zurueck
 	return 1
 }
 
