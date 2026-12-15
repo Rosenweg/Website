@@ -274,7 +274,9 @@ satz('network', 'devnotfall', 'device', { name: 'br-notfall', type: 'bridge', br
 satz('network', 'notfall', 'interface', { device: 'br-notfall', proto: 'static', ipaddr: `${NOTFALL_ADRESSE}/24` });
 // Eigener Namensdienst: beantwortet jeden Namen mit der Oberfläche und fragt nie weiter – sonst wäre DNS
 // ein Weg ins Internet (Tunnel über Namensanfragen). Nebenbei öffnet sich so auf Telefonen die Anmeldeseite.
-satz('dhcp', 'nfdns', 'dnsmasq', { interface: ['notfall'], noresolv: 1, address: [`/#/${NOTFALL_ADRESSE}`],
+// notinterface loopback: dnsmasq hängt sich sonst zusätzlich an 127.0.0.1 und der Haupt-dnsmasq startet nicht
+// (Router ohne DNS, Tunnel findet seinen Endpunkt nicht).
+satz('dhcp', 'nfdns', 'dnsmasq', { interface: ['notfall'], notinterface: ['loopback'], noresolv: 1, address: [`/#/${NOTFALL_ADRESSE}`],
 	authoritative: 1, domainneeded: 1, boguspriv: 1, leasefile: '/tmp/dhcp.leases.notfall', localuse: 0 });
 satz('dhcp', 'notfall', 'dhcp', { interface: 'notfall', instance: 'nfdns', start: 20, limit: 100, leasetime: '2m' });
 satz('firewall', 'znotfall', 'zone', { name: 'notfall', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: ['notfall'] });
