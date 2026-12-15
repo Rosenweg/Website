@@ -145,6 +145,12 @@ abbild_pruefen() {
 		[ "$versuche" -eq 3 ] && { logger -t rosenweg "Update auf $kennung: drei Versuche ohne Erfolg, kein weiterer"; echo "$kennung 4" > $ABBILD_VERSUCH; }
 		return 0
 	fi
+	# Die Datei liegt im Arbeitsspeicher (/tmp): ohne genug Platz träfe der OOM-Killer hostapd oder netifd,
+	# bevor sysupgrade läuft. Dann diesmal nicht – und ohne einen Versuch zu zählen.
+	frei=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
+	if [ "${frei:-0}" -lt $((groesse / 1024 + 6144)) ]; then
+		logger -t rosenweg "Update auf $kennung: zu wenig Speicher frei (${frei} kB), später"; return 0
+	fi
 	echo "$kennung $((versuche + 1))" > $ABBILD_VERSUCH
 	logger -t rosenweg "Update auf $kennung: Datei holen (Versuch $((versuche + 1)))"
 	rm -f /tmp/fw.bin

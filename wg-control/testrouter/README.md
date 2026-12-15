@@ -87,8 +87,17 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
   daran hängen `rpcd-mod-ucode` und weitere Teile, die diese Oberfläche braucht.
 - Das Modul darf keine ubus-Aufrufe machen: im rpcd blockieren sie bis zum Zeitlimit. Alles läuft über Befehle und Dateien.
 - WLAN-Uplink: Ein Funkmodul kann nur einen Kanal. «Rosenweg» zieht auf dem gewählten Band auf den Kanal des Uplinks um.
-- `/etc/init.d/wlanschutz`: Liegt beim Start `/etc/wlan-probe`, wird der Funk ausgeschaltet. Die Oberfläche legt die Datei vor
-  jeder Funk-Umstellung an und entfernt sie nach 90 Sekunden – stürzt der Router dabei ab, kommt er ohne Funk wieder hoch.
+- `/etc/init.d/wlanschutz`: Liegt beim Start `/etc/wlan-probe` oder ist es der dritte Start in Folge ohne
+  10 Minuten Laufzeit (`/etc/rosenweg/starts`, setzt `rosenweg-stats` zurück), wird das WLAN «Rosenweg»
+  ausgeschaltet – nur die AP-Schnittstellen `rw2`/`rw5`, nie die Funkmodule (der WLAN-Uplink hängt daran).
+  Merker `/etc/rosenweg/funk-aus`; ein Abgleich schaltet dann nicht still wieder ein. Einschalten in der
+  Oberfläche gestaffelt: erst 5 GHz, nach 40 s und mit genug Speicher 2,4 GHz.
+- Absturzspur: Während `/etc/wlan-probe` (oder unter 4 MB frei) schreibt `rosenweg-stats` alle 15 s Speicher,
+  grösste Prozesse und Logende nach `/etc/rosenweg/spur`; beim Start wandert sie nach `spur.vorher`.
+- DNS: Der Router löst Namen über die Uplinks auf (Tunnel-Endpunkt, API). `peerdns=0` auf `wan`/`wwan` (alter
+  Aufbau) liess ihn am 15.12.2026 ohne DNS; Einrichtung und erster Start des Abbilds entfernen es. Im
+  Notbetrieb mit Uplink versucht `rosenweg-notbetrieb` alle 3 Minuten `ifup rw` (Endpunkt neu auflösen).
+- Es werden nur VLANs mit WLAN-Passwort (plus VLAN 9 Verwaltung) angelegt; jedes weitere kostete Speicher.
 - Die WLAN-Passwörter (PPSK) stehen nur auf dem Router in `/etc/config/wireless`, nicht in diesem Verzeichnis.
 - 8 MB Flash: keine weiteren Pakete nachinstallieren, das Abbild wurde eigens zusammengestellt.
 

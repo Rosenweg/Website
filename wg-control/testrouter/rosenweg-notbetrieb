@@ -66,8 +66,17 @@ esac
 aufraeumen
 # Nach dem Start bekommt der Tunnel Zeit, sich zu melden.
 sleep "$AUS_NACH"
+neu_versuch=0
 while :; do
 	alter=$(tunnel_alter)
+	# Den Tunnel-Endpunkt löst netifd nur bei «ifup» auf. Kam der Uplink oder DNS später als der Tunnel
+	# (Start, Ausfall), bliebe der Router sonst für immer im Notbetrieb: alle 3 Minuten neu versuchen.
+	if [ "$alter" -ge "$AUS_NACH" ] && ip route show default 2>/dev/null | grep -q .; then
+		neu_versuch=$((neu_versuch + 1))
+		[ $((neu_versuch % 36)) -eq 0 ] && { logger -t rosenweg-notbetrieb "Tunnel: Endpunkt neu auflösen (ifup rw)"; ifup rw 2>/dev/null; }
+	else
+		neu_versuch=0
+	fi
 	if [ -e "$ZUSTAND" ]; then
 		if [ "$alter" -lt 150 ]; then aus
 		else
