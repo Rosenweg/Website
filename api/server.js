@@ -36013,6 +36013,26 @@ initDB()
         setTimeout(technikFreigabe, 50 * 1000);
         activeIntervals.push(setInterval(technikFreigabe, 5 * 60 * 1000));
       }
+      // RouterOS-Konten: SSH-Benutzer und Schluessel aus der Zugriffsmatrix auf die
+      // MikroTiks aus ROUTEROS_SWITCHES (lib/routeros-konten.js). Alle 5 min.
+      if (routerosLib.konfigurationLesen().length && process.env.ROUTEROS_KONTEN !== '0') {
+        const meldungen = new Set();
+        const routerosKonten = async () => {
+          try {
+            await require('./lib/routeros-konten').abgleichen({
+              switches: routerosLib.konfigurationLesen(),
+              konten: (name, host) => sshZugang.kontenMitSchluesseln(name, host),
+              melden: async (text) => {
+                if (meldungen.has(text)) return;   // gleiche Meldung nur einmal je Prozess
+                meldungen.add(text);
+                await notifyTechnik(text, 'routeros-konten');
+              },
+            });
+          } catch (e) { console.warn('[routeros-konten]', e.message); }
+        };
+        setTimeout(routerosKonten, 70 * 1000);
+        activeIntervals.push(setInterval(routerosKonten, 5 * 60 * 1000));
+      }
       // Cleanup expired sessions every hour
       activeIntervals.push(setInterval(cleanupExpiredSessions, 60 * 60 * 1000));
       setTimeout(cleanupExpiredSessions, 30 * 1000); // first cleanup after 30s
