@@ -17,7 +17,9 @@ AUS_NACH=200        # Sekunden ohne Handshake (WireGuard erneuert alle ~2 min, n
 TAKT=5
 ZUSTAND=/var/run/rosenweg-notbetrieb
 
-vlans() { uci -q show network | sed -n 's/^network\.vx\([0-9]*\)=interface$/\1/p'; }
+LISTE=/etc/rosenweg/vxlan   # von rosenweg-ap-einrichten: «VNI eigene-Adresse Gegenstelle Port» je Zeile
+
+vlans() { [ -r "$LISTE" ] && awk '$1 ~ /^[0-9]+$/ {print $1}' "$LISTE"; }
 
 tunnel_alter() {
 	# Sekunden seit dem letzten Handshake; ohne Tunnel oder ohne Handshake sehr gross.
@@ -41,6 +43,40 @@ aus() {
 	for v in $(vlans); do ip addr del "100.65.$v.1/24" dev "br-c$v" 2>/dev/null; done
 	for v in $(vlans); do ip link set "vx$v" up 2>/dev/null; done
 	rm -f "$ZUSTAND"
+	# Was mit dem Tunnel weggefallen ist, wieder anlegen.
+	# Eigener Prozess (nicht Subshell): die Sperre braucht dessen PID.
+	/usr/sbin/rosenweg-notbetrieb vxlan </dev/null >/dev/null 2>&1 &
+}
+
+vxlan_anlegen() {
+	# Die VXLAN legt dieses Skript selbst im Kernel an, eines nach dem anderen, und hängt sie an
+	# br-c<vlan>. Früher machte das netifd mit je einem vxlan.sh – 17 gleichzeitig liessen den
+	# Router abstürzen (Messung 15.12.2026). Nach «ifup rw» ruft der Hotplug das hier auf, nach
+	# «ifdown rw» löscht vxlan_weg sie wieder; die Firewall-Regel «VXLAN-nie-ueber-Uplink»
+	# (rosenweg-ap-einrichten) hält sie in der Zwischenzeit vom Uplink fern.
+	# Nicht mit «dev rw»: dann liesse der Kernel nur MTU 1330 zu, im Haus gilt 1500 (aussen
+	# fragmentieren, Entscheid Stefan 14.12.2026).
+	# Sperre mit PID: bleibt sie nach einem Abbruch liegen, darf der nächste Lauf trotzdem.
+	local sperre=/var/run/rosenweg-vxlan.pid
+	[ -e "$sperre" ] && kill -0 "$(cat "$sperre" 2>/dev/null)" 2>/dev/null && exit 0
+	echo $$ > "$sperre"
+	trap 'rm -f "$sperre"' EXIT INT TERM
+	local vni lokal gegen port
+	while read -r vni lokal gegen port; do
+		case "$vni" in ''|*[!0-9]*) continue ;; esac
+		[ -d "/sys/class/net/br-c$vni" ] || continue
+		ifstatus rw 2>/dev/null | grep -q '"up": true' || break
+		ip link show "vx$vni" >/dev/null 2>&1 || \
+			ip link add "vx$vni" type vxlan id "$vni" local "$lokal" remote "$gegen" dstport "$port" || continue
+		ip link set "vx$vni" mtu 1500 master "br-c$vni"
+		# Im Notbetrieb bleiben sie unten; aus() schaltet sie ein, sobald der Tunnel wieder trägt.
+		[ -e "$ZUSTAND" ] || ip link set "vx$vni" up
+	done < "$LISTE"
+}
+
+vxlan_weg() {
+	local v
+	for v in $(vlans); do ip link del "vx$v" 2>/dev/null; done
 }
 
 aufraeumen() {
@@ -59,6 +95,8 @@ aufraeumen() {
 
 case "$1" in
 	aufraeumen) aufraeumen; for v in $(vlans); do ip link set "vx$v" up 2>/dev/null; done; exit 0 ;;
+	vxlan) vxlan_anlegen; exit 0 ;;
+	vxlan_weg) vxlan_weg; exit 0 ;;
 	# Aufruf aus /etc/hotplug.d/iface: im Notbetrieb jedes VXLAN sofort wieder herunter.
 	hotplug) [ -e "$ZUSTAND" ] && case "$INTERFACE" in vx[0-9]*) ip link set "$INTERFACE" down 2>/dev/null ;; esac; exit 0 ;;
 esac

@@ -41,7 +41,10 @@ WLAN-Passwörter) und kann zwei Betriebsarten:
 
 - `"modus": "tunnel"` – ausserhalb der Siedlung: jedes VLAN läuft als VXLAN (VNI = VLAN) durch den WireGuard-Tunnel
   zum wg-control (CT 113) und endet dort im echten VLAN (seit 14.12.2026). Der Access Point brückt nur, kein DHCP, kein NAT.
-  Aus dem Tunnel nimmt er nur VXLAN und SSH von 192.168.2.1 an. Braucht das eigene Abbild mit `kmod-vxlan` und `vxlan`.
+  Aus dem Tunnel nimmt er nur VXLAN und SSH von 192.168.2.1 an. Braucht das eigene Abbild mit `kmod-vxlan` und `ip-full`.
+  Die VXLAN legt nicht netifd an, sondern `rosenweg-notbetrieb vxlan` nach jedem `ifup rw` eines nach dem anderen im
+  Kernel (Liste `/etc/rosenweg/vxlan` von `rosenweg-ap-einrichten`). 17 netifd-VXLAN mit je einem `vxlan.sh` liessen den
+  TL-WR902AC (64 MB) beim Tunnelstart abstürzen (Messung 15.12.2026). Fällt der Tunnel weg (`ifdown rw`), löscht der Hotplug sie; die Firewall-Regel `VXLAN-nie-ueber-Uplink` hält VXLAN vom Uplink fern.
 - `"modus": "siedlung"` – in der Siedlung: reine Brücken zwischen Funk und dem getaggten Anschluss (`siedlung.anschluss`,
   z. B. `eth0` → `eth0.<vlan>`), kein DHCP, kein NAT, kein Tunnel. **Noch auf keinem Gerät im Betrieb geprüft**; auf Geräten
   mit DSA-Switch braucht es statt `eth0.<vlan>` eine Brücke mit VLAN-Filter.
