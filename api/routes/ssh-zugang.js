@@ -803,5 +803,30 @@ router.delete('/matrix/:id', authMiddleware, requireTechnik, kartenAdmin.bestaet
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
+// Fuer Geraete ohne AuthorizedKeysCommand (RouterOS, lib/routeros-konten.js): wer laut
+// Matrix auf diesen Host darf, mit sudo-Flag und Schluesseln. Gleiche Regeln wie
+// GET /konten; der Host traegt sich dabei in ssh_hosts ein. Sitzungsschluessel filtert
+// der Aufrufer (fuer sudo zaehlen sie nie).
+async function kontenMitSchluesseln(hostname, adresse = null) {
+  if (!HOSTNAME_MUSTER.test(String(hostname || ''))) throw new Error('Hostname ungültig');
+  const host = await hostRegistrieren(hostname, adresse);
+  const u = await pool.query(
+    `SELECT DISTINCT u.id, u.username
+       FROM users u
+       JOIN ssh_schluessel s ON s.user_id = u.id
+      WHERE u.active = true AND u.username IS NOT NULL
+      ORDER BY u.username`);
+  const konten = [];
+  for (const row of u.rows) {
+    const login = String(row.username).toLowerCase();
+    if (!loginErlaubt(login)) continue;
+    const z = await zugriffErmitteln(row.username, host);
+    if (!z.erlaubt) continue;
+    konten.push({ login, sudo: !!z.sudo, schluessel: await schluesselVonUser(row.id) });
+  }
+  return konten;
+}
+
 router.githubAbgleichAlle = githubAbgleichAlle;
+router.kontenMitSchluesseln = kontenMitSchluesseln;
 module.exports = router;

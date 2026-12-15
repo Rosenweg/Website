@@ -398,6 +398,31 @@ Erwartete Journalzeilen von `rw-konten-sync`:
   Person setzen; der nächste Lauf (≤ 5 Minuten) sperrt, und
   `rw-authorized-keys` liefert ab sofort nichts mehr.
 
+## MikroTik (RouterOS): CRS309 r9-wohnungen
+
+RouterOS kennt keinen AuthorizedKeysCommand. Darum gleicht die Kern-API alle
+5 Minuten Konten und Schlüssel per REST ab (`api/lib/routeros-konten.js`,
+Geräte aus `ROUTEROS_SWITCHES`). Nur die CRS309 (Kooperation); MTRR9Core1
+gehört Juro und wird dort getrennt gepflegt.
+
+- **Wer:** nur Personen mit sudo laut Matrix (Technik). Ohne sudo kein Konto.
+  Konto in Gruppe `full`, Zufallspasswort (Anmeldung nur per Schlüssel).
+- **Schlüssel:** ed25519, rsa, sk-ed25519 (RouterOS kann kein ECDSA);
+  Sitzungsschlüssel werden nicht übertragen.
+- **Kennzeichen:** verwaltete Konten haben den Kommentar `rw-verwaltet`.
+  Fällt jemand weg, wird das Konto gesperrt und seine Schlüssel gelöscht.
+  Handgemachte Konten sowie `admin`, `rosenweg-api`, `rosenweg-konten`
+  fasst der Abgleich nie an. Würde alles gesperrt, bricht er ab und meldet.
+- **API-Konto:** `rosenweg-konten` (Gruppe gleichen Namens: read, write,
+  policy, api, rest-api), nur von 100.64.2.52. Passwort als Secret
+  `/run/secrets/routeros_konten_password` (oder `ROUTEROS_KONTEN_PASSWORD`).
+  `rosenweg-api` bleibt ohne policy-Recht.
+- **Schalter:** `ROUTEROS_KONTEN=0` aus, `ROUTEROS_KONTEN_TROCKEN=1` nur
+  planen und ins Log schreiben.
+- **Härtung CRS309 (15.12.2026):** `/ip ssh` strong-crypto=yes,
+  password-authentication=no, Host-Schlüssel ed25519
+  (`SHA256:tMVzGBNcjB4tzyjL6bs3GknP7vynvCEvVo7MvZ3nmwo`).
+
 ## Endpunkte
 
 | Endpunkt | Wer | Wozu |
