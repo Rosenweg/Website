@@ -58,9 +58,11 @@ const VLAN_TO_IFACE = {
 const ALL_VLANS = Object.keys(VLAN_TO_IFACE).map(Number);
 
 // ---------------------------- Ebene 2 (VXLAN) ----------------------------
-// Sondergeraete (Access Points ausser Haus) fuehren jedes VLAN als VXLAN durch
-// ihren WireGuard-Tunnel. Hier endet es: je VLAN ein vx<vlan> (VNI = VLAN) in
-// der VLAN-Bruecke L2_BRUECKE, deren einziger Anschluss nach aussen der Trunk
+// Sondergeraete (Access Points ausser Haus) fuehren ihre VLANs getaggt in EINEM
+// VXLAN durch ihren WireGuard-Tunnel (Entscheid Stefan 15.12.2026). Hier endet es:
+// je Sondergeraet ein vxp<n> (n = letzte Stelle der Tunneladresse, VNI = l2Vni)
+// mit fester Gegenstelle in der VLAN-Bruecke L2_BRUECKE; die Bruecke laesst an
+// diesem Anschluss nur die VLANs des Geraets durch. L2_BRUECKE, deren einziger Anschluss nach aussen der Trunk
 // L2_TRUNK ist (eigene Schnittstelle des CT, ohne Adresse, VLANs getaggt).
 // Die Geraete am Access Point landen so im echten Netz ihres VLANs: Adresse,
 // IPv6 und Firewall kommen vom Router des VLANs wie im Haus.
@@ -69,6 +71,12 @@ const ALL_VLANS = Object.keys(VLAN_TO_IFACE).map(Number);
 const L2_TRUNK   = process.env.WG_L2_TRUNK || 'eth16';
 const L2_BRUECKE = 'brl2';
 const VXLAN_PORT = 4789;
+// VNI eines Sondergeraets: 100000 + letzte Stelle der Tunneladresse. Gleiche Regel
+// im Access Point (wg-control/testrouter/rosenweg-ap-einrichten, VNI_BASIS).
+const L2_VNI_BASIS = 100000;
+function l2Stelle(p) { const m = /^192\.168\.2\.(\d{1,3})$/.exec(String(p.assigned_ip)); const n = m ? Number(m[1]) : NaN; return n >= 1 && n <= 254 ? n : null; }
+function l2Vni(p) { const n = l2Stelle(p); return n == null ? null : L2_VNI_BASIS + n; }
+function l2Dev(p) { const n = l2Stelle(p); return n == null ? null : `vxp${n}`; }
 // Weitere VLANs nur fuer Ebene 2, z. B. Usernetze: WG_L2_VLANS_EXTRA=901,1301
 const L2_VLANS = [...new Set([...ALL_VLANS, ...String(process.env.WG_L2_VLANS_EXTRA || '')
   .split(',').map((s) => parseInt(s.trim(), 10)).filter((v) => Number.isInteger(v) && v >= 2 && v <= 4094)])]
@@ -274,37 +282,32 @@ function ensureL2() {
   sh(`ip link set ${L2_TRUNK} up`);
   for (const vlan of L2_VLANS) sh(`bridge vlan add vid ${vlan} dev ${L2_TRUNK}`);
 
-  for (const vlan of L2_VLANS) {
-    const vx = `vx${vlan}`;
-    if (!noetig.has(vlan)) { if (linkDa(vx)) sh(`ip link del ${vx}`); continue; }
+  // Je Sondergeraet ein VXLAN; alles andere (fruehere vx<vlan>, entfernte Geraete) weg.
+  const soll = new Map(peers.filter((p) => l2Dev(p)).map((p) => [l2Dev(p), p]));
+  for (const name of sh(`ip -o link show type vxlan 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1`).split('\n').filter(Boolean)) {
+    if (/^vx/.test(name) && !soll.has(name)) { try { sh(`ip link del ${name}`); } catch {} }
+  }
+  for (const [vx, p] of soll) {
     if (!linkDa(vx)) {
       // df unset: Rahmen bis 1500 Byte passen nicht in den Tunnel (MTU 1380) und werden aussen
       // zerlegt; die Geraete merken davon nichts (Entscheid Stefan 14.12.2026).
-      sh(`ip link add ${vx} type vxlan id ${vlan} local ${WG_SERVER_IP} dstport ${VXLAN_PORT} df unset`);
+      sh(`ip link add ${vx} type vxlan id ${l2Vni(p)} local ${WG_SERVER_IP} remote ${p.assigned_ip} dstport ${VXLAN_PORT} df unset`);
       try { sh(`ip link set ${vx} addrgenmode none`); } catch {}
       sh(`ip link set ${vx} mtu 1500 master ${L2_BRUECKE}`);
-      sh(`bridge vlan del vid 1 dev ${vx} 2>/dev/null || true`);
-      sh(`bridge vlan add vid ${vlan} dev ${vx} pvid untagged`);
       sh(`ip link set ${vx} up`);
     }
-    // Ziele fuer Rundsendungen und unbekannte Adressen: jedes Sondergeraet mit diesem VLAN.
-    try { sh(`bridge fdb del 00:00:00:00:00:00 dev ${vx} 2>/dev/null; while bridge fdb del 00:00:00:00:00:00 dev ${vx} 2>/dev/null; do :; done`); } catch {}
-    for (const p of peers.filter((x) => x.l2_vlans.includes(vlan))) {
-      sh(`bridge fdb append 00:00:00:00:00:00 dev ${vx} dst ${p.assigned_ip}`);
-    }
-    // Gelernte Eintraege, die auf ein entferntes Sondergeraet zeigen, verwerfen.
-    const erlaubt = new Set(peers.filter((x) => x.l2_vlans.includes(vlan)).map((x) => x.assigned_ip));
-    try {
-      for (const e of JSON.parse(sh(`bridge -j fdb show dev ${vx}`) || '[]')) {
-        if (e.dst && !erlaubt.has(e.dst) && e.mac) { try { sh(`bridge fdb del ${e.mac} dev ${vx} dst ${e.dst}`); } catch {} }
-      }
-    } catch {}
+    // Nur die VLANs dieses Geraets, getaggt; kein VLAN 1, nichts ungetaggt.
+    const erlaubt = new Set(p.l2_vlans.map(Number).filter((v) => L2_VLANS.includes(v)));
+    let ist = [];
+    try { ist = (JSON.parse(sh(`bridge -j vlan show dev ${vx}`) || '[]')[0]?.vlans || []).map((e) => e.vlan); } catch {}
+    for (const v of ist) if (!erlaubt.has(v)) { try { sh(`bridge vlan del vid ${v} dev ${vx}`); } catch {} }
+    for (const v of erlaubt) if (!ist.includes(v)) sh(`bridge vlan add vid ${v} dev ${vx}`);
   }
 }
 
 // VXLAN nimmt Rahmen von jeder Quelle an, die die VNI kennt. Darum: nur aus dem
-// Tunnel, nur von der Adresse eines Sondergeraets und nur mit den VNI (= VLANs),
-// die diesem Geraet zustehen. Gewoehnliche Zugaenge (Telefone, Laptops) koennten
+// Tunnel, nur von der Adresse eines Sondergeraets und nur mit dessen VNI (l2Vni);
+// welche VLANs darin erlaubt sind, regelt die Bruecke je Anschluss. Gewoehnliche Zugaenge (Telefone, Laptops) koennten
 // sonst Rahmen in jedes VLAN einspeisen. Die VNI steht 4 Byte nach dem UDP-Kopf
 // (@th,96,24). Alles andere an UDP 4789 wird verworfen; diese Sperre steht ab
 // nftReady(), also bevor es ueberhaupt ein VXLAN gibt.
@@ -314,9 +317,9 @@ function ensureL2Filter(peers) {
   const zeilen = ['flush chain inet wg-control eingang'];
   for (const p of peers) {
     const ip = String(p.assigned_ip);
-    const vnis = p.l2_vlans.map((v) => parseInt(v, 10)).filter((v) => Number.isInteger(v) && v >= 1 && v <= 4094);
-    if (!/^192\.168\.2\.\d{1,3}$/.test(ip) || !vnis.length) continue;
-    zeilen.push(`add rule inet wg-control eingang iifname "${WG_INTERFACE}" ip saddr ${ip} udp dport ${VXLAN_PORT} @th,96,24 { ${vnis.join(', ')} } accept`);
+    const vni = l2Vni(p);
+    if (vni == null) continue;
+    zeilen.push(`add rule inet wg-control eingang iifname "${WG_INTERFACE}" ip saddr ${ip} udp dport ${VXLAN_PORT} @th,96,24 ${vni} accept`);
   }
   zeilen.push(`add rule inet wg-control eingang udp dport ${VXLAN_PORT} drop`);
   execFileSync('nft', ['-f', '-'], { input: zeilen.join('\n') + '\n' });
@@ -331,14 +334,12 @@ function l2Geraete() {
   if (!linkDa(L2_BRUECKE)) return [];
   let roh;
   try { roh = JSON.parse(sh(`bridge -j fdb show br ${L2_BRUECKE}`) || '[]'); } catch { return []; }
-  const nachIp = Object.fromEntries(state.peers.filter(istL2).map((p) => [p.assigned_ip, p]));
+  const nachDev = Object.fromEntries(state.peers.filter(istL2).filter((p) => l2Dev(p)).map((p) => [l2Dev(p), p]));
   const aus = [];
   for (const e of roh) {
-    const m = /^vx(\d+)$/.exec(e.ifname || '');
-    if (!m || !e.dst || !e.mac || e.mac === '00:00:00:00:00:00') continue;
-    const p = nachIp[e.dst];
-    if (!p) continue;
-    aus.push({ mac: e.mac.toLowerCase(), vlan: Number(m[1]), peer_id: p.id, name: p.name });
+    const p = nachDev[e.ifname || ''];
+    if (!p || !e.mac || e.mac === '00:00:00:00:00:00' || !Number.isInteger(e.vlan)) continue;
+    aus.push({ mac: e.mac.toLowerCase(), vlan: e.vlan, peer_id: p.id, name: p.name });
   }
   return aus;
 }

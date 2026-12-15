@@ -48,8 +48,10 @@ sie ins Leere, weil die Antwort-Übersetzung nicht mehr zum neuen Ausgang passt.
 `POST /peers` mit `{name, vlans, public_key}` legt einen Zugang mit **einer** Tunneladresse an; die
 Antwort nennt die VLANs unter `l2_vlans`. `vlans` ist eine Liste oder `"alle"` (alle Client-VLANs
 plus `WG_L2_VLANS_EXTRA`, z. B. die Usernetze `901,1301`). Gedacht für einen Router, der das WLAN
-„Rosenweg“ ausser Haus ausstrahlt: Er führt jedes VLAN als VXLAN (VNI = VLAN, UDP 4789) durch den
-Tunnel; hier endet es in `vx<vlan>`, Port der VLAN-Brücke `brl2`, deren einziger Ausgang der Trunk
+„Rosenweg“ ausser Haus ausstrahlt: Er führt alle seine VLANs getaggt in **einem** VXLAN (UDP 4789)
+durch den Tunnel (seit 15.12.2026). VNI = 100000 + letzte Stelle der Tunneladresse (192.168.2.31 →
+100031). Hier endet es in `vxp<stelle>` mit fester Gegenstelle, Port der VLAN-Brücke `brl2`; die
+Brücke lässt an diesem Port nur die VLANs des Geräts durch. Einziger Ausgang ist der Trunk
 `WG_L2_TRUNK` (Standard `eth16`, eigene Schnittstelle des CT ohne Adresse, VLANs getaggt) ist.
 Die Geräte am Router sind damit im echten Netz ihres VLANs: Adresse, IPv6 und Firewall kommen vom
 Router des VLANs wie im Haus. Rahmen bis 1500 Byte passen nicht in den Tunnel (MTU 1380): mit
@@ -57,7 +59,7 @@ DF meldet das VXLAN dem Gerät die kleinere Grösse, ohne DF zerlegt der Kernel 
 
 - `GET /l2/geraete` nennt die MAC-Adressen, die hinter einem Sondergerät gelernt wurden
   (`{mac, vlan, peer_id, name}`) – daran erkennt die Kern-API, dass ein Gerät am Testrouter hängt.
-- VXLAN nimmt nur an, was aus `wg0` von der Adresse eines Sondergeräts mit einer seiner VNI kommt (nft-Kette
+- VXLAN nimmt nur an, was aus `wg0` von der Adresse eines Sondergeräts mit dessen VNI kommt (nft-Kette
   `inet wg-control eingang`); gewöhnliche Zugänge können keine Rahmen einspeisen.
 - Fehlt der Trunk, bleibt Ebene 2 aus; die übrigen Zugänge laufen weiter.
 - Ältere Sondergeräte mit `netze` (je VLAN eine Adresse) werden weiter bedient, bis sie neu angemeldet sind.

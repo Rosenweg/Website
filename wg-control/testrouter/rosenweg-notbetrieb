@@ -6,7 +6,7 @@
 # Uplink, Sperre, Störung), kämen Geräte im WLAN «Rosenweg» an gar nichts mehr heran – auch nicht
 # an die Oberfläche, um einen Uplink einzurichten. Dann:
 #   1. VXLAN ab (nichts aus dem Notbetrieb darf in ein echtes VLAN gelangen),
-#   2. je Brücke br-c<vlan> die Adresse 100.65.<vlan>.1/24; dnsmasq vergibt dort Adressen mit
+#   2. je VLAN br-rw.<vlan> die Adresse 100.65.<vlan>.1/24; dnsmasq vergibt dort Adressen mit
 #      2 Minuten Gültigkeit und nennt router.rosenweg (Vorlage: /etc/rosenweg/dnsmasq.d/).
 # Kommt der Tunnel zurück: zuerst die Adressen weg, dann VXLAN wieder an. Die Geräte holen sich
 # nach Ablauf der kurzen Leases ihre echte Adresse beim Router des VLANs.
@@ -17,9 +17,11 @@ AUS_NACH=200        # Sekunden ohne Handshake (WireGuard erneuert alle ~2 min, n
 TAKT=5
 ZUSTAND=/var/run/rosenweg-notbetrieb
 
-LISTE=/etc/rosenweg/vxlan   # von rosenweg-ap-einrichten: «VNI eigene-Adresse Gegenstelle Port» je Zeile
+LISTE=/etc/rosenweg/vxlan   # von rosenweg-ap-einrichten: «vni <vni> <eigene> <Gegenstelle> <Port>», dann «vlan <n>»
+BRUECKE=br-rw               # VLAN-Brücke; VLAN <n> = br-rw.<n>
+VX=vxrw                     # das eine VXLAN ins Backend, alle VLANs getaggt (Entscheid Stefan 15.12.2026)
 
-vlans() { [ -r "$LISTE" ] && awk '$1 ~ /^[0-9]+$/ {print $1}' "$LISTE"; }
+vlans() { [ -r "$LISTE" ] && awk '$1 == "vlan" && $2 ~ /^[0-9]+$/ {print $2}' "$LISTE"; }
 
 tunnel_alter() {
 	# Sekunden seit dem letzten Handshake; ohne Tunnel oder ohne Handshake sehr gross.
@@ -31,17 +33,17 @@ tunnel_alter() {
 
 an() {
 	logger -t rosenweg-notbetrieb "Tunnel weg: Notbetrieb an"
-	for v in $(vlans); do ip link set "vx$v" down 2>/dev/null; done
+	ip link set "$VX" down 2>/dev/null
 	for v in $(vlans); do
-		[ "$v" -le 254 ] && ip addr replace "100.65.$v.1/24" dev "br-c$v" 2>/dev/null
+		[ "$v" -le 254 ] && ip addr replace "100.65.$v.1/24" dev "$BRUECKE.$v" 2>/dev/null
 	done
 	touch "$ZUSTAND"
 }
 
 aus() {
 	logger -t rosenweg-notbetrieb "Tunnel zurück: Notbetrieb aus"
-	for v in $(vlans); do ip addr del "100.65.$v.1/24" dev "br-c$v" 2>/dev/null; done
-	for v in $(vlans); do ip link set "vx$v" up 2>/dev/null; done
+	for v in $(vlans); do ip addr del "100.65.$v.1/24" dev "$BRUECKE.$v" 2>/dev/null; done
+	ip link set "$VX" up 2>/dev/null
 	rm -f "$ZUSTAND"
 	# Was mit dem Tunnel weggefallen ist, wieder anlegen.
 	# Eigener Prozess (nicht Subshell): die Sperre braucht dessen PID.
@@ -49,11 +51,11 @@ aus() {
 }
 
 vxlan_anlegen() {
-	# Die VXLAN legt dieses Skript selbst im Kernel an, eines nach dem anderen, und hängt sie an
-	# br-c<vlan>. Früher machte das netifd mit je einem vxlan.sh – 17 gleichzeitig liessen den
-	# Router abstürzen (Messung 15.12.2026). Nach «ifup rw» ruft der Hotplug das hier auf, nach
-	# «ifdown rw» löscht vxlan_weg sie wieder; die Firewall-Regel «VXLAN-nie-ueber-Uplink»
-	# (rosenweg-ap-einrichten) hält sie in der Zwischenzeit vom Uplink fern.
+	# Das eine VXLAN ins Backend legt dieses Skript selbst im Kernel an und hängt es getaggt mit allen
+	# VLANs der Liste an br-rw. Früher machte netifd je VLAN ein VXLAN mit je einem vxlan.sh – 17
+	# gleichzeitig liessen den Router abstürzen (Messung 15.12.2026). Nach «ifup rw» ruft der Hotplug
+	# das hier auf, nach «ifdown rw» löscht vxlan_weg es wieder; die Firewall-Regel
+	# «VXLAN-nie-ueber-Uplink» (rosenweg-ap-einrichten) hält es in der Zwischenzeit vom Uplink fern.
 	# Nicht mit «dev rw»: dann liesse der Kernel nur MTU 1330 zu, im Haus gilt 1500 (aussen
 	# fragmentieren, Entscheid Stefan 14.12.2026).
 	# Sperre mit PID: bleibt sie nach einem Abbruch liegen, darf der nächste Lauf trotzdem.
@@ -61,30 +63,35 @@ vxlan_anlegen() {
 	[ -e "$sperre" ] && kill -0 "$(cat "$sperre" 2>/dev/null)" 2>/dev/null && exit 0
 	echo $$ > "$sperre"
 	trap 'rm -f "$sperre"' EXIT INT TERM
-	local vni lokal gegen port
-	# VXLAN, die nicht mehr in der Liste stehen, zuerst weg.
-	local l
+	local wort vni lokal gegen port l v
+	read -r wort vni lokal gegen port < "$LISTE"
+	[ "$wort" = vni ] || exit 0
+	case "$vni$port" in ''|*[!0-9]*) exit 0 ;; esac
+	[ -d "/sys/class/net/$BRUECKE" ] || exit 0
+	ifstatus rw 2>/dev/null | grep -q '"up": true' || exit 0
+	# Andere VXLAN (ältere Aufbauten, vx<vlan>) zuerst weg.
 	for l in $(ip -o link show type vxlan 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1); do
-		case "$l" in vx[0-9]*) grep -q "^${l#vx} " "$LISTE" || ip link del "$l" 2>/dev/null ;; esac
+		[ "$l" = "$VX" ] || ip link del "$l" 2>/dev/null
 	done
-	while read -r vni lokal gegen port; do
-		case "$vni" in ''|*[!0-9]*) continue ;; esac
-		[ -d "/sys/class/net/br-c$vni" ] || continue
-		ifstatus rw 2>/dev/null | grep -q '"up": true' || break
-		ip link show "vx$vni" >/dev/null 2>&1 || \
-			ip link add "vx$vni" type vxlan id "$vni" local "$lokal" remote "$gegen" dstport "$port" || continue
-		ip link set "vx$vni" mtu 1500 master "br-c$vni"
-		# Im Notbetrieb bleiben sie unten; aus() schaltet sie ein, sobald der Tunnel wieder trägt.
-		[ -e "$ZUSTAND" ] || ip link set "vx$vni" up
-	done < "$LISTE"
+	ip link show "$VX" >/dev/null 2>&1 || \
+		ip link add "$VX" type vxlan id "$vni" local "$lokal" remote "$gegen" dstport "$port" || exit 0
+	ip link set "$VX" mtu 1500 master "$BRUECKE"
+	# Nur die VLANs der Liste, getaggt; kein VLAN 1, nichts ungetaggt.
+	bridge vlan del vid 1 dev "$VX" 2>/dev/null
+	for v in $(bridge -j vlan show dev "$VX" 2>/dev/null | grep -o '"vlan":[0-9]*' | cut -d: -f2); do
+		vlans | grep -qx "$v" || bridge vlan del vid "$v" dev "$VX"
+	done
+	for v in $(vlans); do bridge vlan add vid "$v" dev "$VX"; done
+	# Im Notbetrieb bleibt es unten; aus() schaltet es ein, sobald der Tunnel wieder trägt.
+	[ -e "$ZUSTAND" ] || ip link set "$VX" up
 }
 
 vxlan_weg() {
-	# Alle VXLAN vx<zahl> löschen, nicht nur die der aktuellen Liste: nach einem Wechsel in den
-	# Siedlungsbetrieb oder mit weniger VLANs blieben sonst alte an den Brücken hängen.
+	# Jedes VXLAN vx* löschen (auch ältere vx<vlan>), unabhängig von der Liste: nach einem Wechsel in
+	# den Siedlungsbetrieb bliebe sonst eines an der Brücke hängen.
 	local l
 	for l in $(ip -o link show type vxlan 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1); do
-		case "$l" in vx[0-9]*) ip link del "$l" 2>/dev/null ;; esac
+		case "$l" in vx*) ip link del "$l" 2>/dev/null ;; esac
 	done
 }
 
@@ -94,7 +101,7 @@ aufraeumen() {
 	# NUR auf Brücken mit VXLAN: im alten Tunnelaufbau (ohne vx) ist 100.65.<vlan>.1 die echte,
 	# von netifd gesetzte Adresse und muss bleiben (am 14.12.2026 so gelöscht worden).
 	for v in $(vlans); do
-		ip addr del "100.65.$v.1/24" dev "br-c$v" 2>/dev/null
+		ip addr del "100.65.$v.1/24" dev "$BRUECKE.$v" 2>/dev/null
 	done
 	rm -f "$ZUSTAND"
 }
@@ -105,10 +112,10 @@ aufraeumen() {
 [ -n "$(vlans)" ] || exit 0
 
 case "$1" in
-	aufraeumen) aufraeumen; for v in $(vlans); do ip link set "vx$v" up 2>/dev/null; done; exit 0 ;;
+	aufraeumen) aufraeumen; ip link set "$VX" up 2>/dev/null; exit 0 ;;
 	vxlan) vxlan_anlegen; exit 0 ;;
 	# Aufruf aus /etc/hotplug.d/iface: im Notbetrieb jedes VXLAN sofort wieder herunter.
-	hotplug) [ -e "$ZUSTAND" ] && case "$INTERFACE" in vx[0-9]*) ip link set "$INTERFACE" down 2>/dev/null ;; esac; exit 0 ;;
+	hotplug) exit 0 ;;
 esac
 
 aufraeumen
@@ -129,7 +136,7 @@ while :; do
 		if [ "$alter" -lt 150 ]; then aus
 		else
 			# netifd (z. B. nach «ifup rw») kann die VXLAN wieder hochfahren: im Notbetrieb bleiben sie unten.
-			for v in $(vlans); do ip link set "vx$v" down 2>/dev/null; done
+			ip link set "$VX" down 2>/dev/null
 		fi
 	else
 		[ "$alter" -ge "$AUS_NACH" ] && an

@@ -29,6 +29,11 @@ const VXLAN_PORT = 4789;
 const AP_NETZ = '100.65';
 const NOTBETRIEB_DNSMASQ = '/etc/rosenweg/dnsmasq.d';
 const VXLAN_LISTE = '/etc/rosenweg/vxlan';
+// Tunnelbetrieb: alle VLANs getaggt in EINEM VXLAN je Router (Entscheid Stefan 15.12.2026) an der
+// VLAN-Brücke br-rw; das VLAN <n> erscheint als br-rw.<n>. VNI = 100000 + letzte Stelle der
+// Tunnel-Adresse, gleiche Regel in wg-control/server.js (l2Vni).
+const BRUECKE = 'br-rw';
+const VNI_BASIS = 100000;
 // In diesem VLAN holt sich der Router eine eigene Adresse: Oberfläche aus RK-Technik/-Clients.
 const TECHNIK_VLAN = 9;
 // Eigene Routing-Tabelle für die Verwaltungsadresse: Antworten von dort gehen über das VLAN
@@ -113,7 +118,7 @@ function entferne(konfig, pruefer) {
 	for (let name in weg)
 		uci.delete(konfig, name);
 }
-entferne('network', s => match(s['.name'], /^(c|devc|vx)[0-9]+(_6)?$/) || s['.name'] in ['rw', 'rwpeer', 'notfall', 'devnotfall']);
+entferne('network', s => match(s['.name'], /^(c|devc|vx|bvc)[0-9]+(_6)?$/) || s['.name'] in ['rw', 'rwpeer', 'notfall', 'devnotfall', 'devrw', 'rwl2']);
 entferne('dhcp', s => match(s['.name'], /^c[0-9]+$/) || s['.name'] in ['notfall', 'nfdns']);
 entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb', 'rclweb6', 'rclicmp', 'rclicmp6', 'rrwvx', 'rvxwan', 'rrwssh',
 	'znotfall', 'rnfdns', 'rnfdhcp', 'rnfweb', 'rnficmp']);
@@ -162,7 +167,7 @@ if (modus == 'tunnel') {
 	// Technik-VLAN und im Notbetrieb. Über die Link-Local-Adressen der Brücken bleibt alles zu.
 	// Über die Brücken statt über die Netze: firewall4 lädt sonst bei jedem «ifup» eines der
 	// Netze komplett neu – beim Einrichten 17 Mal hintereinander, während hostapd hochfährt.
-	satz('firewall', 'zclients', 'zone', { name: 'clients', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', device: map(netze, n => `br-c${n.vlan}`) });
+	satz('firewall', 'zclients', 'zone', { name: 'clients', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', device: [BRUECKE, ...map(netze, n => `${BRUECKE}.${n.vlan}`)] });
 	satz('firewall', 'rcldns', 'rule', { name: 'Clients-DNS', src: 'clients', dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
 	satz('firewall', 'rcldhcp', 'rule', { name: 'Clients-DHCP', src: 'clients', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
 	satz('firewall', 'rclweb', 'rule', { name: 'Clients-Weboberflaeche', src: 'clients', dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
@@ -179,12 +184,14 @@ if (modus == 'tunnel') {
 	for (let n in netze) {
 		if (n.vlan > 254) continue;
 		push(notbetrieb, `dhcp-range=set:nb${n.vlan},${AP_NETZ}.${n.vlan}.20,${AP_NETZ}.${n.vlan}.120,255.255.255.0,2m`);
-		push(notbetrieb, `interface-name=router.rosenweg,br-c${n.vlan}`);
+		push(notbetrieb, `interface-name=router.rosenweg,${BRUECKE}.${n.vlan}`);
 	}
 	// VXLAN-Liste für rosenweg-notbetrieb: «VNI eigene-Adresse Gegenstelle Port» je Zeile. VNI = VLAN,
 	// MTU 1500 wie im Haus; was nicht in den Tunnel passt, zerlegt der Kernel aussen (Entscheid
 	// Stefan 14.12.2026).
-	let vxlan = map(netze, n => `${n.vlan} ${n.tunnel_ip} ${VXLAN_GEGENSTELLE} ${VXLAN_PORT}`);
+	// Erste Zeile «vni <vni> <eigene-Adresse> <Gegenstelle> <Port>», dann je VLAN «vlan <n>».
+	let eigene = adressen[0], letzte = +split(eigene, '.')[3];
+	let vxlan = [`vni ${VNI_BASIS + letzte} ${eigene} ${VXLAN_GEGENSTELLE} ${VXLAN_PORT}`, ...map(netze, n => `vlan ${n.vlan}`)];
 	if (!ziel)
 		writefile(VXLAN_LISTE, join('\n', vxlan) + '\n');
 	if (!ziel) {
@@ -192,31 +199,33 @@ if (modus == 'tunnel') {
 		writefile(`${NOTBETRIEB_DNSMASQ}/notbetrieb.conf`, join('\n', notbetrieb) + '\n');
 	}
 
+	// Die VLAN-Brücke; das VXLAN legt rosenweg-notbetrieb nach jedem «ifup rw» selbst im Kernel an
+	// (nicht netifd: 17 netifd-VXLAN liessen den TL-WR902AC beim Tunnelstart abstürzen, Messung
+	// 15.12.2026). Fällt der Tunnel weg, löscht der Hotplug es – im Notbetrieb gelangt so nichts in
+	// ein echtes VLAN. Die WLAN-VLANs hängt netifd ungetaggt in ihr VLAN (wifi-vlan, network_vlan).
+	satz('network', 'devrw', 'device', { name: BRUECKE, type: 'bridge', vlan_filtering: 1, bridge_empty: 1 });
+	satz('network', 'rwl2', 'interface', { device: BRUECKE, proto: 'none' });
 	for (let n in netze) {
-		let c = `c${n.vlan}`;
-		// Die VXLAN selbst legt rosenweg-notbetrieb nach jedem «ifup rw» direkt im Kernel an (Liste
-		// unten), nicht netifd: 17 netifd-VXLAN mit je einem vxlan.sh liessen den TL-WR902AC
-		// (64 MB) beim Tunnelstart abstürzen (Messung 15.12.2026). Fällt der Tunnel weg, löscht der
-		// Hotplug sie – im Notbetrieb gelangt so nichts in ein echtes VLAN.
-		satz('network', `dev${c}`, 'device', { name: `br-${c}`, type: 'bridge', bridge_empty: 1 });
+		let c = `c${n.vlan}`, dev = `${BRUECKE}.${n.vlan}`;
+		satz('network', `bvc${n.vlan}`, 'bridge-vlan', { device: BRUECKE, vlan: n.vlan });
 		let vw = v.verwaltung;
 		if (n.vlan == TECHNIK_VLAN && vw?.vlan == TECHNIK_VLAN && match(vw.adresse ?? '', /^100\.64\.9\.[0-9]+\/24$/)) {
 			// Feste Verwaltungsadresse aus der Vorgabe (<name>.ap.rosenweg4303.ch). Eigene Tabelle:
 			// der Weg ins Internet und die Namen bleiben beim Uplink.
-			let werte = { device: `br-${c}`, proto: 'static', ipaddr: vw.adresse, gateway: vw.gateway,
+			let werte = { device: dev, proto: 'static', ipaddr: vw.adresse, gateway: vw.gateway,
 				ip4table: VERWALTUNG_TABELLE, ip6table: VERWALTUNG_TABELLE, defaultroute: 0, peerdns: 0 };
 			if (match(vw.adresse6 ?? '', /^[0-9a-f:]+\/64$/))
 				werte.ip6addr = vw.adresse6;
 			satz('network', c, 'interface', werte);
 			// IPv6-Weg (Router-Anzeige des VLANs) in dieselbe Tabelle; keine eigene Adresse per DHCPv6.
-			satz('network', `${c}_6`, 'interface', { device: `br-${c}`, proto: 'dhcpv6', reqaddress: 'none', reqprefix: 'no',
+			satz('network', `${c}_6`, 'interface', { device: dev, proto: 'dhcpv6', reqaddress: 'none', reqprefix: 'no',
 				ip6table: VERWALTUNG_TABELLE, peerdns: 0, delegate: 0 });
 		}
 		else if (n.vlan == TECHNIK_VLAN)
 			// Ohne feste Adresse (ältere Vorgabe): Adresse vom Router des VLANs.
-			satz('network', c, 'interface', { device: `br-${c}`, proto: 'dhcp', hostname: 'rosenweg-testrouter', defaultroute: 0, peerdns: 0, delegate: 0 });
+			satz('network', c, 'interface', { device: dev, proto: 'dhcp', hostname: 'rosenweg-testrouter', defaultroute: 0, peerdns: 0, delegate: 0 });
 		else
-			satz('network', c, 'interface', { device: `br-${c}`, proto: 'none' });
+			satz('network', c, 'interface', { device: dev, proto: 'none' });
 	}
 }
 else {
@@ -268,7 +277,9 @@ for (let f in funk) {
 	satz('wireless', kurz, 'wifi-iface', { device: f.name, mode: 'ap', ssid, encryption: 'psk2', dynamic_vlan: 1, isolate: 0,
 		disabled: readfile('/etc/rosenweg/funk-aus') != null ? 1 : 0 });
 	for (let n in netze)
-		satz('wireless', `${kurz}v${n.vlan}`, 'wifi-vlan', { iface: kurz, name: `c${n.vlan}`, vid: n.vlan, network: `c${n.vlan}` });
+		satz('wireless', `${kurz}v${n.vlan}`, 'wifi-vlan', modus == 'tunnel'
+			? { iface: kurz, name: `c${n.vlan}`, vid: n.vlan, network: 'rwl2', network_vlan: [`${n.vlan}:u*`] }
+			: { iface: kurz, name: `c${n.vlan}`, vid: n.vlan, network: `c${n.vlan}` });
 	let i = 0;
 	for (let p in ppsk)
 		satz('wireless', `${kurz}s${i++}`, 'wifi-station', { iface: kurz, mac: ['00:00:00:00:00:00'], vid: p.vlan, key: p.passwort });
