@@ -122,7 +122,11 @@ Das Abbild baut der Workflow `.github/workflows/testrouter-abbild.yml` bei jeder
 3. **Nur beim ersten Mal** (das alte Abbild kennt die Behalten-Liste noch nicht): die Zeilen aus
    `/lib/upgrade/keep.d/rosenweg` (siehe `abbild-bauen.sh`) vorher in `/etc/sysupgrade.conf` eintragen, sonst
    gehen `/etc/rosenweg/vorgabe.json` und `/root/sicherung` verloren.
-4. Datei nach `/tmp` kopieren, dort noch einmal `sha256sum`, dann `sysupgrade -T` (Probe) und `sysupgrade`.
+4. **Vorher die WLAN-Sender aus** (`uci set wireless.rw2.disabled=1; uci set wireless.rw5.disabled=1; uci commit wireless;
+   wifi reload`, der Uplink bleibt), sonst reicht der Arbeitsspeicher für die Datei in `/tmp` nicht und das Gerät hängt
+   (15.12.2026 so geschehen). Dann Datei nach `/tmp` kopieren, dort noch einmal `sha256sum`, `sysupgrade -T` (Probe),
+   die beiden `disabled` wieder auf `0` setzen und `uci commit wireless` **ohne** `wifi reload`, dann `sysupgrade`.
+   Das Autoupdate macht es genauso (`funk_pause` in `rosenweg-anmelden`).
 5. Nach dem Neustart 3–5 Minuten warten; `cat /etc/rosenweg-abbild` nennt die Kennung des Release.
 
 Startet das Gerät danach nicht mehr, bleibt nur eine Wiederherstellung von Hand über das Kabel (bei TP-Link üblicherweise
