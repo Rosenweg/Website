@@ -42,7 +42,15 @@ const SQL_TECHNIK = `
      AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(
                    CASE WHEN jsonb_typeof(u.groups_json::jsonb) = 'array' THEN u.groups_json::jsonb ELSE '[]'::jsonb END) g
                   WHERE LOWER(g) = 'technik')
-     AND ${wohntSql('k', 'w')}`;
+     AND ${wohntSql('k', 'w')}
+     -- strenger als wohntSql, weil es um Admin-Zugriff geht: Eigentuemer nur bei
+     -- ausdruecklich bewohnt_von = 'eigentuemer' UND ohne aktuellen Mieter/Bewohner.
+     AND (k.rolle <> 'eigentuemer'
+          OR (w.bewohnt_von = 'eigentuemer'
+              AND NOT EXISTS (SELECT 1 FROM wohnungen_kontakte m
+                               WHERE m.wohnung_id = k.wohnung_id AND m.id <> k.id
+                                 AND m.rolle IN ('mieter', 'bewohner')
+                                 AND m.archiviert_am IS NULL AND m.deleted_at IS NULL)))`;
 
 const istV4 = (a) => net.isIPv4(String(a || ''));
 // Nur globale IPv6 (2000::/3): link-local und ULA haben in Firewall-Gruppen nichts verloren.

@@ -29,7 +29,8 @@ test('SQL: nur aktive Konten, exakte Gruppe, keine archivierten Kontakte, keine 
   assert.doesNotMatch(t.SQL_TECHNIK, /'verwalter'/);
   assert.match(t.SQL_TECHNIK, /k\.deleted_at IS NULL/);
   assert.match(t.SQL_TECHNIK, /w\.deleted_at IS NULL/);
-  assert.match(t.SQL_TECHNIK, /bewohnt_von/);
+  assert.match(t.SQL_TECHNIK, /w\.bewohnt_von = 'eigentuemer'/);
+  assert.match(t.SQL_TECHNIK, /m\.deleted_at IS NULL/);
 });
 
 test('Schrumpf-Schutz', () => {
