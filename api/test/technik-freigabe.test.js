@@ -4,20 +4,22 @@ const assert = require('node:assert/strict');
 const t = require('../lib/technik-freigabe');
 
 const zeilen = [
-  { fix: null, ip: '100.64.99.91', mac: 'E4:38:83:23:25:6F', praefix6: null },
-  { fix: null, ip: '100.64.99.99', mac: 'aa:bb:cc:00:00:01', praefix6: null },
+  { fix: null, ip: '100.64.99.91', mac: 'E4:38:83:23:25:6F', vlan: 99, praefix6: null },
+  { fix: null, ip: '100.64.99.99', mac: 'aa:bb:cc:00:00:01', vlan: 99, praefix6: null },
+  { fix: null, ip: '100.64.99.97', mac: 'aa:bb:cc:00:00:02', vlan: 99, praefix6: null },
   { fix: '100.64.139.100', ip: null, mac: null, praefix6: '2a02:16a:1400:f200::/60' },
   { fix: '100.64.139.100', ip: null, mac: null, praefix6: '2a02:16a:1400:f200::/60' },
 ];
 const clients = [
-  { mac: 'e4:38:83:23:25:6f', ip: '100.64.99.91', ipv6_addresses: ['2a02:16a:1400:15:e638:83ff:fe23:256f', 'fe80::1', 'fd00::5'] },
-  { mac: '11:22:33:44:55:66', ip: '100.64.99.50', ipv6_addresses: ['2a02:16a:1400:15::99'] },   // fremdes Gerät
-  { mac: 'aa:bb:cc:00:00:01', ip: '100.64.99.98', ipv6_addresses: ['2a02:16a:1400:15::66'] },    // reservierte MAC, andere IPv4: zählt
+  { mac: 'e4:38:83:23:25:6f', ip: '100.64.99.91', vlan: 99, ipv6_addresses: ['2a02:16a:1400:15:e638:83ff:fe23:256f', 'fe80::1', 'fd00::5'] },
+  { mac: '11:22:33:44:55:66', ip: '100.64.99.50', vlan: 99, ipv6_addresses: ['2a02:16a:1400:15::99'] },   // fremdes Gerät
+  { mac: 'aa:bb:cc:00:00:01', ip: '100.64.99.98', vlan: 99, ipv6_addresses: ['2a02:16a:1400:15::66'] },  // reservierte MAC, andere IPv4: zählt
+  { mac: 'aa:bb:cc:00:00:02', ip: '100.64.12.7', vlan: 12, ipv6_addresses: ['2a02:16a:1400:17::77'] },   // reservierte MAC in fremdem Haus: zählt nicht
 ];
 
-test('Soll-Adressen: IPv4 aus Reservierung + fester IP, IPv6 global über die reservierte MAC (ohne IPv4-Pflicht)', () => {
+test('Soll-Adressen: IPv4 aus Reservierung + fester IP, IPv6 global über die reservierte MAC (ohne IPv4-Pflicht, nur im VLAN des Anschlusses)', () => {
   const s = t.sollAdressen(zeilen, clients);
-  assert.deepEqual(s.v4, ['100.64.139.100', '100.64.99.91', '100.64.99.99']);
+  assert.deepEqual(s.v4, ['100.64.139.100', '100.64.99.91', '100.64.99.97', '100.64.99.99']);
   assert.deepEqual(s.v6, ['2a02:16a:1400:15::66', '2a02:16a:1400:15:e638:83ff:fe23:256f', '2a02:16a:1400:f200::/60']);
 });
 

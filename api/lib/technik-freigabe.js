@@ -30,7 +30,7 @@ const GRUPPE_V6 = 'Technik IPv6';
 // Eigentuemer nur bei bewohnt_von = eigentuemer; Verwalter nie. Geloeschte Wohnungen
 // und Kontakte (deleted_at) zaehlen nicht.
 const SQL_TECHNIK = `
-  SELECT DISTINCT host(s.fixed_ip) AS fix, host(a.ip) AS ip, LOWER(a.mac) AS mac, x.praefix::text AS praefix6
+  SELECT DISTINCT host(s.fixed_ip) AS fix, host(a.ip) AS ip, LOWER(a.mac) AS mac, s.vlan, x.praefix::text AS praefix6
     FROM users u
     JOIN personen p ON LOWER(p.email) = LOWER(u.email)
     JOIN wohnungen_kontakte k ON k.person_id = p.id AND k.deleted_at IS NULL
@@ -64,11 +64,11 @@ const sortiert = (liste) => [...new Set(liste)].sort();
 function sollAdressen(zeilen, clients = []) {
   const v4 = [];
   const v6 = [];
-  const macs = new Set();
+  const macVlan = new Map();   // reservierte MAC -> VLAN ihres Anschlusses
   for (const z of zeilen || []) {
     if (istV4(z.fix)) v4.push(z.fix);
     if (istV4(z.ip)) v4.push(z.ip);
-    if (z.mac) macs.add(String(z.mac).toLowerCase());
+    if (z.mac && Number.isInteger(Number(z.vlan)) && z.vlan !== null) macVlan.set(String(z.mac).toLowerCase(), Number(z.vlan));
     if (z.praefix6 && istGlobalV6(z.praefix6)) v6.push(z.praefix6);
   }
   for (const c of clients || []) {
@@ -76,8 +76,11 @@ function sollAdressen(zeilen, clients = []) {
     // schuetzt nicht, denn die Reservierung vergibt die IPv4 selbst nach MAC (wer die
     // MAC faelscht, bekommt sie per DHCP mit). Sie sperrte nur IPv6-only-Geraete und
     // Geraete mit abweichender IPv4 aus. Hinter dem MikroTik r9-wohnungen sieht UniFi
-    // keinen Anschluss-Port, eine Port-Bindung ist darum nicht pruefbar.
-    if (!c || !macs.has(String(c.mac || '').toLowerCase())) continue;
+    // keinen Anschluss-Port, eine Port-Bindung ist darum nicht pruefbar. Gebunden wird
+    // stattdessen an das VLAN des Anschlusses: eine gefaelschte MAC in einem anderen
+    // Haus/Netz zaehlt nicht. Anschluss ohne VLAN -> keine IPv6 aus der UniFi-Sicht.
+    const vlan = c && macVlan.get(String(c.mac || '').toLowerCase());
+    if (vlan === undefined || Number(c.vlan) !== vlan) continue;
     for (const a of c.ipv6_addresses || []) if (istGlobalV6(a)) v6.push(String(a).toLowerCase());
   }
   return { v4: sortiert(v4), v6: sortiert(v6) };
