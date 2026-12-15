@@ -62,6 +62,11 @@ vxlan_anlegen() {
 	echo $$ > "$sperre"
 	trap 'rm -f "$sperre"' EXIT INT TERM
 	local vni lokal gegen port
+	# VXLAN, die nicht mehr in der Liste stehen, zuerst weg.
+	local l
+	for l in $(ip -o link show type vxlan 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1); do
+		case "$l" in vx[0-9]*) grep -q "^${l#vx} " "$LISTE" || ip link del "$l" 2>/dev/null ;; esac
+	done
 	while read -r vni lokal gegen port; do
 		case "$vni" in ''|*[!0-9]*) continue ;; esac
 		[ -d "/sys/class/net/br-c$vni" ] || continue
@@ -75,8 +80,12 @@ vxlan_anlegen() {
 }
 
 vxlan_weg() {
-	local v
-	for v in $(vlans); do ip link del "vx$v" 2>/dev/null; done
+	# Alle VXLAN vx<zahl> löschen, nicht nur die der aktuellen Liste: nach einem Wechsel in den
+	# Siedlungsbetrieb oder mit weniger VLANs blieben sonst alte an den Brücken hängen.
+	local l
+	for l in $(ip -o link show type vxlan 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1); do
+		case "$l" in vx[0-9]*) ip link del "$l" 2>/dev/null ;; esac
+	done
 }
 
 aufraeumen() {
@@ -90,13 +99,14 @@ aufraeumen() {
 	rm -f "$ZUSTAND"
 }
 
+# Aufräumen geht immer, auch mit leerer Liste (Wechsel in den Siedlungsbetrieb).
+[ "$1" = vxlan_weg ] && { vxlan_weg; exit 0; }
 # Ohne VXLAN (alter Tunnelaufbau, Siedlung) gibt es nichts zu tun – und nichts anzufassen.
 [ -n "$(vlans)" ] || exit 0
 
 case "$1" in
 	aufraeumen) aufraeumen; for v in $(vlans); do ip link set "vx$v" up 2>/dev/null; done; exit 0 ;;
 	vxlan) vxlan_anlegen; exit 0 ;;
-	vxlan_weg) vxlan_weg; exit 0 ;;
 	# Aufruf aus /etc/hotplug.d/iface: im Notbetrieb jedes VXLAN sofort wieder herunter.
 	hotplug) [ -e "$ZUSTAND" ] && case "$INTERFACE" in vx[0-9]*) ip link set "$INTERFACE" down 2>/dev/null ;; esac; exit 0 ;;
 esac
