@@ -38,6 +38,9 @@ stand() {
 }
 
 ende() {
+	# Abgebrochen mitten in einer Update-Pause: WLAN wieder an – ausser sysupgrade läuft schon
+	# (dann übernimmt das neue Abbild den gespeicherten Stand).
+	[ -n "$SYSUPGRADE_LAEUFT" ] || funk_zurueck
 	rm -rf "$TMP" "$SPERRE"
 }
 
@@ -48,6 +51,8 @@ sperren() {
 		rm -rf "$SPERRE"; mkdir "$SPERRE" || return 1
 	fi
 	mkdir -p "$TMP" "$ORDNER"
+	# Übrig aus einem abgebrochenen Lauf oder einem Absturz während der Update-Pause: WLAN wieder an.
+	[ -e $FUNK_PAUSE ] && funk_zurueck
 	trap ende EXIT
 	trap 'exit 1' INT TERM
 }
@@ -60,7 +65,7 @@ bssids() {
 
 # WLAN-Sender «Rosenweg» (rw2/rw5) für ein Update aus- und wieder einschalten. War das WLAN schon aus
 # (/etc/rosenweg/funk-aus, wlanschutz oder Oberfläche), bleibt es so.
-FUNK_PAUSE=/tmp/rosenweg-funk-pause
+FUNK_PAUSE=/etc/rosenweg/funk-pause	# im Flash: übersteht auch einen Absturz während der Pause
 funk_pause() {
 	[ -e /etc/rosenweg/funk-aus ] && return 0
 	local i
@@ -71,6 +76,8 @@ funk_pause() {
 }
 funk_merken() {
 	[ -e $FUNK_PAUSE ] || return 0
+	# Hat inzwischen jemand das WLAN bewusst ausgeschaltet (Oberfläche, wlanschutz), bleibt es aus.
+	[ -e /etc/rosenweg/funk-aus ] && return 0
 	local i
 	for i in rw2 rw5 rw6; do uci -q get wireless.$i >/dev/null && uci set wireless.$i.disabled=0; done
 	uci commit wireless
@@ -196,8 +203,10 @@ abbild_pruefen() {
 	# Das neue Abbild übernimmt die Einstellungen: dort soll «Rosenweg» wieder senden (nur gespeichert,
 	# nicht geladen – sonst bräuchte das WLAN jetzt wieder den Speicher).
 	funk_merken
+	SYSUPGRADE_LAEUFT=1
 	sync
 	sysupgrade /tmp/fw.bin
+	SYSUPGRADE_LAEUFT=
 	# Hierher kommt der Ablauf nur, wenn sysupgrade nicht gestartet ist.
 	logger -t rosenweg "Update auf $kennung: sysupgrade ist nicht gestartet"
 	funk_zurueck
