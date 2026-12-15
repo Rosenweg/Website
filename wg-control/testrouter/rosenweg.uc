@@ -6,7 +6,7 @@
 
 'use strict';
 
-import { popen, readfile, writefile, stat } from 'fs';
+import { popen, readfile, writefile, stat, unlink } from 'fs';
 import { cursor } from 'uci';
 
 const TUNNEL = 'rw';
@@ -145,7 +145,8 @@ function funk(uci, ifs) {
 		push(aus, {
 			radio,
 			band: uci.get('wireless', radio, 'band') == '2g' ? '2.4' : '5',
-			aus: uci.get('wireless', radio, 'disabled') == '1',
+			aus: uci.get('wireless', radio, 'disabled') == '1'
+				|| uci.get('wireless', uci.get('wireless', radio, 'band') == '2g' ? 'rw2' : 'rw5', 'disabled') == '1',
 			laeuft: !!ap?.kanal,
 			kanal: ap?.kanal ?? null,
 			ssid: ap?.ssid ?? null
@@ -368,13 +369,30 @@ const methods = {
 	funk_schalten: {
 		args: { ein: true },
 		call: function(req) {
-			let uci = cursor(), ein = !!req.args?.ein;
+			// Nur die eigenen AP-Schnittstellen (rw2/rw5/rw6), nie die Funkmodule: auf ihnen hängt auch
+			// der WLAN-Uplink, und mit ihm Tunnel, Abgleich und Fernwartung.
+			let uci = cursor(), ein = !!req.args?.ein, ifs = [];
+			uci.foreach('wireless', 'wifi-iface', s => { if (match(s['.name'], /^rw[0-9]+$/)) push(ifs, s['.name']); });
 			for (let r in ['radio0', 'radio1'])
-				uci.set('wireless', r, 'disabled', ein ? '0' : '1');
+				uci.set('wireless', r, 'disabled', '0');
+			if (!ein) {
+				for (let i in ifs) uci.set('wireless', i, 'disabled', '1');
+				uci.commit('wireless');
+				writefile('/etc/rosenweg/funk-aus', '');
+				spaeter('/sbin/wifi reload');
+				return { ok: true };
+			}
+			// Einschalten gestaffelt: erst 5 GHz, nach 40 s und nur mit genug Speicher 2,4 GHz. Beide
+			// Funkmodule mit allen VLANs auf einmal hochzufahren, hat das Gerät am 15.12.2026 umgeworfen.
+			let erst = filter(ifs, i => i != 'rw2'), dann = filter(ifs, i => i == 'rw2');
+			for (let i in erst) uci.set('wireless', i, 'disabled', '0');
 			uci.commit('wireless');
-			if (ein)
-				writefile('/etc/wlan-probe', '');
-			spaeter(ein ? '/sbin/wifi up; sleep 90; rm -f /etc/wlan-probe' : '/sbin/wifi down');
+			unlink('/etc/rosenweg/funk-aus');
+			writefile('/etc/wlan-probe', '');
+			let zweit = join('; ', map(dann, i => `uci set wireless.${i}.disabled=0`));
+			spaeter('/sbin/wifi reload; sleep 40; '
+				+ (length(dann) ? `[ "$(awk '/MemAvailable/ {print $2}' /proc/meminfo)" -gt 6000 ] && { ${zweit}; uci commit wireless; /sbin/wifi reload; }; ` : '')
+				+ 'sleep 90; rm -f /etc/wlan-probe');
 			return { ok: true };
 		}
 	},

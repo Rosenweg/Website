@@ -1,10 +1,29 @@
 #!/bin/sh /etc/rc.common
-# Nach einem Absturz waehrend eines WLAN-Versuchs: Funk beim naechsten Start aus.
+# Nach einem Absturz waehrend eines WLAN-Versuchs (/etc/wlan-probe) oder nach drei Starts in Folge,
+# die keine 10 Minuten liefen (Neustart-Schleife): WLAN «Rosenweg» beim naechsten Start aus.
+#
+# Seit 15.12.2026 nur die eigenen AP-Schnittstellen (rw2/rw5/rw6), nicht die Funkmodule: auf ihnen
+# haengt auch der WLAN-Uplink (wwan), und ohne ihn waeren Tunnel, Abgleich und Fernwartung weg.
+# Merker /etc/rosenweg/funk-aus: Oberflaeche zeigt «ausgeschaltet», Einrichten schaltet nicht still ein.
+# Den Zaehler /etc/rosenweg/starts setzt rosenweg-stats nach 10 Minuten Laufzeit auf 0.
 START=18
+ZAEHLER=/etc/rosenweg/starts
 boot() {
-	[ -f /etc/wlan-probe ] || return 0
+	n=0
+	if [ -d /etc/rosenweg ]; then
+		n=$(( $(cat $ZAEHLER 2>/dev/null || echo 0) + 1 ))
+		echo $n > $ZAEHLER
+	fi
+	[ -f /etc/wlan-probe ] || [ $n -ge 3 ] || return 0
 	rm -f /etc/wlan-probe
-	uci set wireless.radio0.disabled=1
-	uci set wireless.radio1.disabled=1
+	ifs=$(uci -q show wireless | sed -n 's/^wireless\.\(rw[0-9]*\)=wifi-iface$/\1/p')
+	if [ -n "$ifs" ]; then
+		for s in $ifs; do uci set wireless.$s.disabled=1; done
+	else
+		# Aelterer Aufbau ohne rw-Schnittstellen: wie frueher die Funkmodule.
+		uci set wireless.radio0.disabled=1
+		uci set wireless.radio1.disabled=1
+	fi
 	uci commit wireless
+	[ -d /etc/rosenweg ] && { touch /etc/rosenweg/funk-aus; echo 0 > $ZAEHLER; }
 }

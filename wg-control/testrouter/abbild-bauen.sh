@@ -51,17 +51,29 @@ lege 0644 logo-technik.png       www/rosenweg/logo-technik.png
 lege 0644 start.html             www/index.html
 lege 0755 umleitung.cgi          www/cgi-bin/umleitung
 
+# IP-Reassemblierung begrenzen: VXLAN (MTU 1500) im Tunnel (1380) kommt zerlegt an; der Kernel hielte
+# dafür sonst bis 4 MB fest – bei rund 10 MB freiem Speicher zu viel.
+install -d "$DATEIEN/etc/sysctl.d"
+cat > "$DATEIEN/etc/sysctl.d/90-rosenweg.conf" <<'EOF'
+net.ipv4.ipfrag_high_thresh = 524288
+net.ipv4.ipfrag_low_thresh = 393216
+net.ipv6.ip6frag_high_thresh = 524288
+net.ipv6.ip6frag_low_thresh = 393216
+EOF
+
 # Beim ersten Start: Dienste einschalten und uhttpd wie einspielen.sh einstellen.
 install -d "$DATEIEN/etc/uci-defaults"
 cat > "$DATEIEN/etc/uci-defaults/90-rosenweg" <<'EOF'
 /etc/init.d/rosenweg-stats enable
 /etc/init.d/wlanschutz enable
 /etc/init.d/rosenweg-notbetrieb enable
-# Fernwartung durch Claude (Entscheid Stefan 15.12.2026): Schlüssel ergänzen, wenn er fehlt. Vorhandene
-# Schlüssel bleiben unberührt; keep.d behält die Datei über spätere Updates.
-grep -qF 'claude@rosenweg testrouter' /etc/dropbear/authorized_keys 2>/dev/null \
+# Fernwartung durch Claude (Entscheid Stefan 15.12.2026): Schlüssel EINMAL ergänzen. Der Merker in
+# /etc/rosenweg (keep.d) verhindert, dass ein später von Hand entfernter Schlüssel mit dem nächsten
+# Abbild zurückkommt. Vorhandene Schlüssel bleiben unberührt.
+[ -e /etc/rosenweg/claude-schluessel ] || grep -qF 'claude@rosenweg testrouter' /etc/dropbear/authorized_keys 2>/dev/null \
   || echo 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDKwn225VZpsSpkkjHfalLxIX3ol/lj3BXsal08d1Q85HsyYr3fnFPbXTR8m4F5jnks9NUP0KlvdQqNdPvIYj0K/VXDYG3T0hYGx7DLGbRoQg69swnI5Wr9ye8pBHgoINAp5LenCOAUfWP1IXImko8NS70QNWGsYr5vud+NL+p+7fNjdzjPV7bJEWGW4CzExOM+zjhIZ1G1iHTnA+m54ja6ya0jv7RZT9akWeSCcOEWAqKUDJs24u05oYRT5cxjY1L+HrxKcHSBAtJ3/CJD7SJiGq4yuHIUtAhOIpk82oZtdATuaOKcSINt8I8qZYJSDyeer0Ye7FLqXBwJfLhzoLFmphQ+igYohsZ2aE4wYJAVJmwQSnRXDERvaqPlfpRBsYbYKLUp3wwBC/PE6N+66yKj7b5tnBBcOCNV5gj7StqDA5NPucElhxA7At8HgO6ZIQsgZ6oVbE0qDL/JvcBY+XWiDIptDADg7lxMBEKqfdOxZOM9hXbnezvV7BUwMpK8+Aqve00aAoEQox55J3wlVlbodLpGv91jMuiXf21ylq4e+Lf/Pwk//ecFRWjYkgxkabAxML0Vi62Y1H3gb+bKIpeGBMUXUjXbkxegVOuJLSIZjWV3eZ95U+nACsYI3SxBGoWx88W1om7RybGOFmjkPq2HPt5uUjVWCrg/Q83RelAP9Q== claude@rosenweg testrouter' >> /etc/dropbear/authorized_keys
-chmod 600 /etc/dropbear/authorized_keys
+mkdir -p /etc/rosenweg && touch /etc/rosenweg/claude-schluessel
+chmod 600 /etc/dropbear/authorized_keys 2>/dev/null
 # Namensdienst über die Uplinks (siehe rosenweg-ap-einrichten): peerdns=0 aus dem alten Aufbau entfernen.
 for u in wan wan6 wwan; do
   [ "$(uci -q get network.$u.peerdns)" = 0 ] && uci -q delete network.$u.peerdns

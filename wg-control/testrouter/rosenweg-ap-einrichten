@@ -83,9 +83,17 @@ for (let p in (v.ppsk ?? [])) {
 if (!length(ppsk))
 	abbruch('Die Vorgabe enthält kein Passwort für eines der Netze.');
 
+// Nur VLANs, in die ein Gerät überhaupt kommt (eines der Passwörter), dazu das Technik-VLAN für die
+// Verwaltung. Jedes weitere VLAN kostete je Funkmodul eine Schnittstelle, dazu VXLAN und Brücke –
+// bei 64 MB Speicher zu viel (Absturz 15.12.2026).
+let mit_passwort = {};
+for (let p in ppsk)
+	mit_passwort[p.vlan] = true;
+netze = filter(netze, n => mit_passwort[n.vlan] || n.vlan == TECHNIK_VLAN);
+
 const t = v.tunnel ?? {};
 if (modus == 'tunnel') {
-	for (let feld in ['server_schluessel', 'endpunkt', 'port', 'dns'])
+	for (let feld in ['server_schluessel', 'endpunkt', 'port'])
 		if (!t[feld])
 			abbruch(`Tunnel: Feld «${feld}» fehlt.`);
 	if (!t.schluessel && !t.schluessel_datei)
@@ -126,10 +134,15 @@ if (modus == 'tunnel') {
 		proto: 'wireguard', private_key: schluessel, mtu: t.mtu ?? 1380,
 		addresses: map(adressen, a => `${a}/32`)
 	});
+	// Ohne erlaubte Adressen (wg-control nennt 0.0.0.0/0, die API filtert das weg) stünde der Tunnel,
+	// trüge aber nichts – und der Notbetrieb hielte ihn für gesund. Die Gegenstelle muss drin sein.
+	let erlaubt = (type(t.erlaubt) == 'array' && length(t.erlaubt)) ? map(t.erlaubt, e => e) : ['100.64.0.0/16'];
+	if (!length(filter(erlaubt, e => e == '0.0.0.0/0' || match(e, /^192\.168\.2\./))))
+		push(erlaubt, `${VXLAN_GEGENSTELLE}/32`);
 	let gegen = {
 		public_key: t.server_schluessel, endpoint_host: t.endpunkt, endpoint_port: t.port,
 		persistent_keepalive: 25, route_allowed_ips: 1,
-		allowed_ips: t.erlaubt ?? ['100.64.0.0/16']
+		allowed_ips: erlaubt
 	};
 	if (t.vorab_schluessel)
 		gegen.preshared_key = t.vorab_schluessel;
@@ -143,7 +156,9 @@ if (modus == 'tunnel') {
 	// Eingehend in den Router aus den WLAN-Netzen (gebrückter Verkehr läuft hier nicht durch): nur
 	// Namensdienst, DHCP und Oberfläche, nur IPv4 – eine IPv4-Adresse hat der Router nur im
 	// Technik-VLAN und im Notbetrieb. Über die Link-Local-Adressen der Brücken bleibt alles zu.
-	satz('firewall', 'zclients', 'zone', { name: 'clients', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: map(netze, n => `c${n.vlan}`) });
+	// Über die Brücken statt über die Netze: firewall4 lädt sonst bei jedem «ifup» eines der
+	// Netze komplett neu – beim Einrichten 17 Mal hintereinander, während hostapd hochfährt.
+	satz('firewall', 'zclients', 'zone', { name: 'clients', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', device: map(netze, n => `br-c${n.vlan}`) });
 	satz('firewall', 'rcldns', 'rule', { name: 'Clients-DNS', src: 'clients', dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
 	satz('firewall', 'rcldhcp', 'rule', { name: 'Clients-DHCP', src: 'clients', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
 	satz('firewall', 'rclweb', 'rule', { name: 'Clients-Weboberflaeche', src: 'clients', dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
@@ -236,7 +251,10 @@ for (let f in funk) {
 	uci.set('wireless', f.name, 'country', v.land ?? 'CH');
 	uci.set('wireless', f.name, 'disabled', '0');
 	// Kein eigenes «ifname»: damit legt OpenWrt 25.12 die Schnittstelle nicht an.
-	satz('wireless', kurz, 'wifi-iface', { device: f.name, mode: 'ap', ssid, encryption: 'psk2', dynamic_vlan: 1, isolate: 0 });
+	// Hat wlanschutz oder die Oberfläche das WLAN ausgeschaltet (/etc/rosenweg/funk-aus), bleibt es aus:
+	// ein Abgleich soll es nicht still wieder einschalten (und dieselbe Last erneut anwerfen).
+	satz('wireless', kurz, 'wifi-iface', { device: f.name, mode: 'ap', ssid, encryption: 'psk2', dynamic_vlan: 1, isolate: 0,
+		disabled: readfile('/etc/rosenweg/funk-aus') != null ? 1 : 0 });
 	for (let n in netze)
 		satz('wireless', `${kurz}v${n.vlan}`, 'wifi-vlan', { iface: kurz, name: `c${n.vlan}`, vid: n.vlan, network: `c${n.vlan}` });
 	let i = 0;

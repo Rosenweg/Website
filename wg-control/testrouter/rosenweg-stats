@@ -14,6 +14,7 @@
 # 5. Absturzspur (15.12.2026): Solange eine riskante Umstellung läuft (/etc/wlan-probe) oder der Speicher
 #    sehr knapp ist (< 4 MB, dann höchstens minütlich), alle 15 Sekunden den Zustand nach /etc/rosenweg/spur schreiben (Flash, übersteht den
 #    Absturz). Beim Start wandert die Spur des letzten Laufs nach /etc/rosenweg/spur.vorher.
+# 6. Nach 10 Minuten Laufzeit den Startzähler von wlanschutz zurücksetzen (Neustart-Schleife erkennen).
 # 4. Alle fünf Minuten den WLAN-Uplink ansehen: Ist er schwach und sendet dasselbe Netz in der Nähe deutlich
 #    stärker, wechselt der Access Point dorthin (Stefan 13.12.2026). Von selbst bliebe er am schwachen Sender
 #    hängen, bis die Verbindung ganz abreisst. Sein eigenes WLAN auf diesem Band wechselt den Kanal mit.
@@ -43,9 +44,7 @@ spur_schreiben() {
 		[ -e /etc/wlan-probe ] && echo "wlan-probe aktiv"
 		grep -E '^(MemFree|Buffers|Cached|Slab|SUnreclaim):' /proc/meminfo | tr -s ' ' | tr '\n' ' '; echo
 		# Grösste Prozesse nach Speicher (VmRSS in kB)
-		for p in /proc/[0-9]*; do
-			r=$(awk '/^VmRSS/ {print $2}' $p/status 2>/dev/null); [ -n "$r" ] && echo "$r $(cat $p/comm 2>/dev/null)"
-		done | sort -rn | head -n 8 | tr '\n' ';'; echo
+		awk '/^Name:/ {n = $2} /^VmRSS:/ {print $2, n}' /proc/[0-9]*/status 2>/dev/null | sort -rn | head -n 8 | tr '\n' ';'; echo
 		logread 2>/dev/null | tail -n 25
 	} > $SPUR.neu 2>/dev/null && mv $SPUR.neu $SPUR
 }
@@ -163,7 +162,8 @@ uplink_pruefen() {
 }
 
 rm -f $PORTAL $FEHL
-[ -s $SPUR ] && mv -f $SPUR $SPUR.vorher
+# Nur direkt nach dem Start: ein späterer Neustart des Dienstes soll die Spur des Absturzes nicht verdrängen.
+[ -s $SPUR ] && [ "$(cut -d. -f1 /proc/uptime)" -lt 300 ] && mv -f $SPUR $SPUR.vorher
 # Liegt das conf-dir von dnsmasq im Flash (Schicht-2-Betrieb: /etc/rosenweg/dnsmasq.d), übersteht eine
 # eingeschaltete Umleitung einen Neustart. Hier beginnt der Dienst immer mit «aus»: Rest wegräumen.
 for rest in $(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | sed 's|,.*||; s|$|/rosenweg-portal.conf|'); do
@@ -175,6 +175,8 @@ i=0
 while :; do
 	[ $((i % 4)) -eq 0 ] && messen
 	spur_schreiben
+	# 10 Minuten ohne Absturz: der Startzähler von wlanschutz beginnt neu.
+	[ $i -eq 40 ] && [ "$(cat /etc/rosenweg/starts 2>/dev/null || echo 0)" != 0 ] && echo 0 > /etc/rosenweg/starts
 	[ $((i % 4)) -eq 2 ] && sperren_pruefen
 	[ $((i % 20)) -eq 10 ] && uplink_pruefen
 	# Stündlich (erstmals nach 5 Minuten) die Vorgabe mit der Rosenweg-API abgleichen; im Hintergrund,
