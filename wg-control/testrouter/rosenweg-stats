@@ -96,7 +96,7 @@ portal_pruefen() {
 	# Notbetrieb ohne Tunnel (Dienst rosenweg-notbetrieb, Merker $NOTBETRIEB): dann die erste Adresse 100.65.<vlan>.1
 	# einer VLAN-Brücke nehmen.
 	if [ -z "$adr" ] && [ -e $NOTBETRIEB ]; then
-		adr=$(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^br-c[0-9]+$/ && $4 ~ /^100\.65\.[0-9]+\.1\// { sub(/\/.*/, "", $4); print $4; exit }')
+		adr=$(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^br-(c[0-9]+|rw\.[0-9]+)(@.*)?$/ && $4 ~ /^100\.65\.[0-9]+\.1\// { sub(/\/.*/, "", $4); print $4; exit }')
 	fi
 	verz=$(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | sed 's|,.*||' | head -n 1)
 	if [ -z "$adr" ] || [ -z "$verz" ]; then
