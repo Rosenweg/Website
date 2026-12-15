@@ -33004,6 +33004,8 @@ async function initDB() {
       -- Woher ein Sitzungsschluessel stammt. Nur fuer quelle='sitzung'
       -- gesetzt; daran haengt, welchen Schluessel eine Abmeldung wegraeumt.
       ALTER TABLE ssh_schluessel ADD COLUMN IF NOT EXISTS sitzung_host VARCHAR(120);
+      -- Sitzungsschluessel mit Kerberos-Ticket der AD-Anmeldung belegt (15.12.2026)
+      ALTER TABLE ssh_schluessel ADD COLUMN IF NOT EXISTS nachweis VARCHAR(20);
       DO $$ BEGIN
         IF EXISTS (SELECT 1 FROM pg_proc WHERE proname='audit_trigger_fn')
            AND NOT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_name='ssh_schluessel_audit') THEN
@@ -36014,10 +36016,19 @@ initDB()
         activeIntervals.push(setInterval(technikFreigabe, 5 * 60 * 1000));
       }
       // RouterOS-Konten: SSH-Benutzer und Schluessel aus der Zugriffsmatrix auf die
-      // MikroTiks aus ROUTEROS_SWITCHES (lib/routeros-konten.js). Alle 5 min.
+      // MikroTiks aus ROUTEROS_SWITCHES (lib/routeros-konten.js). Jede Minute
+      // (Sitzungsschluessel verfallen nach 5 min ohne Lebenszeichen) und
+      // sofort nach jeder Stationsanmeldung/-abmeldung.
       if (routerosLib.konfigurationLesen().length && process.env.ROUTEROS_KONTEN !== '0') {
         const meldungen = new Set();
+        let laeuft = null, nochmal = false;
         const routerosKonten = async () => {
+          if (laeuft) { nochmal = true; return laeuft; }
+          laeuft = (async () => { do { nochmal = false; await routerosKontenEinmal(); } while (nochmal); })()
+            .finally(() => { laeuft = null; });
+          return laeuft;
+        };
+        const routerosKontenEinmal = async () => {
           try {
             await require('./lib/routeros-konten').abgleichen({
               switches: routerosLib.konfigurationLesen(),
@@ -36031,7 +36042,8 @@ initDB()
           } catch (e) { console.warn('[routeros-konten]', e.message); }
         };
         setTimeout(routerosKonten, 70 * 1000);
-        activeIntervals.push(setInterval(routerosKonten, 5 * 60 * 1000));
+        activeIntervals.push(setInterval(routerosKonten, 60 * 1000));
+        sshZugang.sitzungGeaendertSetzen(() => routerosKonten());
       }
       // Cleanup expired sessions every hour
       activeIntervals.push(setInterval(cleanupExpiredSessions, 60 * 60 * 1000));

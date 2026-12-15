@@ -317,12 +317,31 @@ vergeht mit der Abmeldung. Die Station meldet sich über
   widerrufen), darf Sitzungen melden. Andere bekommen **403**
   `Host ist keine registrierte Station`.
 - Systemkonten (Liste oben) → **400** `Ungültiger Anmeldename`.
-- Konten, die irgendwo `sudo` haben (Technik, Präsident oder eine Matrix-Regel
-  mit `sudo`), bekommen **keinen Sitzungsschlüssel**: Die Sitzung gilt, aber die
-  Antwort enthält `schluessel: null` und den Hinweis, den eigenen Schlüssel zu
-  verwenden. Grund: Der Sitzungsschlüssel hängt nur am gemeinsamen Host-Token
-  und liegt auf einem geteilten Gerät.
-- Eine Sitzung, die sich 16 Stunden nicht gemeldet hat, gilt als beendet.
+- **Kerberos-Nachweis (seit 15.12.2026):** Die Station schickt ein Ticket der
+  angemeldeten Person mit (AD-Anmeldung, `curl --negotiate`, Aufruf
+  `POST /api/ssh/sitzung?nachweis=kerberos`; ohne Header antwortet die API mit
+  401 `WWW-Authenticate: Negotiate`). Die API prüft es wie bei den Agenten
+  (`lib/kerberos.js`, SPN `HTTP/www.rosenweg4303.ch`); Principal und Login
+  müssen übereinstimmen, sonst **403**. Der Schlüssel bekommt
+  `nachweis = 'kerberos'`.
+- Mit Nachweis gilt der Sitzungsschlüssel für **alle** Konten, auch mit sudo,
+  und kommt auch auf die MikroTiks (RouterOS-Abgleich, siehe unten).
+  Ohne Nachweis hängt er nur am gemeinsamen Host-Token: im Übergang
+  (`SSH_SITZUNG_NACHWEIS` nicht gesetzt) nur für Konten ohne sudo, mit
+  `SSH_SITZUNG_NACHWEIS=pflicht` gar nicht. Umstellen auf `pflicht`, sobald
+  alle Stationen das neue `station-ssh-sitzung` haben.
+- **Lebenszeichen:** Die Station meldet jede Minute
+  `POST /api/ssh/sitzung/lebenszeichen { logins }`. Bleibt es
+  5 Minuten aus (`SSH_SITZUNG_FRIST_MIN`), gilt der Schlüssel nirgends mehr:
+  Linux-Hosts fragen bei jeder Anmeldung neu, der RouterOS-Abgleich läuft jede
+  Minute und sofort nach jeder An-/Abmeldung.
+- **Stündlich neu:** Ein Sitzungsschlüssel gilt höchstens 70 Minuten
+  (`SSH_SITZUNG_SCHLUESSEL_MIN`). Die Station erzeugt nach 55 Minuten ein neues
+  Paar und meldet es mit frischem Ticket an; das alte wird ersetzt. Ohne
+  gültiges Ticket (Konto gesperrt, abgelaufen) gibt es keinen neuen.
+- **Laptops** sind Stationen wie alle anderen: ohne Tunnel kein Lebenszeichen,
+  nach 5 Minuten ist der Schlüssel weg; wieder im Tunnel holt der Laptop mit
+  seinem Ticket (sssd erneuert es selbst) einen neuen, ohne neue Anmeldung.
 - Stationen, die von Nicht-Technik registriert werden, sind zuerst gesperrt und
   bekommen ihre Geheimnisse erst nach Freigabe durch Technik
   (`sicherheit.md` Abschnitt 4.9).

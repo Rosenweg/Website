@@ -113,7 +113,7 @@ Reservierungen).
 | Einheit | Wohnung | `n` | Block | Belegt |
 |---|---|---|---|---|
 | 9.EG.3 | 56 | 3 | `100.64.99.30`–`.39` | `.31` pve4 (VXLAN-Unterlage zu MTRR9Core1) |
-| 9.2OG.3 | 57 | 9 | `100.64.99.90`–`.99` | `.93` UDM Basel WAN3, `.94` Ubiquiti 0c:ea:14:ea:09:3a, `.98` MTRR9Core1 (VXLAN) |
+| 9.2OG.3 | 57 | 9 | `100.64.99.90`–`.99` | `.93` UDM Basel WAN3, `.94` Ubiquiti 0c:ea:14:ea:09:3a, `.92` MTRR9Core1 (VXLAN, seit 14.12.; `.98` alt) |
 
 Zu tun: `haus` = 9 und `einheit_nr` setzen, je einen Zugang anlegen und die
 belegten Adressen als Reservierungen (mit MAC) eintragen, über die Kern-API,

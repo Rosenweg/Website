@@ -28,6 +28,8 @@ const { schluesselPruefen, alsZeile, githubSchluessel, GITHUB_BENUTZER } = requi
 const { queueWhatsappMessage, resolveTechnikWhatsappGroupId } = require('../lib/whatsapp');
 const { geheimnisGleich, fehlerFuerClient } = require('../lib/utils');
 const { dienstwachtText } = require('../lib/dienstwacht');
+const kerberos = require('../lib/kerberos');
+const sitzungRegeln = require('../lib/ssh-sitzung');
 
 const router = express.Router();
 
@@ -187,17 +189,18 @@ async function zugriffErmitteln(login, host) {
 async function schluesselVonUser(userId) {
   const r = await pool.query(
     `SELECT s.id, s.quelle, s.typ, s.blob_b64, s.kommentar, s.fingerprint,
-            s.label, s.erstellt_am, s.zuletzt_gesehen, s.sitzung_host
+            s.label, s.erstellt_am, s.zuletzt_gesehen, s.sitzung_host, s.nachweis
        FROM ssh_schluessel s
        JOIN users u ON u.id = s.user_id
       WHERE s.user_id = $1
         AND ( s.quelle <> 'sitzung'
-              OR EXISTS (SELECT 1 FROM ssh_sitzung z
-                          WHERE z.host = s.sitzung_host
-                            AND z.login = LOWER(u.username)
-                            AND z.zuletzt_gesehen > NOW() - ($2 || ' hours')::interval) )
+              OR ( s.erstellt_am > NOW() - ($3 || ' minutes')::interval
+                   AND EXISTS (SELECT 1 FROM ssh_sitzung z
+                                WHERE z.host = s.sitzung_host
+                                  AND z.login = LOWER(u.username)
+                                  AND z.zuletzt_gesehen > NOW() - ($2 || ' minutes')::interval) ) )
       ORDER BY s.quelle, s.erstellt_am`,
-    [userId, String(SITZUNG_FRIST_STUNDEN)]);
+    [userId, String(SITZUNG_FRIST_MINUTEN), String(SITZUNG_SCHLUESSEL_MINUTEN)]);
   return r.rows;
 }
 
@@ -365,10 +368,11 @@ router.get('/authorized-keys/:login', requireHostToken, async (req, res) => {
     const z = await zugriffErmitteln(login, host);
     if (!z.erlaubt) return res.send('');
 
-    // Mit sudo zaehlen nur die eigenen Schluessel, nie ein Sitzungsschluessel:
-    // der entsteht auf einem geteilten Geraet und wird nur mit dem
-    // gemeinsamen Host-Token angemeldet.
-    const keys = (await schluesselVonUser(z.user.id)).filter(k => !(z.sudo && k.quelle === 'sitzung'));
+    // Mit sudo zaehlt ein Sitzungsschluessel nur, wenn die Anmeldung mit
+    // einem Kerberos-Ticket der Person belegt ist. Allein mit dem
+    // gemeinsamen Host-Token koennte eine gekaperte Station sich als jede
+    // Person ausgeben.
+    const keys = (await schluesselVonUser(z.user.id)).filter(k => sitzungsschluesselZaehlt(k, z.sudo));
     if (keys.length) {
       await pool.query(`UPDATE ssh_schluessel SET zuletzt_gesehen = NOW() WHERE user_id = $1`, [z.user.id]);
     }
@@ -428,7 +432,38 @@ router.get('/konten', requireHostToken, async (req, res) => {
 // Eine Sitzung, von der wir zu lange nichts gehoert haben, gilt als
 // beendet. Ein abgestuerztes Geraet meldet sich nie ab — ohne diese
 // Frist bliebe sein Zugang fuer immer offen.
-const SITZUNG_FRIST_STUNDEN = 16;
+//
+// Seit dem 15.12.2026: Die Station meldet jede Minute ein Lebenszeichen.
+// Fehlt es 5 Minuten, gilt der Schluessel nirgends mehr (Linux-Hosts
+// fragen bei jeder Anmeldung neu, RouterOS wird sofort abgeglichen).
+// Ein Sitzungsschluessel lebt hoechstens gut eine Stunde; die Station
+// erneuert ihn stuendlich mit frischem Kerberos-Ticket.
+const SITZUNG_FRIST_MINUTEN = Number(process.env.SSH_SITZUNG_FRIST_MIN || 5);
+const SITZUNG_SCHLUESSEL_MINUTEN = Number(process.env.SSH_SITZUNG_SCHLUESSEL_MIN || 70);
+const SITZUNG_NACHWEIS = sitzungRegeln.nachweisModus();
+const sitzungsschluesselZaehlt = (k, sudo) => sitzungRegeln.sitzungsschluesselZaehlt(k, sudo, SITZUNG_NACHWEIS);
+
+// Wird nach jeder Sitzungsaenderung aufgerufen (server.js: RouterOS sofort
+// abgleichen). Fehler hier duerfen die Anmeldung nie stoeren.
+let sitzungGeaendertHaken = null;
+function sitzungGeaendert() {
+  if (!sitzungGeaendertHaken) return;
+  try { Promise.resolve(sitzungGeaendertHaken()).catch(() => {}); } catch { /* egal */ }
+}
+
+// Kerberos-Nachweis aus "Authorization: Negotiate …". Ergebnis:
+// { nachweis: 'kerberos' } | { nachweis: null } (kein Header) | { fehler }
+async function sitzungNachweis(req, login) {
+  const h = req.headers.authorization;
+  if (!h || !/^Negotiate\s/i.test(h)) return { nachweis: null };
+  if (!kerberos.bereit()) return { fehler: 'Kerberos ist in der API nicht eingerichtet', status: 503 };
+  const k = await kerberos.pruefen(h);
+  if (!k.ok) return { fehler: `Kerberos: ${k.grund}`, status: 401 };
+  if (!sitzungRegeln.principalPasst(k, login, kerberos.REALM)) {
+    return { fehler: `Kerberos: Ticket gehört nicht ${login}`, status: 403 };
+  }
+  return { nachweis: 'kerberos' };
+}
 
 async function istStationHost(hostname) {
   const h = await pool.query(
@@ -479,6 +514,19 @@ router.post('/sitzung', requireHostToken, async (req, res) => {
       return res.status(403).json({ error: 'Host ist keine registrierte Station' });
     }
 
+    // Kerberos: Die Station schickt ein Ticket der angemeldeten Person mit
+    // (curl --negotiate). Fragt sie mit ?nachweis=kerberos ohne Header,
+    // antworten wir mit der Aufforderung, die curl dafuer braucht.
+    const n = await sitzungNachweis(req, login);
+    if (n.fehler) {
+      console.warn(`[ssh] Sitzung ${login}@${hostname}: ${n.fehler}`);
+      return res.status(n.status).json({ error: n.fehler });
+    }
+    if (!n.nachweis && req.query.nachweis === 'kerberos') {
+      res.set('WWW-Authenticate', 'Negotiate');
+      return res.status(401).json({ error: 'Kerberos-Ticket erwartet' });
+    }
+
     await hostRegistrieren(hostname, req.headers['x-host-adresse'] || null);
     // Wer Sitzungen meldet, ist eine Station. Das muss niemand von Hand
     // eintragen — der erste Anmeldevorgang sagt es.
@@ -503,23 +551,29 @@ router.post('/sitzung', requireHostToken, async (req, res) => {
       const u = await pool.query(
         `SELECT id, groups_json FROM users WHERE LOWER(username) = LOWER($1) AND active = true`, [login]);
       if (!u.rows.length) return res.status(404).json({ error: 'Unbekannter Anmeldename' });
-      // Kein Sitzungsschluessel fuer Konten mit sudo irgendwo: er haengt nur
-      // am gemeinsamen Host-Token und laege auf einem geteilten Geraet. Die
-      // Sitzung selbst gilt trotzdem; nur der Schluessel faellt weg.
-      if (await hatSudoIrgendwo(login, gruppenVonUser(u.rows[0]))) {
+      // Ohne Kerberos-Nachweis haengt der Schluessel nur am gemeinsamen
+      // Host-Token. Dann gibt es ihn nur im Uebergang und nur ohne sudo.
+      if (!n.nachweis && (SITZUNG_NACHWEIS === 'pflicht' || await hatSudoIrgendwo(login, gruppenVonUser(u.rows[0])))) {
+        sitzungGeaendert();
         return res.json({ ok: true, host: hostname, login, schluessel: null,
-          hinweis: 'Kein Sitzungsschlüssel für Konten mit sudo-Rechten — eigenen Schlüssel verwenden.' });
+          hinweis: 'Sitzungsschlüssel nur mit Kerberos-Ticket der AD-Anmeldung.' });
       }
+      // Erneuerung: der neue Schluessel ersetzt den alten derselben Sitzung.
       await pool.query(
-        `INSERT INTO ssh_schluessel (user_id, quelle, typ, blob_b64, kommentar, fingerprint, label, sitzung_host)
-         VALUES ($1, 'sitzung', $2, $3, $4, $5, $6, $7)
+        `DELETE FROM ssh_schluessel WHERE user_id = $1 AND quelle = 'sitzung' AND sitzung_host = $2 AND fingerprint <> $3`,
+        [u.rows[0].id, hostname, k.fingerprint]);
+      await pool.query(
+        `INSERT INTO ssh_schluessel (user_id, quelle, typ, blob_b64, kommentar, fingerprint, label, sitzung_host, nachweis)
+         VALUES ($1, 'sitzung', $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (user_id, fingerprint) DO UPDATE SET zuletzt_gesehen = NOW()`,
         [u.rows[0].id, k.typ, k.blobB64, k.kommentar || null, k.fingerprint,
-         `Sitzung auf ${hostname}`.slice(0, 100), hostname]);
+         `Sitzung auf ${hostname}`.slice(0, 100), hostname, n.nachweis]);
       schluessel = k.fingerprint;
     }
 
-    res.json({ ok: true, host: hostname, login, schluessel });
+    sitzungGeaendert();
+    res.json({ ok: true, host: hostname, login, schluessel, nachweis: n.nachweis,
+      gueltig_minuten: SITZUNG_SCHLUESSEL_MINUTEN, lebenszeichen_minuten: SITZUNG_FRIST_MINUTEN });
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
@@ -544,7 +598,30 @@ router.delete('/sitzung', requireHostToken, async (req, res) => {
       : await pool.query(
           `DELETE FROM ssh_schluessel WHERE quelle = 'sitzung' AND sitzung_host = $1`, [hostname]);
 
+    sitzungGeaendert();
     res.json({ ok: true, beendet: r.rowCount, schluessel_entfernt: k.rowCount });
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
+});
+
+// POST /api/ssh/sitzung/lebenszeichen  { logins: [...] }  — jede Minute
+// Haelt nur bestehende Sitzungen am Leben, legt keine an. Antwortet mit den
+// Logins, die die API nicht (mehr) kennt: die Station meldet sie neu an.
+router.post('/sitzung/lebenszeichen', requireHostToken, async (req, res) => {
+  try {
+    const hostname = String(req.headers['x-host-name'] || req.query.host || '').trim();
+    if (!HOSTNAME_MUSTER.test(hostname)) return res.status(400).json({ error: 'Hostname fehlt oder ist ungültig' });
+    if (!(await istStationHost(hostname))) return res.status(403).json({ error: 'Host ist keine registrierte Station' });
+    const logins = [...new Set((Array.isArray(req.body?.logins) ? req.body.logins : [])
+      .map((l) => String(l || '').trim().toLowerCase()).filter(loginErlaubt))].slice(0, 50);
+    const r = logins.length
+      ? await pool.query(
+          `UPDATE ssh_sitzung SET zuletzt_gesehen = NOW()
+            WHERE host = $1 AND login = ANY($2::text[])
+              AND zuletzt_gesehen > NOW() - ($3 || ' minutes')::interval
+          RETURNING login`, [hostname, logins, String(SITZUNG_FRIST_MINUTEN)])
+      : { rows: [] };
+    const bekannt = new Set(r.rows.map((x) => x.login));
+    res.json({ ok: true, unbekannt: logins.filter((l) => !bekannt.has(l)) });
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
@@ -553,9 +630,9 @@ router.get('/sitzungen', authMiddleware, requireTechnik, async (req, res) => {
   try {
     const r = await pool.query(
       `SELECT host, login, angemeldet_seit, zuletzt_gesehen,
-              (zuletzt_gesehen < NOW() - ($1 || ' hours')::interval) AS veraltet
-         FROM ssh_sitzung ORDER BY host, login`, [String(SITZUNG_FRIST_STUNDEN)]);
-    res.json({ sitzungen: r.rows, frist_stunden: SITZUNG_FRIST_STUNDEN });
+              (zuletzt_gesehen < NOW() - ($1 || ' minutes')::interval) AS veraltet
+         FROM ssh_sitzung ORDER BY host, login`, [String(SITZUNG_FRIST_MINUTEN)]);
+    res.json({ sitzungen: r.rows, frist_minuten: SITZUNG_FRIST_MINUTEN, nachweis: SITZUNG_NACHWEIS });
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
@@ -827,11 +904,13 @@ async function kontenMitSchluesseln(hostname, adresse = null) {
     const z = await zugriffErmitteln(row.username, host);
     // Rechte und Schlüssel müssen vom selben Benutzer stammen.
     if (!z.erlaubt || !z.user || z.user.id !== row.id) continue;
-    konten.push({ login, sudo: !!z.sudo, schluessel: await schluesselVonUser(z.user.id) });
+    const schluessel = (await schluesselVonUser(z.user.id)).filter((k) => sitzungsschluesselZaehlt(k, z.sudo));
+    konten.push({ login, sudo: !!z.sudo, schluessel });
   }
   return konten;
 }
 
 router.githubAbgleichAlle = githubAbgleichAlle;
 router.kontenMitSchluesseln = kontenMitSchluesseln;
+router.sitzungGeaendertSetzen = (f) => { sitzungGeaendertHaken = f; };
 module.exports = router;
