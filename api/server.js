@@ -35993,6 +35993,26 @@ initDB()
       require('./routes/email-archive').aufbewahrungStarten(activeIntervals);
       // Mitgelieferte Dokumente (Beispielmappe) in die Ablage, siehe lib/ablage.js
       setTimeout(() => require('./lib/ablage').ablageAbgleichen(), 20 * 1000);
+      // Technik-Freigabe: UDM-Gruppen «Technik IPv4/IPv6» aus Gruppe technik + Reservierungen
+      // (lib/technik-freigabe.js). Alle 5 min; gleiche Stopp-Meldung nur einmal.
+      if (UNIFI_API_KEY && process.env.TECHNIK_FREIGABE !== '0') {
+        let letzteStoppMeldung = '';
+        const technikFreigabe = async () => {
+          try {
+            const r = await require('./lib/technik-freigabe').abgleichen({
+              pool, unifiGet: (p) => unifiGet(p, 10000), unifiCall,
+              melden: async (text) => {
+                if (text === letzteStoppMeldung) return;
+                letzteStoppMeldung = text;
+                await notifyTechnik(text, 'technik-freigabe');
+              },
+            });
+            if (!r.gestoppt) letzteStoppMeldung = '';
+          } catch (e) { console.warn('[technik-freigabe]', e.message); }
+        };
+        setTimeout(technikFreigabe, 50 * 1000);
+        activeIntervals.push(setInterval(technikFreigabe, 5 * 60 * 1000));
+      }
       // Cleanup expired sessions every hour
       activeIntervals.push(setInterval(cleanupExpiredSessions, 60 * 60 * 1000));
       setTimeout(cleanupExpiredSessions, 30 * 1000); // first cleanup after 30s
