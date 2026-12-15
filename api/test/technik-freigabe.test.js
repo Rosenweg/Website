@@ -1,0 +1,71 @@
+// node --test api/test/technik-freigabe.test.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const t = require('../lib/technik-freigabe');
+
+const zeilen = [
+  { fix: null, ip: '100.64.99.91', mac: 'E4:38:83:23:25:6F', praefix6: null },
+  { fix: null, ip: '100.64.99.99', mac: 'aa:bb:cc:00:00:01', praefix6: null },
+  { fix: '100.64.139.100', ip: null, mac: null, praefix6: '2a02:16a:1400:f200::/60' },
+  { fix: '100.64.139.100', ip: null, mac: null, praefix6: '2a02:16a:1400:f200::/60' },
+];
+const clients = [
+  { mac: 'e4:38:83:23:25:6f', ipv6_addresses: ['2a02:16a:1400:15:e638:83ff:fe23:256f', 'fe80::1', 'fd00::5'] },
+  { mac: '11:22:33:44:55:66', ipv6_addresses: ['2a02:16a:1400:15::99'] },   // fremdes Gerät
+];
+
+test('Soll-Adressen: IPv4 aus Reservierung + fester IP, IPv6 nur global und nur eigene MACs', () => {
+  const s = t.sollAdressen(zeilen, clients);
+  assert.deepEqual(s.v4, ['100.64.139.100', '100.64.99.91', '100.64.99.99']);
+  assert.deepEqual(s.v6, ['2a02:16a:1400:15:e638:83ff:fe23:256f', '2a02:16a:1400:f200::/60']);
+});
+
+test('Schrumpf-Schutz', () => {
+  assert.equal(t.schrumpfOk(['a', 'b'], []).ok, false);
+  assert.equal(t.schrumpfOk(['a', 'b', 'c', 'd', 'e'], ['a', 'b']).ok, false);
+  assert.equal(t.schrumpfOk(['a', 'b', 'c', 'd'], ['a', 'b']).ok, true);
+  assert.equal(t.schrumpfOk([], ['a']).ok, true);
+});
+
+function deps({ gruppen = [], zeilenDb = zeilen } = {}) {
+  const aufrufe = [];
+  const meldungen = [];
+  return {
+    aufrufe, meldungen,
+    pool: { query: async () => ({ rows: zeilenDb }) },
+    unifiGet: async (p) => ({ data: p === 'stat/sta' ? clients : gruppen }),
+    unifiCall: async (m, p, b) => { aufrufe.push([m, p, b]); return {}; },
+    melden: async (x) => { meldungen.push(x); },
+    log: { log() {}, warn() {} },
+  };
+}
+
+test('legt fehlende Gruppen an', async () => {
+  const d = deps();
+  const r = await t.abgleichen(d);
+  assert.deepEqual(r.angelegt, ['Technik IPv4', 'Technik IPv6']);
+  assert.equal(d.aufrufe[0][2].group_type, 'address-group');
+  assert.equal(d.aufrufe[1][2].group_type, 'ipv6-address-group');
+});
+
+test('ändert nur Abweichendes', async () => {
+  const s = t.sollAdressen(zeilen, clients);
+  const d = deps({ gruppen: [
+    { _id: '1', name: 'Technik IPv4', group_type: 'address-group', group_members: [...s.v4].reverse() },
+    { _id: '2', name: 'Technik IPv6', group_type: 'ipv6-address-group', group_members: [] },
+  ] });
+  const r = await t.abgleichen(d);
+  assert.deepEqual(r.geaendert, ['Technik IPv6']);
+  assert.equal(d.aufrufe.length, 1);
+  assert.equal(d.aufrufe[0][1], 'rest/firewallgroup/2');
+});
+
+test('stoppt und meldet, wenn die Technik plötzlich leer ist', async () => {
+  const d = deps({ zeilenDb: [], gruppen: [
+    { _id: '1', name: 'Technik IPv4', group_type: 'address-group', group_members: ['100.64.99.91', '100.64.99.99'] },
+  ] });
+  const r = await t.abgleichen(d);
+  assert.match(r.gestoppt, /keine einzige/);
+  assert.equal(d.aufrufe.length, 0);
+  assert.equal(d.meldungen.length, 1);
+});

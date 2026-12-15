@@ -78,6 +78,34 @@ für IPv4 **und** IPv6 geschrieben (Beispiele: `whatsapp-bot/lxc/wa-2525-fw.nft`
   `100.64.2.40`, `sip.rosenweg4303.ch` → `100.64.2.55` nur intern). Tests aus
   dem Hausnetz sagen darum nichts über die Erreichbarkeit von aussen.
 
+## UDM-Firewall: Häuser, Technik, Objekte (Stand 15.12.2026)
+
+Entscheid Stefan 15.12.2026. Regeln stehen auf der UDM (Zonen-Firewall), Adressen in
+Objekten statt einzeln:
+
+- **Objekte:** UDM-Gruppen können nur IPv4 *oder* IPv6 und jede Regel nimmt eine
+  Gruppe je Seite. Darum je Objekt zwei Gruppen («Edge-Traefik IPv4» / «… IPv6») und
+  jede Regel als IPv4-Fassung mit Schwester «… (IPv6)». Objekte: Haupt-API,
+  Edge-Traefik, Energy-Collector, CUPS-Server, ioBroker R9, Juro Clientrouter
+  R9-2OG.3, TV udpxy, TV Streamer, Hausdienste, Asterisk, Technik. Zieht ein Dienst
+  um, nur seine Gruppen ändern.
+- **Häuser → Kooperation:** nur «Hausdienste» (Gruppe Hausdienste + Ports
+  «Hausdienste TCP»: Edge 80/443/465/587/993/8883, Mailcow, PMG ohne Verwaltung,
+  CUPS 631, Asterisk 5060/5061, MQTT 1883, Fileserver 445; UDP «Asterisk UDP»
+  5060, 10000–10100) plus TV-Regeln. Proxmox, PBS, SSH, DCs, Authentik direkt usw.
+  sind aus den Häusern zu.
+- **Technik:** Wer in der Gruppe `technik` ist, darf mit allen Adressen seiner
+  Anschlüsse (feste IP, Reservierungen inkl. Client-Router, IPv6-Präfix, aktuelle
+  IPv6 der reservierten MACs) in die ganze Kooperation. Die API pflegt dafür alle
+  5 min die Gruppen «Technik IPv4/IPv6» (`api/lib/technik-freigabe.js`, aus mit
+  `TECHNIK_FREIGABE=0`). Schrumpft IPv4 auf leer oder um mehr als die Hälfte,
+  ändert sie nichts und meldet an die WhatsApp-Gruppe Technik.
+- **Reihenfolge:** Die alte Regel «Rosenweg Kooperation erlaubt» eines Hauses erst
+  abschalten, wenn dessen Technik-Regel aktiv ist (sonst sperrt man sich aus, so am
+  15.12. mit claude-r9 hinter dem Clientrouter R9-2OG.3 passiert).
+- **Rückverkehr:** Jede Erlaubnis-Regel mit «Return»-Regel (`create_allow_respond`);
+  ohne hängen Verbindungen in SYN-RECV.
+
 ## Zugriffsbeschränkungen (Stand 17.11.2026)
 
 | Dienst | Port | Erlaubt | Mechanismus |
