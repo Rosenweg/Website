@@ -43,6 +43,8 @@ const VERWALTUNG = {
   praefix6: process.env.AP_VERWALTUNG_PRAEFIX6 || '2a02:16a:1400:12::',
 };
 // Abbilder: Releases «testrouter-<datum>-<commit>» für dieses Gerät (andere Modelle bekommen keins).
+// Tunnelnetz von wg-control (192.168.2.1 = VXLAN-Gegenstelle): das Einzige, was ein AP in den Tunnel leitet.
+const TUNNEL_NETZ = '192.168.2.0/24';
 const ABBILD_BOARD = 'tplink,tl-wr902ac-v3';
 const ABBILD_MUSTER = /^testrouter-\d{8}-[0-9a-f]{7,40}$/;
 
@@ -342,7 +344,7 @@ function fuerListe(ap, jetzt = Date.now()) {
 
 module.exports = {
   CODE_GUELTIG_MS, TOKEN_PRAEFIX, MODI, DNS_ZONE, VERWALTUNG, ABBILD_BOARD, ABBILD_MUSTER,
-  FREIGABE_STABIL_MS, FREIGABE_LUECKE_MS,
+  FREIGABE_STABIL_MS, FREIGABE_LUECKE_MS, TUNNEL_NETZ,
   dnsLabel, dnsNameFuer, freieEndziffer, verwaltungBauen, abbildWahl, praefix64, praefix6AusGateway, reservierungsMac,
   gleich, neuerCode, codeNormal, codeHash, codeOk, neuesToken, tokenHash, istToken,
   wgSchluesselOk, nameOk, modusOk, anschlussOk, peerName,
