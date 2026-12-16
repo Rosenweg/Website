@@ -79,6 +79,13 @@ Regeln dazu:
   ```
 - **Widerruf:** `DELETE /peers/:id` nimmt alle Adressen und Regeln weg.
 - Weitere VLANs (Usernetze wie 901, 1301) nur über `WG_L2_VLANS_EXTRA` und nur auf Ebene 2; der Trunk muss sie führen.
+- **Neue VLANs ohne Neustart und ohne neue Anmeldung** (Stefan 16.12.2026): Die Kern-API liest alle 10 Minuten
+  die VLANs mit PPSK im WLAN „Rosenweg“ aus UniFi (nie Server- oder Verwaltungsnetze) und sendet sie mit `PUT /l2/vlans {"vlans":[…]}`. Die festen VLANs bleiben immer, höchstens
+  64 sind möglich. Ein Sondergerät mit `l2_alle: true` folgt dieser Liste und bekommt neue VLANs von selbst.
+  Dieses Flag setzt `POST /peers` mit `"vlans":"alle","l2_alle":true` oder `PATCH /peers/:id {"l2_alle":true}`.
+  Ohne das Flag bleibt es bei der Liste vom Anlegen. Welche APs das bekommen, steuert die Kern-API
+  (`AP_VLANS_DYNAMISCH`, zuerst nur der Testrouter). `GET /l2/vlans` zeigt die Liste.
+  Der Trunk des CT muss neue VLANs ebenfalls führen.
 
 **Schlüssel.** Bringt der Aufrufer `public_key` mit, erzeugt wg-control keinen
 privaten Schlüssel; `GET /peers/:id/config` und `/qr` antworten dann 409. Der

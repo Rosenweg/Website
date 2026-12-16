@@ -157,6 +157,9 @@ function accesspointsRouter(deps = {}) {
   const reservieren = deps.reservieren || (async () => ({ ok: false, grund: 'nicht verbunden' }));
   const reservierungLoesen = deps.reservierungLoesen || (async () => ({ ok: false, grund: 'nicht verbunden' }));
   const gatewayLaden = deps.gatewayLaden || (async () => null);
+  // Neue VLANs ohne neue Anmeldung (Stefan 16.12.2026): Tunnel-APs, die hier freigegeben
+  // sind, folgen der VLAN-Liste von wg-control (l2_alle). Erst nur der Testrouter.
+  const vlansDynamisch = deps.vlansDynamisch || (() => false);
   // IPv6-Präfix von VLAN 9 kommt per Präfix-Delegation und kann wechseln: vom UniFi-Gateway lesen.
   // Ohne Antwort gilt das zuletzt gesehene, sonst der Standard aus lib/accesspoints.
   let praefixGemerkt = null;
@@ -340,7 +343,10 @@ function accesspointsRouter(deps = {}) {
         try {
           // Durch den Tunnel geht nur das Tunnelnetz selbst: der Hausverkehr läuft per VXLAN zu
           // 192.168.2.1. Ohne Angabe gäbe wg-control «alles» (0.0.0.0/0), das nimmt ein AP nie.
-          peer = await wgControl('POST', '/peers', { name: ap.peerName(zeile), public_key: publicKey, vlans: 'alle', allowed_ips: ap.TUNNEL_NETZ });
+          peer = await wgControl('POST', '/peers', {
+            name: ap.peerName(zeile), public_key: publicKey, vlans: 'alle', allowed_ips: ap.TUNNEL_NETZ,
+            ...(vlansDynamisch(zeile) ? { l2_alle: true } : {}),
+          });
         } catch (e) {
           console.error('[accesspoints] wg-control:', e.message);
           return res.status(502).json({ error: 'Der Tunnel konnte nicht angelegt werden. Bitte einen neuen Code holen.' });
@@ -384,6 +390,28 @@ function accesspointsRouter(deps = {}) {
     } catch (e) { fehler(res, e, 'anmelden'); }
   });
 
+  // Tunnel-AP mit dynamischen VLANs: Netze frisch aus wg-control. Bei jedem Fehler bleibt
+  // der gespeicherte Stand (nie mit leerer Liste antworten).
+  async function netzeNachfuehren(zeile) {
+    if (zeile.modus !== 'tunnel' || !zeile.wg_peer_id || !vlansDynamisch(zeile)) return zeile;
+    try {
+      const pfad = `/peers/${encodeURIComponent(zeile.wg_peer_id)}`;
+      let peer = await wgControl('GET', pfad);
+      if (peer?.id && peer.l2_alle !== true && Array.isArray(peer.l2_vlans)) {
+        peer = await wgControl('PATCH', pfad, { l2_alle: true });
+      }
+      const netze = peer?.id ? ap.netzeAusPeer(peer) : [];
+      if (!netze.length) return zeile;
+      if (JSON.stringify(netze) === JSON.stringify(zeile.netze || [])) return zeile;
+      await speicher.aendern(zeile.id, { netze });
+      console.log(`[accesspoints] ${zeile.name}: Netze nachgefuehrt (${netze.length})`);
+      return { ...zeile, netze };
+    } catch (e) {
+      console.warn('[accesspoints] Netze nachfuehren:', e.message);
+      return zeile;
+    }
+  }
+
   // ── Gerät: Vorgabe abgleichen ────────────────────────────────────
   router.get('/vorgabe', grenze('vorgabe-ip', 120, (req) => absenderIp(req)), async (req, res) => {
     try {
@@ -400,7 +428,7 @@ function accesspointsRouter(deps = {}) {
         // Lieber keine Antwort als eine leere Liste: das Gerät behält dann seinen Stand.
         return res.status(503).json({ error: 'Die WLAN-Passwörter sind im Moment nicht lesbar.' });
       }
-      const { zeile: gemeldet, abbild } = await abbildAbgleich(req, await reservierungSichern(await verwaltungSichern(zeile)));
+      const { zeile: gemeldet, abbild } = await abbildAbgleich(req, await reservierungSichern(await verwaltungSichern(await netzeNachfuehren(zeile))));
       const vorgabe = ap.vorgabeBauen(gemeldet, ppsk, { praefix6: await praefix6Holen() });
       if (!vorgabe.ppsk.length) return res.status(503).json({ error: 'Die WLAN-Passwörter sind im Moment nicht lesbar.' });
       const h = ap.vorgabeHash(vorgabe);
