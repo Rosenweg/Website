@@ -29,7 +29,9 @@ Uplink über ein fremdes WLAN einrichten oder entfernen, WLAN ein/aus, Neustart.
 ## Ohne Uplink und Passwort
 
 - **Ohne Uplink** (kein Kabel, kein WLAN-Uplink) beantwortet der Access Point im Tunnelbetrieb jede Namensanfrage mit seiner
-  eigenen Adresse, und der unverschlüsselte Port leitet jede Adresse auf `https://router.rosenweg/` um (`umleitung.cgi`).
+  eigenen Adresse, und der unverschlüsselte Port leitet jede fremde Adresse auf `https://router.rosenweg/` um (`umleitung.cgi`).
+  Ruft man den Router über eine eigene Adresse auf (IP im Uplink- oder internen Netz, Hostname), bleibt die Umleitung
+  auf dieser Adresse und wechselt nur auf https – aus dem internen Netz löst niemand `router.rosenweg` auf.
   Telefone im WLAN «Rosenweg» zeigen dann «Im Netzwerk anmelden» und landen auf der Oberfläche. Den Zustand schaltet
   `rosenweg-stats` alle 15 Sekunden (Merker `/tmp/rosenweg-portal`).
 - **Passwort:** Hat root noch keines, verlangt die Seite zuerst eines (mindestens 12 Zeichen). Ändern geht unter «Router».
