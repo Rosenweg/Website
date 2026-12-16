@@ -28821,6 +28821,49 @@ app.get('/api/isp/ipv6-client', authMiddleware, async (req, res) => {
 // Bestaetigen: naechstes freies /60 im Block des Hauses (Advisory-Lock + Ueberschneidung wie
 // ipv6PraefixEintragen), Eintrag ins Verzeichnis, dann UDM-Route. Scheitert die
 // UDM, wird alles zurueckgerollt (Antrag bleibt beantragt).
+// Kern von Bestaetigen (auch fuer «Direkt anlegen»): vergibt das naechste /60 im Hausblock,
+// traegt es ein und legt die UDM-Route an. Liefert [HTTP-Status, Antwort].
+function v6cVergeben(id, nexthop, email) {
+  return v6cExklusiv(async () => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('isp_ipv6_praefixe'))");
+      const z = (await client.query(`${V6C_SELECT} WHERE a.id = $1 FOR UPDATE OF a`, [id])).rows[0];
+      if (!z) { await client.query('ROLLBACK'); return [404, { error: 'Antrag nicht gefunden' }]; }
+      if (z.status !== 'beantragt') { await client.query('ROLLBACK'); return [409, { error: `Status «${z.status}» — nur offene Anträge bestätigen` }]; }
+      if (!z.geraet_ip) { await client.query('ROLLBACK'); return [409, { error: 'Das Gerät hat keine Reservierung mehr am Anschluss' }]; }
+      const bestand = (await client.query('SELECT praefix::text AS praefix, zweck FROM isp_ipv6_praefixe')).rows;
+      const frei = clientRouterV6.naechsterFreierPraefix(bestand, z.haus);
+      if (!frei) {
+        await client.query('ROLLBACK');
+        return [409, { error: clientRouterV6.hausBlock(z.haus) ? `Kein freies /60 mehr im Block von Haus ${z.haus}` : 'Wohnung ohne bekannte Hausnummer — zuerst Haus der Wohnung eintragen' }];
+      }
+      const p = usernetzV6.verzeichnisPruefen({ praefix: frei, zweck: 'client-router' }, bestand);
+      const anschluss = z.wohnung_bezeichnung || `Anschluss ${z.subscriber_id}`;
+      const eintrag = (await client.query(
+        `INSERT INTO isp_ipv6_praefixe (praefix, zweck, subscriber_id, bemerkung, erstellt_von, geraet_mac, next_hop)
+         VALUES ($1::cidr, 'client-router', $2, $3, $4, $5, $6::inet) RETURNING id`,
+        [p, z.subscriber_id, `Client-Router ${String(z.geraet_bezeichnung || z.geraet_mac).slice(0, 80)} (${anschluss})`.slice(0, 200),
+          email, z.geraet_mac, nexthop])).rows[0];
+      await client.query(
+        `UPDATE isp_ipv6_client_antraege SET status = 'aktiv', praefix_id = $1, praefix = $2::cidr, next_hop = $3::inet,
+                bearbeitet_von = $4, bearbeitet_am = NOW(), updated_at = NOW() WHERE id = $5`,
+        [eintrag.id, p, nexthop, email, id]);
+      let route;
+      try { route = await v6cUdmRoute(p, nexthop, anschluss); }
+      catch (e) { await client.query('ROLLBACK'); return [502, { error: `UDM-Route nicht angelegt: ${e.message} — nichts vergeben` }]; }
+      await client.query('COMMIT');
+      console.log(`[isp] IPv6-Client-Router #${id}: ${p} via ${nexthop} durch ${email}`);
+      return [200, { ok: true, praefix: p, next_hop: nexthop, udm_route: route }];
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (/überschneidet|Bereich|Präfix/.test(e.message)) return [409, { error: e.message }];
+      throw e;
+    } finally { client.release(); }
+  });
+}
+
 app.post('/api/isp/ipv6-client/:id/bestaetigen', authMiddleware, async (req, res) => {
   try {
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
@@ -28829,45 +28872,58 @@ app.post('/api/isp/ipv6-client/:id/bestaetigen', authMiddleware, async (req, res
     let nexthop;
     try { nexthop = clientRouterV6.nextHopPruefen(req.body?.next_hop); }
     catch (e) { return res.status(400).json({ error: e.message }); }
-    const [status, antwort] = await v6cExklusiv(async () => {
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        await client.query("SELECT pg_advisory_xact_lock(hashtext('isp_ipv6_praefixe'))");
-        const z = (await client.query(`${V6C_SELECT} WHERE a.id = $1 FOR UPDATE OF a`, [id])).rows[0];
-        if (!z) { await client.query('ROLLBACK'); return [404, { error: 'Antrag nicht gefunden' }]; }
-        if (z.status !== 'beantragt') { await client.query('ROLLBACK'); return [409, { error: `Status «${z.status}» — nur offene Anträge bestätigen` }]; }
-        if (!z.geraet_ip) { await client.query('ROLLBACK'); return [409, { error: 'Das Gerät hat keine Reservierung mehr am Anschluss' }]; }
-        const bestand = (await client.query('SELECT praefix::text AS praefix, zweck FROM isp_ipv6_praefixe')).rows;
-        const frei = clientRouterV6.naechsterFreierPraefix(bestand, z.haus);
-        if (!frei) {
-          await client.query('ROLLBACK');
-          return [409, { error: clientRouterV6.hausBlock(z.haus) ? `Kein freies /60 mehr im Block von Haus ${z.haus}` : 'Wohnung ohne bekannte Hausnummer — zuerst Haus der Wohnung eintragen' }];
-        }
-        const p = usernetzV6.verzeichnisPruefen({ praefix: frei, zweck: 'client-router' }, bestand);
-        const anschluss = z.wohnung_bezeichnung || `Anschluss ${z.subscriber_id}`;
-        const eintrag = (await client.query(
-          `INSERT INTO isp_ipv6_praefixe (praefix, zweck, subscriber_id, bemerkung, erstellt_von, geraet_mac, next_hop)
-           VALUES ($1::cidr, 'client-router', $2, $3, $4, $5, $6::inet) RETURNING id`,
-          [p, z.subscriber_id, `Client-Router ${String(z.geraet_bezeichnung || z.geraet_mac).slice(0, 80)} (${anschluss})`.slice(0, 200),
-            req.user.email, z.geraet_mac, nexthop])).rows[0];
-        await client.query(
-          `UPDATE isp_ipv6_client_antraege SET status = 'aktiv', praefix_id = $1, praefix = $2::cidr, next_hop = $3::inet,
-                  bearbeitet_von = $4, bearbeitet_am = NOW(), updated_at = NOW() WHERE id = $5`,
-          [eintrag.id, p, nexthop, req.user.email, id]);
-        let route;
-        try { route = await v6cUdmRoute(p, nexthop, anschluss); }
-        catch (e) { await client.query('ROLLBACK'); return [502, { error: `UDM-Route nicht angelegt: ${e.message} — nichts vergeben` }]; }
-        await client.query('COMMIT');
-        console.log(`[isp] IPv6-Client-Router #${id}: ${p} via ${nexthop} durch ${req.user.email}`);
-        return [200, { ok: true, praefix: p, next_hop: nexthop, udm_route: route }];
-      } catch (e) {
-        await client.query('ROLLBACK').catch(() => {});
-        if (/überschneidet|Bereich|Präfix/.test(e.message)) return [409, { error: e.message }];
-        throw e;
-      } finally { client.release(); }
-    });
+    const [status, antwort] = await v6cVergeben(id, nexthop, req.user.email);
     res.status(status).json(antwort);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Technik legt direkt an (gleich bestaetigt), wie «Direkt anlegen» bei Portweiterleitungen.
+// Geraete eines Anschlusses + Next-Hop-Vorschlag fuer den Dialog:
+app.get('/api/isp/ipv6-client/geraete/:sid', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const sid = parseInt(req.params.sid, 10);
+    if (!Number.isFinite(sid)) return res.status(400).json({ error: 'Ungültige ID' });
+    const w = (await pool.query(
+      'SELECT w.haus FROM isp_subscribers s LEFT JOIN wohnungen w ON w.id = s.wohnung_id WHERE s.id = $1', [sid])).rows[0];
+    if (!w) return res.status(404).json({ error: 'Anschluss nicht gefunden' });
+    const geraete = await v6cGeraete(sid);
+    const sicht = geraete.length ? await unifiSicht() : null;
+    const bestand = (await pool.query('SELECT praefix::text AS praefix FROM isp_ipv6_praefixe')).rows;
+    res.json({
+      haus: w.haus === null ? null : Number(w.haus),
+      naechstes_praefix: clientRouterV6.naechsterFreierPraefix(bestand, w.haus),
+      geraete: geraete.map(g => ({ ...g, vorschlag: v6cVorschlag(sicht, w.haus, g.mac) })),
+    });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/isp/ipv6-client', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const sid = parseInt(req.body?.subscriber_id, 10);
+    const mac = String(req.body?.mac || '').trim().toLowerCase();
+    if (!Number.isFinite(sid) || !/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(mac)) return res.status(400).json({ error: 'Anschluss und Gerät (MAC) angeben' });
+    let nexthop;
+    try { nexthop = clientRouterV6.nextHopPruefen(req.body?.next_hop); }
+    catch (e) { return res.status(400).json({ error: e.message }); }
+    const g = (await v6cGeraete(sid)).find(x => x.mac === mac);
+    if (!g) return res.status(400).json({ error: 'Das Gerät hat keine Reservierung an diesem Anschluss und ist nicht der Router am Anschluss' });
+    let neu;
+    try {
+      neu = (await pool.query(
+        `INSERT INTO isp_ipv6_client_antraege (subscriber_id, geraet_mac, geraet_bezeichnung, erstellt_von)
+         VALUES ($1, $2, $3, $4) RETURNING id`, [sid, mac, g.bezeichnung || null, req.user.email])).rows[0];
+    } catch (e) {
+      if (e.code === '23505') return res.status(409).json({ error: 'Für dieses Gerät gibt es schon einen offenen oder aktiven Antrag — dort bestätigen' });
+      throw e;
+    }
+    let status, antwort;
+    try { [status, antwort] = await v6cVergeben(neu.id, nexthop, req.user.email); }
+    catch (e) { status = 500; antwort = { error: e.message }; }
+    // nichts vergeben -> angelegten Antrag wieder weg (sonst haengt ein offener Antrag herum)
+    if (status !== 200) await pool.query("DELETE FROM isp_ipv6_client_antraege WHERE id = $1 AND status = 'beantragt'", [neu.id]).catch(() => {});
+    res.status(status).json(status === 200 ? { ...antwort, id: neu.id } : antwort);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
