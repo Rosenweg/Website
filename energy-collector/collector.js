@@ -2099,7 +2099,9 @@ async function warnSchnitteHolen() {
   const r = await pool.query(
     `SELECT meter_id, AVG(avg_power_w) AS schnitt FROM readings_hourly
       WHERE hour >= NOW() - interval '7 days' GROUP BY meter_id`);
-  warnSchnitte = { bis: Date.now() + 15 * 60 * 1000, werte: new Map(r.rows.map(z => [z.meter_id, Number(z.schnitt) || 0])) };
+  const brutto = new Map(r.rows.map(z => [z.meter_id, Number(z.schnitt) || 0]));
+  // Wie die Live-Anzeige: Unterzaehler (z. B. Heizstab hinter Allgemein) vom Schnitt abziehen
+  warnSchnitte = { bis: Date.now() + 15 * 60 * 1000, werte: logik.nettoSchnitte(brutto, childrenMap) };
   return warnSchnitte.werte;
 }
 
@@ -2127,10 +2129,18 @@ async function warnLauf() {
     for (const m of meters) {
       warnNamen.set(m.id, m.name);
       // Letzter Messwert aus dem Speicher; nach einem Neustart aus der DB (Index meter_id, ts)
-      let letzter = latestReadings.get(m.id) || null;
+      // Netto wie die Live-Anzeige: Unterzaehler (childrenMap) abgezogen, sonst meldet
+      // z. B. Allgemein «hoch», sobald der Heizstab dahinter laeuft.
+      let letzter = latestReadings.has(m.id) ? getNetLiveData(m.id) : null;
       if (!letzter) {
         const r = await pool.query('SELECT ts, power_w FROM readings WHERE meter_id = $1 ORDER BY ts DESC LIMIT 1', [m.id]);
         letzter = r.rows[0] || null;
+        const kinder = childrenMap[m.id] || [];
+        if (letzter && kinder.length) {
+          const k = await pool.query(
+            `SELECT DISTINCT ON (meter_id) meter_id, power_w FROM readings WHERE meter_id = ANY($1) ORDER BY meter_id, ts DESC`, [kinder]);
+          letzter = { ...letzter, power_w: logik.nettoLeistung(letzter.power_w, k.rows.map(z => z.power_w)) };
+        }
       }
       const b = logik.warnBedingungen({ meter: m, letzter, schnittW: schnitte.get(m.id), jetzt });
       for (const art of m.category === 'consumer' ? ['offline', 'hoch'] : ['offline']) {
