@@ -31,6 +31,7 @@
           <button data-tab="erschliessung" class="tab-btn py-2 px-1 text-sm border-b-2 border-blue-600 text-blue-600 font-medium">🏠 Erschliessung</button>
           <button data-tab="vlan" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🌐 Netzwerk-Anträge <span id="vlan-pending-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
           <button data-tab="portfreigaben" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🔀 Portweiterleitungen <span id="pf-offen-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
+          <button data-tab="clientrouter" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🌐 IPv6 Client-Router <span id="v6c-offen-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
           <button data-tab="ips" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">📍 Fix-IPs</button>
           <button data-tab="rp" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🔁 Routing</button>
           <button data-tab="routers" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🛣 Router-LXCs</button>
@@ -66,6 +67,12 @@
         <div id="pf-admin-liste" class="space-y-2"></div>
       </div>
 
+      <!-- IPv6-/60 fuer Client-Router (Antraege der Bewohner, Bestaetigen vergibt + UDM-Route) -->
+      <div id="tab-clientrouter" class="tab-view hidden">
+        <p class="text-xs text-gray-500 mb-2">Bestätigen vergibt das nächste freie /60 ab <span class="font-mono">2a02:16a:1400:f200::/60</span> (Verzeichnis, gleiche Sperre wie bei den Usernetz-Routern) und legt auf der UDM Rosenweg die statische Route /60 → Next Hop an (Network-API). Next Hop = globale WAN-Adresse des Routers; vor dem Bestätigen prüfen. Entziehen löscht die Route und gibt das /60 frei.</p>
+        <div id="v6c-admin-liste" class="space-y-2"></div>
+      </div>
+
       <!-- Fix-IPs -->
       <div id="tab-ips" class="tab-view hidden">
         <div class="flex justify-end mb-2"><button onclick="openIpModal()" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm">+ Fix-IP erfassen</button></div>
@@ -93,7 +100,7 @@
         </div>
         <div id="router-list" class="bg-white rounded-lg shadow overflow-x-auto"></div>
         <h3 class="text-sm font-semibold mt-6 mb-1">IPv6-Verzeichnis 2a02:16a:1400:f000::/52</h3>
-        <p class="text-xs text-gray-500 mb-2">f000 RK · f010–f180 Usernetz-Router je Haus (f&lt;HH&gt;0, je Usernetz ein /64) · f190–f1f0 Reserve Häuser · f200–fff0 Client-Router der Einheiten. Einträge entstehen beim Provisionieren; die UDM routet jedes /60 statisch an den Router-CT.</p>
+        <p class="text-xs text-gray-500 mb-2">f000 RK · f010–f180 Usernetz-Router je Haus (f&lt;HH&gt;0, je Usernetz ein /64) · f190–f1f0 Reserve Häuser · f200–fff0 Client-Router der Einheiten (Tab «IPv6 Client-Router»). Einträge entstehen beim Provisionieren bzw. Bestätigen; die UDM routet jedes /60 statisch an den Router-CT bzw. die WAN-Adresse des Client-Routers.</p>
         <div id="ipv6-list" class="bg-white rounded-lg shadow overflow-x-auto"></div>
       </div>
 
@@ -221,7 +228,7 @@
     document.getElementById('auth-gate').classList.add('hidden');
     document.getElementById('content').classList.remove('hidden');
     document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
-    loadSubs(); loadVlans(); loadPortfreigaben(); loadIps(); loadRp(); loadVpns(); loadRelays(); loadMailboxRequests(); loadRouters(); loadMaint(); checkMailcow();
+    loadSubs(); loadVlans(); loadPortfreigaben(); loadV6Client(); loadIps(); loadRp(); loadVpns(); loadRelays(); loadMailboxRequests(); loadRouters(); loadMaint(); checkMailcow();
     loadPveMessages(); setInterval(loadPveMessages, 60000);
     loadAppStand();
     setInterval(loadMaint, 60000); // Wartungen aktualisieren (auto-detected updates)
@@ -1182,6 +1189,96 @@
     await loadIps();
   }
 
+  // === IPv6-/60 fuer Client-Router (/api/isp/ipv6-client) ===
+  let v6cListe = [];
+  const V6C_FARBE = { beantragt: 'bg-amber-100 text-amber-800', aktiv: 'bg-green-100 text-green-800', abgelehnt: 'bg-red-100 text-red-800', entzogen: 'bg-gray-200 text-gray-700' };
+  const V6C_QUELLE = {
+    'gesehen-eui64': ['text-green-700', 'von UniFi gesehen (EUI-64)'],
+    'gesehen': ['text-amber-700', 'von UniFi gesehen, nicht EUI-64'],
+    'gesehen-mehrdeutig': ['text-rose-700', 'mehrdeutig — mehrere Adressen gesehen'],
+    'berechnet-eui64': ['text-rose-700 font-semibold', '⚠ NICHT gesehen — aus MAC berechnet (EUI-64)'],
+  };
+  async function loadV6Client() {
+    const r = await AuthentikAuth.apiFetch('/api/isp/ipv6-client');
+    const wrap = document.getElementById('v6c-admin-liste');
+    if (!r.ok) { wrap.innerHTML = '<p class="p-3 text-xs text-red-600">Anträge nicht ladbar.</p>'; return; }
+    const d = await r.json();
+    v6cListe = d.antraege || [];
+    const badge = document.getElementById('v6c-offen-badge');
+    badge.textContent = d.offen || 0;
+    badge.classList.toggle('hidden', !d.offen);
+    if (!v6cListe.length) { wrap.innerHTML = '<div class="bg-white border rounded-lg p-8 text-center text-gray-400 italic">Keine Anträge.</div>'; return; }
+    wrap.innerHTML = v6cListe.map(a => {
+      const v = a.vorschlag;
+      const [qFarbe, qText] = v && v.quelle ? V6C_QUELLE[v.quelle] : ['text-rose-700 font-semibold', '⚠ kein Vorschlag'];
+      const offen = a.status === 'beantragt';
+      const nh = offen ? `<div class="mt-2 border-t pt-2 text-xs space-y-1">
+          <div>Vergabe: <span class="font-mono">${esc(d.naechstes_praefix || '— kein freies /60 —')}</span> <span class="text-gray-400">(nächstes freies, wird beim Bestätigen festgelegt)</span></div>
+          <label class="block">Next Hop (globale WAN-Adresse des Routers)
+            <input id="v6c-nh-${Number(a.id)}" value="${esc(v && v.nexthop || '')}" class="w-full border rounded px-2 py-1 font-mono text-xs" placeholder="2a02:16a:1400:…" autocomplete="off" spellcheck="false"></label>
+          <div class="${qFarbe}">${esc(qText)}${v && v.hinweis ? ' — ' + esc(v.hinweis) : ''}</div>
+          ${v && v.gesehen && v.gesehen.length ? `<div class="text-gray-500">Gesehen: ${v.gesehen.map(x => `<button type="button" class="font-mono text-blue-700 hover:underline" onclick="document.getElementById('v6c-nh-${Number(a.id)}').value='${esc(x)}'">${esc(x)}</button>`).join(' · ')}</div>` : ''}
+          <div class="text-gray-500">Hausnetz: <span class="font-mono">${esc(v && v.hausnetz64 || 'unbekannt')}</span></div>
+        </div>` : '';
+      return `<div class="bg-white border rounded-lg p-4">
+        <div class="flex items-start justify-between flex-wrap gap-2 mb-1">
+          <div>
+            <span class="text-xs ${V6C_FARBE[a.status] || ''} px-2 py-0.5 rounded">${esc(a.status)}</span>
+            <span class="ml-2 font-semibold text-sm">#${Number(a.id)} ${esc(a.geraet_bezeichnung || a.geraet_mac)}</span>
+            <span class="ml-2 text-xs text-gray-500">von ${esc(a.erstellt_von || '?')} · ${esc(fmtDt(a.created_at))}</span>
+          </div>
+          <div class="flex gap-1 flex-wrap">
+            ${offen ? `<button onclick="v6cBestaetigen(${Number(a.id)})" class="text-xs bg-green-600 text-white px-2 py-1 rounded">Bestätigen</button>
+              <button onclick="v6cAblehnen(${Number(a.id)})" class="text-xs bg-red-600 text-white px-2 py-1 rounded">Ablehnen</button>` : ''}
+            ${a.status === 'aktiv' ? `<button onclick="v6cNextHop(${Number(a.id)})" class="text-xs bg-gray-100 text-gray-700 px-2 py-1 rounded">Next Hop ändern</button>
+              <button onclick="v6cEntziehen(${Number(a.id)})" class="text-xs bg-gray-100 text-red-700 px-2 py-1 rounded">Entziehen</button>` : ''}
+          </div>
+        </div>
+        <div class="text-xs text-gray-600 grid sm:grid-cols-2 gap-x-4 gap-y-0.5">
+          <div>Anschluss #${Number(a.subscriber_id)}${a.wohnung_bezeichnung ? ' · ' + esc(a.wohnung_bezeichnung) : ''}${a.haus !== null ? ' · Haus ' + esc(a.haus) : ''}${a.anschluss_status && a.anschluss_status !== 'aktiv' ? ` · <span class="text-amber-700">Anschluss ${esc(a.anschluss_status)}</span>` : ''}</div>
+          <div class="font-mono">${esc(a.geraet_ip || 'keine Reservierung mehr!')} · ${esc(a.geraet_mac)}</div>
+          ${a.praefix_historie ? `<div>Präfix <span class="font-mono">${esc(a.praefix_historie)}</span>${a.status === 'entzogen' ? ' (frei)' : ''}</div>` : ''}
+          ${a.next_hop ? `<div>Next Hop <span class="font-mono">${esc(a.next_hop)}</span></div>` : ''}
+          ${a.bearbeitet_von ? `<div>${esc(a.status)} durch ${esc(a.bearbeitet_von)} · ${esc(fmtDt(a.bearbeitet_am))}</div>` : ''}
+        </div>
+        ${a.ablehnung_grund ? `<p class="text-xs text-red-700 mt-1">Ablehnung: ${esc(a.ablehnung_grund)}</p>` : ''}
+        ${nh}
+      </div>`;
+    }).join('');
+  }
+  async function v6cAntwort(r) {
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) alert(d.error || `Fehler (HTTP ${r.status})`);
+    await loadV6Client();
+    loadIpv6Praefixe();
+    return d;
+  }
+  async function v6cBestaetigen(id) {
+    const next_hop = (document.getElementById('v6c-nh-' + id)?.value || '').trim();
+    if (!next_hop) { alert('Next Hop fehlt.'); return; }
+    if (!confirm(`Antrag #${id} bestätigen?\n\nNächstes freies /60 wird vergeben und auf der UDM an ${next_hop} geroutet.`)) return;
+    const d = await v6cAntwort(await AuthentikAuth.apiFetch(`/api/isp/ipv6-client/${id}/bestaetigen`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ next_hop }) }));
+    if (d && d.ok) alert(`Vergeben: ${d.praefix} via ${d.next_hop} (UDM: ${d.udm_route?.aktion || '?'})`);
+  }
+  async function v6cNextHop(id) {
+    const a = v6cListe.find(x => x.id === id);
+    const next_hop = prompt('Neuer Next Hop (globale WAN-Adresse des Routers):', a?.next_hop || '');
+    if (!next_hop) return;
+    await v6cAntwort(await AuthentikAuth.apiFetch(`/api/isp/ipv6-client/${id}/next-hop`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ next_hop: next_hop.trim() }) }));
+  }
+  async function v6cAblehnen(id) {
+    const grund = prompt('Ablehnungsgrund (sieht der Bewohner):');
+    if (!grund) return;
+    await v6cAntwort(await AuthentikAuth.apiFetch(`/api/isp/ipv6-client/${id}/ablehnen`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ grund }) }));
+  }
+  async function v6cEntziehen(id) {
+    if (!confirm(`Präfix von Antrag #${id} entziehen?\n\nDie UDM-Route wird gelöscht, das /60 ist danach frei.`)) return;
+    await v6cAntwort(await AuthentikAuth.apiFetch(`/api/isp/ipv6-client/${id}/entziehen`, { method: 'POST' }));
+  }
+
   // === Router-LXC pro Client-VLAN ===
   let routersPveError = null;
   async function loadRouters() {
@@ -1210,7 +1307,8 @@
       <tbody class="divide-y">${liste.map(p => `<tr>
         <td class="px-3 py-2 font-mono text-xs">${esc(p.praefix)}</td>
         <td class="px-3 py-2 text-xs">${esc(p.zweck)}${p.bereich === 'rk' ? ' (RK)' : ''}</td>
-        <td class="px-3 py-2 text-xs">${p.router_lxc_id ? 'CT ' + esc(p.router_lxc_id) + (p.router_bezeichnung ? ' · ' + esc(p.router_bezeichnung) : '') : '—'}</td>
+        <td class="px-3 py-2 text-xs">${p.router_lxc_id ? 'CT ' + esc(p.router_lxc_id) + (p.router_bezeichnung ? ' · ' + esc(p.router_bezeichnung) : '')
+          : p.zweck === 'client-router' ? `${esc(p.wohnung_bezeichnung || 'Anschluss #' + (p.subscriber_id || '?'))}${p.next_hop ? `<br><span class="font-mono">via ${esc(p.next_hop)}</span>` : ''}` : '—'}</td>
         <td class="px-3 py-2 text-xs">${esc(p.usernetze || 0)}</td>
         <td class="px-3 py-2 text-xs">${esc(p.bemerkung || '')}</td>
         <td class="px-3 py-2 text-xs whitespace-nowrap">${p.erstellt_am ? esc(new Date(p.erstellt_am).toLocaleDateString('de-CH')) : ''}${p.erstellt_von ? ' · ' + esc(p.erstellt_von) : ''}</td>

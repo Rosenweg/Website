@@ -125,7 +125,7 @@ UniFi-Netze der Usernetze bleiben `vlan-only`.
 | `f000` (/60) | RK (Kooperation, Router CT 500, Client-VLAN 9) | `usernetz-router` |
 | `f010` … `f180` (je /60) | Usernetz-Router je Haus, Hausnummer **lesbar**: `f<HH>0` (Haus 1 → `f010`, 9 → `f090`, 13 → `f130`, 18 → `f180`) | `usernetz-router` |
 | `f190` … `f1f0` | Reserve Häuser | `reserve` |
-| `f200` … `fff0` | Client-Router der Einheiten (fortlaufend, kommt später) | `client-router` |
+| `f200` … `fff0` | Client-Router der Einheiten (fortlaufend ab `f200`, siehe «IPv6 für eigene Client-Router») | `client-router` |
 
 Einträge nur über `ipv6PraefixEintragen` (Sperre, Bereichsprüfung, Überschneidung
 per `&&` in SQL, `verzeichnisPruefen` in `api/lib/usernetz-ipv6.js`); bei Konflikt
@@ -178,6 +178,44 @@ aus `f000`–`f18f`).
   `rosenweg: usernetze CT 509` auf den neuen Next Hop umstellen (bzw. neu
   provisionieren, dann gleicht die Kern-API sie ab) und den Verzeichniseintrag
   dem neuen Router zuordnen.
+
+### IPv6 für eigene Client-Router
+
+Entscheid Stefan 16.12.2026: die UDM Rosenweg kann kein DHCPv6-PD an Router
+dahinter. Ein eigener Router eines Bewohners (z. B. eine eigene UDM, deren WAN in
+der Wohnung hängt) bekommt darum ein **/60 aus `f200`–`fff0`**, das die UDM
+Rosenweg **statisch** an seine globale WAN-Adresse routet.
+
+- **Antrag** (Bewohner, `isp-mein-zugang` → «IPv6-Präfix für eigenen Router
+  beantragen»): nur ein Gerät mit **Reservierung am eigenen Anschluss** (MAC).
+  Tabelle `isp_ipv6_client_antraege` (`beantragt` → `aktiv` | `abgelehnt`;
+  `aktiv` → `entzogen`), je Gerät und Anschluss höchstens ein offener/aktiver.
+  API: `GET/POST /api/isp/ipv6-client/me`, `DELETE …/me/:id` (nur offene).
+  Bei `aktiv` sieht der Bewohner das /60, die 16 /64 daraus und die Hinweise
+  (statische Präfixe im Router, kein NAT, eingehend selbst sperren, WAN per SLAAC
+  mit fester Adresse, Gateway = Link-Local der UDM).
+- **Technik** (`isp-admin` → Tab «IPv6 Client-Router», `ispIsAdmin`):
+  `GET /api/isp/ipv6-client` zeigt offene Anträge mit **Next-Hop-Vorschlag**
+  (`lib/client-router-ipv6.js` `nextHopVorschlag`): aus UniFi `stat/sta` die
+  Adressen der MAC im /64 des Haus-Client-Netzes; Vorrang gesehene EUI-64 >
+  genau eine gesehene > mehrere (mehrdeutig) > **aus der MAC berechnete EUI-64
+  (nicht gesehen, deutlich markiert)**. Der Next Hop ist vor dem Bestätigen
+  änderbar und muss global im /48 liegen, nicht in `f000::/52`.
+  - `POST …/:id/bestaetigen {next_hop}`: unter `pg_advisory_xact_lock` das
+    nächste freie /60 ab `f200` (`naechsterFreierPraefix`, Überschneidung mit
+    dem ganzen Verzeichnis), `verzeichnisPruefen`, Eintrag in
+    `isp_ipv6_praefixe` (`zweck client-router`, `subscriber_id`, `geraet_mac`,
+    `next_hop`), dann UDM-Route `rest/routing` (Name
+    `Client-Router <praefix> (<Anschluss>)`, idempotent wie bei den
+    Usernetz-Routern). Scheitert die UDM, wird alles zurückgerollt.
+  - `POST …/:id/next-hop`, `POST …/:id/ablehnen {grund}`,
+    `POST …/:id/entziehen` (erst alle UDM-Routen mit genau diesem Netz löschen,
+    dann den Verzeichniseintrag; das /60 ist frei).
+- **Firewall Technik:** `lib/technik-freigabe.js` nimmt die /60 über
+  `isp_ipv6_praefixe.subscriber_id` in die Gruppe «Technik IPv6» (Anschlüsse von
+  Technik-Personen).
+- Ohne PD bleibt die WAN-Adresse des Routers Sache des Bewohners: ändert sie sich,
+  muss die Technik den Next Hop nachziehen.
 
 ### Portweiterleitungen (Portfreigaben)
 
