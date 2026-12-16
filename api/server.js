@@ -12690,43 +12690,71 @@ function apVlansDynamisch(zeile) {
   const liste = w.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
   return liste.includes(String(zeile?.id)) || liste.includes(String(zeile?.name || '').toLowerCase());
 }
-// Trunk der Ebene 2 im wg-control-CT (Stefan 16.12.2026: die API traegt neue VLANs ein).
-// AP_TRUNK = "<vmid>/<netN>", Vorgabe 113/net16. Nur hinzufuegen, nie entfernen.
-function trunkNeu(wert, vlans) {
+// Trunk der Ebene 2 im wg-control-CT (Stefan 16.12.2026: die API traegt neue VLANs ein und
+// nimmt verschwundene wieder heraus). AP_TRUNK = "<vmid>/<netN>", Vorgabe 113/net16.
+// Entfernt wird nur, was in `weg` steht (frueher aus UniFi, jetzt nicht mehr).
+function trunkNeu(wert, dazu, weg = []) {
   const teile = String(wert || '').split(',');
   const i = teile.findIndex((x) => x.startsWith('trunks='));
   if (i < 0) return null; // ohne trunks= fuehrt der Anschluss ohnehin alle VLANs
   const ist = teile[i].slice('trunks='.length).split(';').map((v) => parseInt(v, 10)).filter(Number.isInteger);
-  const fehlt = vlans.filter((v) => !ist.includes(v));
-  if (!fehlt.length) return null;
-  teile[i] = 'trunks=' + [...new Set([...ist, ...fehlt])].sort((x, y) => x - y).join(';');
-  return { wert: teile.join(','), fehlt };
+  const fehlt = dazu.filter((v) => !ist.includes(v));
+  const raus = ist.filter((v) => weg.includes(v));
+  if (!fehlt.length && !raus.length) return null;
+  const soll = [...new Set([...ist, ...fehlt])].filter((v) => !raus.includes(v)).sort((x, y) => x - y);
+  if (!soll.length) return null; // nie einen leeren Trunk
+  teile[i] = 'trunks=' + soll.join(';');
+  return { wert: teile.join(','), fehlt, raus };
 }
-async function apTrunkErgaenzen(vlans) {
+async function apTrunkAbgleichen(dazu, weg = []) {
   const m = /^(\d+)\/(net\d+)$/.exec(String(process.env.AP_TRUNK || '113/net16'));
   if (!m || !PVE_API_TOKEN) return;
   const [, vmid, netz] = m;
   const ct = (await pveAPI('GET', '/cluster/resources?type=vm')).find((v) => String(v.vmid) === vmid && v.type === 'lxc');
   if (!ct) throw new Error(`CT ${vmid} nicht gefunden`);
   const konf = await pveAPI('GET', `/nodes/${ct.node}/lxc/${vmid}/config`);
-  const neu = trunkNeu(konf[netz], vlans);
+  const neu = trunkNeu(konf[netz], dazu, weg);
   if (!neu) return;
   await pveAPI('PUT', `/nodes/${ct.node}/lxc/${vmid}/config`, { [netz]: neu.wert, digest: konf.digest });
-  console.log(`[accesspoints] Trunk CT ${vmid} ${netz}: VLAN ${neu.fehlt.join(',')} ergaenzt`);
+  console.log(`[accesspoints] Trunk CT ${vmid} ${netz}:${neu.fehlt.length ? ' +' + neu.fehlt.join(',') : ''}${neu.raus.length ? ' -' + neu.raus.join(',') : ''}`);
 }
+// Wie oft ein frueher gemeldetes VLAN hintereinander in UniFi fehlte. Erst beim zweiten Mal
+// (rund 20 Minuten) wird es entfernt: eine kurze Stoerung baut nichts ab.
+const apVlanFehlt = new Map();
+const AP_VLAN_FEHLT_MAX = 2;
 async function apVlansAbgleichen() {
   if (!WG_CONTROL_TOKEN || !UNIFI_API_KEY) return;
   try {
     // Nur VLANs mit einem Passwort im WLAN «Rosenweg» (PPSK): genau die Netze, die ein AP
     // ausstrahlt. Server- und Verwaltungsnetze stehen dort nie und kommen so nie in den Tunnel.
     const ppsk = await apPpskLaden();
-    const vlans = [...new Set((ppsk || []).map((p) => parseInt(p.vlan, 10))
+    const aktuell = [...new Set((ppsk || []).map((p) => parseInt(p.vlan, 10))
       .filter((v) => Number.isInteger(v) && v >= 2 && v <= 4094))].sort((a, b) => a - b);
-    // Ohne Netze aus UniFi lieber nichts senden als die Liste leeren.
-    if (!vlans.length) return;
-    // Zuerst der Trunk des wg-control-CT: ohne das VLAN dort kaeme es nie an.
-    try { await apTrunkErgaenzen(vlans); } catch (e) { console.warn('[accesspoints] Trunk:', e.message); }
+    // Ohne Netze aus UniFi lieber nichts tun als alles abbauen.
+    if (!aktuell.length) return;
+    const stand = await wgControl('GET', '/l2/vlans');
+    const fest = (stand?.fest || []).map(Number);
+    const bisher = (stand?.unifi || []).map(Number);
+    const halten = [];
+    const weg = [];
+    for (const v of bisher) {
+      if (aktuell.includes(v)) { apVlanFehlt.delete(v); continue; }
+      const n = (apVlanFehlt.get(v) || 0) + 1;
+      apVlanFehlt.set(v, n);
+      if (n < AP_VLAN_FEHLT_MAX) halten.push(v);
+      else { weg.push(v); apVlanFehlt.delete(v); }
+    }
+    for (const v of aktuell) apVlanFehlt.delete(v);
+    const vlans = [...new Set([...aktuell, ...halten])].sort((a, b) => a - b);
+    // Hinzufuegen: zuerst der Trunk, sonst kaeme das VLAN nie an. Entfernen: zuerst wg-control
+    // (APs fuehren es nicht mehr), danach der Trunk. Feste VLANs bleiben immer im Trunk.
+    try { await apTrunkAbgleichen(vlans, []); } catch (e) { console.warn('[accesspoints] Trunk:', e.message); }
     await wgControl('PUT', '/l2/vlans', { vlans }); // wirft bei Fehler
+    const trunkWeg = weg.filter((v) => !fest.includes(v));
+    if (trunkWeg.length) {
+      console.log(`[accesspoints] VLAN ${trunkWeg.join(',')} nicht mehr in UniFi: entfernt`);
+      try { await apTrunkAbgleichen([], trunkWeg); } catch (e) { console.warn('[accesspoints] Trunk:', e.message); }
+    }
   } catch (e) {
     console.warn('[accesspoints] VLANs aus UniFi:', e.message);
   }
