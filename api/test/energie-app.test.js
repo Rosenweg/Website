@@ -553,3 +553,17 @@ test('Push: neue Warnung meldet nur Betroffene; erster Lauf und Bekanntes still'
     energieLesen.warnungenZuruecksetzen();
   }
 });
+
+test('Warnung hoch: Elternzaehler netto ohne Unterzaehler (Allgemein minus Heizstab)', () => {
+  assert.equal(logik.nettoLeistung(3500, [3000]), 500);
+  assert.equal(logik.nettoLeistung(500, [3000]), 0, 'nie unter 0 bei zeitversetzten Messungen');
+  assert.equal(logik.nettoLeistung(500, [null, undefined, 'x']), 500);
+  assert.equal(logik.nettoLeistung(null, [100]), null);
+  const brutto = new Map([['r9-allgemein', 1400], ['r9-heizstab', 1000], ['r9-eg1', 300]]);
+  const netto = logik.nettoSchnitte(brutto, { 'r9-allgemein': ['r9-heizstab'], 'fehlt': ['r9-eg1'] });
+  assert.equal(netto.get('r9-allgemein'), 400);
+  assert.equal(netto.get('r9-heizstab'), 1000);
+  assert.equal(netto.get('r9-eg1'), 300);
+  assert.equal(netto.has('fehlt'), false);
+  assert.equal(brutto.get('r9-allgemein'), 1400, 'Eingabe bleibt');
+});

@@ -163,7 +163,29 @@ function warnSchritt(alt, bedingung, jetzt, { anMs = 0, ausMs = 0 } = {}, werte 
   return { zustand: z, ereignis };
 }
 
+// Unterzaehler abziehen (wie getNetLiveData): Leistung des Elternzaehlers minus Kinder.
+function nettoLeistung(eltern, kinder) {
+  if (typeof eltern !== 'number' && !(typeof eltern === 'string' && eltern !== '')) return eltern;
+  const e = Number(eltern);
+  let n = e;
+  for (const k of kinder || []) { const x = Number(k); if (k !== null && k !== undefined && Number.isFinite(x)) n -= x; }
+  // Kinder minim spaeter gemessen als der Elternzaehler: nie unter 0 (sonst machte Math.abs
+  // aus -2500 W einen «hohen Verbrauch»)
+  return e >= 0 ? Math.max(0, n) : n;
+}
+
+// 7-Tage-Schnitte netto: je Elternzaehler die Schnitte seiner Kinder abziehen.
+function nettoSchnitte(brutto, kinderVon) {
+  const netto = new Map(brutto);
+  for (const [eltern, kinder] of Object.entries(kinderVon || {})) {
+    if (!netto.has(eltern)) continue;
+    netto.set(eltern, nettoLeistung(netto.get(eltern), (kinder || []).map(k => brutto.get(k))));
+  }
+  return netto;
+}
+
 // Bedingungen eines Zaehlers aus letztem Messwert und Stundenmittel
+
 function warnBedingungen({ meter, letzter, schnittW, jetzt }) {
   const t = jetzt instanceof Date ? jetzt.getTime() : Number(jetzt);
   const tsMs = letzter?.ts ? new Date(letzter.ts).getTime() : null;
@@ -254,7 +276,7 @@ module.exports = {
   TARIF_ARTEN, tarifArtAusName, tarifFelder,
   solarAnteil, solarAufteilen, runde,
   LIVE_ANLAGEN, anlagenName, anlagenAusZaehlern, anlageEintrag,
-  WARN_REGELN, warnSchritt, warnBedingungen, warnNachricht,
+  WARN_REGELN, warnSchritt, warnBedingungen, warnNachricht, nettoLeistung, nettoSchnitte,
   RASTER_S, RASTER_FOLGE, MAX_PUNKTE, ROH_TAGE, rasterWaehlen, verbrauchAusStaenden, kinderAbziehen, punkteRunden,
 };
 
