@@ -858,7 +858,7 @@
         <div class="flex flex-wrap gap-1 mb-1">
           <span class="text-xs bg-${(v.kind||'vlan')==='subnet'?'indigo':'gray'}-100 text-${(v.kind||'vlan')==='subnet'?'indigo':'gray'}-800 px-2 py-0.5 rounded font-semibold">${esc(String(v.kind||'vlan').toUpperCase())}</span>
           ${v.with_wlan ? '<span class="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">📶 WLAN</span>' : ''}
-          ${v.assigned_router_id ? `<span class="text-xs bg-sky-100 text-sky-800 px-2 py-0.5 rounded" title="Client-VLAN ${esc(v.router_client_vlan_id||'?')}, LXC ${esc(v.router_lxc_id||'?')}">🛣 ${esc(v.router_bezeichnung || ('Router #'+v.assigned_router_id))}</span>` : (v.status === 'approved' || v.status === 'deployed' ? '<span class="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded">⚠ kein Router</span>' : '')}
+          ${v.assigned_router_id ? `<span class="text-xs bg-sky-100 text-sky-800 px-2 py-0.5 rounded" title="Client-VLAN ${esc(v.router_client_vlan_id||'?')}, ${esc(routerGeraet(v.router_art, v.router_lxc_id, v.router_routeros_switch))}">🛣 ${esc(v.router_bezeichnung || ('Router #'+v.assigned_router_id))}</span>` : (v.status === 'approved' || v.status === 'deployed' ? '<span class="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded">⚠ kein Router</span>' : '')}
           ${(v.status === 'pending' || v.status === 'approved') ? `<button onclick="vlanAssignRouter(${v.id})" class="text-[10px] text-sky-700 hover:underline">Router zuweisen…</button>` : ''}
         </div>
         <p class="text-sm mb-1"><strong>Zweck:</strong> ${esc(v.zweck)}</p>
@@ -904,7 +904,7 @@
     const kind = prefill.kind || req.kind || 'vlan';
     const routerOptions = clientVlanRouters.filter(r => r.active);
     const routerOptsHtml = ['<option value="">— kein Router (nur VLAN-only) —</option>',
-      ...routerOptions.map(r => `<option value="${esc(r.id)}" ${prefill.assigned_router_id === r.id ? 'selected' : ''}>Client-VLAN ${esc(r.client_vlan_id)} / LXC ${esc(r.lxc_id)}${r.bezeichnung ? ' — '+esc(r.bezeichnung) : ''}</option>`)
+      ...routerOptions.map(r => `<option value="${esc(r.id)}" ${prefill.assigned_router_id === r.id ? 'selected' : ''}>Client-VLAN ${esc(r.client_vlan_id)} / ${esc(routerGeraet(r.art, r.lxc_id, r.routeros_switch))}${r.bezeichnung ? ' — '+esc(r.bezeichnung) : ''}</option>`)
     ].join('');
     const alloc = prefill.allocation || {};
     const allocErr = prefill.allocation_error ? `<p class="text-xs text-red-700">⚠ Subnet-Allokation: ${esc(prefill.allocation_error)}</p>` : '';
@@ -1038,7 +1038,7 @@
     }
     const v = vlanRequests.find(x => x.id === id);
     const options = clientVlanRouters.filter(r => r.active).map(r =>
-      `  ${r.id} → Client-VLAN ${r.client_vlan_id} / LXC ${r.lxc_id} ${r.bezeichnung ? '('+r.bezeichnung+')' : ''}`
+      `  ${r.id} → Client-VLAN ${r.client_vlan_id} / ${routerGeraet(r.art, r.lxc_id, r.routeros_switch)} ${r.bezeichnung ? '('+r.bezeichnung+')' : ''}`
     ).join('\n');
     const current = v?.assigned_router_id ? String(v.assigned_router_id) : '';
     const ans = prompt(`Router-LXC für diesen Antrag wählen — verfügbare IDs:\n${options}\n\nID eingeben (leer = keinen Router):`, current);
@@ -1067,7 +1067,7 @@
       <div class="grid sm:grid-cols-2 gap-2 text-xs mb-3">
         <div class="bg-gray-50 rounded p-2"><strong>UniFi-Network:</strong> ${plan.unifi_network_will_be_created ? '<span class="text-blue-700">→ wird angelegt</span>' : '<span class="text-gray-500">bereits vorhanden</span>'}</div>
         <div class="bg-gray-50 rounded p-2"><strong>WLAN-PPSK:</strong> ${plan.ppsk_will_be_added ? '<span class="text-blue-700">→ wird hinzugefügt</span>' : (plan.request.with_wlan ? '<span class="text-gray-500">PW bereits gesetzt</span>' : '<span class="text-gray-400">kein WLAN beantragt</span>')}</div>
-        <div class="bg-gray-50 rounded p-2 sm:col-span-2"><strong>Router-LXC:</strong> ${plan.router ? `LXC ${esc(plan.router.lxc_id)} (Client-VLAN ${esc(plan.router.client_vlan_id)})` : '<span class="text-amber-700">— kein Router zugewiesen</span>'}</div>
+        <div class="bg-gray-50 rounded p-2 sm:col-span-2"><strong>Router:</strong> ${plan.router ? `${esc(routerGeraet(plan.router.art, plan.router.lxc_id, plan.router.routeros_switch))} (Client-VLAN ${esc(plan.router.client_vlan_id)})` : '<span class="text-amber-700">— kein Router zugewiesen</span>'}</div>
       </div>`;
     const scriptBlock = plan.router_lxc_script
       ? `<details class="mt-3"><summary class="cursor-pointer text-sm font-semibold text-gray-700">📜 Router-LXC Provisionierungs-Script (manuell auf PVE-Host ausführen)</summary>
@@ -1369,7 +1369,7 @@
       <tbody class="divide-y">${liste.map(p => `<tr>
         <td class="px-3 py-2 font-mono text-xs">${esc(p.praefix)}</td>
         <td class="px-3 py-2 text-xs">${esc(p.zweck)}${p.bereich === 'rk' ? ' (RK)' : ''}</td>
-        <td class="px-3 py-2 text-xs">${p.router_lxc_id ? 'CT ' + esc(p.router_lxc_id) + (p.router_bezeichnung ? ' · ' + esc(p.router_bezeichnung) : '')
+        <td class="px-3 py-2 text-xs">${(p.router_lxc_id || p.router_routeros_switch) ? esc(routerGeraet(p.router_art, p.router_lxc_id, p.router_routeros_switch)) + (p.router_bezeichnung ? ' · ' + esc(p.router_bezeichnung) : '')
           : p.zweck === 'client-router' ? `${esc(p.wohnung_bezeichnung || 'Anschluss #' + (p.subscriber_id || '?'))}${p.next_hop ? `<br><span class="font-mono">via ${esc(p.next_hop)}</span>` : ''}` : '—'}</td>
         <td class="px-3 py-2 text-xs">${esc(p.usernetze || 0)}</td>
         <td class="px-3 py-2 text-xs">${esc(p.bemerkung || '')}</td>
@@ -1389,14 +1389,15 @@
       if (s === 'running')  return '<span class="bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded text-[10px]">running</span>';
       if (s === 'stopped')  return '<span class="bg-gray-200 text-gray-600 px-1.5 py-0.5 rounded text-[10px]">stopped</span>';
       if (s === 'missing')  return '<span class="bg-red-100 text-red-700 px-1.5 py-0.5 rounded text-[10px]" title="CT existiert noch nicht im Cluster">fehlt</span>';
+      if (s === 'unreachable') return '<span class="bg-red-100 text-red-700 px-1.5 py-0.5 rounded text-[10px]" title="RouterOS-Gerät nicht erreichbar">nicht erreichbar</span>';
       return '';
     };
     wrap.innerHTML = `${pveBanner}<table class="min-w-full text-sm">
       <thead class="bg-gray-50 text-xs uppercase text-gray-500"><tr>
         <th class="px-3 py-2 text-left">Client-VLAN</th>
         <th class="px-3 py-2 text-left">Bezeichnung</th>
-        <th class="px-3 py-2 text-left">LXC</th>
-        <th class="px-3 py-2 text-left">PVE-Host (live)</th>
+        <th class="px-3 py-2 text-left">Gerät</th>
+        <th class="px-3 py-2 text-left">Ort / Zustand (live)</th>
         <th class="px-3 py-2 text-left">Mgmt-IP</th>
         <th class="px-3 py-2 text-left">Upstream-GW</th>
         <th class="px-3 py-2 text-left">Aktiv</th>
@@ -1407,25 +1408,31 @@
         <tr>
           <td class="px-3 py-2 font-mono">${esc(r.client_vlan_id)}</td>
           <td class="px-3 py-2">${esc(r.bezeichnung || '—')}</td>
-          <td class="px-3 py-2 font-mono">${esc(r.lxc_id)}</td>
-          <td class="px-3 py-2 text-xs whitespace-nowrap">${r.live_node ? esc(r.live_node) + ' ' + statusBadge(r.live_status) : statusBadge(r.live_status) || '<span class="text-gray-400">—</span>'}</td>
+          <td class="px-3 py-2 font-mono">${esc(routerGeraet(r.art, r.lxc_id, r.routeros_switch))}</td>
+          <td class="px-3 py-2 text-xs whitespace-nowrap">${r.art === 'routeros'
+            ? statusBadge(r.live_status) + (r.live_usernetze ? ` <span class="text-gray-500">${r.live_usernetze.length} Usernetz(e) eingerichtet</span>` : '') + (r.live_fehler ? ` <span class="text-red-600" title="${esc(r.live_fehler)}">Fehler</span>` : '')
+            : (r.live_node ? esc(r.live_node) + ' ' + statusBadge(r.live_status) : statusBadge(r.live_status) || '<span class="text-gray-400">—</span>')}</td>
           <td class="px-3 py-2 font-mono text-xs">${esc(r.mgmt_ip || '—')}</td>
           <td class="px-3 py-2 font-mono text-xs">${esc(r.upstream_gateway || '—')}</td>
           <td class="px-3 py-2 text-xs">${r.active ? '<span class="bg-green-100 text-green-700 px-2 py-0.5 rounded">ja</span>' : '<span class="bg-gray-100 text-gray-500 px-2 py-0.5 rounded">nein</span>'}</td>
           <td class="px-3 py-2 text-xs">${r.assigned_count || 0}</td>
           <td class="px-3 py-2 text-right whitespace-nowrap">
-            ${r.live_status === 'missing' || !r.live_status ? `<button onclick='bootstrapRouter(${r.id})' class="text-xs text-emerald-700 hover:underline" title="CT via PVE-API anlegen + starten">🚀 Anlegen</button>` : ''}
+            ${r.art !== 'routeros' && (r.live_status === 'missing' || !r.live_status) ? `<button onclick='bootstrapRouter(${r.id})' class="text-xs text-emerald-700 hover:underline" title="CT via PVE-API anlegen + starten">🚀 Anlegen</button>` : ''}
             <button onclick='editRouter(${r.id})' class="text-xs text-blue-600 hover:underline ml-2">Bearbeiten</button>
             <button onclick='delRouter(${r.id})' class="text-xs text-red-600 hover:underline ml-2">Löschen</button>
           </td>
         </tr>`).join('')}</tbody></table>`;
+  }
+  // Router-Geraet fuer die Anzeige: Router-CT oder RouterOS (CRS309)
+  function routerGeraet(art, lxc, sw) {
+    return art === 'routeros' ? 'RouterOS ' + (sw || '?') : 'CT ' + (lxc ?? '?');
   }
   function openRouterModal(existing) {
     const r = existing || {};
     const isEdit = !!r.id;
     const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
-        <h2 class="font-bold mb-3">${isEdit ? 'Router-LXC bearbeiten' : 'Router-LXC anlegen'}</h2>
+        <h2 class="font-bold mb-3">${isEdit ? 'Usernetz-Router bearbeiten' : 'Usernetz-Router anlegen'}</h2>
         <div class="space-y-2 text-sm">
           <div>
             <label class="block text-xs text-gray-600">Client-VLAN-ID *</label>
@@ -1437,6 +1444,18 @@
             <input id="cvr-name" type="text" value="${esc(r.bezeichnung || '')}" placeholder="z.B. RW9 Bewohner-Sammel" class="w-full border rounded px-2 py-1">
           </div>
           <div>
+            <label class="block text-xs text-gray-600">Gerät *</label>
+            <select id="cvr-art" class="w-full border rounded px-2 py-1" onchange="document.getElementById('cvr-ros-feld').classList.toggle('hidden', this.value !== 'routeros'); document.getElementById('cvr-lxc-feld').classList.toggle('hidden', this.value === 'routeros')">
+              <option value="lxc" ${r.art !== 'routeros' ? 'selected' : ''}>Router-CT (Proxmox, router-api)</option>
+              <option value="routeros" ${r.art === 'routeros' ? 'selected' : ''}>MikroTik RouterOS (z. B. CRS309)</option>
+            </select>
+            <p class="text-xs text-gray-400 mt-0.5">Wechsel nur ohne ausgerollte Usernetze (sonst zuerst umziehen).</p>
+          </div>
+          <div id="cvr-ros-feld" class="${r.art === 'routeros' ? '' : 'hidden'}">
+            <label class="block text-xs text-gray-600">RouterOS-Gerät (Name aus ROUTEROS_SWITCHES) *</label>
+            <input id="cvr-ros" type="text" value="${esc(r.routeros_switch || '')}" placeholder="z.B. r9-wohnungen" class="w-full border rounded px-2 py-1">
+          </div>
+          <div id="cvr-lxc-feld" class="${r.art === 'routeros' ? 'hidden' : ''}">
             <label class="block text-xs text-gray-600">LXC-ID (Proxmox CT) *</label>
             <input id="cvr-lxc" type="number" min="100" value="${esc(r.lxc_id ?? '')}" placeholder="z.B. 290" class="w-full border rounded px-2 py-1">
             <p class="text-xs text-gray-400 mt-0.5">Du legst die CT-ID fest, Auto-Provisioning kommt in Phase 3.</p>
@@ -1481,14 +1500,17 @@
     const body = {
       client_vlan_id: parseInt(document.getElementById('cvr-vlan').value, 10),
       bezeichnung: document.getElementById('cvr-name').value || null,
-      lxc_id: parseInt(document.getElementById('cvr-lxc').value, 10),
+      art: document.getElementById('cvr-art').value,
+      routeros_switch: document.getElementById('cvr-ros').value.trim() || null,
+      lxc_id: parseInt(document.getElementById('cvr-lxc').value, 10) || null,
       pve_host: document.getElementById('cvr-pve').value || null,
       mgmt_ip: document.getElementById('cvr-mgmt').value || null,
       upstream_gateway: document.getElementById('cvr-gw').value || null,
       notizen: document.getElementById('cvr-notes').value || null,
       active: document.getElementById('cvr-active').checked,
     };
-    if (!body.client_vlan_id || !body.lxc_id) { alert('Client-VLAN-ID und LXC-ID sind Pflicht'); return; }
+    if (body.art === 'routeros') { body.lxc_id = null; if (!body.client_vlan_id || !body.routeros_switch) { alert('Client-VLAN-ID und RouterOS-Gerät sind Pflicht'); return; } }
+    else { body.routeros_switch = null; if (!body.client_vlan_id || !body.lxc_id) { alert('Client-VLAN-ID und LXC-ID sind Pflicht'); return; } }
     try {
       const url = id ? `/api/isp/client-vlan-routers/${id}` : '/api/isp/client-vlan-routers';
       const method = id ? 'PUT' : 'POST';

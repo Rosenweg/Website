@@ -1,0 +1,266 @@
+// Usernetze auf einem MikroTik-Router (RouterOS 7, REST) statt im Router-CT.
+// Erster Fall: CRS309 «r9-wohnungen» übernimmt die Usernetze von Haus 9
+// (Entscheid Stefan 14.12.2026, docs/usernetze-r9-crs309.md). Zielbild wie im
+// CT (router-api/server.js): VRF je Einheit, Ausgang über .n0 der Einheit,
+// DHCP, IPv6 /64 aus dem /60 des Routers mit RA/SLAAC, rein nur established.
+//
+// Durchsatz geprüft 16.12.2026: NAT+VRF ~875/835 Mbit/s (Internetgrenze),
+// CPU 2-7 % (ohne Filterregeln). Mit den Regeln hier noch einmal messen.
+//
+// Einträge und Kommentare (nur solche werden geändert oder gelöscht):
+//   «rosenweg: un-<vlan>»      je Usernetz: VLAN-Interface un-<vlan> auf dem
+//                              Uplink, Gateway-Adresse, Pool, DHCP-Server,
+//                              Markierung, Filter (IPv4+IPv6), IPv6-Adresse,
+//                              Rückroute des /64 aus main ins VRF
+//   «rosenweg: e<n>»           je Einheit: VRF e<n>, .n0 im Hausnetz,
+//                              Default-Route im VRF, Rückweg-Markierung, src-nat
+//   «rosenweg: un-<a>,un-<b>»  DHCP-Netz (global, ohne VRF): gleiche Netze in
+//                              mehreren Einheiten teilen sich den Eintrag, wenn
+//                              Gateway und DNS gleich sind, sonst Fehler
+//
+// Rückweg: Verbindungen aus un-<vlan> bekommen die Verbindungsmarke e<n>; srcnat
+// auf .n0 nach dieser Marke (Usernetze verschiedener Einheiten dürfen sich
+// überschneiden). Antworten kommen im Hausnetz an .n0 an, tragen dieselbe
+// Verbindungsmarke und werden per mark-routing ins VRF e<n> geschickt.
+'use strict';
+
+const vrfLib = require('./usernetz-vrf');
+const v6Lib = require('./usernetz-ipv6');
+
+const K = 'rosenweg:';
+const kUn = v => `${K} un-${v}`;
+const kE = n => `${K} e${n}`;
+const istWahr = v => v === true || v === 'true';
+
+class UsernetzRouterosFehler extends Error {}
+
+function ganz(v, min, max, name) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) throw new UsernetzRouterosFehler(`${name} ungültig: ${v}`);
+  return n;
+}
+function ip4(v, name) {
+  const s = String(v || '').trim();
+  if (!/^(\d{1,3})(\.\d{1,3}){3}$/.test(s) || s.split('.').some(o => Number(o) > 255)) throw new UsernetzRouterosFehler(`${name} ungültig: ${v}`);
+  return s;
+}
+
+// Eingaben prüfen und alle abgeleiteten Namen/Werte rechnen.
+// p: { vlan, gateway, mask, dhcp_from, dhcp_to, einheit, ausgang, client_vlan, prefix6? }
+function plan(p) {
+  const vlan = ganz(p.vlan, 2, 4094, 'VLAN');
+  const n = ganz(p.einheit, 1, 99, 'Einheit');
+  const mask = ganz(p.mask, 8, 30, 'Maske');
+  const cv = ganz(p.client_vlan, 2, 254, 'Client-VLAN');
+  const gateway = ip4(p.gateway, 'Gateway');
+  const ausgang = ip4(p.ausgang, 'Ausgang');
+  if (!ausgang.startsWith(`100.64.${cv}.`)) throw new UsernetzRouterosFehler(`Ausgang ${ausgang} liegt nicht im Hausnetz 100.64.${cv}.0/24`);
+  const b = vrfLib.cidrBereich(`${gateway}/${mask}`);
+  const netz = `${[24, 16, 8, 0].map(s => Math.floor(b.start / 2 ** s) % 256).join('.')}/${mask}`;
+  const prefix6 = p.prefix6 ? v6Lib.praefix64Pruefen(String(p.prefix6)) : null;
+  return {
+    vlan, n, mask, gateway, netz, ausgang, cv,
+    dhcp_from: ip4(p.dhcp_from, 'DHCP von'), dhcp_to: ip4(p.dhcp_to, 'DHCP bis'),
+    iface: `un-${vlan}`, vrf: `e${n}`, hausGw: `100.64.${cv}.1`, dns: `100.64.${cv}.1`,
+    prefix6, gw6: prefix6 ? v6Lib.gateway64(prefix6) : null,
+  };
+}
+
+// Kommentar-Liste «rosenweg: un-1,un-2» lesen/schreiben (DHCP-Netz)
+function unListe(comment) {
+  const s = String(comment || '');
+  if (!s.startsWith(K)) return null;
+  return s.slice(K.length).trim().split(',').map(x => x.trim()).filter(x => /^un-\d+$/.test(x));
+}
+
+function erstelleUsernetzRouteros({ anfrage }) {
+  // anfrage(methode, pfad, body) -> JSON (lib/routeros.js, Switch schon gewählt)
+  const get = async pfad => (await anfrage('GET', pfad)) || [];
+  const id = x => encodeURIComponent(x['.id']);
+  const neu = async (pfad, body) => anfrage('PUT', pfad, body);
+  const patch = async (pfad, x, body) => anfrage('PATCH', `${pfad}/${id(x)}`, body);
+  const weg = async (pfad, x) => anfrage('DELETE', `${pfad}/${id(x)}`);
+
+  // Eintrag mit genau diesem Kommentar und passenden Schlüsselfeldern
+  // sicherstellen; abweichende Felder werden nachgeführt.
+  async function sicher(pfad, liste, comment, body, schluessel, schritte) {
+    const da = liste.find(x => x.comment === comment && schluessel.every(f => String(x[f]) === String(body[f])));
+    if (!da) {
+      const r = await neu(pfad, { ...body, comment });
+      liste.push({ ...body, comment, '.id': r && r['.id'] });
+      schritte.push(`neu ${pfad} ${comment}`);
+      return;
+    }
+    const anders = {};
+    for (const [f, w] of Object.entries(body)) if (String(da[f]) !== String(w)) anders[f] = w;
+    if (Object.keys(anders).length) { await patch(pfad, da, anders); schritte.push(`geändert ${pfad} ${comment}`); }
+  }
+
+  // Interface des Hausnetzes: trägt die eigene Adresse in 100.64.<cv>.0/24
+  function hausIface(adressen, cv, ausgang) {
+    const a = adressen.find(x => String(x.address || '').startsWith(`100.64.${cv}.`)
+      && !String(x.address).startsWith(`${ausgang}/`) && !istWahr(x.disabled));
+    if (!a) throw new UsernetzRouterosFehler(`Router hat keine Adresse im Hausnetz 100.64.${cv}.0/24`);
+    return a.interface;
+  }
+
+  async function einrichten(eingabe) {
+    const x = plan(eingabe);
+    const s = [];
+    const [vlans, vrfs, adr, pools, dhcp, netze, mangle, nat, filter, routen] = await Promise.all([
+      get('/interface/vlan'), get('/ip/vrf'), get('/ip/address'), get('/ip/pool'), get('/ip/dhcp-server'),
+      get('/ip/dhcp-server/network'), get('/ip/firewall/mangle'), get('/ip/firewall/nat'),
+      get('/ip/firewall/filter'), get('/ip/route'),
+    ]);
+    const haus = hausIface(adr, x.cv, x.ausgang);
+
+    // Fremde Einträge mit unserem Namen: nie übernehmen (fail-closed)
+    const fremdVlan = vlans.find(v => (v.name === x.iface || (Number(v['vlan-id']) === x.vlan && v.interface === eingabe.uplink)) && v.comment !== kUn(x.vlan));
+    if (fremdVlan) throw new UsernetzRouterosFehler(`VLAN ${x.vlan}: fremdes Interface ${fremdVlan.name} auf dem Router`);
+    const fremdVrf = vrfs.find(v => v.name === x.vrf && v.comment !== kE(x.n));
+    if (fremdVrf) throw new UsernetzRouterosFehler(`VRF ${x.vrf} gibt es schon ohne Kommentar ${kE(x.n)}`);
+
+    // .n0 darf nie gleichzeitig auf einem anderen Gerät liegen (CT 509):
+    // ist sie noch nicht bei uns, darf sie im Hausnetz nicht antworten.
+    const n0da = adr.some(a => a.comment === kE(x.n) && String(a.address).startsWith(`${x.ausgang}/`));
+    if (!n0da) {
+      let antwort = false;
+      try {
+        const r = await anfrage('POST', '/ping', { address: x.ausgang, count: '2', interval: '0.3' });
+        antwort = (Array.isArray(r) ? r : [r]).some(e => e && Number(e.received) > 0);
+      } catch { /* ping nicht möglich: lieber abbrechen */ antwort = null; }
+      if (antwort !== false) throw new UsernetzRouterosFehler(`Ausgang ${x.ausgang} antwortet schon im Hausnetz (oder Ping nicht möglich) — zuerst vom alten Router entfernen`);
+    }
+
+    // DHCP-Netz: global, darum gegen andere Einheiten prüfen
+    const gleichesNetz = netze.find(e => e.address === x.netz);
+    if (gleichesNetz) {
+      const tags = unListe(gleichesNetz.comment);
+      if (!tags) throw new UsernetzRouterosFehler(`DHCP-Netz ${x.netz} gibt es schon ohne rosenweg-Kommentar`);
+      if (gleichesNetz.gateway !== x.gateway || gleichesNetz['dns-server'] !== x.dns) {
+        throw new UsernetzRouterosFehler(`DHCP-Netz ${x.netz} gibt es schon mit Gateway ${gleichesNetz.gateway} (${tags.join(', ')}) — gleiche Netze brauchen dasselbe Gateway`);
+      }
+    }
+
+    // 1) VLAN-Interface zuerst ausgeschaltet; erst am Ende einschalten
+    let vl = vlans.find(v => v.comment === kUn(x.vlan));
+    if (!vl) {
+      const r = await neu('/interface/vlan', { name: x.iface, interface: eingabe.uplink, 'vlan-id': String(x.vlan), disabled: 'true', comment: kUn(x.vlan) });
+      vl = { '.id': r && r['.id'], name: x.iface, disabled: 'true' };
+      s.push(`neu VLAN ${x.iface}`);
+    }
+
+    // 2) VRF der Einheit (Interfaces-Liste ergänzen)
+    const vrf = vrfs.find(v => v.name === x.vrf);
+    if (!vrf) { await neu('/ip/vrf', { name: x.vrf, interfaces: x.iface, comment: kE(x.n) }); s.push(`neu VRF ${x.vrf}`); }
+    else {
+      const ifs = String(vrf.interfaces || '').split(',').filter(Boolean);
+      if (!ifs.includes(x.iface)) { await patch('/ip/vrf', vrf, { interfaces: [...ifs, x.iface].join(',') }); s.push(`VRF ${x.vrf} + ${x.iface}`); }
+    }
+
+    // 3) Filter vor jedem Verkehr: der Router selbst ist aus dem Usernetz nur
+    //    fuer DHCP und ICMP erreichbar. IPv4-Forward braucht keine Regel: das
+    //    VRF hat nur die Default-Route zur UDM, von aussen gibt es wegen NAT und
+    //    sich ueberschneidender Netze keinen Weg hinein. Kein fasttrack: der
+    //    wuerde die Rueckweg-Markierung (mark-routing) ueberspringen.
+    const fKey = ['chain', 'action', 'in-interface', 'out-interface', 'protocol', 'dst-port', 'connection-state'];
+    const regeln4 = [
+      { chain: 'input', action: 'accept', 'in-interface': x.iface, protocol: 'udp', 'dst-port': '67' },
+      { chain: 'input', action: 'accept', 'in-interface': x.iface, protocol: 'icmp' },
+      { chain: 'input', action: 'drop', 'in-interface': x.iface },
+    ];
+    for (const r of regeln4) await sicher('/ip/firewall/filter', filter, kUn(x.vlan), r, fKey, s);
+
+    // 4) Adresse, Pool, DHCP
+    await sicher('/ip/address', adr, kUn(x.vlan), { address: `${x.gateway}/${x.mask}`, interface: x.iface }, ['interface'], s);
+    await sicher('/ip/pool', pools, kUn(x.vlan), { name: x.iface, ranges: `${x.dhcp_from}-${x.dhcp_to}` }, ['name'], s);
+    await sicher('/ip/dhcp-server', dhcp, kUn(x.vlan), { name: x.iface, interface: x.iface, 'address-pool': x.iface, 'lease-time': '12h' }, ['name'], s);
+    if (!gleichesNetz) { await neu('/ip/dhcp-server/network', { address: x.netz, gateway: x.gateway, 'dns-server': x.dns, comment: kUn(x.vlan) }); s.push(`neu DHCP-Netz ${x.netz}`); }
+    else {
+      const tags = unListe(gleichesNetz.comment);
+      if (!tags.includes(x.iface)) { await patch('/ip/dhcp-server/network', gleichesNetz, { comment: `${K} ${[...tags, x.iface].join(',')}` }); s.push(`DHCP-Netz ${x.netz} geteilt`); }
+    }
+
+    // 5) Markierung je Usernetz, Einheit: .n0, Route, Rückweg, src-nat
+    const mKey = ['chain', 'action', 'in-interface', 'new-connection-mark', 'new-routing-mark', 'connection-mark'];
+    await sicher('/ip/firewall/mangle', mangle, kUn(x.vlan), { chain: 'prerouting', action: 'mark-connection', 'in-interface': x.iface, 'connection-state': 'new', 'new-connection-mark': x.vrf, passthrough: 'yes' }, mKey, s);
+    await sicher('/ip/firewall/mangle', mangle, kE(x.n), { chain: 'prerouting', action: 'mark-routing', 'in-interface': haus, 'connection-mark': x.vrf, 'new-routing-mark': x.vrf, passthrough: 'no' }, mKey, s);
+    await sicher('/ip/address', adr, kE(x.n), { address: `${x.ausgang}/24`, interface: haus }, ['interface'], s);
+    await sicher('/ip/route', routen, kE(x.n), { 'dst-address': '0.0.0.0/0', gateway: `${x.hausGw}@main`, 'routing-table': x.vrf }, ['dst-address', 'routing-table'], s);
+    await sicher('/ip/firewall/nat', nat, kE(x.n), { chain: 'srcnat', action: 'src-nat', 'connection-mark': x.vrf, 'out-interface': haus, 'to-addresses': x.ausgang }, ['chain', 'connection-mark'], s);
+
+    // 6) IPv6
+    let nexthop6 = null;
+    if (x.prefix6) {
+      const [adr6, routen6, filter6] = await Promise.all([get('/ipv6/address'), get('/ipv6/route'), get('/ipv6/firewall/filter')]);
+      const def6 = routen6.find(r => r['dst-address'] === '::/0' && (r['routing-table'] || 'main') === 'main' && istWahr(r.active));
+      if (!def6) throw new UsernetzRouterosFehler('Router hat keine aktive IPv6-Default-Route (RA der UDM im Hausnetz annehmen)');
+      const glob = adr6.find(a => a.interface === haus && !String(a.address).toLowerCase().startsWith('fe80') && !istWahr(a.disabled));
+      if (!glob) throw new UsernetzRouterosFehler(`Router hat keine globale IPv6-Adresse auf ${haus}`);
+      nexthop6 = String(glob.address).split('/')[0];
+      const f6Key = ['chain', 'action', 'in-interface', 'out-interface', 'protocol', 'src-address', 'connection-state', 'icmp-options'];
+      const regeln6 = [
+        { chain: 'forward', action: 'drop', 'in-interface': x.iface, 'src-address': `!${x.prefix6}` },
+        { chain: 'forward', action: 'accept', 'out-interface': x.iface, 'connection-state': 'established,related' },
+        { chain: 'forward', action: 'accept', 'out-interface': x.iface, protocol: 'icmpv6' },
+        { chain: 'forward', action: 'accept', 'in-interface': x.iface },
+        { chain: 'forward', action: 'drop', 'out-interface': x.iface },
+        { chain: 'input', action: 'accept', 'in-interface': x.iface, protocol: 'icmpv6' },
+        { chain: 'input', action: 'drop', 'in-interface': x.iface },
+      ];
+      for (const r of regeln6) await sicher('/ipv6/firewall/filter', filter6, kUn(x.vlan), r, f6Key, s);
+      await sicher('/ipv6/address', adr6, kUn(x.vlan), { address: `${x.gw6}/64`, interface: x.iface, advertise: 'yes' }, ['interface'], s);
+      const gw6 = String(def6.gateway || '');
+      await sicher('/ipv6/route', routen6, kE(x.n), { 'dst-address': '::/0', gateway: gw6.includes('@') ? gw6 : `${gw6}@main`, 'routing-table': x.vrf }, ['dst-address', 'routing-table'], s);
+      await sicher('/ipv6/route', routen6, kUn(x.vlan), { 'dst-address': x.prefix6, gateway: `${x.iface}@${x.vrf}` }, ['dst-address'], s);
+    }
+
+    // 7) einschalten
+    if (istWahr(vl.disabled)) { await patch('/interface/vlan', vl, { disabled: 'false' }); s.push(`${x.iface} ein`); }
+    return { ok: true, interface: x.iface, vrf: x.vrf, ausgang: x.ausgang, haus_interface: haus, prefix6: x.prefix6, nexthop6, schritte: s };
+  }
+
+  // Usernetz abbauen; Einträge der Einheit nur, wenn ihr VRF leer wird.
+  async function abbauen(vlanRoh) {
+    const vlan = ganz(vlanRoh, 2, 4094, 'VLAN');
+    const iface = `un-${vlan}`, c = kUn(vlan), s = [];
+    const pfade = ['/ipv6/route', '/ipv6/address', '/ipv6/firewall/filter', '/ip/firewall/mangle', '/ip/dhcp-server',
+      '/ip/pool', '/ip/address', '/ip/firewall/filter'];
+    for (const p of pfade) for (const e of await get(p)) if (e.comment === c) { await weg(p, e); s.push(`weg ${p}`); }
+    for (const e of await get('/ip/dhcp-server/network')) {
+      const tags = unListe(e.comment);
+      if (!tags || !tags.includes(iface)) continue;
+      const rest = tags.filter(t => t !== iface);
+      if (rest.length) await patch('/ip/dhcp-server/network', e, { comment: `${K} ${rest.join(',')}` });
+      else await weg('/ip/dhcp-server/network', e);
+      s.push(`DHCP-Netz ${e.address}${rest.length ? ' geteilt, bleibt' : ' weg'}`);
+    }
+    // aus dem VRF nehmen; leeres VRF samt Einheit-Einträgen weg
+    for (const v of await get('/ip/vrf')) {
+      const ifs = String(v.interfaces || '').split(',').filter(Boolean);
+      if (!ifs.includes(iface) || !String(v.comment || '').startsWith(`${K} e`)) continue;
+      const rest = ifs.filter(i => i !== iface);
+      if (rest.length) { await patch('/ip/vrf', v, { interfaces: rest.join(',') }); s.push(`VRF ${v.name} - ${iface}`); continue; }
+      const ce = v.comment;
+      for (const p of ['/ip/firewall/nat', '/ip/firewall/mangle', '/ip/route', '/ipv6/route', '/ip/address']) {
+        for (const e of await get(p)) if (e.comment === ce) { await weg(p, e); s.push(`weg ${p} ${ce}`); }
+      }
+      await weg('/ip/vrf', v); s.push(`weg VRF ${v.name}`);
+    }
+    for (const e of await get('/interface/vlan')) if (e.comment === c) { await weg('/interface/vlan', e); s.push(`weg VLAN ${iface}`); }
+    return { ok: true, vlan, schritte: s };
+  }
+
+  // Zustand für die ISP-Seite: welche Usernetze sind eingerichtet und laufen
+  async function zustand() {
+    const [vlans, vrfs] = await Promise.all([get('/interface/vlan'), get('/ip/vrf')]);
+    return vlans.filter(v => /^rosenweg: un-\d+$/.test(String(v.comment || ''))).map(v => ({
+      vlan: Number(v['vlan-id']), interface: v.name, aktiv: !istWahr(v.disabled), laeuft: istWahr(v.running),
+      vrf: (vrfs.find(r => String(r.interfaces || '').split(',').includes(v.name)) || {}).name || null,
+    }));
+  }
+
+  return { einrichten, abbauen, zustand };
+}
+
+module.exports = { erstelleUsernetzRouteros, plan, unListe, UsernetzRouterosFehler };

@@ -90,6 +90,30 @@ Passwort liegt als Docker-Secret wie heute `router_api_token`.
 
 ## Umstellung
 
+Stand 16.12.2026:
+
+- Schritt 1 erledigt. Gemessen gegen Init7 übers Internet mit 4 Verbindungen, Test-VLAN 901 auf sfp8:
+  - CRS309 mit NAT und VRF: ~875 Mbit/s hoch, ~835 Mbit/s runter.
+  - CT 509: 885 Mbit/s hoch.
+  - Die Grenze ist der Internetanschluss. Die CPU der CRS309 blieb bei 2–7 %, ohne Filterregeln.
+  - VLAN 901 kommt über den USW-Pro-24 R9 Heizungsraum (Port 26, alle VLANs) an.
+- Schritt 2 gebaut: `api/lib/usernetz-routeros.js`, Router-Art `lxc` | `routeros` in `isp_client_vlan_routers`.
+  - Portfreigaben auf RouterOS sind noch gesperrt.
+  - Ein Wechsel des Geräts ist nur ohne ausgerollte Usernetze möglich. Der Umzug wird ein eigener Ablauf.
+  - Abweichend vom Entwurf oben:
+    - src-nat und Rückweg laufen über eine Verbindungsmarke `e<n>` statt über `src-address`, weil sich die Netze überschneiden.
+    - Es gibt kein fasttrack, weil es `mark-routing` überspringt.
+    - Keine IPv4-Forward-Regeln: Das VRF kennt nur die Default-Route zur UDM.
+    - Input-Kette: aus dem Usernetz nur DHCP und ICMP.
+    - IPv6 bekommt Quellprüfung und lässt eingehend nur established/related und ICMPv6 durch.
+    - Das DHCP-Netz ist auf RouterOS global. Gleiche Netze mehrerer Einheiten teilen sich darum einen Eintrag (Kommentar `rosenweg: un-<a>,un-<b>`), sofern das Gateway gleich ist.
+    - Vor dem Anlegen von `.n0` pingt die CRS309 die Adresse. Antwortet sie, bricht sie ab, damit `.n0` nicht doppelt vorkommt.
+- In Schritt 3 prüfen:
+  - Durchsatz mit den Regeln (Mangle, Input).
+  - DHCP-Server im VRF.
+  - Trennung zweier Einheiten mit gleichem Netz.
+  - IPv6: RA/SLAAC, Rückroute `un-<vlan>@e<n>` aus main.
+
 1. **Durchsatz messen:** iperf3 von einem Testgerät in einem Testusernetz über
    die CRS309 (NAT, später auch IPv6), Vergleich mit CT 509. Ziel ist mindestens
    die Leistung des Internetanschlusses pro Einheit.

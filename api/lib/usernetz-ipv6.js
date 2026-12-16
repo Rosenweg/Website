@@ -191,7 +191,10 @@ function verzeichnisPruefen({ praefix, zweck }, vorhandene) {
 
 // ------------------------- Statische Route auf der UDM -----------------------
 // rest/routing der UniFi Network-API, wie Juro ansible/roles/udm-routen.
-function udmRoutenName(router) { return `rosenweg: usernetze CT ${Number(router.lxc_id)}`; }
+function udmRoutenName(router) {
+  if (router && router.art === 'routeros') return `rosenweg: usernetze ${String(router.routeros_switch || '').replace(/[^A-Za-z0-9._-]/g, '')}`;
+  return `rosenweg: usernetze CT ${Number(router.lxc_id)}`;
+}
 
 function udmRouteSoll(router, praefix60, nexthop) {
   return {

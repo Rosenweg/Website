@@ -106,3 +106,12 @@ test('UDM-Route: anlegen, nichts tun, aendern; Name je CT', () => {
   assert.throws(() => u.udmRouteSoll(router, '2a02:16a:1400:f090::/60', '2a02:16a:1401:15::9'), /Rosenweg-\/48/);
   assert.throws(() => u.udmRouteSoll(router, '2a02:16a:1400:f090::/60', '2a02:16a:1400:f090::1'), /Usernetz-Bereich/);
 });
+
+test('UDM-Route: RouterOS-Router heisst nach dem Gerät, Umzug übernimmt die CT-Route', () => {
+  const ros = { art: 'routeros', routeros_switch: 'r9-wohnungen' };
+  const soll = u.udmRouteSoll(ros, '2a02:16a:1400:f090::/60', '2a02:16a:1400:15::2');
+  assert.equal(soll.name, 'rosenweg: usernetze r9-wohnungen');
+  // bisherige Route von CT 509 fuer dasselbe /60 wird geaendert, nicht verdoppelt
+  const alt = { _id: 'c509', ...u.udmRouteSoll({ lxc_id: 509 }, '2a02:16a:1400:f090::/60', '2a02:16a:1400:15:be24:11ff:fe00:509') };
+  assert.deepEqual(u.udmRoutePlan([alt], soll), { aktion: 'aendern', id: 'c509', soll });
+});
