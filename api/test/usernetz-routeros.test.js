@@ -1,13 +1,13 @@
 // node --test api/test/usernetz-routeros.test.js
 // Usernetze auf RouterOS (lib/usernetz-routeros.js) gegen eine Attrappe im
-// Speicher: Listen je Pfad, PUT/PATCH/DELETE wie die REST-API, POST /ping.
+// Speicher: Listen je Pfad, PUT/PATCH/DELETE wie die REST-API, ARP-Tabelle.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { erstelleUsernetzRouteros, plan, unListe, UsernetzRouterosFehler } = require('../lib/usernetz-routeros');
 
 const UPLINK = 'sfp8-GBT-Uplink';
 
-function attrappe({ pingAntwort = false, ohneV6 = false } = {}) {
+function attrappe({ arpN0 = null, ohneV6 = false } = {}) {
   let nr = 100;
   const z = {
     '/interface/vlan': [{ '.id': '*u99', name: 'SFP8-RW9-Clients', interface: UPLINK, 'vlan-id': '99', comment: 'rosenweg: VLAN 99' }],
@@ -21,11 +21,12 @@ function attrappe({ pingAntwort = false, ohneV6 = false } = {}) {
       { '.id': '*v2', address: 'fe80::1/64', interface: 'RW9-Clients' }],
     '/ipv6/route': ohneV6 ? [] : [{ '.id': '*w1', 'dst-address': '::/0', gateway: 'fe80::aa%RW9-Clients', 'routing-table': 'main', active: 'true', dynamic: 'true' }],
     '/ipv6/firewall/filter': [],
+    '/ip/arp': [{ '.id': '*q1', address: '100.64.99.1', 'mac-address': '74:AC:B9:00:00:01', interface: 'RW9-Clients', status: 'reachable' },
+      ...(arpN0 ? [{ '.id': '*q2', address: '100.64.99.90', 'mac-address': arpN0, interface: 'RW9-Clients', status: 'stale' }] : [])],
   };
   const log = [];
   async function anfrage(methode, pfad, body) {
     log.push({ methode, pfad, body });
-    if (pfad === '/ping') return [{ sent: '2', received: pingAntwort ? '2' : '0' }];
     const basis = Object.keys(z).sort((a, b) => b.length - a.length).find(k => pfad === k || pfad.startsWith(k + '/'));
     if (!basis) throw new Error(`no such command ${pfad}`);
     const liste = z[basis];
@@ -78,7 +79,7 @@ test('einrichten legt alles an, VLAN erst am Ende ein', async () => {
   const vl = a.z['/interface/vlan'].find(e => e.name === 'un-901');
   assert.equal(vl.interface, UPLINK); assert.equal(vl['vlan-id'], '901'); assert.equal(vl.disabled, 'false');
   // eingeschaltet wird als Letztes
-  const schreib = a.log.filter(l => l.methode !== 'GET' && l.pfad !== '/ping');
+  const schreib = a.log.filter(l => l.methode !== 'GET');
   assert.equal(schreib.at(-1).methode, 'PATCH'); assert.deepEqual(schreib.at(-1).body, { disabled: 'false' });
   assert.equal(a.z['/ip/vrf'].find(e => e.name === 'e9').interfaces, 'un-901');
   assert.ok(a.z['/ip/address'].some(e => e.address === '100.64.99.90/24' && e.interface === 'RW9-Clients' && e.comment === 'rosenweg: e9'));
@@ -112,7 +113,8 @@ test('einrichten ist idempotent', async () => {
   const r = await u.einrichten(UN901);
   assert.deepEqual(r.schritte, []);
   assert.equal(JSON.stringify(a.z), vorher);
-  assert.equal(a.log.filter(l => l.methode !== 'GET').length, 0); // kein Ping, .n0 ist schon unser
+  assert.equal(a.log.filter(l => l.methode !== 'GET').length, 0);
+  assert.equal(a.log.filter(l => l.pfad === '/ip/arp').length, 0); // .n0 ist schon unser
 });
 
 test('geänderter DHCP-Bereich wird nachgeführt', async () => {
@@ -124,9 +126,9 @@ test('geänderter DHCP-Bereich wird nachgeführt', async () => {
   assert.equal(a.z['/ip/pool'][0].ranges, '192.168.99.2-192.168.99.5');
 });
 
-test('.n0 antwortet noch (CT 509): nichts anlegen', async () => {
-  const a = attrappe({ pingAntwort: true });
-  await assert.rejects(erstelleUsernetzRouteros(a).einrichten(UN901), /antwortet schon/);
+test('.n0 hat im Hausnetz noch eine MAC (CT 509): nichts anlegen', async () => {
+  const a = attrappe({ arpN0: 'BC:24:11:10:44:69' });
+  await assert.rejects(erstelleUsernetzRouteros(a).einrichten(UN901), /gehört im Hausnetz schon BC:24:11:10:44:69/);
   assert.equal(a.log.filter(l => ['PUT', 'PATCH', 'DELETE'].includes(l.methode)).length, 0);
 });
 

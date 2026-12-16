@@ -120,16 +120,16 @@ function erstelleUsernetzRouteros({ anfrage }) {
     const fremdVrf = vrfs.find(v => v.name === x.vrf && v.comment !== kE(x.n));
     if (fremdVrf) throw new UsernetzRouterosFehler(`VRF ${x.vrf} gibt es schon ohne Kommentar ${kE(x.n)}`);
 
-    // .n0 darf nie gleichzeitig auf einem anderen Gerät liegen (CT 509):
-    // ist sie noch nicht bei uns, darf sie im Hausnetz nicht antworten.
+    // .n0 darf nie gleichzeitig auf einem anderen Gerät liegen (CT 509).
+    // Ping geht über REST nicht (RouterOS 7.22: «not enough permissions» auch
+    // mit test/local/reboot/policy, 16.12.2026), darum ARP: kennt der Router
+    // für .n0 eine MAC, hat sie ein anderes Gerät -> Abbruch. Zweite Sicherung:
+    // der Umzug entfernt .n0 zuerst auf dem alten Router-CT (Entscheid Stefan).
     const n0da = adr.some(a => a.comment === kE(x.n) && String(a.address).startsWith(`${x.ausgang}/`));
     if (!n0da) {
-      let antwort = false;
-      try {
-        const r = await anfrage('POST', '/ping', { address: x.ausgang, count: '2', interval: '0.3' });
-        antwort = (Array.isArray(r) ? r : [r]).some(e => e && Number(e.received) > 0);
-      } catch { /* ping nicht möglich: lieber abbrechen */ antwort = null; }
-      if (antwort !== false) throw new UsernetzRouterosFehler(`Ausgang ${x.ausgang} antwortet schon im Hausnetz (oder Ping nicht möglich) — zuerst vom alten Router entfernen`);
+      const arp = await get('/ip/arp');
+      const fremd = arp.find(e => e.address === x.ausgang && e['mac-address'] && !['failed', 'incomplete'].includes(String(e.status || '')));
+      if (fremd) throw new UsernetzRouterosFehler(`Ausgang ${x.ausgang} gehört im Hausnetz schon ${fremd['mac-address']} — zuerst vom alten Router entfernen`);
     }
 
     // DHCP-Netz: global, darum gegen andere Einheiten prüfen
