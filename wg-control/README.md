@@ -86,7 +86,10 @@ Regeln dazu:
   Ohne das Flag bleibt es bei der Liste vom Anlegen. Welche APs das bekommen, steuert die Kern-API
   (`AP_VLANS_DYNAMISCH`, zuerst nur der Testrouter). `GET /l2/vlans` zeigt die Liste.
   Den Trunk des CT (`trunks=` an `net16`, `AP_TRUNK`) ergänzt die Kern-API über die PVE-API selbst. Sie fügt
-  nur hinzu und entfernt nie etwas. Danach baut `PUT /l2/vlans` die Bruecke neu auf.
+  VLANs hinzu und baut danach mit `PUT /l2/vlans` die Bruecke neu auf.
+- **Verschwundene VLANs** (Stefan 16.12.2026): Fehlt ein früher aus UniFi gemeldetes VLAN zweimal hintereinander
+  (rund 20 Minuten), nimmt die Kern-API es heraus. Zuerst fällt es aus wg-control: Die APs führen es nicht mehr,
+  und die Bruecke nimmt es vom Trunk. Danach entfernt die API es aus `trunks=` des CT. Feste VLANs bleiben immer.
 
 **Schlüssel.** Bringt der Aufrufer `public_key` mit, erzeugt wg-control keinen
 privaten Schlüssel; `GET /peers/:id/config` und `/qr` antworten dann 409. Der

@@ -294,7 +294,13 @@ function ensureL2() {
   sh(`ip link set ${L2_TRUNK} master ${L2_BRUECKE}`);
   sh(`ip link set ${L2_BRUECKE} up`);
   sh(`ip link set ${L2_TRUNK} up`);
-  for (const vlan of l2Vlans()) sh(`bridge vlan add vid ${vlan} dev ${L2_TRUNK}`);
+  const trunkSoll = l2Vlans();
+  for (const vlan of trunkSoll) sh(`bridge vlan add vid ${vlan} dev ${L2_TRUNK}`);
+  // VLANs, die nicht mehr gefuehrt werden (aus UniFi verschwunden), vom Trunk nehmen.
+  try {
+    const trunkIst = (JSON.parse(sh(`bridge -j vlan show dev ${L2_TRUNK}`) || '[]')[0]?.vlans || []).map((e) => e.vlan);
+    for (const v of trunkIst) if (v !== 1 && !trunkSoll.includes(v)) { try { sh(`bridge vlan del vid ${v} dev ${L2_TRUNK}`); } catch {} }
+  } catch {}
 
   // Je Sondergeraet ein VXLAN; alles andere (fruehere vx<vlan>, entfernte Geraete) weg.
   const soll = new Map(peers.filter((p) => l2Dev(p)).map((p) => [l2Dev(p), p]));
