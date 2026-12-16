@@ -27202,13 +27202,26 @@ async function vrfWohnungErlaubt(req, wohnungId) {
   return opts.some(o => o.wohnung_id === Number(wohnungId));
 }
 // vrf_id eines Antrags pruefen: gehoert zur Wohnung des Antrags. '' / null = eigenes VRF.
-async function vrfFuerAntragFehler(vrfId, wohnungId) {
+// Wer ein VRF betritt, erreicht dessen Netze: liegen dort schon Netze einer
+// anderen Person, nur wenn man dort Antragsteller oder Mitnutzer ist (sonst
+// koennte z. B. ein Eigentuemer ins Netz der Mieter). Technik darf alles.
+async function vrfFuerAntragFehler(vrfId, wohnungId, { req, antragId = null } = {}) {
   if (vrfId === undefined || vrfId === null || vrfId === '') return null;
   const n = Number(vrfId);
   if (!Number.isInteger(n) || n < 1) return 'vrf_id ungültig';
   const r = await pool.query('SELECT wohnung_id FROM isp_usernetz_vrfs WHERE id = $1', [n]);
   if (!r.rows.length) return 'VRF nicht gefunden';
   if (!wohnungId || Number(r.rows[0].wohnung_id) !== Number(wohnungId)) return 'VRF gehört nicht zur Wohnung dieses Netzes';
+  if (req && !ispIsAdmin(req)) {
+    const email = String(req.user.email || '').toLowerCase();
+    const fremd = await pool.query(
+      `SELECT id FROM isp_vlan_requests
+        WHERE vrf_id = $1 AND status IN ('pending','approved','deployed') AND id IS DISTINCT FROM $3
+          AND LOWER(antragsteller_email) <> $2
+          AND NOT ($2 = ANY(SELECT LOWER(x) FROM unnest(COALESCE(mitnutzer_emails, ARRAY[]::TEXT[])) x))
+        LIMIT 1`, [n, email, antragId]);
+    if (fremd.rows.length) return 'In diesem VRF liegen Netze einer anderen Person — beitreten nur als deren Antragsteller oder Mitnutzer';
+  }
   return null;
 }
 app.get('/api/isp/usernetz-vrfs', authMiddleware, async (req, res) => {
@@ -27218,12 +27231,14 @@ app.get('/api/isp/usernetz-vrfs', authMiddleware, async (req, res) => {
     if (!(await vrfWohnungErlaubt(req, wohnungId))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
     const r = await pool.query(`
       SELECT f.id, f.name, f.created_at,
-             COALESCE(json_agg(json_build_object('id', v.id, 'name', v.gewuenschter_name, 'status', v.status) ORDER BY v.id)
+             COALESCE(json_agg(json_build_object('id', v.id, 'name', v.gewuenschter_name, 'status', v.status,
+                        'eigen', (LOWER(v.antragsteller_email) = $2 OR $2 = ANY(SELECT LOWER(x) FROM unnest(COALESCE(v.mitnutzer_emails, ARRAY[]::TEXT[])) x))) ORDER BY v.id)
                       FILTER (WHERE v.id IS NOT NULL), '[]') AS netze
         FROM isp_usernetz_vrfs f
         LEFT JOIN isp_vlan_requests v ON v.vrf_id = f.id AND v.status IN ('pending','approved','deployed')
-       WHERE f.wohnung_id = $1 GROUP BY f.id ORDER BY f.name`, [wohnungId]);
-    res.json({ vrfs: r.rows });
+       WHERE f.wohnung_id = $1 GROUP BY f.id ORDER BY f.name`, [wohnungId, String(req.user.email || '').toLowerCase()]);
+    // Netze anderer Personen nur als Anzahl, ohne Namen
+    res.json({ vrfs: r.rows.map(f => ({ ...f, netze: ispIsAdmin(req) ? f.netze : f.netze.map(x => (x.eigen ? x : { fremd: true })) })) });
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 app.post('/api/isp/usernetz-vrfs', authMiddleware, async (req, res) => {
@@ -27287,7 +27302,7 @@ app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
         return res.status(403).json({ error: 'Dieses Objekt gehört nicht zu deinen zugewiesenen Einheiten' });
       }
     }
-    const vrfFehler = await vrfFuerAntragFehler(b.vrf_id, wohnungId);
+    const vrfFehler = await vrfFuerAntragFehler(b.vrf_id, wohnungId, { req });
     if (vrfFehler) return res.status(400).json({ error: vrfFehler });
     const mitnutzer = normalizeMitnutzerEmails(b.mitnutzer_emails, req.user.email);
     const r = await pool.query(
@@ -27345,7 +27360,9 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     const nurVrf = Object.keys(b).length === 1 && b.vrf_id !== undefined;
     if (b.vrf_id !== undefined) {
       if (!admin && !isOwner) return res.status(403).json({ error: 'VRF wählt nur der Antragsteller' });
-      const vrfFehler = await vrfFuerAntragFehler(b.vrf_id, v.wohnung_id);
+      // ausgezogen: Wohnung muss noch zu den eigenen Einheiten gehoeren
+      if (!admin && !(v.wohnung_id && await vrfWohnungErlaubt(req, v.wohnung_id))) return res.status(403).json({ error: 'Diese Wohnung gehört nicht (mehr) zu deinen Einheiten' });
+      const vrfFehler = await vrfFuerAntragFehler(b.vrf_id, v.wohnung_id, { req, antragId: id });
       if (vrfFehler) return res.status(400).json({ error: vrfFehler });
     }
     if (!admin && v.status !== 'pending' && !(nurVrf && isOwner)) return res.status(400).json({ error: 'Nur in Status pending editierbar' });
