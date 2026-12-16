@@ -533,9 +533,10 @@ const server = createServer(async (req, res) => {
       if (vorher !== JSON.stringify(sortiert)) {
         state.l2_vlans_unifi = sortiert;
         saveState(state);
-        try { ensureL2(); } catch (e) { console.warn('[wg-control] Ebene 2:', e.message); }
         console.log(`[wg-control] Ebene 2: VLANs aus UniFi ${sortiert.join(',') || '(keine)'}`);
       }
+      // Immer: nach einer Trunk-Aenderung am Host (PVE) Bruecke und VLANs neu setzen.
+      try { ensureL2(); } catch (e) { console.warn('[wg-control] Ebene 2:', e.message); }
       return send(res, 200, { vlans: l2Vlans() });
     }
 
