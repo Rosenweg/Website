@@ -151,3 +151,15 @@ test('Einrichtungshinweis für den Bewohner', () => {
   assert.ok(e.hinweise.some(h => /kein NAT/.test(h)));
   assert.ok(e.hinweise.some(h => /Link-Local/.test(h)));
 });
+
+test('Router am Anschluss ist waehlbar und gegen stilles Aendern geschuetzt', () => {
+  const fs = require('fs'); const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /async function v6cGeraete\(sid\)[\s\S]{0,800}mac_dot1x[\s\S]{0,400}anschluss_router: true/);
+  const get = src.slice(src.indexOf("app.get('/api/isp/ipv6-client/me'"), src.indexOf("app.post('/api/isp/ipv6-client/me'"));
+  assert.match(get, /await v6cGeraete\(s\.id\)/);
+  const post = src.slice(src.indexOf("app.post('/api/isp/ipv6-client/me'"));
+  assert.match(post.slice(0, 1500), /\(await v6cGeraete\(sid\)\)\.find\(g => g\.mac === mac\)/);
+  const put = src.slice(src.indexOf("app.put('/api/isp/subscribers/:id'"));
+  assert.match(put.slice(0, 2000), /Router am Anschluss hat ein aktives IPv6-Präfix/);
+});

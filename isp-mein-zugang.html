@@ -693,8 +693,8 @@
     ladePortfreigaben();
   }
 
-  // IPv6-Praefix fuer eigenen Router (/api/isp/ipv6-client/me). Nur Geraete mit
-  // Reservierung am eigenen Anschluss; die Regeln prueft der Server.
+  // IPv6-Praefix fuer eigenen Router (/api/isp/ipv6-client/me). Router am Anschluss
+  // und Geraete mit Reservierung am eigenen Anschluss; die Regeln prueft der Server.
   let v6cDaten = { antraege: [], anschluesse: [] };
   const V6C_STATUS = {
     beantragt: ['bg-amber-100 text-amber-800', 'beantragt – wartet auf die Technik'],
