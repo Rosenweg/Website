@@ -28,6 +28,14 @@ Portal-API (prüft Anmeldung und Zuordnung) ──► Webseiten, Apps, Agent
   gelten für ein bestimmtes Haus oder für alle Häuser mit ZEV. Die Kosten sind
   **geschätzt** – verbindlich ist die ZEV-Rechnung. Häuser ohne ZEV rechnen mit dem
   Strompreis des Netzbetreibers aus der ElCom (Kaiseraugst, Haushalt H4).
+- **Aufbewahrung:** Rohwerte (alle 5 s) 30 Tage. Daraus entstehen laufend **Stundenwerte**
+  (`readings_hourly`: Leistung, Verbrauch je Stunde) und je Stunde der **Zählerstand am
+  Stundenende** (`stand_*`: Bezug, Tarif 1/2, Einspeisung, mit Zeitpunkt `stand_ts`). Stände
+  und Stundenwerte sind abrechnungsrelevant und bleiben **mindestens 10 Jahre** (OR 958f);
+  der Collector löscht sie nie. Für eine Abrechnung den Verbrauch als Differenz zweier
+  Stände rechnen, nicht als Summe der Stundenverbräuche (die verlieren je Stunde den Rest
+  zwischen letzter und erster Messung und fehlen bei Ausfällen ganz). Achtung SmartFox
+  (Heizstab): `energy_import_kwh` ist dort ein Tageszähler, kein Stand.
 - Ein **Warndienst** prüft jede Minute, ob ein Zähler seit über 10 Minuten keine Werte
   liefert (offline) oder ein Wohnungszähler deutlich mehr braucht als sonst (mehr als
   das Dreifache des Durchschnitts der letzten 7 Tage, mindestens 5 Minuten lang).

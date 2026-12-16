@@ -351,6 +351,17 @@ async function initDB() {
         ON readings_hourly(meter_id, hour);
       CREATE INDEX IF NOT EXISTS idx_readings_hourly_hour ON readings_hourly(hour);
 
+      -- Zaehlerstaende am Stundenende (Entscheid Betreiber 16.12.2026): abrechnungsrelevant,
+      -- darum mindestens 10 Jahre aufbewahrt (OR 958f) und NIE automatisch geloescht.
+      -- Verbrauch einer Periode = Stand Ende minus Stand Ende der Vorperiode (auch ueber Ausfaelle).
+      ALTER TABLE readings_hourly ADD COLUMN IF NOT EXISTS stand_ts TIMESTAMPTZ;
+      ALTER TABLE readings_hourly ADD COLUMN IF NOT EXISTS stand_import_kwh DOUBLE PRECISION;
+      ALTER TABLE readings_hourly ADD COLUMN IF NOT EXISTS stand_export_kwh DOUBLE PRECISION;
+      ALTER TABLE readings_hourly ADD COLUMN IF NOT EXISTS stand_import_t1_kwh DOUBLE PRECISION;
+      ALTER TABLE readings_hourly ADD COLUMN IF NOT EXISTS stand_import_t2_kwh DOUBLE PRECISION;
+      ALTER TABLE readings_hourly ADD COLUMN IF NOT EXISTS stand_export_t1_kwh DOUBLE PRECISION;
+      ALTER TABLE readings_hourly ADD COLUMN IF NOT EXISTS stand_export_t2_kwh DOUBLE PRECISION;
+
       -- Migration: add location column if missing
       ALTER TABLE meters ADD COLUMN IF NOT EXISTS location VARCHAR(255);
       ALTER TABLE meters ADD COLUMN IF NOT EXISTS category VARCHAR(50) DEFAULT 'consumer';
@@ -774,12 +785,17 @@ async function pollAll() {
 // readings_hourly. Billig (nur wenige Stunden Rohdaten) und IMMER aktuell — ersetzt den
 // frueheren teuren Full-Refresh der Materialized View (der bei Mio Zeilen im Timeout
 // abbrach und die View einfrieren liess).
-async function rollupHourly(sinceHours = 3) {
+async function rollupHourly(sinceHours = 3) { return rollupStunden(sinceHours, null); }
+
+// Stunden ab (jetzt - seitStunden) bis vor (jetzt - bisStunden) neu rechnen; bisStunden null = bis jetzt.
+async function rollupStunden(seitStunden, bisStunden) {
   try {
     await pool.query(`
       INSERT INTO readings_hourly (meter_id, hour, avg_power_w, max_power_w, min_power_w,
         avg_voltage_l1, avg_voltage_l2, avg_voltage_l3,
-        consumption_kwh, export_kwh, consumption_t1_kwh, consumption_t2_kwh, sample_count)
+        consumption_kwh, export_kwh, consumption_t1_kwh, consumption_t2_kwh, sample_count,
+        stand_ts, stand_import_kwh, stand_export_kwh, stand_import_t1_kwh, stand_import_t2_kwh,
+        stand_export_t1_kwh, stand_export_t2_kwh)
       SELECT meter_id, date_trunc('hour', ts) AS hour,
         AVG(power_w), MAX(power_w), MIN(power_w),
         AVG(voltage_l1_v), AVG(voltage_l2_v), AVG(voltage_l3_v),
@@ -787,23 +803,55 @@ async function rollupHourly(sinceHours = 3) {
         MAX(energy_export_kwh) - MIN(energy_export_kwh),
         MAX(energy_import_t1_kwh) - MIN(energy_import_t1_kwh),
         MAX(energy_import_t2_kwh) - MIN(energy_import_t2_kwh),
-        COUNT(*)
+        COUNT(*),
+        -- Stand = letzter Messwert der Stunde (mit Wert), nicht MAX: robust gegen Ausreisser/Ruecksetzer
+        MAX(ts),
+        (ARRAY_AGG(energy_import_kwh ORDER BY ts DESC) FILTER (WHERE energy_import_kwh IS NOT NULL))[1],
+        (ARRAY_AGG(energy_export_kwh ORDER BY ts DESC) FILTER (WHERE energy_export_kwh IS NOT NULL))[1],
+        (ARRAY_AGG(energy_import_t1_kwh ORDER BY ts DESC) FILTER (WHERE energy_import_t1_kwh IS NOT NULL))[1],
+        (ARRAY_AGG(energy_import_t2_kwh ORDER BY ts DESC) FILTER (WHERE energy_import_t2_kwh IS NOT NULL))[1],
+        (ARRAY_AGG(energy_export_t1_kwh ORDER BY ts DESC) FILTER (WHERE energy_export_t1_kwh IS NOT NULL))[1],
+        (ARRAY_AGG(energy_export_t2_kwh ORDER BY ts DESC) FILTER (WHERE energy_export_t2_kwh IS NOT NULL))[1]
       FROM readings
       WHERE ts >= date_trunc('hour', NOW()) - ($1 || ' hours')::interval
+        AND ($2::text IS NULL OR ts < date_trunc('hour', NOW()) - ($2 || ' hours')::interval)
       GROUP BY meter_id, date_trunc('hour', ts)
       ON CONFLICT (meter_id, hour) DO UPDATE SET
         avg_power_w = EXCLUDED.avg_power_w, max_power_w = EXCLUDED.max_power_w, min_power_w = EXCLUDED.min_power_w,
         avg_voltage_l1 = EXCLUDED.avg_voltage_l1, avg_voltage_l2 = EXCLUDED.avg_voltage_l2, avg_voltage_l3 = EXCLUDED.avg_voltage_l3,
         consumption_kwh = EXCLUDED.consumption_kwh, export_kwh = EXCLUDED.export_kwh,
         consumption_t1_kwh = EXCLUDED.consumption_t1_kwh, consumption_t2_kwh = EXCLUDED.consumption_t2_kwh,
-        sample_count = EXCLUDED.sample_count
-    `, [String(sinceHours)]);
+        sample_count = EXCLUDED.sample_count,
+        stand_ts = EXCLUDED.stand_ts, stand_import_kwh = EXCLUDED.stand_import_kwh,
+        stand_export_kwh = EXCLUDED.stand_export_kwh, stand_import_t1_kwh = EXCLUDED.stand_import_t1_kwh,
+        stand_import_t2_kwh = EXCLUDED.stand_import_t2_kwh, stand_export_t1_kwh = EXCLUDED.stand_export_t1_kwh,
+        stand_export_t2_kwh = EXCLUDED.stand_export_t2_kwh
+    `, [String(seitStunden), bisStunden == null ? null : String(bisStunden)]);
   } catch (e) {
     console.error('rollupHourly error:', e.message);
   }
 }
 
-// Cleanup old raw data (keep 7 days, hourly aggregates stay)
+// Einmal nach dem Start: Zaehlerstaende fuer alle Stunden nachtragen, fuer die es noch
+// Rohdaten gibt (bis RAW_RETENTION_DAYS zurueck), solange stand_ts dort fehlt.
+async function staendeNachtragen() {
+  try {
+    const r = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM readings_hourly
+        WHERE stand_ts IS NULL AND hour >= NOW() - ($1 || ' days')::interval`, [String(RAW_RETENTION_DAYS)]);
+    if (!r.rows[0].n) return;
+    console.log(`[staende] ${r.rows[0].n} Stunden ohne Zaehlerstand -> aus Rohdaten nachtragen`);
+    // tageweise, damit kein Riesen-Query auf langsamem Storage laeuft
+    // ab dem vorletzten Tag: der aelteste Tag ist durch die Roh-Loeschung schon angeschnitten
+    for (let tag = RAW_RETENTION_DAYS - 2; tag >= 0; tag--) {
+      await rollupStunden(tag * 24 + 24, tag * 24);
+      await new Promise(res => setTimeout(res, 500));
+    }
+    console.log('[staende] nachgetragen');
+  } catch (e) { console.error('[staende] Nachtragen:', e.message); }
+}
+
+// Cleanup old raw data (hourly aggregates and Zaehlerstaende stay — never deleted)
 const RAW_RETENTION_DAYS = parseInt(process.env.RAW_RETENTION_DAYS, 10) || 30;
 // Rohdaten-Retention: alles aelter als RAW_RETENTION_DAYS loeschen. BATCHWEISE (LIMIT via
 // ctid-Subselect), damit auf langsamem Storage kein Riesen-Lock/WAL-Berg entsteht. Die
@@ -2461,6 +2509,7 @@ async function start() {
   // Stunden-Rollup inkrementell alle 5 min (UPSERT letzte Stunden) + kurz nach Start
   setInterval(rollupHourly, 5 * 60 * 1000);
   setTimeout(rollupHourly, 30 * 1000);
+  setTimeout(staendeNachtragen, 2 * 60 * 1000);
 
   // Cleanup: taeglich + einmal ~2 min nach Start (der 24h-Timer allein lief bei haeufigen
   // Restarts nie -> Rohtabelle wuchs unbegrenzt; Startlauf stellt Retention zuverlaessig her)
