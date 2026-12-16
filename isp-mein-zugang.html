@@ -8,6 +8,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="/js/authentik-auth.js?v=6"></script>
   <script src="/js/nav.js?v=isp5"></script>
+  <script src="/js/qrious.min.js"></script>
   <style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap'); body { font-family: 'Inter', sans-serif; }</style>
 </head>
 <body class="bg-gray-50 min-h-screen">
@@ -829,8 +830,110 @@
         </div>
         ${mits.length > 0 ? `<div class="text-xs text-gray-500 mt-1">Mitnutzer: ${mits.map(e => `<span class="font-mono">${esc(e)}</span>`).join(', ')}</div>` : ''}
         ${v.is_owner && v.status === 'pending' ? `<div class="mt-2"><button onclick="editVlanMitnutzer(${v.id})" class="text-xs text-blue-600 hover:underline">✎ Mitnutzer bearbeiten</button></div>` : ''}
+        ${wlanHtml(v)}
       </div>`;
     }).join('');
+  }
+  // WLAN eines eigenen Netzes: Passwort (PPSK im WLAN «Rosenweg») verdeckt, auf Knopfdruck
+  // anzeigen/kopieren/QR-Code, selber aendern. Das Passwort steht nur in vlanRequests,
+  // nicht im DOM, bis es angezeigt wird.
+  function wlanEigen(v) {
+    return v && v.with_wlan && (v.is_owner || v.is_mitnutzer) && ['approved', 'deployed'].includes(v.status);
+  }
+  function wlanHtml(v) {
+    if (!wlanEigen(v)) return '';
+    const aendern = v.unifi_network_id
+      ? `<button onclick="wlanPwAendern(${v.id})" class="text-xs text-blue-600 hover:underline">Passwort ändern</button>` : '';
+    if (!v.wlan_password) {
+      return aendern ? `<div class="mt-2 p-2 bg-white border rounded text-xs">WLAN «Rosenweg»: noch kein Passwort hinterlegt. ${aendern}</div>` : '';
+    }
+    return `<div class="mt-2 p-2 bg-white border rounded text-xs space-y-1">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span>WLAN <strong>«Rosenweg»</strong> · Passwort:</span>
+        <code id="wpw-${v.id}" class="font-mono bg-gray-100 px-1.5 py-0.5 rounded">••••••••••••</code>
+        <button id="wpw-zeigen-${v.id}" onclick="wlanPwZeigen(${v.id})" class="text-blue-600 hover:underline">anzeigen</button>
+        <button onclick="wlanPwKopieren(${v.id})" class="text-blue-600 hover:underline">kopieren</button>
+        <button onclick="wlanQr(${v.id})" class="text-blue-600 hover:underline">QR-Code</button>
+        ${aendern}
+      </div>
+      <div id="wqr-box-${v.id}" class="hidden pt-2">
+        <canvas id="wqr-${v.id}"></canvas>
+        <p class="text-gray-500 mt-1">Mit der Handy-Kamera scannen, um dich mit diesem Netz zu verbinden.</p>
+      </div>
+    </div>`;
+  }
+  function escWifi(s) { return String(s).replace(/[\\;,":\s]/g, c => '\\' + c); }
+  function wlanPwZeigen(id) {
+    const v = vlanRequests.find(x => x.id === id);
+    const el = document.getElementById('wpw-' + id);
+    const k = document.getElementById('wpw-zeigen-' + id);
+    if (!v || !el) return;
+    const offen = k.textContent === 'verbergen';
+    el.textContent = offen ? '••••••••••••' : v.wlan_password;
+    k.textContent = offen ? 'anzeigen' : 'verbergen';
+  }
+  async function wlanPwKopieren(id) {
+    const v = vlanRequests.find(x => x.id === id);
+    if (!v || !v.wlan_password) return;
+    try { await navigator.clipboard.writeText(v.wlan_password); alert('Passwort kopiert.'); }
+    catch { alert('Kopieren nicht möglich. Bitte «anzeigen» und abschreiben.'); }
+  }
+  function wlanQr(id) {
+    const v = vlanRequests.find(x => x.id === id);
+    const box = document.getElementById('wqr-box-' + id);
+    if (!v || !box) return;
+    const zu = !box.classList.contains('hidden');
+    box.classList.toggle('hidden');
+    if (zu) return;
+    try {
+      new QRious({ element: document.getElementById('wqr-' + id), value: `WIFI:T:WPA;S:${escWifi('Rosenweg')};P:${escWifi(v.wlan_password)};;`, size: 200, foreground: '#1f2937', level: 'M' });
+    } catch (e) { console.error('QR error:', e); }
+  }
+  function wlanPwAendern(id) {
+    const v = vlanRequests.find(x => x.id === id);
+    if (!v) return;
+    document.querySelectorAll('[data-modal="wlan-pw"]').forEach(el => el.remove());
+    const html = `<div data-modal="wlan-pw" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-1">WLAN-Passwort ändern</h2>
+        <p class="text-xs text-gray-500 mb-3">Netz «${esc(v.gewuenschter_name || 'unbenannt')}» im WLAN «Rosenweg»</p>
+        <label class="block text-xs text-gray-600">Neues Passwort (8–63 Zeichen, keine Umlaute)</label>
+        <input id="wpw-neu" type="text" minlength="8" maxlength="63" autocomplete="off" spellcheck="false" class="w-full border rounded px-2 py-1 font-mono">
+        <p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2 mt-3">Alle Geräte in diesem Netz müssen danach das neue Passwort eingeben.</p>
+        <p id="wpw-fehler" class="text-xs text-red-600 mt-2"></p>
+        <div class="flex flex-wrap justify-end gap-2 mt-3">
+          <button onclick="this.closest('[data-modal]').remove()" class="px-3 py-1.5 text-sm border rounded">Abbrechen</button>
+          <button id="wpw-zufall" onclick="wlanPwSpeichern(${v.id}, true)" class="px-3 py-1.5 text-sm border rounded">zufällig</button>
+          <button id="wpw-speichern" onclick="wlanPwSpeichern(${v.id}, false)" class="px-3 py-1.5 text-sm bg-blue-600 text-white rounded">Speichern</button>
+        </div>
+      </div></div>`;
+    document.body.insertAdjacentHTML('beforeend', html);
+    document.getElementById('wpw-neu').focus();
+  }
+  async function wlanPwSpeichern(id, zufall) {
+    const fehler = document.getElementById('wpw-fehler');
+    const pw = zufall ? '' : document.getElementById('wpw-neu').value;
+    fehler.textContent = '';
+    if (!zufall) {
+      if (pw.length < 8 || pw.length > 63) { fehler.textContent = 'Das Passwort braucht 8 bis 63 Zeichen.'; return; }
+      if (!/^[\x20-\x7e]+$/.test(pw)) { fehler.textContent = 'Nur druckbare Zeichen ohne Umlaute.'; return; }
+      if (pw !== pw.trim()) { fehler.textContent = 'Kein Leerzeichen am Anfang oder Ende.'; return; }
+    }
+    if (!confirm((zufall ? 'Ein neues zufälliges Passwort setzen?' : 'Dieses Passwort setzen?')
+      + '\n\nAlle Geräte in diesem Netz müssen danach das neue Passwort eingeben.')) return;
+    const knoepfe = ['wpw-zufall', 'wpw-speichern'].map(x => document.getElementById(x));
+    knoepfe.forEach(k => { k.disabled = true; });
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests/' + id + '/wlan-passwort', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(zufall ? {} : { passwort: pw }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { fehler.textContent = d.error || `Fehler (HTTP ${r.status})`; knoepfe.forEach(k => { k.disabled = false; }); return; }
+      document.querySelectorAll('[data-modal="wlan-pw"]').forEach(el => el.remove());
+      await loadVlan();
+      wlanPwZeigen(id);
+    } catch (e) { fehler.textContent = 'Fehler: ' + e.message; knoepfe.forEach(k => { k.disabled = false; }); }
   }
   // (i)-Aufklapper wie beim Anschluss. Zeilen ohne Wert fallen weg: es steht
   // nur da, was es wirklich gibt — nichts wird geraten. Ohne jede Zeile

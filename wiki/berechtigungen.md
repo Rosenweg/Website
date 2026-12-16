@@ -317,6 +317,10 @@ eines fremden VPN-Zugangs an, entsteht ein Eintrag in `admin_protokoll` (Bereich
 `GET /api/isp/protokoll`), mit der Karte zusätzlich im Kartenprotokoll
 (`admin-mit-karte`) mit Quittung. Gesperrt wird nichts (Regel „Karte wie Schlüssel“).
 Die Listen der Netz-Anträge enthalten keine fremden WLAN-Passwörter mehr.
+**WLAN-Passwort ändern:** Antragsteller und Mitnutzer eines Netzes mit eigenem WLAN
+setzen das Passwort in „Mein Zugang“ selber (`PUT /api/isp/vlan-requests/:id/wlan-passwort`,
+leer = zufällig). Ändert Technik oder Präsident ein fremdes, entsteht derselbe Eintrag
+(`wlan-passwort-geaendert`). Das Passwort steht nie im Protokoll.
 **Filter:** `?nur=meine` an `GET /api/isp/vpn-accounts`, `/vlan-requests` und
 `/mailbox-requests` liefert auch Technik und Präsident nur die eigenen (Apps, „Mein Zugang“).
 
