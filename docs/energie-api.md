@@ -461,8 +461,28 @@ Parameter: `von`, `bis` (ISO; Standard die letzten 24 h), `raster=auto|1m|5m|15m
 - Voller Zugriff (Technik/Präsident/`energie-config:read`): zusätzlich `offline` aller
   übrigen Zähler (`eigen: false`, Text „Zähler „…“ ist offline“) – Entscheid E4 b.
 - Die STWEG-Sicht allein meldet nichts (keine Hinweise auf fremde Wohnungen).
-- Die App fragt im Hintergrund ab und zeigt selbst eine Benachrichtigung; es gibt
-  keinen Push-Dienst (kein ntfy). Telegram-Wächter und Strom-Wächter bleiben unberührt.
+- Die App fragt im Hintergrund ab und zeigt selbst eine Benachrichtigung; die API
+  stösst sie per Push an (`lib/push-melden.js`, nur `{art, app, version}`, kein ntfy).
+  Telegram-Wächter und Strom-Wächter bleiben unberührt.
+- **Heizstab-Regelung** (`art: "regelung"`, SmartFox-Zähler wie `r9-heizstab`): nur mit
+  `?mit=regelung` (gilt auch für `/uebersicht?mit=regelung`), nur für eigene Zähler
+  (persönlich oder Gemeinschaft, wie `hoch`; voller Zugriff allein reicht nicht). Opt-in,
+  weil ältere App-Versionen jede Warnung als „Hoher Verbrauch“ zeigen und je
+  Zähler+Art nur einmal melden. Immer genau ein Eintrag je Zähler mit dem zuletzt
+  gemeldeten Stand, auch wenn der Heizstab aus ist:
+
+  ```json
+  { "zaehler": "r9-heizstab", "name": "Heizstab", "art": "regelung", "seit": "2026-12-16T10:05:00.000Z",
+    "text": "Heizstab 35 % → 40 % · 1.3 kW", "eigen": true, "wert_w": 1300, "schnitt_w": null,
+    "aktiv": true, "ereignis": "stufe", "stufe": 40, "prozent": 41, "vorher_stufe": 35, "vorher_prozent": 36 }
+  ```
+
+  `aktiv` = Heizstab an; `ereignis` `ein` | `aus` | `stufe` (null = erster Stand nach
+  dem Einrichten); `text` „Heizstab ein: 35 % · 1.1 kW“, „Heizstab 35 % → 40 % · 1.3 kW“
+  oder „Heizstab aus“. Jede neue Meldung hat ein neues `seit` – die App erkennt
+  Neues an `zaehler`+`art`+`seit` (nicht nur `zaehler`+`art` wie bei offline/hoch).
+  Push: eigener Vergleich **jede Minute** (`regelungPruefen`, Schlüssel mit `seit`) an
+  die, denen der Zähler gehört; offline/hoch bleiben beim 5-min-Vergleich.
 
 ### 8.4 `GET /api/energy/tarif?haus=<group_id>&datum=YYYY-MM-DD` (offen)
 
@@ -534,6 +554,24 @@ mit einem Tarif mit `group_id` erklären; globale Tarife gelten nie für Häuser
 - `/api/energy/alerts` liest nur noch diesen Zustand (gleiche Felder wie früher plus
   `art`, `seit`, `wert_w`, `schnitt_w`).
 
+**Heizstab-Regelung** (alle aktiven Zähler mit `type = 'smartfox'`, heute `r9-heizstab`):
+
+- Bei jedem Poll (5 s): Prozent aus `hidAoutPercentage` (`pf_l1` × 100) und eingestellte
+  Leistung aus `analogOutPower` (`power_w`) → `logik.heizstabSchritt`.
+- Stufe = Prozent auf 5 abgerundet (37 % → 35; 0–4 % = 0 = aus). Gemeldet wird Ein
+  (0 → >0), Aus (>0 → 0) und jede andere Stufe – aber erst, wenn die neue Stufe
+  **60 s ununterbrochen** anliegt (gegen Flattern; springt sie vorher zurück oder
+  weiter, beginnt die Prüfung neu). Damit höchstens eine Meldung je Minute.
+- Der erste Wert nach dem Einrichten wird nur gemerkt (`ereignis: null`).
+- Zustand in `meter_regelung(meter_id, stufe, prozent, wert_w, seit, ereignis,
+  vorher_stufe, vorher_prozent, geaendert)`; die Kandidatenstufe nur im Speicher.
+- Jede Meldung **retained** auf `energy/alerts/<meter_id>/regelung` (eigenes Unterthema,
+  damit offline/hoch auf `energy/alerts/<meter_id>` nicht überschrieben wird):
+  `{"art":"regelung","aktiv":true,"ereignis":"stufe","stufe":40,"prozent":41,"wert_w":1300,"seit":"ISO","vorher_stufe":35,"vorher_prozent":36}`.
+- `/api/energy/alerts` liefert je SmartFox-Zähler immer einen Eintrag `art: "regelung"`,
+  `type: "regelung"`, `severity: "info"`, `message` (Text wie oben) mit diesen Feldern
+  (auch wenn aus). `energie-monitor.html` blendet ihn in der Warnleiste aus.
+
 ### 8.7 MQTT-Themen (Broker `wss://mqtt.rosenweg4303.ch`)
 
 Zugang: `POST /api/mqtt/token` → `{username, password, is_technik, prefix:"energy", expires_in}`.
@@ -554,6 +592,7 @@ Verbindung bleibt bis zum nächsten Verbinden bzw. ACL-Check (go-auth puffert bi
 | `energy/r9/solar/ts` | Zeitpunkt in ms seit 1970 (Text) |
 | `energy/r9/ueberschuss/<wohnung>/total_w` | PV-Überschuss-Verbraucher je Wohnung (anderer Erzeuger) |
 | `energy/alerts/<meter_id>` | Warnung (8.6) |
+| `energy/alerts/<meter_id>/regelung` | Heizstab-Regelung (8.6): Ein, Aus, neue 5-%-Stufe |
 | `energy/collector/status` | `online` \| `offline` |
 
 > **Achtung:** Die MQTT-Werte sind **roh** – anders als `/live` und `/uebersicht`
@@ -571,7 +610,7 @@ Konto 60 s zwischengespeichert; Menschen lesen nur, schreiben nie):
 | `energy/<anlage>/solar[/…]` | alle Angemeldeten, für jede Anlage aus 8.5 (L2) |
 | `energy/<haus>/<bereich>[/…]` | wer den Zähler `<haus>-<bereich>` per HTTP sieht: eigene, Gemeinschaft, STWEG-Sicht (Ausschuss/Verwaltung mit `energie-monitor`) (L1) |
 | `energy/<haus>/ueberschuss/<wohnung>[/…]` | wer den Zähler `<haus>-<wohnung>` sieht (personenbezogen) |
-| `energy/alerts/<meter_id>` | wer den Zähler sieht |
+| `energy/alerts/<meter_id>[/regelung]` | wer den Zähler sieht |
 | alles unter `energy/` inkl. Wildcards | voller Zugriff (`energie-config:read`); Technik/Präsident sind ohnehin Superuser |
 
 Wildcards (`+`, `#`) auf Zähler-Ebene sind ohne vollen Zugriff verboten (z. B.

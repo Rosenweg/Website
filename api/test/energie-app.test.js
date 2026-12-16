@@ -567,3 +567,132 @@ test('Warnung hoch: Elternzaehler netto ohne Unterzaehler (Allgemein minus Heizs
   assert.equal(netto.has('fehlt'), false);
   assert.equal(brutto.get('r9-allgemein'), 1400, 'Eingabe bleibt');
 });
+
+// ─── Heizstab-Regelung (SmartFox r9-heizstab) ────────────────────────
+test('Regelung: Stufe = Prozent auf 5 abgerundet', () => {
+  assert.equal(logik.regelungStufe(37), 35);
+  assert.equal(logik.regelungStufe(40), 40);
+  assert.equal(logik.regelungStufe(4.9), 0);
+  assert.equal(logik.regelungStufe(0), 0);
+  assert.equal(logik.regelungStufe(100), 100);
+  assert.equal(logik.regelungStufe(120), 100);
+  assert.equal(logik.regelungStufe(-3), 0);
+  assert.equal(logik.regelungStufe(null), null);
+  assert.equal(logik.regelungStufe('x'), null);
+});
+
+test('Regelung: Ein, 5er-Stufen, Aus erst nach 60 s stabil; Flattern meldet nichts', () => {
+  const t0 = Date.parse('2026-12-16T10:00:00Z');
+  const s = (sek) => new Date(t0 + sek * 1000);
+  // erster Wert: nur merken
+  let { zustand: z, ereignis: e } = logik.heizstabSchritt(null, 0, 0, s(0));
+  assert.equal(e, null); assert.equal(z.stufe, 0);
+  // Ein: 37 % (Stufe 35) erst nach 60 s
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, 37, 1110, s(5)));
+  assert.equal(e, null); assert.equal(z.stufe, 0); assert.equal(z.kandidat_stufe, 35);
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, 38, 1140, s(64)));
+  assert.equal(e, null);
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, 36, 1080, s(65)));
+  assert.equal(e, 'ein');
+  assert.deepEqual(logik.regelungNachricht(z), {
+    art: 'regelung', aktiv: true, ereignis: 'ein', stufe: 35, prozent: 36, wert_w: 1080,
+    seit: s(65).toISOString(), vorher_stufe: 0, vorher_prozent: 0,
+  });
+  // innerhalb derselben Stufe: nichts
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, 39, 1170, s(80)));
+  assert.equal(e, null); assert.equal(z.prozent, 36);
+  // Flattern 35 <-> 40 unter 60 s: nichts
+  for (let i = 0; i < 12; i++) {
+    ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, i % 2 ? 37 : 41, 1200, s(90 + i * 20)));
+    assert.equal(e, null);
+  }
+  assert.equal(z.stufe, 35);
+  // Sprung 40 -> 45 setzt die Pruefung neu
+  ({ zustand: z } = logik.heizstabSchritt(z, 42, 1260, s(400)));
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, 46, 1380, s(430)));
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, 47, 1410, s(480)));
+  assert.equal(e, null);
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, 45, 1350, s(490)));
+  assert.equal(e, 'stufe'); assert.equal(z.stufe, 45); assert.equal(z.vorher_stufe, 35); assert.equal(z.vorher_prozent, 36);
+  assert.equal(new Date(z.seit).getTime(), s(490).getTime());
+  // Aus: 0 % 60 s lang (auch 3 % zaehlt als aus)
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, 3, 90, s(600)));
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, 0, 0, s(659)));
+  assert.equal(e, null);
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, 0, 0, s(660)));
+  assert.equal(e, 'aus'); assert.equal(logik.regelungNachricht(z).aktiv, false);
+  // ungueltiger Wert aendert nichts
+  const vorher = z;
+  ({ zustand: z, ereignis: e } = logik.heizstabSchritt(z, null, null, s(700)));
+  assert.equal(z, vorher); assert.equal(e, null);
+});
+
+test('Regelung: /warnungen nur mit ?mit=regelung, nur eigene Zähler, Text', async () => {
+  const anna = { headers: { authorization: 'Bearer anna' }, user: { email: 'anna@example.org', groups: ['r9-bewohner'] } };
+  const basis = { meter_name: 'Heizstab', type: 'regelung', art: 'regelung', schnitt_w: null };
+  ALERTS.push(
+    { ...basis, meter_id: 'r9-allgemein', aktiv: true, ereignis: 'stufe', stufe: 40, prozent: 41, wert_w: 1300, seit: '2026-12-16T10:05:00.000Z', vorher_stufe: 35, vorher_prozent: 36 },
+    { ...basis, meter_id: 'r9-eg2', aktiv: true, ereignis: 'ein', stufe: 35, prozent: 35, wert_w: 1100, seit: '2026-12-16T10:00:00.000Z', vorher_stufe: 0, vorher_prozent: 0 },
+  );
+  try {
+    const ohne = await aufrufen('/warnungen', anna);
+    assert.ok(!ohne.body.some(w => w.art === 'regelung'), 'ohne Opt-in wie bisher');
+    const mit = await aufrufen('/warnungen', { ...anna, query: { mit: 'regelung' } });
+    const r = mit.body.filter(w => w.art === 'regelung');
+    assert.equal(r.length, 1, 'fremder Zähler (r9-eg2) nicht');
+    assert.deepEqual(r[0], {
+      zaehler: 'r9-allgemein', name: 'Heizstab', art: 'regelung', seit: '2026-12-16T10:05:00.000Z',
+      text: 'Heizstab 35 % → 40 % · 1.3 kW', eigen: true, wert_w: 1300, schnitt_w: null,
+      aktiv: true, ereignis: 'stufe', stufe: 40, prozent: 41, vorher_stufe: 35, vorher_prozent: 36,
+    });
+    // Technik (voller Zugriff) bekommt fremde Regelung nicht
+    const tech = await aufrufen('/warnungen', { user: { email: 'technik@example.org', groups: ['technik'] }, query: { mit: 'regelung' } });
+    assert.ok(!tech.body.some(w => w.art === 'regelung'));
+    // Texte Ein/Aus
+    ALERTS[ALERTS.length - 2] = { ...ALERTS[ALERTS.length - 2], ereignis: 'ein', stufe: 35, wert_w: 1100, vorher_stufe: 0 };
+    assert.equal((await aufrufen('/warnungen', { ...anna, query: { mit: 'regelung' } })).body.find(w => w.art === 'regelung').text, 'Heizstab ein: 35 % · 1.1 kW');
+    ALERTS[ALERTS.length - 2] = { ...ALERTS[ALERTS.length - 2], aktiv: false, ereignis: 'aus', stufe: 0, wert_w: 0, vorher_stufe: 35 };
+    assert.equal((await aufrufen('/warnungen', { ...anna, query: { mit: 'regelung' } })).body.find(w => w.art === 'regelung').text, 'Heizstab aus');
+  } finally {
+    ALERTS.splice(-2, 2);
+  }
+});
+
+test('Regelung: Push je neuer Meldung (Schlüssel mit seit), nur Eigentümer; offline/hoch unberührt', async () => {
+  energieLesen.warnungenZuruecksetzen();
+  const gemeldet = [];
+  const melden = async (m) => { gemeldet.push(m); };
+  const eintrag = { meter_id: 'r9-allgemein', meter_name: 'Heizstab', art: 'regelung', aktiv: true, ereignis: 'ein', stufe: 35, wert_w: 1100, seit: '2026-12-16T10:00:00.000Z' };
+  ALERTS.push(eintrag);
+  try {
+    assert.equal(await energieLesen.regelungPruefen({ melden }), 0);   // erster Lauf: merken
+    assert.equal(await energieLesen.regelungPruefen({ melden }), 0);
+    ALERTS[ALERTS.length - 1] = { ...eintrag, ereignis: 'stufe', stufe: 40, vorher_stufe: 35, seit: '2026-12-16T10:02:00.000Z' };
+    assert.equal(await energieLesen.regelungPruefen({ melden }), 1);
+    assert.equal(gemeldet.length, 1);
+    assert.equal(gemeldet[0].art, 'regelung');
+    assert.deepEqual(Object.keys(gemeldet[0]).sort(), ['app', 'art', 'wer']);
+    assert.equal(await gemeldet[0].wer({ email: 'anna@example.org', groups: ['r9-bewohner'] }), true);
+    assert.equal(await gemeldet[0].wer({ email: 'konfig@example.org', groups: ['konfig'] }), false);
+    // die 5-min-Pruefung fuer offline/hoch ignoriert regelung
+    assert.equal(await energieLesen.warnungenPruefen({ melden }), 0);
+    ALERTS[ALERTS.length - 1] = { ...eintrag, seit: '2026-12-16T10:09:00.000Z' };
+    assert.equal(await energieLesen.warnungenPruefen({ melden }), 0);
+    assert.equal(gemeldet.length, 1);
+  } finally {
+    ALERTS.pop();
+    energieLesen.warnungenZuruecksetzen();
+  }
+});
+
+test('Regelung: MQTT energy/alerts/<zaehler>/regelung wie der Zähler sichtbar; Collector-Anbindung', async () => {
+  const anna = { email: 'anna@example.org', groups: ['r9-bewohner'] };
+  assert.equal(await energieLesen.mqttEnergieErlaubt(anna, 'energy/alerts/r9-allgemein/regelung'), true);
+  assert.equal(await energieLesen.mqttEnergieErlaubt(anna, 'energy/alerts/r9-eg2/regelung'), false);
+  assert.equal(await energieLesen.mqttEnergieErlaubt(anna, 'energy/alerts/r9-allgemein/anders'), false);
+  assert.equal(await energieLesen.mqttEnergieErlaubt(anna, 'energy/alerts/r9-allgemein/#'), false);
+  const src = fs.readFileSync(path.join(WURZEL, 'energy-collector', 'collector.js'), 'utf8');
+  assert.match(src, /CREATE TABLE IF NOT EXISTS meter_regelung/);
+  assert.match(src, /if \(meter\.type === 'smartfox'\) await regelungMessen\(meter, data, ts\);/);
+  assert.match(src, /mqttClient\.publish\(`\$\{MQTT_PREFIX\}\/alerts\/\$\{meter\.id\}\/regelung`/);
+});

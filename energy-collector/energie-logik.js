@@ -212,6 +212,69 @@ function warnNachricht(zustaende) {
   };
 }
 
+// ─── Heizstab-Regelung (SmartFox) ────────────────────────────────────
+// Meldung, wenn der Heizstab ein- oder ausschaltet und bei jedem 5-%-Schritt der
+// Regelung. Stufe = Prozent auf 5 abgerundet (0 = aus, also auch 1-4 %). Gegen
+// Flattern muss eine neue Stufe stabilMs ununterbrochen anliegen, bevor sie gemeldet
+// wird; springt sie vorher zurueck oder weiter, beginnt die Pruefung neu.
+// Zustand: gemeldete Stufe mit Prozent/Leistung/Zeit (+ die vorherige) und die
+// Kandidatenstufe, die gerade geprueft wird.
+const REGELUNG = { schritt: 5, stabilMs: 60 * 1000 };
+
+function regelungStufe(prozent, schritt = REGELUNG.schritt) {
+  if (prozent === null || prozent === undefined || prozent === '') return null;
+  const p = Number(prozent);
+  if (!Number.isFinite(p)) return null;
+  return Math.floor(Math.min(100, Math.max(0, p)) / schritt) * schritt;
+}
+
+function heizstabSchritt(alt, prozent, leistungW, jetzt, { schritt = REGELUNG.schritt, stabilMs = REGELUNG.stabilMs } = {}) {
+  const t = jetzt instanceof Date ? jetzt : new Date(jetzt);
+  const s = regelungStufe(prozent, schritt);
+  const p = s == null ? null : Math.round(Math.min(100, Math.max(0, Number(prozent))));
+  const w = Number.isFinite(Number(leistungW)) && leistungW !== null && leistungW !== '' ? Math.round(Number(leistungW)) : null;
+  if (s == null) return { zustand: alt || null, ereignis: null };   // kein gueltiger Wert: nichts aendern
+  // Erster Wert ueberhaupt: nur merken (kein «ein» beim ersten Start)
+  if (!alt || alt.stufe == null) {
+    return {
+      zustand: { stufe: s, prozent: p, wert_w: w, seit: t, vorher_stufe: null, vorher_prozent: null, ereignis: null, kandidat_stufe: null, kandidat_seit: null },
+      ereignis: null,
+    };
+  }
+  const z = { ...alt };
+  if (s === z.stufe) {
+    z.kandidat_stufe = null; z.kandidat_seit = null;
+    return { zustand: z, ereignis: null };
+  }
+  if (z.kandidat_stufe !== s || !z.kandidat_seit) { z.kandidat_stufe = s; z.kandidat_seit = t; }
+  if (t - new Date(z.kandidat_seit) < stabilMs) return { zustand: z, ereignis: null };
+  const ereignis = z.stufe === 0 ? 'ein' : (s === 0 ? 'aus' : 'stufe');
+  return {
+    zustand: {
+      stufe: s, prozent: p, wert_w: w, seit: t,
+      vorher_stufe: z.stufe, vorher_prozent: z.prozent ?? null, ereignis,
+      kandidat_stufe: null, kandidat_seit: null,
+    },
+    ereignis,
+  };
+}
+
+// Nachricht fuer /alerts und energy/alerts/<zaehler>/regelung (aktiv = Heizstab an).
+function regelungNachricht(z) {
+  if (!z || z.stufe == null) return null;
+  return {
+    art: 'regelung',
+    aktiv: z.stufe > 0,
+    ereignis: z.ereignis ?? null,
+    stufe: z.stufe,
+    prozent: z.prozent ?? null,
+    wert_w: z.wert_w ?? null,
+    seit: z.seit ? new Date(z.seit).toISOString() : null,
+    vorher_stufe: z.vorher_stufe ?? null,
+    vorher_prozent: z.vorher_prozent ?? null,
+  };
+}
+
 // ─── Zeitreihen (/reihe) ─────────────────────────────────────────────
 const RASTER_S = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '1d': 86400 };
 const RASTER_FOLGE = ['1m', '5m', '15m', '1h', '1d'];
@@ -277,6 +340,7 @@ module.exports = {
   solarAnteil, solarAufteilen, runde,
   LIVE_ANLAGEN, anlagenName, anlagenAusZaehlern, anlageEintrag,
   WARN_REGELN, warnSchritt, warnBedingungen, warnNachricht, nettoLeistung, nettoSchnitte,
+  REGELUNG, regelungStufe, heizstabSchritt, regelungNachricht,
   RASTER_S, RASTER_FOLGE, MAX_PUNKTE, ROH_TAGE, rasterWaehlen, verbrauchAusStaenden, kinderAbziehen, punkteRunden,
 };
 

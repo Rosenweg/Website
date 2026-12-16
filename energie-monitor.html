@@ -1338,7 +1338,8 @@
     async function loadAlerts() {
         try {
             const res = await AuthentikAuth.apiFetch(`${API}/alerts`);
-            const alerts = await res.json();
+            // Heizstab-Regelung (art 'regelung') ist ein Stand, keine Warnung
+            const alerts = (await res.json()).filter(a => a.art !== 'regelung');
             const bar = document.getElementById('alerts-bar');
             if (alerts.length === 0) {
                 bar.classList.add('hidden');

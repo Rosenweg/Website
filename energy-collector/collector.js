@@ -430,6 +430,23 @@ async function initDB() {
       );
     `);
 
+    // Heizstab-Regelung (SmartFox): zuletzt gemeldete 5-%-Stufe je Zaehler, damit ein
+    // Neustart keine Meldung wiederholt (logik.heizstabSchritt). Die Kandidatenstufe
+    // (60 s Pruefung) bleibt nur im Speicher.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS meter_regelung (
+        meter_id       VARCHAR(100) PRIMARY KEY,
+        stufe          INTEGER NOT NULL,
+        prozent        DOUBLE PRECISION,
+        wert_w         DOUBLE PRECISION,
+        seit           TIMESTAMPTZ NOT NULL,
+        ereignis       TEXT,
+        vorher_stufe   INTEGER,
+        vorher_prozent DOUBLE PRECISION,
+        geaendert      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
     console.log('Database initialized');
   } finally {
     client.release();
@@ -714,6 +731,7 @@ async function pollMeter(meter) {
     );
 
     mqttPublishReading(meter, data, ts);
+    if (meter.type === 'smartfox') await regelungMessen(meter, data, ts);
   } catch (err) {
     mtrEvt(meter, 'POLL_FAIL', `code=${err.code || '-'} msg=${err.message}`);
     console.error(`Poll error [${meter.name}]:`, err.message);
@@ -739,6 +757,8 @@ async function pollAll() {
   isPolling = true;
   try {
     const meters = await getActiveMeters();
+    regelungIds = new Set(meters.filter(m => m.type === 'smartfox').map(m => m.id));
+    for (const m of meters) if (m.type === 'smartfox') warnNamen.set(m.id, m.name);
     // Parallel statt sequentiell: ein toter Zaehler (Connect-Timeout) darf die
     // lebenden nicht ausbremsen. pollMeter faengt eigene Fehler ab.
     await Promise.allSettled(meters.map(m => pollMeter(m)));
@@ -2182,6 +2202,61 @@ async function warnLauf() {
   }
 }
 
+// ─── Heizstab-Regelung (SmartFox) ───────────────────────────────────
+// Bei jedem Poll eines SmartFox: Prozent (hidAoutPercentage, data.pf_l1 0-1) und
+// eingestellte Leistung (analogOutPower, data.power_w) in logik.heizstabSchritt.
+// Gemeldet wird Ein, Aus und jede neue 5-%-Stufe, die 60 s stabil anliegt: Zustand in
+// meter_regelung, retained auf energy/alerts/<zaehler>/regelung (eigenes Unterthema,
+// damit es die offline/hoch-Nachricht auf energy/alerts/<zaehler> nicht ueberschreibt),
+// /alerts liefert es als art 'regelung' mit (auch wenn der Heizstab aus ist).
+const regelungZustand = new Map(); // meter_id -> Zustand (logik.heizstabSchritt)
+let regelungIds = new Set();       // aktive SmartFox-Zaehler (pollAll)
+let regelungGeladen = null;
+
+function regelungLaden() {
+  if (!regelungGeladen) {
+    regelungGeladen = pool.query('SELECT * FROM meter_regelung').then((r) => {
+      for (const z of r.rows) {
+        if (!regelungZustand.has(z.meter_id)) regelungZustand.set(z.meter_id, { ...z, kandidat_stufe: null, kandidat_seit: null });
+      }
+    }).catch((e) => { regelungGeladen = null; throw e; });
+  }
+  return regelungGeladen;
+}
+
+async function regelungMessen(meter, data, ts) {
+  try {
+    await regelungLaden();
+    const prozent = data.pf_l1 == null ? null : Number(data.pf_l1) * 100;
+    const alt = regelungZustand.get(meter.id) || null;
+    const { zustand, ereignis } = logik.heizstabSchritt(alt, prozent, data.power_w, ts);
+    if (!zustand) return;
+    regelungZustand.set(meter.id, zustand);
+    if (alt && !ereignis) return; // nur Kandidat geprueft: nichts zu speichern
+    await pool.query(
+      `INSERT INTO meter_regelung (meter_id, stufe, prozent, wert_w, seit, ereignis, vorher_stufe, vorher_prozent, geaendert)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
+       ON CONFLICT (meter_id) DO UPDATE SET stufe=EXCLUDED.stufe, prozent=EXCLUDED.prozent, wert_w=EXCLUDED.wert_w,
+         seit=EXCLUDED.seit, ereignis=EXCLUDED.ereignis, vorher_stufe=EXCLUDED.vorher_stufe,
+         vorher_prozent=EXCLUDED.vorher_prozent, geaendert=EXCLUDED.geaendert`,
+      [meter.id, zustand.stufe, zustand.prozent, zustand.wert_w, zustand.seit, zustand.ereignis ?? null, zustand.vorher_stufe ?? null, zustand.vorher_prozent ?? null]);
+    if (!ereignis) return;
+    console.log(`[regelung] ${meter.id} ${ereignis}: ${zustand.vorher_stufe ?? '-'} -> ${zustand.stufe} % (${zustand.wert_w ?? '-'} W)`);
+    if (mqttClient && mqttClient.connected) {
+      mqttClient.publish(`${MQTT_PREFIX}/alerts/${meter.id}/regelung`, JSON.stringify(logik.regelungNachricht(zustand)), { retain: true });
+    }
+  } catch (e) {
+    console.error('[regelung]', meter.id, e.message);
+  }
+}
+
+function regelungText(n) {
+  const kw = n.wert_w == null ? '' : ` · ${(n.wert_w / 1000).toFixed(1)} kW`;
+  if (!n.aktiv) return 'Heizstab aus';
+  if (n.ereignis === 'stufe' && n.vorher_stufe != null) return `Heizstab ${n.vorher_stufe} % → ${n.stufe} %${kw}`;
+  return `Heizstab ein: ${n.stufe} %${kw}`;
+}
+
 // Aktive Warnungen (Monitor-Seite, Portal /api/energy/warnungen). Gleiche Form
 // wie frueher (type/severity/message) plus art/seit/wert_w/schnitt_w.
 app.get('/api/energy/alerts', (req, res) => {
@@ -2192,6 +2267,13 @@ app.get('/api/energy/alerts', (req, res) => {
     const basis = { meter_id: z.meter_id, meter_name: name, art: z.art, seit: z.seit ? new Date(z.seit).toISOString() : null, wert_w: z.wert_w ?? null, schnitt_w: z.schnitt_w ?? null };
     if (z.art === 'offline') alerts.push({ type: 'offline', severity: 'warning', message: 'Keine Daten seit >10 Min.', ...basis });
     else alerts.push({ type: 'high_consumption', severity: 'info', message: `Aktuell ${Math.round(z.wert_w || 0)} W (Durchschnitt: ${Math.round(z.schnitt_w || 0)} W)`, ...basis });
+  }
+  // Heizstab-Regelung: immer der zuletzt gemeldete Stand (aktiv = Heizstab an)
+  for (const [id, z] of regelungZustand) {
+    if (!regelungIds.has(id)) continue;
+    const n = logik.regelungNachricht(z);
+    if (!n) continue;
+    alerts.push({ type: 'regelung', severity: 'info', message: regelungText(n), meter_id: id, meter_name: warnNamen.get(id) || id, ...n, schnitt_w: null });
   }
   res.json(alerts);
 });
