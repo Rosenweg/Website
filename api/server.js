@@ -43,6 +43,7 @@ const waschRegeln = require('./lib/wasch-regeln');
 const adminProtokoll = require('./lib/admin-protokoll');
 const ispZugang = require('./lib/isp-zugang');
 const ispProtokollLib = require('./lib/isp-protokoll');
+const wlanPpsk = require('./lib/wlan-ppsk');
 const mailRelayMx = require('./lib/mail-relay-mx');
 const pmgRelaySync = require('./lib/pmg-relay-sync');
 const { istEchterSwitch } = require('./lib/isp-unifi');
@@ -26987,6 +26988,64 @@ app.get('/api/isp/vlan-requests/:id/wlan-passwort', authMiddleware, async (req, 
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
+// WLAN-Passwort eines privaten Netzes selber setzen (Mein Zugang, Entscheid Betreiber):
+// Antragsteller und Mitnutzer; Technik/Praesident fuer fremde Netze mit Eintrag im Protokoll.
+// Body {passwort}; leer/fehlend -> neu wuerfeln. Das Passwort darf nirgends sonst vorkommen
+// (lib/wlan-ppsk.js). Erst nach Erfolg auf der UDM steht es in der DB. Nie ins Log.
+app.put('/api/isp/vlan-requests/:id/wlan-passwort', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Ungültige ID' });
+    const r = await pool.query(`SELECT id, antragsteller_email, mitnutzer_emails, gewuenschter_name, vlan_id, status,
+                                       with_wlan, unifi_network_id, wlan_password
+                                FROM isp_vlan_requests WHERE id = $1`, [id]);
+    const v = r.rows[0];
+    if (!v) return res.status(404).json({ error: 'Nicht gefunden' });
+    const email = (req.user.email || '').toLowerCase();
+    const eigen = (v.antragsteller_email || '').toLowerCase() === email
+      || (v.mitnutzer_emails || []).map(x => String(x).toLowerCase()).includes(email);
+    if (!eigen && !ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Antragsteller, Mitnutzer oder Technik' });
+    if (!v.with_wlan || !v.unifi_network_id) return res.status(409).json({ error: 'Dieses Netz hat (noch) kein eigenes WLAN' });
+    if (!['approved', 'deployed'].includes(v.status)) return res.status(409).json({ error: `Netz im Status «${v.status}» — WLAN-Passwort nicht änderbar` });
+
+    const wunsch = (req.body || {}).passwort;
+    const wuerfeln = wunsch === undefined || wunsch === null || wunsch === '';
+    if (!wuerfeln) {
+      const fehler = wlanPpsk.passwortFehler(wunsch);
+      if (fehler) return res.status(400).json({ error: fehler });
+    }
+
+    const erg = await mitWlanconfSperre(async () => {
+      const wlans = (await unifiGet('rest/wlanconf', 8000)).data || [];
+      const rosenweg = wlanPpsk.rosenwegWlan(wlans);
+      if (!rosenweg) throw new Error('WLAN "Rosenweg" nicht in UniFi gefunden');
+      const andere = (await pool.query(
+        'SELECT wlan_password FROM isp_vlan_requests WHERE id <> $1 AND wlan_password IS NOT NULL', [id])).rows.map(x => x.wlan_password);
+      const vergeben = (pw) => wlanPpsk.passwortVergeben(pw, wlans, v.unifi_network_id, andere);
+      let neu = wuerfeln ? null : wunsch;
+      if (wuerfeln) {
+        for (let i = 0; i < 20 && !neu; i++) { const k = generatePpskPassword(); if (!vergeben(k)) neu = k; }
+        if (!neu) throw new Error('Kein freies Zufallspasswort gefunden');
+      } else if (vergeben(neu)) {
+        return { vergeben: true };
+      }
+      const liste = wlanPpsk.ppskErsetzen(rosenweg.private_preshared_keys, v.unifi_network_id, neu, v.wlan_password);
+      await unifiCall('PUT', `rest/wlanconf/${rosenweg._id}`, { private_preshared_keys: liste, private_preshared_keys_enabled: true });
+      await pool.query('UPDATE isp_vlan_requests SET wlan_password = $1, updated_at = NOW() WHERE id = $2', [neu, id]);
+      return { neu };
+    });
+    if (erg.vergeben) return res.status(409).json({ error: 'Dieses Passwort ist schon vergeben, bitte ein anderes wählen' });
+
+    console.log(`[isp] WLAN-Passwort von Netz #${id} geändert durch ${email}${eigen ? '' : ' (Technik)'}${wuerfeln ? ', zufällig' : ''}`);
+    if (!eigen) {
+      await ispAdminSichtProtokoll(req, 'wlan-passwort-geaendert',
+        `Netz #${v.id} ${v.gewuenschter_name || ''}${v.vlan_id ? ' (VLAN ' + v.vlan_id + ')' : ''} · ${v.antragsteller_email || '?'}`.trim(),
+        'privates Netz', 'Internet (ISP): WLAN-Passwort eines privaten Netzes geändert');
+    }
+    res.json({ ok: true, wlan_password: erg.neu });
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
+});
+
 // Felder eines Netzwerk-Antrags landen in UniFi (Netzname), im root-Bash-Skript
 // fuer den Router-LXC (buildRouterLxcProvisionScript), in dnsmasq-Konfig und in
 // Seiten (wlan.html). Darum streng nach Format pruefen. Rueckgabe: Fehlertext oder null.
@@ -27471,18 +27530,36 @@ async function gastnetzPortsNachziehen() {
 }
 
 // PPSK zur Rosenweg-WLAN hinzufügen, networkconf_id zeigt auf User-Netz.
+// Die PPSK-Liste wird immer ganz geschrieben (lesen, aendern, PUT). Damit zwei Aenderungen
+// sich nicht gegenseitig ueberschreiben, laufen alle Aenderungen an der Liste nacheinander:
+// Postgres-Advisory-Lock, gilt auch ueber mehrere API-Instanzen.
+const WLANCONF_SPERRE = 'unifi_wlanconf_rosenweg';
+async function mitWlanconfSperre(fn) {
+  const client = await pool.connect();
+  let kaputt = false;
+  try {
+    await client.query('SELECT pg_advisory_lock(hashtext($1))', [WLANCONF_SPERRE]);
+    try { return await fn(); }
+    finally {
+      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [WLANCONF_SPERRE]).catch(() => { kaputt = true; });
+    }
+  } finally { client.release(kaputt); }
+}
+
 async function unifiAddPpskToRosenwegWlan(networkconf_id, password) {
-  const wl = await unifiGet('rest/wlanconf');
-  const rosenweg = (wl.data || []).find(w => w.name === 'Rosenweg');
-  if (!rosenweg) throw new Error('WLAN "Rosenweg" nicht in UniFi gefunden');
-  const psks = Array.isArray(rosenweg.private_preshared_keys) ? rosenweg.private_preshared_keys.slice() : [];
-  psks.push({ password, networkconf_id });
-  const body = {
-    private_preshared_keys: psks,
-    private_preshared_keys_enabled: true,
-  };
-  await unifiCall('PUT', `rest/wlanconf/${rosenweg._id}`, body);
-  return { wlan_id: rosenweg._id, ppsk_count: psks.length };
+  return mitWlanconfSperre(async () => {
+    const wl = await unifiGet('rest/wlanconf');
+    const rosenweg = (wl.data || []).find(w => w.name === 'Rosenweg');
+    if (!rosenweg) throw new Error('WLAN "Rosenweg" nicht in UniFi gefunden');
+    const psks = Array.isArray(rosenweg.private_preshared_keys) ? rosenweg.private_preshared_keys.slice() : [];
+    psks.push({ password, networkconf_id });
+    const body = {
+      private_preshared_keys: psks,
+      private_preshared_keys_enabled: true,
+    };
+    await unifiCall('PUT', `rest/wlanconf/${rosenweg._id}`, body);
+    return { wlan_id: rosenweg._id, ppsk_count: psks.length };
+  });
 }
 
 // Router-LXC Mgmt-IP: pro CT eine IP in VLAN 3 (RK-Technik), Schema 100.64.3.<lxc-400>.
@@ -27516,17 +27593,19 @@ async function routerApiCall(lxcId, method, path, body) {
 
 // PPSK für eine bestimmte networkconf_id wieder aus der Rosenweg-WLAN raus.
 async function unifiRemovePpskForNetwork(networkconf_id) {
-  const wl = await unifiGet('rest/wlanconf');
-  const rosenweg = (wl.data || []).find(w => w.name === 'Rosenweg');
-  if (!rosenweg) return { skipped: 'wlan_not_found' };
-  const before = Array.isArray(rosenweg.private_preshared_keys) ? rosenweg.private_preshared_keys : [];
-  const after = before.filter(p => p.networkconf_id !== networkconf_id);
-  if (after.length === before.length) return { skipped: 'no_ppsk_for_network' };
-  await unifiCall('PUT', `rest/wlanconf/${rosenweg._id}`, {
-    private_preshared_keys: after,
-    private_preshared_keys_enabled: after.length > 0,
+  return mitWlanconfSperre(async () => {
+    const wl = await unifiGet('rest/wlanconf');
+    const rosenweg = (wl.data || []).find(w => w.name === 'Rosenweg');
+    if (!rosenweg) return { skipped: 'wlan_not_found' };
+    const before = Array.isArray(rosenweg.private_preshared_keys) ? rosenweg.private_preshared_keys : [];
+    const after = before.filter(p => p.networkconf_id !== networkconf_id);
+    if (after.length === before.length) return { skipped: 'no_ppsk_for_network' };
+    await unifiCall('PUT', `rest/wlanconf/${rosenweg._id}`, {
+      private_preshared_keys: after,
+      private_preshared_keys_enabled: after.length > 0,
+    });
+    return { removed: before.length - after.length };
   });
-  return { removed: before.length - after.length };
 }
 
 // UniFi-Network löschen

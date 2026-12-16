@@ -19,6 +19,7 @@ const REGELN = [
   [/^\/client-vlan-routers\/(\d+)\/bootstrap$/, 'Client-VLAN-Router', 'bootstrap'],
   [/^\/client-vlan-routers(?:\/(\d+))?$/, 'Client-VLAN-Router'],
   [/^\/vlan-requests\/(\d+)\/provision$/, 'Netz-Antrag', 'provisioniert'],
+  [/^\/vlan-requests\/(\d+)\/wlan-passwort$/, 'Netz-Antrag', 'wlan-passwort-geaendert'],
   [/^\/vlan-requests(?:\/(\d+))?$/, 'Netz-Antrag'],
   [/^\/mail-relays\/(\d+)\/smarthost$/, 'Mail-Relay', 'smarthost'],
   [/^\/mail-relays\/(\d+)\/recheck-dns$/, 'Mail-Relay', 'mx-geprueft'],
