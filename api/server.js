@@ -12682,7 +12682,7 @@ app.use('/api/anlagen', anlagenRoute.anlagenRouter({ rateLimitGuard }));
 // ROSENWEG-ACCESS-POINTS (OpenWrt: Anmeldung mit Einmal-Code, Vorgabe mit den WLAN-Passwörtern) -> routes/accesspoints.js
 // Neue VLANs ohne neue Anmeldung (Stefan 16.12.2026): AP_VLANS_DYNAMISCH = "alle" oder
 // Liste von AP-Nummern/Namen (zuerst nur der Testrouter). Die VLAN-Liste selbst kommt aus
-// UniFi und geht alle 10 Minuten an wg-control (PUT /l2/vlans).
+// UniFi (nur VLANs mit PPSK im WLAN «Rosenweg») und geht alle 10 Minuten an wg-control (PUT /l2/vlans).
 function apVlansDynamisch(zeile) {
   const w = String(process.env.AP_VLANS_DYNAMISCH || '').trim();
   if (!w) return false;
@@ -12693,10 +12693,10 @@ function apVlansDynamisch(zeile) {
 async function apVlansAbgleichen() {
   if (!WG_CONTROL_TOKEN || !UNIFI_API_KEY) return;
   try {
-    const n = await unifiGet('rest/networkconf', 8000);
-    const vlans = [...new Set((n?.data || [])
-      .filter((x) => x.vlan_enabled && x.purpose !== 'wan')
-      .map((x) => parseInt(x.vlan, 10))
+    // Nur VLANs mit einem Passwort im WLAN «Rosenweg» (PPSK): genau die Netze, die ein AP
+    // ausstrahlt. Server- und Verwaltungsnetze stehen dort nie und kommen so nie in den Tunnel.
+    const ppsk = await apPpskLaden();
+    const vlans = [...new Set((ppsk || []).map((p) => parseInt(p.vlan, 10))
       .filter((v) => Number.isInteger(v) && v >= 2 && v <= 4094))].sort((a, b) => a - b);
     // Ohne Netze aus UniFi lieber nichts senden als die Liste leeren.
     if (!vlans.length) return;
