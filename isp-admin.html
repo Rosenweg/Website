@@ -69,7 +69,8 @@
 
       <!-- IPv6-/60 fuer Client-Router (Antraege der Bewohner, Bestaetigen vergibt + UDM-Route) -->
       <div id="tab-clientrouter" class="tab-view hidden">
-        <p class="text-xs text-gray-500 mb-2">Bestätigen vergibt das nächste freie /60 im Block des Hauses (<span class="font-mono">2a02:16a:1400:f200::/56</span> … <span class="font-mono">ff00::/56</span>, je Haus 16 /60 aufsteigend: Haus 1 → f2xx, 2 → f3xx, 4 → f4xx … 18 → ffxx; Verzeichnis, gleiche Sperre wie bei den Usernetz-Routern) und legt auf der UDM Rosenweg die statische Route /60 → Next Hop an (Network-API). Next Hop = globale WAN-Adresse des Routers; vor dem Bestätigen prüfen. Entziehen löscht die Route und gibt das /60 frei.</p>
+        <p class="text-xs text-gray-500 mb-2">Bestätigen vergibt das nächste freie /60 im Block des Hauses (<span class="font-mono">2a02:16a:1400:f200::/56</span> … <span class="font-mono">ff00::/56</span>, je Haus 16 /60 aufsteigend: Haus 1 → f2xx, 2 → f3xx, 4 → f4xx … 18 → ffxx; Verzeichnis, gleiche Sperre wie bei den Usernetz-Routern) und legt auf der UDM Rosenweg die statische Route /60 → Next Hop an (Network-API). Next Hop = globale WAN-Adresse des Routers; vor dem Bestätigen prüfen. Entziehen löscht die Route und gibt das /60 frei. «Direkt anlegen» vergibt ohne Antrag (Gerät mit Reservierung oder Router am Anschluss).</p>
+        <div class="flex justify-end mb-2"><button onclick="v6cDirektDialog()" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm">+ Direkt anlegen</button></div>
         <div id="v6c-admin-liste" class="space-y-2"></div>
       </div>
 
@@ -1259,6 +1260,67 @@
     if (!confirm(`Antrag #${id} bestätigen?\n\nNächstes freies /60 wird vergeben und auf der UDM an ${next_hop} geroutet.`)) return;
     const d = await v6cAntwort(await AuthentikAuth.apiFetch(`/api/isp/ipv6-client/${id}/bestaetigen`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ next_hop }) }));
+    if (d && d.ok) alert(`Vergeben: ${d.praefix} via ${d.next_hop} (UDM: ${d.udm_route?.aktion || '?'})`);
+  }
+  // Direkt anlegen (gleich bestaetigt): Anschluss -> Geraet (Reservierung oder Router am Anschluss) -> Next Hop.
+  let v6cdGeraete = [];
+  function v6cDirektDialog() {
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-3">IPv6-/60 direkt vergeben</h2>
+        <div class="space-y-2 text-sm">
+          <div><label class="block text-xs text-gray-600">Anschluss</label>
+            <select id="v6cd-sub" onchange="v6cDirektGeraete()" class="w-full border rounded px-2 py-1">
+              <option value="">— wählen —</option>
+              ${subscribers.map(s => `<option value="${Number(s.id)}">#${Number(s.id)} ${esc(s.wohnung_bezeichnung || '')}</option>`).join('')}
+            </select></div>
+          <div><label class="block text-xs text-gray-600">Gerät</label>
+            <select id="v6cd-geraet" onchange="v6cDirektVorschlag()" class="w-full border rounded px-2 py-1" disabled><option value="">— zuerst Anschluss —</option></select></div>
+          <div><label class="block text-xs text-gray-600">Next Hop (globale WAN-Adresse des Routers)</label>
+            <input id="v6cd-nh" class="w-full border rounded px-2 py-1 font-mono text-xs" placeholder="2a02:16a:1400:…" autocomplete="off" spellcheck="false"></div>
+          <div id="v6cd-info" class="text-xs text-gray-500"></div>
+        </div>
+        <div class="flex justify-end gap-2 mt-3">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button onclick="v6cDirektSpeichern()" class="px-3 py-1.5 bg-blue-600 text-white rounded text-sm">Vergeben und routen</button>
+        </div>
+      </div></div>`;
+    document.getElementById('modal-host').insertAdjacentHTML('beforeend', html);
+  }
+  async function v6cDirektGeraete() {
+    const sid = document.getElementById('v6cd-sub').value;
+    const sel = document.getElementById('v6cd-geraet'), info = document.getElementById('v6cd-info');
+    v6cdGeraete = []; sel.disabled = true; sel.innerHTML = '<option value="">…</option>'; info.textContent = '';
+    if (!sid) return;
+    const r = await AuthentikAuth.apiFetch(`/api/isp/ipv6-client/geraete/${encodeURIComponent(sid)}`);
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { info.textContent = d.error || `Fehler (HTTP ${r.status})`; return; }
+    v6cdGeraete = d.geraete || [];
+    sel.innerHTML = v6cdGeraete.length
+      ? v6cdGeraete.map((g, i) => `<option value="${i}">${esc(g.bezeichnung || g.mac)} · ${esc(g.ip)} · ${esc(g.mac)}</option>`).join('')
+      : '<option value="">— keine Reservierung, kein Router am Anschluss —</option>';
+    sel.disabled = !v6cdGeraete.length;
+    info.dataset.praefix = d.naechstes_praefix || '';
+    v6cDirektVorschlag();
+  }
+  function v6cDirektVorschlag() {
+    const g = v6cdGeraete[Number(document.getElementById('v6cd-geraet').value)];
+    const info = document.getElementById('v6cd-info');
+    const v = g && g.vorschlag;
+    document.getElementById('v6cd-nh').value = (v && v.nexthop) || '';
+    const [, qText] = v && v.quelle ? V6C_QUELLE[v.quelle] : ['', g ? '⚠ kein Vorschlag' : ''];
+    info.textContent = `Vergabe: ${info.dataset.praefix || '— kein freies /60 im Haus —'}${qText ? ' · Next Hop ' + qText : ''}${v && v.hinweis ? ' — ' + v.hinweis : ''}`;
+  }
+  async function v6cDirektSpeichern() {
+    const g = v6cdGeraete[Number(document.getElementById('v6cd-geraet').value)];
+    const next_hop = document.getElementById('v6cd-nh').value.trim();
+    const subscriber_id = Number(document.getElementById('v6cd-sub').value);
+    if (!subscriber_id || !g) { alert('Anschluss und Gerät wählen.'); return; }
+    if (!next_hop) { alert('Next Hop fehlt.'); return; }
+    const r = await AuthentikAuth.apiFetch('/api/isp/ipv6-client', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subscriber_id, mac: g.mac, next_hop }) });
+    if (r.ok) document.getElementById('v6cd-sub')?.closest('.fixed')?.remove();
+    const d = await v6cAntwort(r);
     if (d && d.ok) alert(`Vergeben: ${d.praefix} via ${d.next_hop} (UDM: ${d.udm_route?.aktion || '?'})`);
   }
   async function v6cNextHop(id) {

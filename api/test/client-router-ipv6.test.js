@@ -176,3 +176,17 @@ test('Router am Anschluss ist waehlbar und gegen stilles Aendern geschuetzt', ()
   const put = src.slice(src.indexOf("app.put('/api/isp/subscribers/:id'"));
   assert.match(put.slice(0, 2000), /Router am Anschluss hat ein aktives IPv6-Präfix/);
 });
+
+test('Direkt anlegen: nur Technik, gleicher Vergabe-Kern wie Bestaetigen, Aufraeumen bei Fehler', () => {
+  const fs = require('fs'); const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const best = src.slice(src.indexOf("app.post('/api/isp/ipv6-client/:id/bestaetigen'"));
+  assert.match(best.slice(0, 900), /await v6cVergeben\(id, nexthop, req\.user\.email\)/);
+  const geraete = src.slice(src.indexOf("app.get('/api/isp/ipv6-client/geraete/:sid'"));
+  assert.match(geraete.slice(0, 300), /if \(!ispIsAdmin\(req\)\) return res\.status\(403\)/);
+  const direkt = src.slice(src.indexOf("app.post('/api/isp/ipv6-client', authMiddleware"));
+  assert.match(direkt.slice(0, 300), /if \(!ispIsAdmin\(req\)\) return res\.status\(403\)/);
+  assert.match(direkt.slice(0, 2500), /\(await v6cGeraete\(sid\)\)\.find\(x => x\.mac === mac\)/);
+  assert.match(direkt.slice(0, 2500), /await v6cVergeben\(neu\.id, nexthop, req\.user\.email\)/);
+  assert.match(direkt.slice(0, 2500), /if \(status !== 200\) await pool\.query\("DELETE FROM isp_ipv6_client_antraege WHERE id = \$1 AND status = 'beantragt'"/);
+});
