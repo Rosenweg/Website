@@ -174,10 +174,9 @@ aus `f000`–`f18f`).
   VRF, ein Altbestand): SLAAC, IPv6 raus mit Client-Adresse (kein NAT), Antwort
   zurück, Ping von aussen, neue TCP-Verbindung von aussen und zwischen Einheiten
   blockiert, Default-Route bleibt beim Einschalten von forwarding, Abbau idempotent.
-- **CRS309-Umzug Haus 9:** `f090::/60` wandert mit. Beim Umzug die UDM-Route
-  `rosenweg: usernetze CT 509` auf den neuen Next Hop umstellen (bzw. neu
-  provisionieren, dann gleicht die Kern-API sie ab) und den Verzeichniseintrag
-  dem neuen Router zuordnen.
+- **CRS309-Umzug Haus 9 (erledigt 17.12.2026):** `f090::/60` ist mitgewandert.
+  Die UDM-Route heisst jetzt `rosenweg: usernetze r9-wohnungen` und zeigt auf
+  die SLAAC-Adresse der CRS309 in RW9-Clients.
 
 ### IPv6 für eigene Client-Router
 

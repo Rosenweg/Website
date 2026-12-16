@@ -166,7 +166,7 @@
 | 109 | tv-proxy | 100.64.9.24 | TV-Proxy |
 | 113 | vpn-wg | 100.64.2.34 | WireGuard-Gateway in alle Benutzernetze |
 | 250 | tv7-streamer | 100.64.9.23 | TV7-Streamer (Port 3000), nachgetragen 17.11.2026 |
-| 500-518 | rw*-usernetze-router | 100.64.x.250 | je ein Router pro Haus |
+| 500-518 | rw*-usernetze-router | 100.64.x.250 | je ein Router pro Haus; Haus 9 seit 17.12.2026 auf CRS309 `r9-wohnungen` (CT 509 gestoppt) |
 
 **pve2**
 

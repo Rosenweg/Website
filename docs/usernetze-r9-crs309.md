@@ -5,7 +5,7 @@ Technik verwaltet) übernimmt die Usernetze von Haus 9 und ersetzt den LXC
 `rw9-usernetze-router` (CT 509). Dabei wird gleich das Zielbild aus
 [`ip-zuordnung.md`](ip-zuordnung.md) gebaut, nicht nur der heutige Stand nachgebaut.
 
-## Heute
+## Stand vor dem Umzug (bis 17.12.2026)
 
 | | Wert |
 |---|---|
@@ -141,6 +141,28 @@ Stand 16.12.2026:
    Konfiguration dort selbst schreibt (Stefan, 14.12.). Danach eine Woche
    warten, löschen nur nach Freigabe; Doku `infrastruktur.md`/
    `systemuebersicht.md` nachführen.
+
+## Umzug 17.12.2026 (einmalig von Hand)
+
+Entscheid Stefan: kein Knopf, einmal von Hand.
+
+1. Router 7 in der DB auf `art=routeros`, `routeros_switch=r9-wohnungen`, `lxc_id` leer.
+2. Auf CT 509 `DELETE /vlans/901` (router-api), Trunk 901 aus `net0` entfernt.
+3. Auf der CRS309 mit der Kern-API-Bibliothek eingerichtet: VLAN 901,
+   `192.168.99.0/29`, Ausgang `100.64.99.90`, VRF `a3`, `2a02:16a:1400:f090::/64`.
+4. Die UDM-Route auf `rosenweg: usernetze r9-wohnungen` umgestellt.
+   Next Hop ist die SLAAC-Adresse der CRS309.
+   Die CRS309 nimmt RA nur auf RW9-Clients an (Interface-Liste `rosenweg-ra`).
+5. Test-CT in VLAN 901:
+   - DHCP `.6`, Weg `192.168.99.1` → `100.64.99.1`, Ping ins Internet.
+   - SLAAC aus `f090::/64`, Ping6 ins Internet.
+6. CT 509 gestoppt (HA-Zustand `stopped`, kein Autostart).
+   Löschen erst nach einer Woche und mit Freigabe.
+
+Noch offen:
+- Trennungstest zweier Einheiten mit gleichem Netz.
+- Portfreigaben auf RouterOS (heute gesperrt).
+- Wählbare VRFs für Router-CTs.
 
 ## Zugänge 9.EG.3 und 9.2OG.3
 
