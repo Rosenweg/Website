@@ -752,7 +752,7 @@
     const html = `<div data-modal="v6c" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">IPv6-Präfix für eigenen Router beantragen</h2>
-        <p class="text-xs text-gray-500 mb-3">Der Router bekommt ein /60 ab 2a02:16a:1400:f200::/60, statisch an seine WAN-Adresse geroutet. Wähle das Gerät, dessen WAN-Anschluss du reserviert hast.</p>
+        <p class="text-xs text-gray-500 mb-3">Der Router bekommt ein /60 aus dem Block deines Hauses (2a02:16a:1400:f200::/56 … ff00::/56), statisch an seine WAN-Adresse geroutet. Wähle das Gerät, dessen WAN-Anschluss du reserviert hast.</p>
         <label class="block text-xs font-medium text-gray-700">Router</label>
         <select id="v6c-geraet" class="w-full border rounded px-2 py-1 text-sm">${optionen.join('')}</select>
         <p class="text-[11px] text-gray-500 mt-1">Der Router muss sein WAN per IPv6 (SLAAC) im Hausnetz beziehen, mit fester Adresse (EUI-64, keine Privacy-Adresse).</p>

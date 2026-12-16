@@ -2,18 +2,19 @@
 //
 // Die UDM Rosenweg kann kein DHCPv6-PD an Router dahinter. Darum bekommt ein
 // Client-Router (z. B. eine eigene UDM, deren WAN in der Wohnung haengt) ein /60
-// aus 2a02:16a:1400:f200::/60 … fff0::/60 (Bereich «client-router» im Verzeichnis
+// aus 2a02:16a:1400:f200::/60 … fff0::/60 (je Haus ein Block f<2..f>00–f<..>f0, Bereich «client-router» im Verzeichnis
 // isp_ipv6_praefixe, lib/usernetz-ipv6.js) und die UDM Rosenweg routet es statisch
 // (Network-API rest/routing) an die globale WAN-Adresse des Routers.
 //
 // Ablauf: Bewohner beantragt in «Mein Zugang» fuer ein Geraet mit Reservierung am
-// eigenen Anschluss -> Technik bestaetigt (naechstes freies /60 ab f200, Next Hop
+// eigenen Anschluss -> Technik bestaetigt (naechstes freies /60 im Block des Hauses, Next Hop
 // sichtbar und aenderbar) -> Route auf der UDM. Ablehnen / Entziehen gibt frei.
 // Reine Funktionen; Test: api/test/client-router-ipv6.test.js
 'use strict';
 
 const u6 = require('./usernetz-ipv6');
 const pf = require('./portfreigaben');
+const { HAEUSER } = require('./haeuser');
 
 const STATUS = ['beantragt', 'aktiv', 'abgelehnt', 'entzogen'];
 const ERSTES = 0xf200;   // erstes /60 fuer Client-Router
@@ -22,15 +23,27 @@ const BASIS_TEXT = '2a02:16a:1400';
 
 function praefix60Text(h4) { return `${BASIS_TEXT}:${h4.toString(16)}::/60`; }
 
-// Naechstes freies /60 ab f200 (aufsteigend). vorhandene: [{praefix}] aus dem
-// ganzen Verzeichnis (auch andere Zwecke; Ueberschneidung zaehlt). null = voll.
-function naechsterFreierPraefix(vorhandene) {
+// Je Haus ein Block aus 16 /60 (Entscheid Stefan 16.12.2026, «A: aufsteigend»): die 14 Haeuser
+// aufsteigend auf f2 … ff, also Haus 1 -> f200–f2f0, 2 -> f3xx, 4 -> f4xx … 13 -> fbxx … 18 -> ffxx.
+// Innerhalb des Hauses der Reihe nach. null = Haus unbekannt.
+function hausBlock(haus) {
+  const i = HAEUSER.indexOf(Number(haus));
+  if (i < 0 || i > 13) return null;
+  const von = ERSTES + i * 0x100;
+  return { von, bis: von + 0xf0 };
+}
+
+// Naechstes freies /60 im Block des Hauses (aufsteigend). vorhandene: [{praefix}] aus dem
+// ganzen Verzeichnis (auch andere Zwecke; Ueberschneidung zaehlt). null = Block voll oder Haus unbekannt.
+function naechsterFreierPraefix(vorhandene, haus) {
+  const block = hausBlock(haus);
+  if (!block) return null;
   const belegt = [];
   for (const e of vorhandene || []) {
     if (!e || !e.praefix) continue;
     try { belegt.push(u6.praefixLesen(String(e.praefix))); } catch { /* fremdes Praefix ausserhalb f000::/52 */ }
   }
-  for (let h = ERSTES; h <= LETZTES; h += 0x10) {
+  for (let h = block.von; h <= block.bis; h += 0x10) {
     if (!belegt.some(b => !(b.bis < h || b.von > h + 0xf))) return praefix60Text(h);
   }
   return null;
@@ -157,6 +170,6 @@ function einrichtungsHinweis(praefix60) {
 }
 
 module.exports = {
-  STATUS, ERSTES, LETZTES, naechsterFreierPraefix, clientPraefixPruefen, praefixe64,
+  STATUS, ERSTES, LETZTES, hausBlock, naechsterFreierPraefix, clientPraefixPruefen, praefixe64,
   nextHopPruefen, eui64Adresse, nextHopVorschlag, routenName, routeSoll, routePlan, routenZumLoeschen, einrichtungsHinweis,
 };

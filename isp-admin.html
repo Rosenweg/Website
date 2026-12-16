@@ -69,7 +69,7 @@
 
       <!-- IPv6-/60 fuer Client-Router (Antraege der Bewohner, Bestaetigen vergibt + UDM-Route) -->
       <div id="tab-clientrouter" class="tab-view hidden">
-        <p class="text-xs text-gray-500 mb-2">Bestätigen vergibt das nächste freie /60 ab <span class="font-mono">2a02:16a:1400:f200::/60</span> (Verzeichnis, gleiche Sperre wie bei den Usernetz-Routern) und legt auf der UDM Rosenweg die statische Route /60 → Next Hop an (Network-API). Next Hop = globale WAN-Adresse des Routers; vor dem Bestätigen prüfen. Entziehen löscht die Route und gibt das /60 frei.</p>
+        <p class="text-xs text-gray-500 mb-2">Bestätigen vergibt das nächste freie /60 im Block des Hauses (<span class="font-mono">2a02:16a:1400:f200::/56</span> … <span class="font-mono">ff00::/56</span>, je Haus 16 /60 aufsteigend: Haus 1 → f2xx, 2 → f3xx, 4 → f4xx … 18 → ffxx; Verzeichnis, gleiche Sperre wie bei den Usernetz-Routern) und legt auf der UDM Rosenweg die statische Route /60 → Next Hop an (Network-API). Next Hop = globale WAN-Adresse des Routers; vor dem Bestätigen prüfen. Entziehen löscht die Route und gibt das /60 frei.</p>
         <div id="v6c-admin-liste" class="space-y-2"></div>
       </div>
 
@@ -100,7 +100,7 @@
         </div>
         <div id="router-list" class="bg-white rounded-lg shadow overflow-x-auto"></div>
         <h3 class="text-sm font-semibold mt-6 mb-1">IPv6-Verzeichnis 2a02:16a:1400:f000::/52</h3>
-        <p class="text-xs text-gray-500 mb-2">f000 RK · f010–f180 Usernetz-Router je Haus (f&lt;HH&gt;0, je Usernetz ein /64) · f190–f1f0 Reserve Häuser · f200–fff0 Client-Router der Einheiten (Tab «IPv6 Client-Router»). Einträge entstehen beim Provisionieren bzw. Bestätigen; die UDM routet jedes /60 statisch an den Router-CT bzw. die WAN-Adresse des Client-Routers.</p>
+        <p class="text-xs text-gray-500 mb-2">f000 RK · f010–f180 Usernetz-Router je Haus (f&lt;HH&gt;0, je Usernetz ein /64) · f190–f1f0 Reserve Häuser · f200–fff0 Client-Router der Einheiten, je Haus ein Block f2xx…ffxx (Tab «IPv6 Client-Router»). Einträge entstehen beim Provisionieren bzw. Bestätigen; die UDM routet jedes /60 statisch an den Router-CT bzw. die WAN-Adresse des Client-Routers.</p>
         <div id="ipv6-list" class="bg-white rounded-lg shadow overflow-x-auto"></div>
       </div>
 
@@ -1213,7 +1213,7 @@
       const [qFarbe, qText] = v && v.quelle ? V6C_QUELLE[v.quelle] : ['text-rose-700 font-semibold', '⚠ kein Vorschlag'];
       const offen = a.status === 'beantragt';
       const nh = offen ? `<div class="mt-2 border-t pt-2 text-xs space-y-1">
-          <div>Vergabe: <span class="font-mono">${esc(d.naechstes_praefix || '— kein freies /60 —')}</span> <span class="text-gray-400">(nächstes freies, wird beim Bestätigen festgelegt)</span></div>
+          <div>Vergabe: <span class="font-mono">${esc(a.naechstes_praefix || '— kein freies /60 im Haus —')}</span> <span class="text-gray-400">(nächstes freies, wird beim Bestätigen festgelegt)</span></div>
           <label class="block">Next Hop (globale WAN-Adresse des Routers)
             <input id="v6c-nh-${Number(a.id)}" value="${esc(v && v.nexthop || '')}" class="w-full border rounded px-2 py-1 font-mono text-xs" placeholder="2a02:16a:1400:…" autocomplete="off" spellcheck="false"></label>
           <div class="${qFarbe}">${esc(qText)}${v && v.hinweis ? ' — ' + esc(v.hinweis) : ''}</div>

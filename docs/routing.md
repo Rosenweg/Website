@@ -125,7 +125,7 @@ UniFi-Netze der Usernetze bleiben `vlan-only`.
 | `f000` (/60) | RK (Kooperation, Router CT 500, Client-VLAN 9) | `usernetz-router` |
 | `f010` … `f180` (je /60) | Usernetz-Router je Haus, Hausnummer **lesbar**: `f<HH>0` (Haus 1 → `f010`, 9 → `f090`, 13 → `f130`, 18 → `f180`) | `usernetz-router` |
 | `f190` … `f1f0` | Reserve Häuser | `reserve` |
-| `f200` … `fff0` | Client-Router der Einheiten (fortlaufend ab `f200`, siehe «IPv6 für eigene Client-Router») | `client-router` |
+| `f200` … `fff0` | Client-Router der Einheiten (je Haus ein Block aus 16 /60: Haus 1 → `f2xx`, 2 → `f3xx`, 4 → `f4xx`, 5 → `f5xx`, 6 → `f6xx`, 8 → `f7xx`, 9 → `f8xx`, 10 → `f9xx`, 12 → `faxx`, 13 → `fbxx`, 14 → `fcxx`, 16 → `fdxx`, 17 → `fexx`, 18 → `ffxx`; siehe «IPv6 für eigene Client-Router») | `client-router` |
 
 Einträge nur über `ipv6PraefixEintragen` (Sperre, Bereichsprüfung, Überschneidung
 per `&&` in SQL, `verzeichnisPruefen` in `api/lib/usernetz-ipv6.js`); bei Konflikt
@@ -202,7 +202,7 @@ Rosenweg **statisch** an seine globale WAN-Adresse routet.
   (nicht gesehen, deutlich markiert)**. Der Next Hop ist vor dem Bestätigen
   änderbar und muss global im /48 liegen, nicht in `f000::/52`.
   - `POST …/:id/bestaetigen {next_hop}`: unter `pg_advisory_xact_lock` das
-    nächste freie /60 ab `f200` (`naechsterFreierPraefix`, Überschneidung mit
+    nächste freie /60 im Block des Hauses (`hausBlock`, `naechsterFreierPraefix`, Überschneidung mit
     dem ganzen Verzeichnis), `verzeichnisPruefen`, Eintrag in
     `isp_ipv6_praefixe` (`zweck client-router`, `subscriber_id`, `geraet_mac`,
     `next_hop`), dann UDM-Route `rest/routing` (Name
