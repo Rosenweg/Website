@@ -25965,6 +25965,14 @@ app.put('/api/isp/subscribers/:id', authMiddleware, async (req, res) => {
     const b = req.body || {};
     const oldQ = await pool.query('SELECT * FROM isp_subscribers WHERE id = $1', [id]);
     if (oldQ.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
+    // Router am Anschluss mit aktivem IPv6-/60 (UDM-Route zeigt auf ihn): MAC/feste Adresse
+    // nicht still aendern, sonst zeigt die Route bald auf ein fremdes Geraet.
+    const alt = oldQ.rows[0];
+    const geaendert = (k, f = x => String(x ?? '').trim().toLowerCase()) => b[k] !== undefined && f(b[k] === '' ? null : b[k]) !== f(alt[k]);
+    if (alt.mac_dot1x && (geaendert('mac_dot1x') || geaendert('fixed_ip'))) {
+      const v6 = await pool.query("SELECT COUNT(*)::int AS n FROM isp_ipv6_client_antraege WHERE subscriber_id = $1 AND LOWER(geraet_mac) = LOWER($2) AND status = 'aktiv'", [id, alt.mac_dot1x]);
+      if (v6.rows[0].n > 0) return res.status(409).json({ error: 'Der Router am Anschluss hat ein aktives IPv6-Präfix — zuerst unter «IPv6 Client-Router» entziehen' });
+    }
     const updates = []; const params = [];
     const push = (col, val) => { params.push(val); updates.push(`${col} = $${params.length}`); };
     for (const col of ['status','anschluss_typ','switch_name','switch_port','vlan','bandbreite_down_mbps','bandbreite_up_mbps','mac_dot1x','eigenleistung_chf','eigenleistung_datum','notizen','port_profile_id','fixed_ip','gastnetz']) {
@@ -28709,6 +28717,20 @@ async function v6cUdmRouteWeg(praefix60) {
 }
 
 // --- Bewohner ---
+// Geraete eines Anschlusses, die ein IPv6-/60 bekommen koennen: eigene Reservierungen
+// UND der Router am Anschluss selbst (isp_subscribers.mac_dot1x + fixed_ip) — der
+// steht nicht in isp_adress_reservierungen, ist aber genau der typische Client-Router.
+async function v6cGeraete(sid) {
+  const r = (await pool.query(
+    'SELECT HOST(ip) AS ip, LOWER(mac) AS mac, bezeichnung FROM isp_adress_reservierungen WHERE subscriber_id = $1 ORDER BY ip', [sid])).rows;
+  const s = (await pool.query(
+    'SELECT LOWER(mac_dot1x) AS mac, HOST(fixed_ip) AS ip FROM isp_subscribers WHERE id = $1', [sid])).rows[0];
+  if (s && s.mac && s.ip && /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(s.mac) && !r.some(x => x.mac === s.mac)) {
+    r.unshift({ ip: s.ip, mac: s.mac, bezeichnung: 'Router am Anschluss', anschluss_router: true });
+  }
+  return r;
+}
+
 app.get('/api/isp/ipv6-client/me', authMiddleware, async (req, res) => {
   try {
     const email = (req.user.email || '').toLowerCase();
@@ -28716,8 +28738,7 @@ app.get('/api/isp/ipv6-client/me', authMiddleware, async (req, res) => {
     const ids = subs.map(s => s.id);
     const anschluesse = [];
     for (const s of subs) {
-      const r = (await pool.query(
-        'SELECT HOST(ip) AS ip, LOWER(mac) AS mac, bezeichnung FROM isp_adress_reservierungen WHERE subscriber_id = $1 ORDER BY ip', [s.id])).rows;
+      const r = await v6cGeraete(s.id);
       anschluesse.push({ id: s.id, label: s.bezeichnung, haus: s.haus === null ? null : Number(s.haus), geraete: r });
     }
     const a = ids.length ? (await pool.query(`${V6C_SELECT} WHERE a.subscriber_id = ANY($1::int[]) ORDER BY a.created_at DESC`, [ids])).rows : [];
@@ -28733,8 +28754,7 @@ app.post('/api/isp/ipv6-client/me', authMiddleware, async (req, res) => {
     if (!Number.isFinite(sid) || !/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(mac)) return res.status(400).json({ error: 'Anschluss und Gerät (MAC) angeben' });
     const { subs } = await pfMeineZiele(email);
     if (!subs.some(s => s.id === sid)) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
-    const r = (await pool.query(
-      'SELECT HOST(ip) AS ip, bezeichnung FROM isp_adress_reservierungen WHERE subscriber_id = $1 AND LOWER(mac) = $2 ORDER BY ip LIMIT 1', [sid, mac])).rows[0];
+    const r = (await v6cGeraete(sid)).find(g => g.mac === mac);
     if (!r) return res.status(400).json({ error: 'Das Gerät hat keine Reservierung an diesem Anschluss — zuerst unter «Mein Anschluss» eine Adresse reservieren' });
     let neu;
     try {
