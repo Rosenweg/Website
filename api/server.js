@@ -25742,6 +25742,11 @@ async function reservierungLoesen(id, rid, wer) {
     "SELECT COUNT(*)::int AS n FROM isp_portfreigaben WHERE subscriber_id = $1 AND ziel_ip = $2::inet AND status <> 'abgelehnt'",
     [id, r.rows[0].ip]).catch(() => ({ rows: [{ n: 0 }] }));
   if (pfAuf.rows[0].n > 0) return [409, { error: 'Auf diese Adresse zeigen noch Portweiterleitungen — zuerst diese löschen' }];
+  // Ein aktives IPv6-/60 zeigt per UDM-Route auf dieses Geraet: zuerst entziehen, sonst bleibt die Route verwaist.
+  const v6Auf = await pool.query(
+    "SELECT COUNT(*)::int AS n FROM isp_ipv6_client_antraege WHERE subscriber_id = $1 AND LOWER(geraet_mac) = LOWER($2) AND status = 'aktiv'",
+    [id, r.rows[0].mac]).catch(() => ({ rows: [{ n: 0 }] }));
+  if (v6Auf.rows[0].n > 0) return [409, { error: 'Dieses Gerät hat noch ein IPv6-Präfix für eigenen Router — zuerst durch die Technik entziehen lassen' }];
   try { await unifiSetStaticDhcp(r.rows[0].mac, null, null); }
   catch (e) { console.warn('[isp] Reservierung loesen UniFi:', e.message); return [502, { error: 'UniFi hat das Lösen nicht angenommen' }]; }
   await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [rid]);
@@ -25983,6 +25988,9 @@ app.delete('/api/isp/subscribers/:id', authMiddleware, async (req, res) => {
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
     const id = parseInt(req.params.id, 10);
     const old = await pool.query('SELECT * FROM isp_subscribers WHERE id = $1', [id]);
+    // Aktive IPv6-Client-Router-Praefixe haben eine UDM-Route: nicht still wegkaskadieren.
+    const v6Auf = await pool.query("SELECT COUNT(*)::int AS n FROM isp_ipv6_client_antraege WHERE subscriber_id = $1 AND status = 'aktiv'", [id]);
+    if (v6Auf.rows[0].n > 0) return res.status(409).json({ error: 'Anschluss hat noch aktive IPv6-Präfixe für eigene Router — zuerst entziehen' });
     await pool.query('DELETE FROM isp_subscribers WHERE id = $1', [id]);
     pfUdmNachziehen('Anschluss ' + id);
     if (old.rows[0]) await syncSubscriberToUnifi(old.rows[0], null);
