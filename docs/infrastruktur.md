@@ -77,7 +77,7 @@ ausserhalb über den Sprunghost `ssh -J stefan@10.0.10.149 …`.
 | 108 | dc1 | pve2 | 100.64.2.30 | Samba-AD-DC, Passwort-API (8446), Avatar-Sync | [`active-directory.md`](active-directory.md) |
 | 136 | dc2 | pve3 | – | zweiter DC | [`../ad-dc/README.md`](../ad-dc/README.md) |
 | 131 | core-messenger | pve2 | 100.64.2.56 | Messenger-Backend | – |
-| 146 | speedtest | pve2 | 100.64.2.64 | LibreSpeed (nginx + php-fpm, ohne Telemetrie/DB, kein Zugriffslog) für die Rosenweg-Internet-App; `https://speedtest.rosenweg4303.ch/backend/` (`empty.php`, `garbage.php`, `getIP.php`), nur intern (Name nur im internen DNS, Traefik `ipAllowList` 100.64.0.0/10) | [`../edge-traefik/README.md`](../edge-traefik/README.md) |
+| 146 | speedtest | pve2 | 100.64.2.64 | LibreSpeed (nginx + php-fpm, ohne Telemetrie/DB, kein Zugriffslog) für die Rosenweg-Internet-App; `https://speedtest.rosenweg4303.ch/backend/` (`empty.php`, `garbage.php`, `getIP.php`), öffentlich seit 16.12.2026 (Cloudflare DNS ohne Proxy, A + AAAA auf die Edge; Traefik `speedtest-grenzen`/`speedtest-gleichzeitig` je IP), Seite im Rosenweg-Design aus `speedtest-lxc/` | [`../edge-traefik/README.md`](../edge-traefik/README.md) |
 | 151 | paket-proxy | pve2 | 100.64.2.71 | Paket-Proxy der eigenen GitHub-Runner: Reposilite (Maven Central, Google, Gradle-Plugins, JitPack) und nginx-Cache für pub.dev; nur intern | [`../paket-proxy/README.md`](../paket-proxy/README.md) |
 | 152 | passwort | pve1 (HA) | 100.64.2.65 | Passwortmanager `passwort.rosenweg4303.ch` (Docker: App :3000 + Postgres 18, nur Verschlüsseltes), OIDC-Anwendung `passwort` in Authentik; seit 12.12.2026 | Repo `Rosenweg/rosenweg-passwort`, `betrieb/AUSROLLEN.md` |
 | 260 | nfs-shared | pve2 | 100.64.2.35 | NFS | – |
