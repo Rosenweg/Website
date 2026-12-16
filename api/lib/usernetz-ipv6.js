@@ -134,7 +134,7 @@ function nexthopPruefen(adresse) {
 //   f000            RK (Kooperation, Router CT 500, Client-VLAN 9)
 //   f010 … f18f     Usernetz-Router je Haus, lesbar f<HH>0 (Haus 1 … 18)
 //   f190 … f1ff     Reserve Haeuser
-//   f200 … ffff     Client-Router der Einheiten (fortlaufend ab f200, lib/client-router-ipv6.js)
+//   f200 … ffff     Client-Router der Einheiten (je Haus ein Block f2xx…ffxx, lib/client-router-ipv6.js)
 // Tabelle isp_ipv6_praefixe; Vergabe nur ueber verzeichnisPruefen (+ SQL-Sperre).
 const ZWECKE = ['usernetz-router', 'client-router', 'reserve'];
 const BEREICHE = [

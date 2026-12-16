@@ -28662,8 +28662,10 @@ const V6C_SELECT = `SELECT a.id, a.subscriber_id, LOWER(a.geraet_mac) AS geraet_
     a.praefix_id, a.praefix::text AS praefix, HOST(a.next_hop) AS next_hop, a.ablehnung_grund, a.erstellt_von,
     a.bearbeitet_von, a.bearbeitet_am, a.created_at, a.updated_at,
     w.bezeichnung AS wohnung_bezeichnung, w.haus, s.status AS anschluss_status,
-    (SELECT HOST(r.ip) FROM isp_adress_reservierungen r
-      WHERE r.subscriber_id = a.subscriber_id AND LOWER(r.mac) = LOWER(a.geraet_mac) ORDER BY r.ip LIMIT 1) AS geraet_ip
+    COALESCE((SELECT HOST(r.ip) FROM isp_adress_reservierungen r
+      WHERE r.subscriber_id = a.subscriber_id AND LOWER(r.mac) = LOWER(a.geraet_mac) ORDER BY r.ip LIMIT 1),
+      -- Router am Anschluss (mac_dot1x + fixed_ip), siehe v6cGeraete
+      CASE WHEN LOWER(s.mac_dot1x) = LOWER(a.geraet_mac) THEN HOST(s.fixed_ip) END) AS geraet_ip
   FROM isp_ipv6_client_antraege a
   JOIN isp_subscribers s ON s.id = a.subscriber_id
   LEFT JOIN wohnungen w ON w.id = s.wohnung_id`;
@@ -28799,23 +28801,24 @@ app.get('/api/isp/ipv6-client', authMiddleware, async (req, res) => {
     const rows = (await pool.query(`${V6C_SELECT}
       ORDER BY CASE a.status WHEN 'beantragt' THEN 0 WHEN 'aktiv' THEN 1 ELSE 2 END, a.created_at DESC`)).rows;
     const offen = rows.filter(z => z.status === 'beantragt');
-    let sicht = null, naechstes = null;
+    let sicht = null, bestand = [];
     if (offen.length) {
       sicht = await unifiSicht();
-      const bestand = (await pool.query('SELECT praefix::text AS praefix FROM isp_ipv6_praefixe')).rows;
-      naechstes = clientRouterV6.naechsterFreierPraefix(bestand);
+      bestand = (await pool.query('SELECT praefix::text AS praefix FROM isp_ipv6_praefixe')).rows;
     }
     res.json({
-      offen: offen.length, naechstes_praefix: naechstes,
+      offen: offen.length,
       antraege: rows.map(z => ({
         ...v6cAntwort(z, { technik: true }),
-        ...(z.status === 'beantragt' ? { vorschlag: v6cVorschlag(sicht, z.haus, z.geraet_mac) } : {}),
+        // je Haus ein Block (lib/client-router-ipv6.js hausBlock)
+        ...(z.status === 'beantragt' ? { vorschlag: v6cVorschlag(sicht, z.haus, z.geraet_mac),
+          naechstes_praefix: clientRouterV6.naechsterFreierPraefix(bestand, z.haus) } : {}),
       })),
     });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// Bestaetigen: naechstes freies /60 ab f200 (Advisory-Lock + Ueberschneidung wie
+// Bestaetigen: naechstes freies /60 im Block des Hauses (Advisory-Lock + Ueberschneidung wie
 // ipv6PraefixEintragen), Eintrag ins Verzeichnis, dann UDM-Route. Scheitert die
 // UDM, wird alles zurueckgerollt (Antrag bleibt beantragt).
 app.post('/api/isp/ipv6-client/:id/bestaetigen', authMiddleware, async (req, res) => {
@@ -28836,8 +28839,11 @@ app.post('/api/isp/ipv6-client/:id/bestaetigen', authMiddleware, async (req, res
         if (z.status !== 'beantragt') { await client.query('ROLLBACK'); return [409, { error: `Status «${z.status}» — nur offene Anträge bestätigen` }]; }
         if (!z.geraet_ip) { await client.query('ROLLBACK'); return [409, { error: 'Das Gerät hat keine Reservierung mehr am Anschluss' }]; }
         const bestand = (await client.query('SELECT praefix::text AS praefix, zweck FROM isp_ipv6_praefixe')).rows;
-        const frei = clientRouterV6.naechsterFreierPraefix(bestand);
-        if (!frei) { await client.query('ROLLBACK'); return [409, { error: 'Kein freies /60 mehr in f200–fff0' }]; }
+        const frei = clientRouterV6.naechsterFreierPraefix(bestand, z.haus);
+        if (!frei) {
+          await client.query('ROLLBACK');
+          return [409, { error: clientRouterV6.hausBlock(z.haus) ? `Kein freies /60 mehr im Block von Haus ${z.haus}` : 'Wohnung ohne bekannte Hausnummer — zuerst Haus der Wohnung eintragen' }];
+        }
         const p = usernetzV6.verzeichnisPruefen({ praefix: frei, zweck: 'client-router' }, bestand);
         const anschluss = z.wohnung_bezeichnung || `Anschluss ${z.subscriber_id}`;
         const eintrag = (await client.query(

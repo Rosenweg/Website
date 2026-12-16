@@ -4,38 +4,51 @@ const assert = require('node:assert/strict');
 const c = require('../lib/client-router-ipv6');
 const u6 = require('../lib/usernetz-ipv6');
 
-test('Nächstes freies /60 ab f200, Usernetz-Router zählen nicht in den Bereich', () => {
-  assert.equal(c.naechsterFreierPraefix([]), '2a02:16a:1400:f200::/60');
+test('Block je Haus aufsteigend: Haus 1 -> f2, 13 -> fb, 18 -> ff', () => {
+  assert.deepEqual(c.hausBlock(1), { von: 0xf200, bis: 0xf2f0 });
+  assert.deepEqual(c.hausBlock(4), { von: 0xf400, bis: 0xf4f0 });
+  assert.deepEqual(c.hausBlock(8), { von: 0xf700, bis: 0xf7f0 });
+  assert.deepEqual(c.hausBlock('13'), { von: 0xfb00, bis: 0xfbf0 });
+  assert.deepEqual(c.hausBlock(18), { von: 0xff00, bis: 0xfff0 });
+  assert.equal(c.hausBlock(3), null);
+  assert.equal(c.hausBlock(null), null);
+  assert.equal(c.naechsterFreierPraefix([], 3), null);
+  assert.equal(c.naechsterFreierPraefix([]), null);
+});
+
+test('Nächstes freies /60 im Haus, Usernetz-Router und andere Häuser zählen nicht', () => {
+  assert.equal(c.naechsterFreierPraefix([], 13), '2a02:16a:1400:fb00::/60');
   const bestand = [
-    { praefix: '2a02:16a:1400:f000::/60' }, { praefix: '2a02:16a:1400:f090::/60' },
-    { praefix: '2a02:16a:1400:f200::/60' }, { praefix: '2a02:16a:1400:f210::/60' },
+    { praefix: '2a02:16a:1400:f000::/60' }, { praefix: '2a02:16a:1400:f130::/60' },
+    { praefix: '2a02:16a:1400:fb00::/60' }, { praefix: '2a02:16a:1400:fb10::/60' },
+    { praefix: '2a02:16a:1400:f200::/60' },
   ];
-  assert.equal(c.naechsterFreierPraefix(bestand), '2a02:16a:1400:f220::/60');
+  assert.equal(c.naechsterFreierPraefix(bestand, 13), '2a02:16a:1400:fb20::/60');
+  assert.equal(c.naechsterFreierPraefix(bestand, 1), '2a02:16a:1400:f210::/60');
   // Luecke wird wieder vergeben
-  assert.equal(c.naechsterFreierPraefix([{ praefix: '2a02:16a:1400:f210::/60' }]), '2a02:16a:1400:f200::/60');
-  // groesserer Block (z. B. Reserve /56) ueberdeckt mehrere /60
-  assert.equal(c.naechsterFreierPraefix([{ praefix: '2a02:16a:1400:f200::/56' }]), '2a02:16a:1400:f300::/60');
+  assert.equal(c.naechsterFreierPraefix([{ praefix: '2a02:16a:1400:fb10::/60' }], 13), '2a02:16a:1400:fb00::/60');
   // einzelnes /64 belegt das ganze /60
-  assert.equal(c.naechsterFreierPraefix([{ praefix: '2a02:16a:1400:f205::/64' }]), '2a02:16a:1400:f210::/60');
+  assert.equal(c.naechsterFreierPraefix([{ praefix: '2a02:16a:1400:fb05::/64' }], 13), '2a02:16a:1400:fb10::/60');
   // Unsinn im Bestand stoert nicht
-  assert.equal(c.naechsterFreierPraefix([{ praefix: 'kaputt' }, null, { praefix: '2001:db8::/60' }]), '2a02:16a:1400:f200::/60');
+  assert.equal(c.naechsterFreierPraefix([{ praefix: 'kaputt' }, null, { praefix: '2001:db8::/60' }], 13), '2a02:16a:1400:fb00::/60');
 });
 
 test('Vergebenes /60 passt immer durch verzeichnisPruefen', () => {
   const bestand = [];
   for (let i = 0; i < 5; i++) {
-    const p = c.naechsterFreierPraefix(bestand);
+    const p = c.naechsterFreierPraefix(bestand, 9);
     assert.equal(u6.verzeichnisPruefen({ praefix: p, zweck: 'client-router' }, bestand), p);
     bestand.push({ praefix: p, zweck: 'client-router' });
   }
-  assert.equal(bestand[4].praefix, '2a02:16a:1400:f240::/60');
+  assert.equal(bestand[4].praefix, '2a02:16a:1400:f840::/60');
 });
 
-test('Bereich voll -> null; letztes /60 ist fff0', () => {
-  assert.equal(c.naechsterFreierPraefix([{ praefix: '2a02:16a:1400:f000::/52' }]), null);
+test('Haus-Block voll -> null, andere Häuser unberührt; letztes /60 ist fff0', () => {
+  assert.equal(c.naechsterFreierPraefix([{ praefix: '2a02:16a:1400:fb00::/56' }], 13), null);
+  assert.equal(c.naechsterFreierPraefix([{ praefix: '2a02:16a:1400:fb00::/56' }], 14), '2a02:16a:1400:fc00::/60');
   const fast = [];
-  for (let h = 0xf200; h < 0xfff0; h += 0x10) fast.push({ praefix: `2a02:16a:1400:${h.toString(16)}::/60` });
-  assert.equal(c.naechsterFreierPraefix(fast), '2a02:16a:1400:fff0::/60');
+  for (let h = 0xff00; h < 0xfff0; h += 0x10) fast.push({ praefix: `2a02:16a:1400:${h.toString(16)}::/60` });
+  assert.equal(c.naechsterFreierPraefix(fast, 18), '2a02:16a:1400:fff0::/60');
 });
 
 test('Client-Präfix nur aus f200–fff0', () => {
