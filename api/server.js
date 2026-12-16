@@ -27019,14 +27019,18 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
     const r = admin
       ? await pool.query(`SELECT v.*, w.bezeichnung AS wohnung_bezeichnung, w.stweg,
                                   cr.client_vlan_id AS router_client_vlan_id, cr.bezeichnung AS router_bezeichnung,
-                                  cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch
+                                  cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch,
+                                  f.name AS vrf_name
                            FROM isp_vlan_requests v
+                           LEFT JOIN isp_usernetz_vrfs f ON f.id = v.vrf_id
                            LEFT JOIN wohnungen w ON w.id = v.wohnung_id
                            LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
                            ORDER BY CASE v.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 WHEN 'deployed' THEN 2 ELSE 3 END, v.created_at DESC`)
       : await pool.query(`SELECT v.*, w.bezeichnung AS wohnung_bezeichnung, w.stweg,
-                                  cr.client_vlan_id AS router_client_vlan_id, cr.bezeichnung AS router_bezeichnung
+                                  cr.client_vlan_id AS router_client_vlan_id, cr.bezeichnung AS router_bezeichnung,
+                                  cr.art AS router_art, f.name AS vrf_name
                            FROM isp_vlan_requests v
+                           LEFT JOIN isp_usernetz_vrfs f ON f.id = v.vrf_id
                            LEFT JOIN wohnungen w ON w.id = v.wohnung_id
                            LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
                            WHERE LOWER(v.antragsteller_email) = $1
@@ -27189,6 +27193,86 @@ function vlanAntragFehler(b) {
   return null;
 }
 
+// ---------------- VRFs der Bewohner (Entscheid Stefan 16.12.2026) ----------------
+// Je Wohnung frei anlegbar; ein Antrag waehlt eines (vrf_id) oder bekommt ein
+// eigenes. Verwalten darf, wer die Wohnung in seinen Einheiten hat, und die Technik.
+async function vrfWohnungErlaubt(req, wohnungId) {
+  if (ispIsAdmin(req)) return true;
+  const opts = await getUserVlanOptions(req.user.email);
+  return opts.some(o => o.wohnung_id === Number(wohnungId));
+}
+// vrf_id eines Antrags pruefen: gehoert zur Wohnung des Antrags. '' / null = eigenes VRF.
+async function vrfFuerAntragFehler(vrfId, wohnungId) {
+  if (vrfId === undefined || vrfId === null || vrfId === '') return null;
+  const n = Number(vrfId);
+  if (!Number.isInteger(n) || n < 1) return 'vrf_id ungültig';
+  const r = await pool.query('SELECT wohnung_id FROM isp_usernetz_vrfs WHERE id = $1', [n]);
+  if (!r.rows.length) return 'VRF nicht gefunden';
+  if (!wohnungId || Number(r.rows[0].wohnung_id) !== Number(wohnungId)) return 'VRF gehört nicht zur Wohnung dieses Netzes';
+  return null;
+}
+app.get('/api/isp/usernetz-vrfs', authMiddleware, async (req, res) => {
+  try {
+    const wohnungId = parseInt(req.query.wohnung_id, 10);
+    if (!Number.isInteger(wohnungId)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
+    if (!(await vrfWohnungErlaubt(req, wohnungId))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    const r = await pool.query(`
+      SELECT f.id, f.name, f.created_at,
+             COALESCE(json_agg(json_build_object('id', v.id, 'name', v.gewuenschter_name, 'status', v.status) ORDER BY v.id)
+                      FILTER (WHERE v.id IS NOT NULL), '[]') AS netze
+        FROM isp_usernetz_vrfs f
+        LEFT JOIN isp_vlan_requests v ON v.vrf_id = f.id AND v.status IN ('pending','approved','deployed')
+       WHERE f.wohnung_id = $1 GROUP BY f.id ORDER BY f.name`, [wohnungId]);
+    res.json({ vrfs: r.rows });
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
+});
+app.post('/api/isp/usernetz-vrfs', authMiddleware, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const wohnungId = parseInt(b.wohnung_id, 10);
+    if (!Number.isInteger(wohnungId)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
+    if (!VLAN_NAME_RE.test(String(b.name || ''))) return res.status(400).json({ error: 'Name: 1–32 Zeichen, nur Buchstaben, Ziffern, Leerzeichen und . _ -' });
+    if (!(await vrfWohnungErlaubt(req, wohnungId))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    const anzahl = await pool.query('SELECT COUNT(*)::int AS n FROM isp_usernetz_vrfs WHERE wohnung_id = $1', [wohnungId]);
+    if (anzahl.rows[0].n >= 16) return res.status(409).json({ error: 'Höchstens 16 VRFs je Wohnung' });
+    const r = await pool.query('INSERT INTO isp_usernetz_vrfs (wohnung_id, name, erstellt_von) VALUES ($1,$2,$3) RETURNING id, name, created_at',
+      [wohnungId, String(b.name).trim(), req.user.email || null]);
+    res.json({ ...r.rows[0], netze: [] });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Diesen Namen gibt es in der Wohnung schon' });
+    res.status(500).json({ error: fehlerFuerClient(err) });
+  }
+});
+app.put('/api/isp/usernetz-vrfs/:id', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const b = req.body || {};
+    if (!VLAN_NAME_RE.test(String(b.name || ''))) return res.status(400).json({ error: 'Name: 1–32 Zeichen, nur Buchstaben, Ziffern, Leerzeichen und . _ -' });
+    const ex = await pool.query('SELECT wohnung_id FROM isp_usernetz_vrfs WHERE id = $1', [id]);
+    if (!ex.rows.length) return res.status(404).json({ error: 'Nicht gefunden' });
+    if (!(await vrfWohnungErlaubt(req, ex.rows[0].wohnung_id))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    const r = await pool.query('UPDATE isp_usernetz_vrfs SET name = $1 WHERE id = $2 RETURNING id, name', [String(b.name).trim(), id]);
+    res.json(r.rows[0]);
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Diesen Namen gibt es in der Wohnung schon' });
+    res.status(500).json({ error: fehlerFuerClient(err) });
+  }
+});
+app.delete('/api/isp/usernetz-vrfs/:id', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const ex = await pool.query('SELECT wohnung_id FROM isp_usernetz_vrfs WHERE id = $1', [id]);
+    if (!ex.rows.length) return res.status(404).json({ error: 'Nicht gefunden' });
+    if (!(await vrfWohnungErlaubt(req, ex.rows[0].wohnung_id))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    const belegt = await pool.query("SELECT COUNT(*)::int AS n FROM isp_vlan_requests WHERE vrf_id = $1 AND status IN ('pending','approved','deployed')", [id]);
+    if (belegt.rows[0].n > 0) return res.status(409).json({ error: `Im VRF sind noch ${belegt.rows[0].n} Netz(e) — zuerst einem anderen VRF zuteilen` });
+    // abgeschlossene Antraege (abgelehnt/zurueckgezogen) zeigen nicht mehr darauf
+    await pool.query('UPDATE isp_vlan_requests SET vrf_id = NULL WHERE vrf_id = $1', [id]);
+    await pool.query('DELETE FROM isp_usernetz_vrfs WHERE id = $1', [id]);
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
+});
+
 app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
   try {
     const b = req.body || {};
@@ -27203,16 +27287,18 @@ app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
         return res.status(403).json({ error: 'Dieses Objekt gehört nicht zu deinen zugewiesenen Einheiten' });
       }
     }
+    const vrfFehler = await vrfFuerAntragFehler(b.vrf_id, wohnungId);
+    if (vrfFehler) return res.status(400).json({ error: vrfFehler });
     const mitnutzer = normalizeMitnutzerEmails(b.mitnutzer_emails, req.user.email);
     const r = await pool.query(
       `INSERT INTO isp_vlan_requests (antragsteller_email, wohnung_id, zweck, gewuenschter_name,
                                        gewuenschte_groesse, geraete_anzahl, internet_zugriff, andere_vlans_zugriff,
-                                       mitnutzer_emails, kind, with_wlan)
+                                       mitnutzer_emails, kind, with_wlan, vrf_id)
        VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,true),COALESCE($8,false),$9,
-               COALESCE($10,'vlan'),COALESCE($11,false)) RETURNING *`,
+               COALESCE($10,'vlan'),COALESCE($11,false),$12) RETURNING *`,
       [req.user.email, wohnungId, b.zweck, b.gewuenschter_name || null,
        b.gewuenschte_groesse || null, b.geraete_anzahl || null, b.internet_zugriff, b.andere_vlans_zugriff,
-       mitnutzer, b.kind || null, b.with_wlan],
+       mitnutzer, b.kind || null, b.with_wlan, b.vrf_id ? Number(b.vrf_id) : null],
     );
     const created = r.rows[0];
     const kindLabel = created.kind === 'subnet' ? 'Subnet/eigenes IP-Netz' : 'VLAN';
@@ -27254,7 +27340,15 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
                          'assigned_router_id', 'subnet_v6'];
     const allowed = admin ? [...userFields, ...ownerOnlyFields, ...adminFields]
                           : (isOwner ? [...userFields, ...ownerOnlyFields] : []);
-    if (!admin && v.status !== 'pending') return res.status(400).json({ error: 'Nur in Status pending editierbar' });
+    // VRF darf der Antragsteller auch nach dem Ausrollen wechseln (allein, ohne
+    // andere Felder); der Router wird dann neu eingerichtet.
+    const nurVrf = Object.keys(b).length === 1 && b.vrf_id !== undefined;
+    if (b.vrf_id !== undefined) {
+      if (!admin && !isOwner) return res.status(403).json({ error: 'VRF wählt nur der Antragsteller' });
+      const vrfFehler = await vrfFuerAntragFehler(b.vrf_id, v.wohnung_id);
+      if (vrfFehler) return res.status(400).json({ error: vrfFehler });
+    }
+    if (!admin && v.status !== 'pending' && !(nurVrf && isOwner)) return res.status(400).json({ error: 'Nur in Status pending editierbar' });
     if (!admin && !isOwner && allowed.length === 0) return res.status(403).json({ error: 'Mitnutzer können Antrag nur zurückziehen, nicht editieren' });
     const formatFehler = vlanAntragFehler(b);
     if (formatFehler) return res.status(400).json({ error: formatFehler });
@@ -27293,6 +27387,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
       }
       console.log(`[isp] Antrag ${id}: Art subnet -> vlan, Router ${v.assigned_router_id} aufgeraeumt durch ${email}`);
     }
+    if (b.vrf_id !== undefined && (admin || isOwner)) push('vrf_id', b.vrf_id === '' || b.vrf_id === null ? null : Number(b.vrf_id));
     for (const col of allowed) if (b[col] !== undefined) {
       if (col === 'mitnutzer_emails') {
         push(col, normalizeMitnutzerEmails(b[col], v.antragsteller_email));
@@ -27321,6 +27416,14 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
       // Aktualisierte Row nochmal lesen (status könnte jetzt 'deployed' sein)
       const final = await pool.query('SELECT * FROM isp_vlan_requests WHERE id = $1', [id]);
       return res.json({ ...final.rows[0], provisioning });
+    }
+    // VRF gewechselt bei einem ausgerollten Netz: Router neu einrichten
+    // (RouterOS; Router-CTs kennen gewaehlte VRFs noch nicht, Stefan: CT danach)
+    const vrfGewechselt = b.vrf_id !== undefined && String(v.vrf_id || '') !== String(updated.vrf_id || '');
+    if (vrfGewechselt && ['approved', 'deployed'].includes(updated.status) && (updated.kind || 'vlan') === 'subnet' && updated.assigned_router_id) {
+      try { provisioning = await runProvisioning(id); }
+      catch (e) { provisioning = { ok: false, errors: [{ step: 'vrf_wechsel', error: e.message }] }; }
+      return res.json({ ...updated, provisioning });
     }
     res.json(artWechsel ? { ...updated, art_wechsel: artWechsel } : updated);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -27747,7 +27850,9 @@ async function routerVlanEntfernen(router, vlan, ergebnis) {
   try { ergebnis.steps.push({ step: 'pve_trunks', ok: true, detail: await pveRemoveTrunkFromRouter(router, vlan) }); }
   catch (e) { ergebnis.errors.push({ step: 'pve_trunks', error: e.message }); }
 }
-// Einrichten auf RouterOS: nur mit Einheit (VRF), IPv6 Pflicht wie im CT.
+// VRF-Name auf dem Router: gewaehltes Bewohner-VRF v<id>, sonst eigenes a<antrag>.
+function usernetzVrfName(v) { return v.vrf_id ? `v${Number(v.vrf_id)}` : `a${Number(v.id)}`; }
+// Einrichten auf RouterOS: nur mit Einheit (Ausgang .n0), IPv6 Pflicht wie im CT.
 async function routerosProvisionUsernetz(v, router, v6) {
   if (!v6 || !v6.prefix6) throw new Error('IPv6-Präfix fehlt');
   const einheit = usernetzVrf.usernetzEinheit({ haus: v.wohnung_haus, einheit_nr: v.wohnung_einheit_nr }, router.client_vlan_id);
@@ -27758,9 +27863,10 @@ async function routerosProvisionUsernetz(v, router, v6) {
     vlan: Number(v.vlan_id), gateway: v.dhcp_gateway, mask: cidr.mask,
     dhcp_from: v.dhcp_range_from, dhcp_to: v.dhcp_range_to,
     einheit: einheit.einheit, ausgang: einheit.ausgang, client_vlan: router.client_vlan_id, prefix6: v6.prefix6,
+    vrf: usernetzVrfName(v),
   });
   const udmRoute = await udmUsernetzRoute(router, v6.praefix60, r.nexthop6);
-  return { node: router.routeros_switch, lxc_id: null, user_vlan: Number(v.vlan_id), einheit: einheit.einheit,
+  return { node: router.routeros_switch, lxc_id: null, user_vlan: Number(v.vlan_id), einheit: einheit.einheit, vrf: r.vrf,
     prefix6: v6.prefix6, udm_route: udmRoute, routeros: r };
 }
 
@@ -35334,6 +35440,18 @@ async function initDB() {
         ALTER TABLE isp_client_vlan_routers ADD CONSTRAINT isp_cvr_art_chk CHECK (
           (art = 'lxc' AND lxc_id IS NOT NULL) OR (art = 'routeros' AND routeros_switch IS NOT NULL));
       EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+      -- VRFs der Bewohner (Entscheid Stefan 16.12.2026): je Wohnung frei
+      -- angelegt, jeder Antrag waehlt eines; ohne Wahl eigenes VRF je Antrag.
+      -- Netze im selben VRF erreichen sich, verschiedene VRFs nicht.
+      CREATE TABLE IF NOT EXISTS isp_usernetz_vrfs (
+        id SERIAL PRIMARY KEY,
+        wohnung_id INTEGER NOT NULL REFERENCES wohnungen(id) ON DELETE CASCADE,
+        name VARCHAR(32) NOT NULL,
+        erstellt_von TEXT,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE (wohnung_id, name)
+      );
+      ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS vrf_id INTEGER REFERENCES isp_usernetz_vrfs(id) ON DELETE RESTRICT;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_vlanreq_subnet_v6 ON isp_vlan_requests(subnet_v6)
         WHERE subnet_v6 IS NOT NULL AND status IN ('approved','deployed');
       -- Verzeichnis 2a02:16a:1400:f000::/52: f000 RK, f010-f180 Usernetz-Router

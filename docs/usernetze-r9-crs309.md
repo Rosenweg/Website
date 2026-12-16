@@ -108,7 +108,21 @@ Stand 16.12.2026:
     - IPv6 bekommt Quellprüfung und lässt eingehend nur established/related und ICMPv6 durch.
     - Das DHCP-Netz ist auf RouterOS global. Gleiche Netze mehrerer Einheiten teilen sich darum einen Eintrag (Kommentar `rosenweg: un-<a>,un-<b>`), sofern das Gateway gleich ist.
     - Vor dem Anlegen von `.n0` prüft die CRS309 ihre ARP-Tabelle. Kennt sie dort eine fremde MAC für `.n0`, bricht sie ab. Ping geht über REST nicht, auch nicht mit den Rechten test, local, reboot und policy. Zweite Sicherung: Der Umzug entfernt `.n0` zuerst auf CT 509.
-- In Schritt 3 prüfen:
+- Schritt 3 auf der CRS309 bestanden (16.12.):
+  - Test-Usernetz in VLAN 901, eingerichtet von der Bibliothek selbst.
+  - DHCP im VRF lief, die Rückweg-Markierungen haben gezählt.
+  - Durchsatz mit allen Regeln: 863 Mbit/s hoch, 875 Mbit/s runter, CPU rund 10 %.
+  - Danach wieder abgebaut.
+- **VRFs wählbar** (Entscheid Stefan 16.12.):
+  - Bewohner legen ihre VRFs je Wohnung selbst an (`isp_usernetz_vrfs`, «Mein Zugang»).
+  - Jeder Antrag wählt eines (`vrf_id`). Ohne Wahl bekommt das Netz ein eigenes VRF.
+  - Namen auf dem Router: `v<id>` für gewählte VRFs, `a<antrag>` für eigene.
+  - Netze im selben VRF erreichen sich, verschiedene VRFs nicht.
+  - Alle VRFs einer Wohnung gehen über `.n0` hinaus. `.n0` bleibt, bis das letzte VRF der Wohnung weg ist.
+  - Innerhalb einer Wohnung überschneiden sich Netze nie.
+  - Den VRF-Wechsel eines ausgerollten Netzes richtet die Kern-API sofort auf dem Router ein.
+  - Router-CTs (router-api) kennen gewählte VRFs noch nicht. Sie ziehen nach dem CRS309-Umzug nach.
+- Offen für Schritt 4 (Umzug):
   - Durchsatz mit den Regeln (Mangle, Input).
   - DHCP-Server im VRF.
   - Trennung zweier Einheiten mit gleichem Netz.
