@@ -12680,6 +12680,35 @@ const anlagenRoute = require('./routes/anlagen');
 app.use('/api/anlagen', anlagenRoute.anlagenRouter({ rateLimitGuard }));
 
 // ROSENWEG-ACCESS-POINTS (OpenWrt: Anmeldung mit Einmal-Code, Vorgabe mit den WLAN-Passwörtern) -> routes/accesspoints.js
+// Neue VLANs ohne neue Anmeldung (Stefan 16.12.2026): AP_VLANS_DYNAMISCH = "alle" oder
+// Liste von AP-Nummern/Namen (zuerst nur der Testrouter). Die VLAN-Liste selbst kommt aus
+// UniFi und geht alle 10 Minuten an wg-control (PUT /l2/vlans).
+function apVlansDynamisch(zeile) {
+  const w = String(process.env.AP_VLANS_DYNAMISCH || '').trim();
+  if (!w) return false;
+  if (w === 'alle') return true;
+  const liste = w.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return liste.includes(String(zeile?.id)) || liste.includes(String(zeile?.name || '').toLowerCase());
+}
+async function apVlansAbgleichen() {
+  if (!WG_CONTROL_TOKEN || !UNIFI_API_KEY) return;
+  try {
+    const n = await unifiGet('rest/networkconf', 8000);
+    const vlans = [...new Set((n?.data || [])
+      .filter((x) => x.vlan_enabled && x.purpose !== 'wan')
+      .map((x) => parseInt(x.vlan, 10))
+      .filter((v) => Number.isInteger(v) && v >= 2 && v <= 4094))].sort((a, b) => a - b);
+    // Ohne Netze aus UniFi lieber nichts senden als die Liste leeren.
+    if (!vlans.length) return;
+    await wgControl('PUT', '/l2/vlans', { vlans }); // wirft bei Fehler
+  } catch (e) {
+    console.warn('[accesspoints] VLANs aus UniFi:', e.message);
+  }
+}
+if (process.env.NODE_ENV !== 'test') {
+  setTimeout(apVlansAbgleichen, 30 * 1000);
+  setInterval(apVlansAbgleichen, 10 * 60 * 1000);
+}
 // Die Passwörter kommen frisch aus UniFi (5 Minuten gemerkt). Ist UniFi nicht lesbar oder die Liste leer,
 // gibt es einen Fehler statt einer leeren Liste: ein Access Point soll dann seinen Stand behalten.
 let apPpskGemerkt = { zeit: 0, liste: null };
@@ -12842,6 +12871,7 @@ app.use('/api/accesspoints', require('./routes/accesspoints').accesspointsRouter
   dnsSetzen: apDnsSetzen,
   dnsLoeschen: apDnsLoeschen,
   releasesLaden: apReleasesLaden,
+  vlansDynamisch: apVlansDynamisch,
   wgControl: async (methode, pfad, body) => {
     if (!WG_CONTROL_TOKEN) throw new Error('WG_CONTROL_TOKEN fehlt');
     return wgControl(methode, pfad, body).then((r) => r.json().catch(() => ({})));

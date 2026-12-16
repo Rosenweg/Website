@@ -12,6 +12,9 @@
 //   GET    /peers/:id/qr           image/png
 //   GET    /l2/geraete             MAC-Adressen hinter Sondergeraeten (gelernt auf den VXLAN)
 //   PATCH  /peers/:id              body: {vlan} — Heim-VLAN wechseln
+//                                  oder {l2_alle: true|false} — Sondergeraet folgt der VLAN-Liste
+//   GET    /l2/vlans               VLANs auf Ebene 2 (fest + aus UniFi)
+//   PUT    /l2/vlans               body: {vlans: [..]} — VLANs aus UniFi (Kern-API), ohne Neustart
 //   DELETE /peers/:id
 //
 // State: /var/lib/wg-control/state.json (Single Source of Truth)
@@ -78,9 +81,20 @@ function l2Stelle(p) { const m = /^192\.168\.2\.(\d{1,3})$/.exec(String(p.assign
 function l2Vni(p) { const n = l2Stelle(p); return n == null ? null : L2_VNI_BASIS + n; }
 function l2Dev(p) { const n = l2Stelle(p); return n == null ? null : `vxp${n}`; }
 // Weitere VLANs nur fuer Ebene 2, z. B. Usernetze: WG_L2_VLANS_EXTRA=901,1301
-const L2_VLANS = [...new Set([...ALL_VLANS, ...String(process.env.WG_L2_VLANS_EXTRA || '')
-  .split(',').map((s) => parseInt(s.trim(), 10)).filter((v) => Number.isInteger(v) && v >= 2 && v <= 4094)])]
-  .sort((a, b) => a - b);
+const vlanOk = (v) => Number.isInteger(v) && v >= 2 && v <= 4094;
+const L2_VLANS_FEST = [...new Set([...ALL_VLANS, ...String(process.env.WG_L2_VLANS_EXTRA || '')
+  .split(',').map((s) => parseInt(s.trim(), 10)).filter(vlanOk)])];
+// Dazu die Netze aus UniFi (PUT /l2/vlans durch die Kern-API, Stefan 16.12.2026):
+// ein neues VLAN kommt ohne Neustart und ohne neue Anmeldung bei den Sondergeraeten
+// mit l2_alle an. Steht in state.l2_vlans_unifi.
+function l2Vlans() {
+  const unifi = Array.isArray(state?.l2_vlans_unifi) ? state.l2_vlans_unifi : [];
+  return [...new Set([...L2_VLANS_FEST, ...unifi])].sort((a, b) => a - b);
+}
+const L2_VLANS_MAX = 64;
+// VLANs eines Sondergeraets: mit l2_alle immer die aktuelle Liste, sonst die beim
+// Anlegen gespeicherte.
+function peerL2(p) { return p.l2_alle ? l2Vlans() : (Array.isArray(p.l2_vlans) ? p.l2_vlans : []); }
 
 if (!TOKEN) {
   console.error('FATAL: WG_CONTROL_TOKEN not set');
@@ -130,7 +144,7 @@ function wgPresharedKey() { return execSync('wg genpsk', { encoding: 'utf8' }).t
 // ausstrahlt, schickt den Verkehr jedes WLAN-Passworts mit der Adresse des
 // passenden VLANs los. So entscheidet weiterhin die Firewall jedes VLANs,
 // und es braucht nur einen Tunnel und einen Schluessel.
-const istL2 = (p) => Array.isArray(p.l2_vlans) && p.l2_vlans.length > 0;
+const istL2 = (p) => p.l2_alle === true || (Array.isArray(p.l2_vlans) && p.l2_vlans.length > 0);
 function peerAdressen(p) {
   return [{ ip: p.assigned_ip, vlan: p.vlan }, ...(Array.isArray(p.netze) ? p.netze : [])];
 }
@@ -267,7 +281,7 @@ function linkDa(name) { try { sh(`ip link show ${name} 2>/dev/null`); return tru
 let l2Warnung = false;
 function ensureL2() {
   const peers = state.peers.filter(istL2);
-  const noetig = new Set(peers.flatMap((p) => p.l2_vlans));
+  const noetig = new Set(peers.flatMap(peerL2));
   // Zuerst der Filter (aus dem State, also auch nach DELETE ohne alte Eintraege), dann die Schnittstellen.
   ensureL2Filter(peers);
   if (!linkDa(L2_TRUNK)) {
@@ -280,7 +294,7 @@ function ensureL2() {
   sh(`ip link set ${L2_TRUNK} master ${L2_BRUECKE}`);
   sh(`ip link set ${L2_BRUECKE} up`);
   sh(`ip link set ${L2_TRUNK} up`);
-  for (const vlan of L2_VLANS) sh(`bridge vlan add vid ${vlan} dev ${L2_TRUNK}`);
+  for (const vlan of l2Vlans()) sh(`bridge vlan add vid ${vlan} dev ${L2_TRUNK}`);
 
   // Je Sondergeraet ein VXLAN; alles andere (fruehere vx<vlan>, entfernte Geraete) weg.
   const soll = new Map(peers.filter((p) => l2Dev(p)).map((p) => [l2Dev(p), p]));
@@ -297,7 +311,8 @@ function ensureL2() {
       sh(`ip link set ${vx} up`);
     }
     // Nur die VLANs dieses Geraets, getaggt; kein VLAN 1, nichts ungetaggt.
-    const erlaubt = new Set(p.l2_vlans.map(Number).filter((v) => L2_VLANS.includes(v)));
+    const alle = l2Vlans();
+    const erlaubt = new Set(peerL2(p).map(Number).filter((v) => alle.includes(v)));
     let ist = [];
     try { ist = (JSON.parse(sh(`bridge -j vlan show dev ${vx}`) || '[]')[0]?.vlans || []).map((e) => e.vlan); } catch {}
     for (const v of ist) if (!erlaubt.has(v)) { try { sh(`bridge vlan del vid ${v} dev ${vx}`); } catch {} }
@@ -372,7 +387,7 @@ function peerWithStatus(p, dump) {
     created_at: p.created_at,
     // nur beim Sondergeraet: alle Adressen mit ihrem VLAN (die erste ist assigned_ip/vlan)
     ...(Array.isArray(p.netze) && p.netze.length ? { netze: peerAdressen(p) } : {}),
-    ...(istL2(p) ? { l2_vlans: p.l2_vlans } : {}),
+    ...(istL2(p) ? { l2_vlans: peerL2(p), l2_alle: p.l2_alle === true } : {}),
     endpoint: live?.endpoint || null,
     latest_handshake: live?.latest_handshake || null,
     rx_bytes: live?.rx_bytes || 0,
@@ -501,6 +516,29 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { geraete: l2Geraete() });
     }
 
+    if (req.method === 'GET' && req.url === '/l2/vlans') {
+      return send(res, 200, { vlans: l2Vlans(), fest: [...L2_VLANS_FEST].sort((a, b) => a - b), unifi: state.l2_vlans_unifi || [] });
+    }
+
+    // VLANs aus UniFi (Kern-API, regelmaessig). Nur hinzufuegen/ersetzen, was UniFi kennt;
+    // die festen VLANs bleiben immer. Leere Liste = UniFi-Anteil leeren.
+    if (req.method === 'PUT' && req.url === '/l2/vlans') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      if (!Array.isArray(body.vlans)) return send(res, 400, { error: 'vlans: Liste noetig' });
+      const neu = [...new Set(body.vlans.map((v) => parseInt(v, 10)))];
+      if (neu.some((v) => !vlanOk(v))) return send(res, 400, { error: 'vlans: nur 2..4094' });
+      const sortiert = neu.sort((a, b) => a - b);
+      if ([...new Set([...L2_VLANS_FEST, ...sortiert])].length > L2_VLANS_MAX) return send(res, 400, { error: `hoechstens ${L2_VLANS_MAX} VLANs` });
+      const vorher = JSON.stringify(state.l2_vlans_unifi || []);
+      if (vorher !== JSON.stringify(sortiert)) {
+        state.l2_vlans_unifi = sortiert;
+        saveState(state);
+        try { ensureL2(); } catch (e) { console.warn('[wg-control] Ebene 2:', e.message); }
+        console.log(`[wg-control] Ebene 2: VLANs aus UniFi ${sortiert.join(',') || '(keine)'}`);
+      }
+      return send(res, 200, { vlans: l2Vlans() });
+    }
+
     if ((m = routeMatch(req, 'GET', '/peers/:id'))) {
       const p = state.peers.find(x => x.id === m[0]);
       if (!p) return send(res, 404, { error: 'not found' });
@@ -538,6 +576,7 @@ const server = createServer(async (req, res) => {
       // (vlan/assigned_ip, fuer den eigenen Verkehr des Geraets) ist das erste Client-VLAN der Liste.
       let l2 = null;
       if (body.vlans !== undefined) {
+        const L2_VLANS = l2Vlans();
         const liste = body.vlans === 'alle' ? L2_VLANS
           : Array.isArray(body.vlans) ? body.vlans.map((v) => parseInt(v, 10)) : null;
         if (!liste || !liste.length || liste.length > L2_VLANS.length) return send(res, 400, { error: 'vlans: Liste von VLANs oder "alle"' });
@@ -594,6 +633,8 @@ const server = createServer(async (req, res) => {
         vlan: parseInt(vlan, 10),
         assigned_ip: erste,
         ...(l2 ? { l2_vlans: l2 } : {}),
+        // "alle" + l2_alle: folgt kuenftigen VLANs (GET /l2/vlans) statt der Momentaufnahme
+        ...(l2 && body.vlans === 'alle' && body.l2_alle === true ? { l2_alle: true } : {}),
         public_key: pub,
         private_key: priv,
         preshared_key: wgPresharedKey(),
@@ -622,8 +663,16 @@ const server = createServer(async (req, res) => {
       const peer = state.peers.find(x => x.id === m[0]);
       if (!peer) return send(res, 404, { error: 'not found' });
       // Ein Sondergeraet ist in mehreren Netzen zugleich: da gibt es kein Heim-VLAN zu wechseln.
-      if ((Array.isArray(peer.netze) && peer.netze.length) || istL2(peer)) return send(res, 409, { error: 'Sondergeraet: VLANs stehen fest (loeschen und neu anlegen)' });
       const body = JSON.parse((await readBody(req)) || '{}');
+      // Sondergeraet auf Ebene 2: der aktuellen VLAN-Liste folgen (oder wieder einfrieren).
+      if (istL2(peer) && typeof body.l2_alle === 'boolean' && body.vlan === undefined) {
+        if (body.l2_alle) peer.l2_alle = true;
+        else { peer.l2_vlans = peerL2(peer); delete peer.l2_alle; }
+        saveState(state);
+        try { ensureL2(); } catch (e) { console.warn('[wg-control] Ebene 2:', e.message); }
+        return send(res, 200, peerWithStatus(peer));
+      }
+      if ((Array.isArray(peer.netze) && peer.netze.length) || istL2(peer)) return send(res, 409, { error: 'Sondergeraet: VLANs stehen fest (loeschen und neu anlegen)' });
       const vlan = parseInt(body.vlan, 10);
       if (!VLAN_TO_IFACE[vlan]) return send(res, 400, { error: `unknown vlan ${body.vlan}` });
       if (vlan !== peer.vlan) {

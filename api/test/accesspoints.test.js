@@ -77,6 +77,7 @@ async function aufbau(opt = {}) {
       return {};
     }),
     rateLimitGuard: opt.rateLimitGuard,
+    vlansDynamisch: opt.vlansDynamisch,
   }));
   const server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const basis = `http://127.0.0.1:${server.address().port}/api/accesspoints`;
@@ -437,4 +438,52 @@ test('IPv6-Präfix von VLAN 9 vom Gateway und Reservierungs-MAC', () => {
   assert.equal(ap.reservierungsMac(zeile, sta, []), null);
   assert.equal(ap.reservierungsMac(zeile, [...sta, { ip: '100.64.9.150', mac: 'cc:cc:cc:cc:cc:01' }], l2), null);
   assert.equal(ap.reservierungsMac({ ...zeile, wg_peer_id: null }, sta, l2), null);
+});
+
+test('Neue VLANs ohne neue Anmeldung: freigegebener Tunnel-AP folgt wg-control, Störung behält den Stand', async () => {
+  let peer = { id: 'peer-1', vlan: 9, assigned_ip: '192.168.2.16', l2_vlans: [9, 19], config: CONF };
+  let stoerung = false;
+  const rufe = [];
+  const a = await aufbau({
+    vlansDynamisch: (z) => z.name === 'Testrouter',
+    wgControl: async (methode, pfad, body) => {
+      rufe.push(`${methode} ${pfad}${body && body.l2_alle !== undefined ? ' l2_alle=' + body.l2_alle : ''}`);
+      if (stoerung && methode === 'GET') throw new Error('wg-control weg');
+      if (methode === 'POST') return peer;
+      if (methode === 'PATCH') { peer = { ...peer, l2_alle: true, l2_vlans: [9, 19, 29] }; return peer; }
+      return peer;
+    },
+  });
+  try {
+    const { daten: { code } } = await a.ruf('POST', '/', { als: 'technik', body: { name: 'Testrouter', modus: 'tunnel' } });
+    const { daten: { token } } = await a.ruf('POST', '/anmelden', { body: { code, public_key: GERAET_KEY } });
+    assert.ok(rufe.includes('POST /peers l2_alle=true'), 'neue Anmeldung: Peer folgt der VLAN-Liste');
+
+    const r = await a.ruf('GET', '/vorgabe', { token });
+    assert.equal(r.status, 200);
+    assert.ok(rufe.includes('PATCH /peers/peer-1 l2_alle=true'), 'alter Peer wird umgestellt');
+    assert.deepEqual(a.speicher.zeilen[0].netze.map((n) => n.vlan), [9, 19, 29]);
+    assert.deepEqual(r.daten.vorgabe.netze.map((n) => n.vlan), [9, 19, 29]);
+
+    stoerung = true;
+    const r2 = await a.ruf('GET', '/vorgabe', { token });
+    assert.equal(r2.status, 200);
+    assert.deepEqual(r2.daten.vorgabe.netze.map((n) => n.vlan), [9, 19, 29], 'bei Störung bleibt der gespeicherte Stand');
+  } finally { await a.zu(); }
+});
+
+test('Neue VLANs: nicht freigegebene APs bleiben bei ihrer Momentaufnahme', async () => {
+  const rufe = [];
+  const a = await aufbau({
+    wgControl: async (methode, pfad, body) => {
+      rufe.push(`${methode} ${pfad}`);
+      return { id: 'peer-1', vlan: 9, assigned_ip: '192.168.2.16', l2_vlans: [9, 19], config: CONF, ...(body || {}) };
+    },
+  });
+  try {
+    const { daten: { code } } = await a.ruf('POST', '/', { als: 'technik', body: { name: 'Haus 9', modus: 'tunnel' } });
+    const { daten: { token } } = await a.ruf('POST', '/anmelden', { body: { code, public_key: GERAET_KEY } });
+    await a.ruf('GET', '/vorgabe', { token });
+    assert.deepEqual(rufe, ['POST /peers'], 'kein GET/PATCH bei wg-control');
+  } finally { await a.zu(); }
 });
