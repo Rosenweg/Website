@@ -12690,6 +12690,30 @@ function apVlansDynamisch(zeile) {
   const liste = w.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
   return liste.includes(String(zeile?.id)) || liste.includes(String(zeile?.name || '').toLowerCase());
 }
+// Trunk der Ebene 2 im wg-control-CT (Stefan 16.12.2026: die API traegt neue VLANs ein).
+// AP_TRUNK = "<vmid>/<netN>", Vorgabe 113/net16. Nur hinzufuegen, nie entfernen.
+function trunkNeu(wert, vlans) {
+  const teile = String(wert || '').split(',');
+  const i = teile.findIndex((x) => x.startsWith('trunks='));
+  if (i < 0) return null; // ohne trunks= fuehrt der Anschluss ohnehin alle VLANs
+  const ist = teile[i].slice('trunks='.length).split(';').map((v) => parseInt(v, 10)).filter(Number.isInteger);
+  const fehlt = vlans.filter((v) => !ist.includes(v));
+  if (!fehlt.length) return null;
+  teile[i] = 'trunks=' + [...new Set([...ist, ...fehlt])].sort((x, y) => x - y).join(';');
+  return { wert: teile.join(','), fehlt };
+}
+async function apTrunkErgaenzen(vlans) {
+  const m = /^(\d+)\/(net\d+)$/.exec(String(process.env.AP_TRUNK || '113/net16'));
+  if (!m || !PVE_API_TOKEN) return;
+  const [, vmid, netz] = m;
+  const ct = (await pveAPI('GET', '/cluster/resources?type=vm')).find((v) => String(v.vmid) === vmid && v.type === 'lxc');
+  if (!ct) throw new Error(`CT ${vmid} nicht gefunden`);
+  const konf = await pveAPI('GET', `/nodes/${ct.node}/lxc/${vmid}/config`);
+  const neu = trunkNeu(konf[netz], vlans);
+  if (!neu) return;
+  await pveAPI('PUT', `/nodes/${ct.node}/lxc/${vmid}/config`, { [netz]: neu.wert, digest: konf.digest });
+  console.log(`[accesspoints] Trunk CT ${vmid} ${netz}: VLAN ${neu.fehlt.join(',')} ergaenzt`);
+}
 async function apVlansAbgleichen() {
   if (!WG_CONTROL_TOKEN || !UNIFI_API_KEY) return;
   try {
@@ -12700,6 +12724,8 @@ async function apVlansAbgleichen() {
       .filter((v) => Number.isInteger(v) && v >= 2 && v <= 4094))].sort((a, b) => a - b);
     // Ohne Netze aus UniFi lieber nichts senden als die Liste leeren.
     if (!vlans.length) return;
+    // Zuerst der Trunk des wg-control-CT: ohne das VLAN dort kaeme es nie an.
+    try { await apTrunkErgaenzen(vlans); } catch (e) { console.warn('[accesspoints] Trunk:', e.message); }
     await wgControl('PUT', '/l2/vlans', { vlans }); // wirft bei Fehler
   } catch (e) {
     console.warn('[accesspoints] VLANs aus UniFi:', e.message);

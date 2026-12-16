@@ -85,7 +85,8 @@ Regeln dazu:
   Dieses Flag setzt `POST /peers` mit `"vlans":"alle","l2_alle":true` oder `PATCH /peers/:id {"l2_alle":true}`.
   Ohne das Flag bleibt es bei der Liste vom Anlegen. Welche APs das bekommen, steuert die Kern-API
   (`AP_VLANS_DYNAMISCH`, zuerst nur der Testrouter). `GET /l2/vlans` zeigt die Liste.
-  Der Trunk des CT muss neue VLANs ebenfalls führen.
+  Den Trunk des CT (`trunks=` an `net16`, `AP_TRUNK`) ergänzt die Kern-API über die PVE-API selbst. Sie fügt
+  nur hinzu und entfernt nie etwas. Danach baut `PUT /l2/vlans` die Bruecke neu auf.
 
 **Schlüssel.** Bringt der Aufrufer `public_key` mit, erzeugt wg-control keinen
 privaten Schlüssel; `GET /peers/:id/config` und `/qr` antworten dann 409. Der
