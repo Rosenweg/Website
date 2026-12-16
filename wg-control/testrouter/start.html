@@ -1,3 +1,4 @@
 <!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Rosenweg-Testrouter</title>
-<script>location.replace(location.protocol === 'https:' ? '/rosenweg/' : 'https://router.rosenweg/rosenweg/');</script>
+<script>/* eigene IP oder router.rosenweg: dort bleiben, nur auf https; fremde Namen (Anmeldetest) -> router.rosenweg */
+location.replace(location.protocol === 'https:' ? '/rosenweg/' : 'https://' + (function(){var h=location.hostname;return (h==='router.rosenweg'||/^[0-9.]+$/.test(h)||h.indexOf(':')>=0||h.charAt(0)==='[')?location.host:'router.rosenweg';})() + '/rosenweg/');</script>
 </head><body><a href="https://router.rosenweg/rosenweg/">Rosenweg-Testrouter</a></body></html>
