@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Datenschutz — Rosenweg</title>
     <link rel="icon" href="/logo-rosenweg.png">
-    <meta name="description" content="Datenschutzerklärung der STWEG-Kooperation Rosenweg, 4303 Kaiseraugst, für die Website rosenweg4303.ch und die Rosenweg-Apps (u. a. Rosenweg Messenger).">
+    <meta name="description" content="Datenschutzerklärung der STWEG-Kooperation Rosenweg, 4303 Kaiseraugst, für die Website rosenweg4303.ch und die Rosenweg-Apps (u. a. Rosenweg Messenger, Rosenweg Energie).">
     <!-- Bewusst ohne fremde Quellen (kein CDN, keine Web-Schriften): diese Seite laedt nichts von Dritten. -->
     <style>
         body { margin: 0; background: #f9fafb; color: #1f2937; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -36,7 +36,8 @@
         <p>Ausschuss der STWEG-Kooperation Rosenweg<br>Rosenweg 1–18, 4303 Kaiseraugst, Schweiz<br>
             E-Mail: <a href="mailto:ausschuss@rosenweg4303.ch">ausschuss@rosenweg4303.ch</a></p>
         <p>Diese Erklärung gilt für die Website <strong>rosenweg4303.ch</strong> und die Rosenweg-Apps
-            (Android, Windows, macOS, Linux, Web), insbesondere den <strong>Rosenweg Messenger</strong>.
+            (Android, Windows, macOS, Linux, Web), insbesondere den <strong>Rosenweg Messenger</strong> und
+            <strong>Rosenweg Energie</strong>.
             Massgebend ist das Schweizer Datenschutzgesetz (DSG).</p>
     </section>
 
@@ -55,6 +56,9 @@
             <li><strong>Nachrichten (Rosenweg Messenger):</strong> Texte, Bilder und Dateien, die du sendest, Reaktionen,
                 Lese- und Zustellbestätigungen. <strong>Direktnachrichten</strong> sind Ende-zu-Ende verschlüsselt: Der
                 Server speichert sie nur verschlüsselt und kann sie nicht lesen.</li>
+            <li><strong>Strom (Rosenweg Energie):</strong> Messwerte der Stromzähler in der Siedlung (Leistung, Energie,
+                bei einzelnen Zählern Spannung und Strom), dazu Warnungen wie «Zähler offline» oder «hoher Verbrauch» und
+                der Stand des Heizstabs. Gemessen wird am Zähler, nicht am Telefon; die App liest die Werte nur.</li>
             <li><strong>Gerät:</strong> eine zufällige Geräte-Kennung, Gerätename, App-Version und – für Benachrichtigungen –
                 ein Push-Token.</li>
             <li><strong>Technisch:</strong> Server-Protokolle (Zeitpunkt, IP-Adresse, aufgerufene Adresse) zur Sicherheit
@@ -68,8 +72,27 @@
         <ul>
             <li>Anmeldung und Zugriffsrechte (wer welche Gruppen, Ankündigungen und den Notfall-Kanal lesen und schreiben darf)</li>
             <li>Zustellung von Nachrichten, Ankündigungen und Notfall-Alarmen der Siedlung</li>
+            <li>Anzeige des eigenen Stromverbrauchs, der Kosten und der Solaranlage; Warnungen bei Ausfall oder
+                ungewöhnlich hohem Verbrauch</li>
             <li>Betrieb, Sicherheit und Fehlerbehebung</li>
         </ul>
+    </section>
+
+    <section id="energie">
+        <h2>Rosenweg Energie: wer was sieht</h2>
+        <ul>
+            <li><strong>Ohne Anmeldung</strong> sind nur Werte der gemeinsamen Solaranlage sichtbar (Produktion,
+                Einspeisung). Daraus lässt sich nichts über einzelne Wohnungen ablesen.</li>
+            <li><strong>Zähler einer Wohnung</strong> sehen die Personen, die dort wohnen (Mieterinnen und Mieter bzw.
+                selbst bewohnende Eigentümer), ab ihrem Einzugsdatum.</li>
+            <li><strong>Gemeinschaftszähler</strong> (z. B. Allgemeinstrom, Heizstab) sehen die Personen, denen sie
+                zugeordnet sind.</li>
+            <li><strong>Ausschuss und Hausverwaltung</strong> sehen mit der entsprechenden Berechtigung die Zähler ihrer
+                Stockwerkeigentümergemeinschaft, zur Verwaltung und Abrechnung.</li>
+            <li><strong>Technischer Dienst</strong> sieht alle Zähler, um die Anlage zu betreiben und Störungen zu beheben.</li>
+        </ul>
+        <p>Sekundengenaue Rohwerte werden nach 30 Tagen gelöscht. Stunden- und Tageswerte bleiben für Verbrauchs- und
+            Kostenvergleiche über die Jahre gespeichert; sie gehören zum Zähler bzw. zur Wohnung, nicht zu einer Person.</p>
     </section>
 
     <section>
@@ -78,8 +101,8 @@
             Rosenweg-Konto (Authentik), ebenfalls auf diesen Servern.</p>
         <p><strong>Benachrichtigungen auf Android:</strong> Ist die App geschlossen, nutzt sie Firebase Cloud Messaging
             (Google Ireland Ltd. / Google LLC, USA). Dabei geht nur ein Hinweis «neue Nachricht» mit internen Kennungen an
-            Google, <strong>keine Nachrichteninhalte, keine Namen</strong>; die App holt die Nachricht danach selbst vom
-            Rosenweg-Server. Ohne Google-Dienste (oder wenn du es in den Einstellungen wählst) hält die App stattdessen eine
+            Google, <strong>keine Nachrichteninhalte, keine Namen, keine Messwerte</strong>; die App holt die Nachricht bzw.
+            die Warnung danach selbst vom Rosenweg-Server. Ohne Google-Dienste (oder wenn du es in den Einstellungen wählst) hält die App stattdessen eine
             eigene Verbindung zum Rosenweg-Server.</p>
         <p>Eine weitere Weitergabe an Dritte findet nicht statt, ausser wir sind gesetzlich dazu verpflichtet.</p>
     </section>
