@@ -14,8 +14,12 @@ hier, im Rosenweg-Design (wie isp.*), ohne fremde Schriften oder Skripte.
 # vom Repo aus, als stefan.mueller (sudo) auf pve2
 scp speedtest-lxc/index.html logo-rosenweg-isp.png stefan.mueller@100.64.2.21:/tmp/
 ssh stefan.mueller@100.64.2.21 'for f in index.html logo-rosenweg-isp.png; do
-  sudo pct exec 146 -- cp -n /var/www/speedtest/$f /var/www/speedtest/$f.alt 2>/dev/null
+  sudo pct exec 146 -- sh -c "mkdir -p /root/speedtest-alt; cp /var/www/speedtest/$f /root/speedtest-alt/$f.alt 2>/dev/null"
   sudo pct push 146 /tmp/$f /var/www/speedtest/$f --perms 644 --group www-data; done'
 ```
 
 `speedtest.js`, `speedtest_worker.js` und `backend/` bleiben die von LibreSpeed.
+
+Die öffentliche Route lässt nur `/`, die Seite, `speedtest*.js`, das Logo und
+`backend/{empty,garbage,getIP}.php` durch. Sicherungen (`.alt`) nie im Webroot ablegen:
+sie liegen unter `/root/speedtest-alt/` im CT.

@@ -117,10 +117,10 @@ http:
           - main: passwort.rosenweg4303.ch
     # speedtest.rosenweg4303.ch -> LibreSpeed (CT 146, 100.64.2.64) fuer die Rosenweg-Internet-App.
     # Oeffentlich (Stefan 16.12.2026): DNS in Cloudflare ohne Proxy (A + AAAA direkt auf die Edge),
-    # damit die echte Leitung gemessen wird. Schutz gegen Dauer-Saugen: speedtest-grenzen (je IP).
+    # damit die echte Leitung gemessen wird. Nur Seite + LibreSpeed-Backend (sonst 404), Grenzen je IP.
     speedtest-rw4303:
       entryPoints: [websecure]
-      rule: Host(`speedtest.rosenweg4303.ch`)
+      rule: Host(`speedtest.rosenweg4303.ch`) && (Path(`/`) || PathRegexp(`^/(index\.html|speedtest\.js|speedtest_worker\.js|logo-rosenweg-isp\.png)$`) || PathRegexp(`^/backend/(empty|garbage|getIP)\.php$`))
       service: speedtest-lxc-svc
       middlewares: [speedtest-grenzen, speedtest-gleichzeitig]
       tls:
