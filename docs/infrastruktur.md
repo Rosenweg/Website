@@ -81,7 +81,7 @@ ausserhalb über den Sprunghost `ssh -J stefan@10.0.10.149 …`.
 | 151 | paket-proxy | pve2 | 100.64.2.71 | Paket-Proxy der eigenen GitHub-Runner: Reposilite (Maven Central, Google, Gradle-Plugins, JitPack) und nginx-Cache für pub.dev; nur intern | [`../paket-proxy/README.md`](../paket-proxy/README.md) |
 | 152 | passwort | pve1 (HA) | 100.64.2.65 | Passwortmanager `passwort.rosenweg4303.ch` (Docker: App :3000 + Postgres 18, nur Verschlüsseltes), OIDC-Anwendung `passwort` in Authentik; seit 12.12.2026 | Repo `Rosenweg/rosenweg-passwort`, `betrieb/AUSROLLEN.md` |
 | 260 | nfs-shared | pve2 | 100.64.2.35 | NFS | – |
-| 500–518 | rw*-usernetze-router | pve1 | 100.64.x.250 | je ein Router pro Haus (`router-api`) | `routing.md` |
+| 500–518 | rw*-usernetze-router | pve1 | 100.64.x.250 | je ein Router pro Haus (`router-api`); Haus 9 seit 17.12.2026 auf der CRS309 `r9-wohnungen`, CT 509 gestoppt | `routing.md`, `usernetze-r9-crs309.md` |
 | 901 | iobroker-technik | – | 100.64.90.50 | ioBroker (Heizung), nur hinter Authentik | `edge-traefik/README.md` |
 
 Die Adresse `100.64.2.27` gehörte früher der Swarm-VIP und ist heute CT 206.
