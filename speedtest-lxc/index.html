@@ -81,7 +81,7 @@
 function E(i) { return document.getElementById(i); }
 var s = new Speedtest();
 var FARBE_DL = "#1d4ed8", FARBE_UL = "#0891b2", HINTERGRUND = "#e2e8f0";
-var daten = null;
+var daten = null, letzteIp = null;
 
 function zeichnen(c, anteil, farbe, fortschritt) {
   var ctx = c.getContext("2d"), dp = window.devicePixelRatio || 1;
@@ -117,7 +117,15 @@ function anzeigen(immer) {
   if (!immer && s.getState() != 3) return;
   if (!daten) return;
   var st = daten.testState;
-  if (E("ip").textContent !== (daten.clientIp || "–")) { E("ip").textContent = daten.clientIp || "–"; netzZeigen(daten.clientIp); }
+  var roh = daten.clientIp || "";
+  if (roh !== letzteIp) {
+    letzteIp = roh;
+    // LibreSpeed haengt den Anbieter an ("<ip> - Init7 ..."): Adresse abtrennen; bei Rosenweg-Adressen
+    // ersetzt die Netz-Angabe den Anbieter.
+    var nurIp = roh.split(" - ")[0].trim();
+    E("ip").textContent = (netzInfo(nurIp) ? nurIp : roh) || "–";
+    netzZeigen(nurIp);
+  }
   E("dl").textContent = (st == 1 && daten.dlStatus == 0) ? "…" : zahl(daten.dlStatus);
   zeichnen(E("dlMesser"), anteil(Number(daten.dlStatus)), FARBE_DL, Number(daten.dlProgress));
   E("ul").textContent = (st == 3 && daten.ulStatus == 0) ? "…" : zahl(daten.ulStatus);
@@ -128,7 +136,7 @@ function anzeigen(immer) {
 function leeren() {
   zeichnen(E("dlMesser"), 0, FARBE_DL, 0); zeichnen(E("ulMesser"), 0, FARBE_UL, 0);
   ["dl", "ul", "ping", "jitter", "ip"].forEach(function (i) { E(i).textContent = "–"; });
-  E("netz").textContent = "";
+  E("netz").textContent = ""; letzteIp = null;
 }
 // ─── Rosenweg-Netz zur Adresse (nur im Browser, feste Tabelle, keine Abfrage) ───────────────
 // IPv4 nach docs/ip-zuordnung.md: Hausnetz 100.64.<Haus*10+9>.0/24, Einheit n = .<n*10>–.<n*10+9>.
@@ -146,7 +154,7 @@ var RW_OEFFENTLICH = "37.17.232.133";
 function netzInfo(ip) {
   ip = String(ip || "").trim();
   if (!ip) return null;
-  if (ip === RW_OEFFENTLICH) return "Rosenweg-Anschluss (öffentliche Adresse der Anlage)";
+  if (ip === RW_OEFFENTLICH) return "Anschluss der Anlage (öffentliche Adresse)";
   var m = /^100\.(64|65)\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
   if (m) {
     var b = Number(m[1]), vlan = Number(m[2]), letzte = Number(m[3]);
@@ -183,7 +191,7 @@ function netzZeigen(ip) {
   if (!t) return;
   var marke = document.createElement("span");
   marke.className = "marke-rw"; marke.textContent = "Rosenweg";
-  el.appendChild(marke); el.appendChild(document.createTextNode(t));
+  el.appendChild(marke); el.appendChild(document.createTextNode(" " + t));
 }
 (function schleife() { requestAnimationFrame(schleife); anzeigen(); })();
 window.addEventListener("load", leeren);
