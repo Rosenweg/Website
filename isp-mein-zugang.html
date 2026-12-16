@@ -49,6 +49,17 @@
         <div id="pf-liste" class="space-y-2"></div>
       </section>
 
+      <!-- IPv6-Praefix fuer eigenen Router: Antrag hier, Bestaetigung durch die Technik (isp-admin) -->
+      <section id="v6c-box" class="bg-white rounded-lg shadow p-5 hidden">
+        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
+          <h2 class="text-lg font-semibold">🌐 IPv6 für eigenen Router</h2>
+          <button id="v6c-neu" onclick="v6cDialog()" class="text-sm bg-indigo-600 text-white px-3 py-1.5 rounded disabled:opacity-40">IPv6-Präfix für eigenen Router beantragen</button>
+        </div>
+        <p class="text-xs text-gray-500 mb-2">Betreibst du hinter deinem Anschluss einen eigenen Router (z. B. eine eigene UniFi-Konsole), bekommt er ein eigenes IPv6-Netz (/60, also 16 Netze à /64), fest an ihn geroutet. Wähle dafür das Gerät aus deinen Reservierungen; die Technik bestätigt jeden Antrag.</p>
+        <p id="v6c-hinweis" class="text-xs text-amber-700 mb-2 hidden"></p>
+        <div id="v6c-liste" class="space-y-2"></div>
+      </section>
+
       <!-- VPN-Konten -->
       <section class="bg-white rounded-lg shadow p-5">
         <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
@@ -119,7 +130,7 @@
     if (!u) return;
     document.getElementById('auth-gate').classList.add('hidden');
     document.getElementById('content').classList.remove('hidden');
-    ladeAnschluss(); ladePortfreigaben(); loadVpn(); loadVlan(); loadRp(); loadRelays(); loadMailboxes();
+    ladeAnschluss(); ladePortfreigaben(); ladeV6Client(); loadVpn(); loadVlan(); loadRp(); loadRelays(); loadMailboxes();
   });
 
   // VPN
@@ -290,7 +301,7 @@
         knopf.disabled = false; knopf.textContent = 'Reservieren'; return;
       }
       document.querySelector('.fixed.inset-0')?.remove();
-      ladeAnschluss();
+      ladeAnschluss(); ladeV6Client();
     } catch (e) {
       hinweis.textContent = 'Fehler: ' + e.message; hinweis.className = 'text-xs mt-2 text-red-600';
       knopf.disabled = false; knopf.textContent = 'Reservieren';
@@ -300,7 +311,7 @@
     if (!confirm('Reservierung lösen? Das Gerät bekommt danach wieder eine beliebige Adresse.')) return;
     const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/me/${id}/reservierungen/${rid}`, { method: 'DELETE' });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); return; }
-    ladeAnschluss();
+    ladeAnschluss(); ladeV6Client();
   }
 
   // Gastnetz Rosenweg an der eigenen Dose zu-/abschalten: kommt getaggt
@@ -679,6 +690,100 @@
     const r = await AuthentikAuth.apiFetch('/api/isp/portfreigaben/me/' + id, { method: 'DELETE' });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); }
     ladePortfreigaben();
+  }
+
+  // IPv6-Praefix fuer eigenen Router (/api/isp/ipv6-client/me). Nur Geraete mit
+  // Reservierung am eigenen Anschluss; die Regeln prueft der Server.
+  let v6cDaten = { antraege: [], anschluesse: [] };
+  const V6C_STATUS = {
+    beantragt: ['bg-amber-100 text-amber-800', 'beantragt – wartet auf die Technik'],
+    aktiv: ['bg-green-100 text-green-800', 'aktiv'],
+    abgelehnt: ['bg-red-100 text-red-800', 'abgelehnt'],
+    entzogen: ['bg-gray-200 text-gray-700', 'entzogen'],
+  };
+  async function ladeV6Client() {
+    const box = document.getElementById('v6c-box');
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/ipv6-client/me');
+      if (!r.ok) return;
+      v6cDaten = await r.json();
+    } catch { return; }
+    if (!v6cDaten.anschluesse.length && !v6cDaten.antraege.length) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    const geraete = v6cDaten.anschluesse.some(a => a.geraete.length);
+    document.getElementById('v6c-neu').disabled = !geraete;
+    const hinweis = document.getElementById('v6c-hinweis');
+    hinweis.textContent = geraete ? '' : 'Zuerst unter «Mein Anschluss» eine Adresse für den Router reservieren (MAC des WAN-Anschlusses).';
+    hinweis.classList.toggle('hidden', geraete);
+    const liste = document.getElementById('v6c-liste');
+    if (!v6cDaten.antraege.length) { liste.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Anträge.</p>'; return; }
+    liste.innerHTML = v6cDaten.antraege.map(a => {
+      const [farbe, text] = V6C_STATUS[a.status] || V6C_STATUS.beantragt;
+      const e = a.einrichtung;
+      const details = e ? `<div class="mt-2 text-xs">
+          <p>Dein Präfix: <span class="font-mono font-semibold">${esc(e.praefix)}</span></p>
+          <details class="mt-1"><summary class="cursor-pointer text-indigo-700">Die 16 Netze (/64) daraus</summary>
+            <ul class="font-mono grid sm:grid-cols-2 gap-x-4 mt-1">${e.praefixe64.map(p => `<li>${esc(p)}</li>`).join('')}</ul></details>
+          <ul class="list-disc ml-4 mt-2 text-gray-700 space-y-0.5">${e.hinweise.map(h => `<li>${esc(h)}</li>`).join('')}</ul>
+        </div>` : '';
+      return `<div class="border rounded p-3 bg-gray-50">
+        <div class="flex items-start justify-between flex-wrap gap-2">
+          <div>
+            <span class="text-xs ${farbe} px-2 py-0.5 rounded">${esc(text)}</span>
+            <strong class="ml-2 text-sm">${esc(a.geraet_bezeichnung || a.geraet_mac)}</strong>
+            <span class="ml-2 text-xs text-gray-500">${esc(a.wohnung_bezeichnung || 'Anschluss')} · ${esc(a.geraet_ip || '')} · <span class="font-mono">${esc(a.geraet_mac)}</span></span>
+          </div>
+          ${a.status === 'beantragt' ? `<button onclick="v6cZurueckziehen(${Number(a.id)})" class="text-xs text-red-600 hover:underline">Zurückziehen</button>` : ''}
+        </div>
+        ${a.ablehnung_grund ? `<p class="text-xs text-red-700 mt-1">Ablehnung: ${esc(a.ablehnung_grund)}</p>` : ''}
+        ${details}
+      </div>`;
+    }).join('');
+  }
+  // Auswahl «<anschluss>|<mac>»: nur Geraete mit Reservierung, ohne offenen/aktiven Antrag.
+  function v6cDialog() {
+    document.querySelectorAll('[data-modal="v6c"]').forEach(el => el.remove());
+    const belegt = new Set(v6cDaten.antraege.filter(a => a.status === 'beantragt' || a.status === 'aktiv').map(a => a.subscriber_id + '|' + a.geraet_mac));
+    const optionen = v6cDaten.anschluesse.flatMap(a => a.geraete.map(g => {
+      const wert = `${Number(a.id)}|${g.mac}`;
+      return `<option value="${esc(wert)}"${belegt.has(wert) ? ' disabled' : ''}>${esc(g.bezeichnung || g.ip)} — ${esc(g.ip)} (${esc(a.label || 'Anschluss')})${belegt.has(wert) ? ' – schon beantragt' : ''}</option>`;
+    }));
+    const html = `<div data-modal="v6c" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-1">IPv6-Präfix für eigenen Router beantragen</h2>
+        <p class="text-xs text-gray-500 mb-3">Der Router bekommt ein /60 ab 2a02:16a:1400:f200::/60, statisch an seine WAN-Adresse geroutet. Wähle das Gerät, dessen WAN-Anschluss du reserviert hast.</p>
+        <label class="block text-xs font-medium text-gray-700">Router</label>
+        <select id="v6c-geraet" class="w-full border rounded px-2 py-1 text-sm">${optionen.join('')}</select>
+        <p class="text-[11px] text-gray-500 mt-1">Der Router muss sein WAN per IPv6 (SLAAC) im Hausnetz beziehen, mit fester Adresse (EUI-64, keine Privacy-Adresse).</p>
+        <p id="v6c-fehler" class="text-xs mt-2 text-red-600"></p>
+        <div class="flex justify-end gap-2 mt-3">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button id="v6c-absenden" onclick="v6cSpeichern()" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm">Beantragen</button>
+        </div>
+      </div></div>`;
+    document.body.insertAdjacentHTML('beforeend', html);
+  }
+  async function v6cSpeichern() {
+    const fehler = document.getElementById('v6c-fehler');
+    const wert = document.getElementById('v6c-geraet')?.value || '';
+    const [sid, mac] = wert.split('|');
+    if (!sid || !mac) { fehler.textContent = 'Bitte einen Router wählen.'; return; }
+    const knopf = document.getElementById('v6c-absenden');
+    knopf.disabled = true;
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/ipv6-client/me', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subscriber_id: Number(sid), mac }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { fehler.textContent = d.error || `Fehler (HTTP ${r.status})`; knopf.disabled = false; return; }
+      document.querySelector('[data-modal="v6c"]')?.remove();
+      ladeV6Client();
+    } catch (e) { fehler.textContent = 'Fehler: ' + e.message; knopf.disabled = false; }
+  }
+  async function v6cZurueckziehen(id) {
+    if (!confirm('Antrag zurückziehen?')) return;
+    const r = await AuthentikAuth.apiFetch('/api/isp/ipv6-client/me/' + id, { method: 'DELETE' });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); }
+    ladeV6Client();
   }
 
   // VLAN
