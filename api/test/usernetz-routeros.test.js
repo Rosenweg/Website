@@ -1,0 +1,194 @@
+// node --test api/test/usernetz-routeros.test.js
+// Usernetze auf RouterOS (lib/usernetz-routeros.js) gegen eine Attrappe im
+// Speicher: Listen je Pfad, PUT/PATCH/DELETE wie die REST-API, POST /ping.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { erstelleUsernetzRouteros, plan, unListe, UsernetzRouterosFehler } = require('../lib/usernetz-routeros');
+
+const UPLINK = 'sfp8-GBT-Uplink';
+
+function attrappe({ pingAntwort = false, ohneV6 = false } = {}) {
+  let nr = 100;
+  const z = {
+    '/interface/vlan': [{ '.id': '*u99', name: 'SFP8-RW9-Clients', interface: UPLINK, 'vlan-id': '99', comment: 'rosenweg: VLAN 99' }],
+    '/ip/vrf': [{ '.id': '*0', name: 'main', builtin: 'true', interfaces: 'all' }],
+    '/ip/address': [{ '.id': '*a1', address: '100.64.99.2/24', interface: 'RW9-Clients', comment: 'CRS309 auf VLAN 99' },
+      { '.id': '*a2', address: '100.64.9.126/24', interface: 'SFP8-RK-Clients' }],
+    '/ip/pool': [], '/ip/dhcp-server': [], '/ip/dhcp-server/network': [],
+    '/ip/firewall/mangle': [], '/ip/firewall/nat': [], '/ip/firewall/filter': [],
+    '/ip/route': [{ '.id': '*r1', 'dst-address': '0.0.0.0/0', gateway: '100.64.99.1', 'routing-table': 'main', comment: 'rosenweg: Uplink' }],
+    '/ipv6/address': ohneV6 ? [] : [{ '.id': '*v1', address: '2a02:16a:1400:15::2/64', interface: 'RW9-Clients', dynamic: 'true' },
+      { '.id': '*v2', address: 'fe80::1/64', interface: 'RW9-Clients' }],
+    '/ipv6/route': ohneV6 ? [] : [{ '.id': '*w1', 'dst-address': '::/0', gateway: 'fe80::aa%RW9-Clients', 'routing-table': 'main', active: 'true', dynamic: 'true' }],
+    '/ipv6/firewall/filter': [],
+  };
+  const log = [];
+  async function anfrage(methode, pfad, body) {
+    log.push({ methode, pfad, body });
+    if (pfad === '/ping') return [{ sent: '2', received: pingAntwort ? '2' : '0' }];
+    const basis = Object.keys(z).sort((a, b) => b.length - a.length).find(k => pfad === k || pfad.startsWith(k + '/'));
+    if (!basis) throw new Error(`no such command ${pfad}`);
+    const liste = z[basis];
+    const idTeil = pfad.length > basis.length ? decodeURIComponent(pfad.slice(basis.length + 1)) : null;
+    if (methode === 'GET') return liste.map(e => ({ ...e }));
+    if (methode === 'PUT') {
+      const { 'place-before': vor, ...rest } = body;
+      const e = { '.id': `*${nr++}`, ...Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, String(v)])) };
+      if (basis === '/ip/vrf' && liste.some(x => x.name === e.name)) throw new Error('vrf exists');
+      const i = vor ? liste.findIndex(x => x['.id'] === vor) : -1;
+      if (i >= 0) liste.splice(i, 0, e); else liste.push(e);
+      return e;
+    }
+    const i = liste.findIndex(x => x['.id'] === idTeil);
+    if (i < 0) throw new Error(`no such item ${idTeil}`);
+    if (methode === 'PATCH') { Object.assign(liste[i], Object.fromEntries(Object.entries(body).map(([k, v]) => [k, String(v)]))); return liste[i]; }
+    if (methode === 'DELETE') { liste.splice(i, 1); return null; }
+    throw new Error(methode);
+  }
+  return { z, log, anfrage };
+}
+
+const UN901 = { vlan: 901, gateway: '192.168.99.1', mask: 29, dhcp_from: '192.168.99.2', dhcp_to: '192.168.99.6',
+  einheit: 9, ausgang: '100.64.99.90', client_vlan: 99, prefix6: '2a02:16a:1400:f090::/64', uplink: UPLINK };
+const nurUnsere = (z, c) => Object.fromEntries(Object.entries(z).map(([p, l]) => [p, l.filter(e => e.comment === c).length]).filter(([, n]) => n));
+
+test('plan: Netz, Namen, IPv6-Gateway', () => {
+  const p = plan(UN901);
+  assert.equal(p.netz, '192.168.99.0/29');
+  assert.equal(p.iface, 'un-901');
+  assert.equal(p.vrf, 'e9');
+  assert.equal(p.hausGw, '100.64.99.1');
+  assert.equal(p.gw6, '2a02:16a:1400:f090::1');
+  assert.throws(() => plan({ ...UN901, ausgang: '100.64.19.90' }), UsernetzRouterosFehler);
+  assert.throws(() => plan({ ...UN901, vlan: 'x' }), UsernetzRouterosFehler);
+  assert.throws(() => plan({ ...UN901, gateway: '192.168.99.1; rm' }), UsernetzRouterosFehler);
+});
+
+test('unListe liest geteilte DHCP-Netz-Kommentare', () => {
+  assert.deepEqual(unListe('rosenweg: un-901,un-905'), ['un-901', 'un-905']);
+  assert.equal(unListe('handarbeit'), null);
+});
+
+test('einrichten legt alles an, VLAN erst am Ende ein', async () => {
+  const a = attrappe();
+  const r = await erstelleUsernetzRouteros(a).einrichten(UN901);
+  assert.equal(r.ok, true);
+  assert.equal(r.haus_interface, 'RW9-Clients');
+  assert.equal(r.nexthop6, '2a02:16a:1400:15::2');
+  const vl = a.z['/interface/vlan'].find(e => e.name === 'un-901');
+  assert.equal(vl.interface, UPLINK); assert.equal(vl['vlan-id'], '901'); assert.equal(vl.disabled, 'false');
+  // eingeschaltet wird als Letztes
+  const schreib = a.log.filter(l => l.methode !== 'GET' && l.pfad !== '/ping');
+  assert.equal(schreib.at(-1).methode, 'PATCH'); assert.deepEqual(schreib.at(-1).body, { disabled: 'false' });
+  assert.equal(a.z['/ip/vrf'].find(e => e.name === 'e9').interfaces, 'un-901');
+  assert.ok(a.z['/ip/address'].some(e => e.address === '100.64.99.90/24' && e.interface === 'RW9-Clients' && e.comment === 'rosenweg: e9'));
+  assert.ok(a.z['/ip/address'].some(e => e.address === '192.168.99.1/29' && e.interface === 'un-901'));
+  assert.equal(a.z['/ip/pool'][0].ranges, '192.168.99.2-192.168.99.6');
+  assert.equal(a.z['/ip/dhcp-server/network'][0].address, '192.168.99.0/29');
+  assert.equal(a.z['/ip/dhcp-server/network'][0]['dns-server'], '100.64.99.1');
+  assert.ok(a.z['/ip/route'].some(e => e['routing-table'] === 'e9' && e.gateway === '100.64.99.1@main'));
+  const nat = a.z['/ip/firewall/nat'][0];
+  assert.equal(nat['connection-mark'], 'e9'); assert.equal(nat['to-addresses'], '100.64.99.90');
+  assert.ok(a.z['/ip/firewall/mangle'].some(e => e.action === 'mark-connection' && e['in-interface'] === 'un-901'));
+  assert.ok(a.z['/ip/firewall/mangle'].some(e => e.action === 'mark-routing' && e['in-interface'] === 'RW9-Clients' && e['connection-mark'] === 'e9'));
+  // Router selbst nur DHCP + ICMP, dann drop
+  const inp = a.z['/ip/firewall/filter'].filter(e => e.chain === 'input');
+  assert.deepEqual(inp.map(e => e.action), ['accept', 'accept', 'drop']);
+  // IPv6: Quellpruefung zuerst, rein nur established
+  const f6 = a.z['/ipv6/firewall/filter'];
+  assert.equal(f6[0]['src-address'], '!2a02:16a:1400:f090::/64');
+  assert.ok(f6.some(e => e.action === 'drop' && e['out-interface'] === 'un-901' && !e['connection-state']));
+  assert.ok(a.z['/ipv6/address'].some(e => e.address === '2a02:16a:1400:f090::1/64' && e.advertise === 'yes'));
+  assert.ok(a.z['/ipv6/route'].some(e => e['dst-address'] === '::/0' && e['routing-table'] === 'e9' && e.gateway === 'fe80::aa%RW9-Clients@main'));
+  assert.ok(a.z['/ipv6/route'].some(e => e['dst-address'] === '2a02:16a:1400:f090::/64' && e.gateway === 'un-901@e9'));
+});
+
+test('einrichten ist idempotent', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten(UN901);
+  const vorher = JSON.stringify(a.z);
+  a.log.length = 0;
+  const r = await u.einrichten(UN901);
+  assert.deepEqual(r.schritte, []);
+  assert.equal(JSON.stringify(a.z), vorher);
+  assert.equal(a.log.filter(l => l.methode !== 'GET').length, 0); // kein Ping, .n0 ist schon unser
+});
+
+test('geänderter DHCP-Bereich wird nachgeführt', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten(UN901);
+  const r = await u.einrichten({ ...UN901, dhcp_to: '192.168.99.5' });
+  assert.deepEqual(r.schritte, ['geändert /ip/pool rosenweg: un-901']);
+  assert.equal(a.z['/ip/pool'][0].ranges, '192.168.99.2-192.168.99.5');
+});
+
+test('.n0 antwortet noch (CT 509): nichts anlegen', async () => {
+  const a = attrappe({ pingAntwort: true });
+  await assert.rejects(erstelleUsernetzRouteros(a).einrichten(UN901), /antwortet schon/);
+  assert.equal(a.log.filter(l => ['PUT', 'PATCH', 'DELETE'].includes(l.methode)).length, 0);
+});
+
+test('fremdes VLAN-Interface: nichts anlegen', async () => {
+  const a = attrappe();
+  a.z['/interface/vlan'].push({ '.id': '*x', name: 'test901', interface: UPLINK, 'vlan-id': '901' });
+  await assert.rejects(erstelleUsernetzRouteros(a).einrichten(UN901), /fremdes Interface/);
+});
+
+test('ohne IPv6-Default-Route: Fehler, wenn prefix6 verlangt', async () => {
+  const a = attrappe({ ohneV6: true });
+  await assert.rejects(erstelleUsernetzRouteros(a).einrichten(UN901), /IPv6-Default-Route/);
+  const b = attrappe({ ohneV6: true });
+  const r = await erstelleUsernetzRouteros(b).einrichten({ ...UN901, prefix6: null });
+  assert.equal(r.ok, true); assert.equal(r.nexthop6, null);
+});
+
+test('zwei Einheiten mit gleichem Netz teilen das DHCP-Netz', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten({ ...UN901, prefix6: null });
+  await u.einrichten({ ...UN901, vlan: 902, einheit: 3, ausgang: '100.64.99.30', prefix6: null });
+  assert.equal(a.z['/ip/dhcp-server/network'].length, 1);
+  assert.equal(a.z['/ip/dhcp-server/network'][0].comment, 'rosenweg: un-901,un-902');
+  assert.equal(a.z['/ip/vrf'].length, 3);
+  // anderes Gateway im gleichen Netz: abgelehnt
+  await assert.rejects(u.einrichten({ ...UN901, vlan: 903, einheit: 4, ausgang: '100.64.99.40', gateway: '192.168.99.6', dhcp_from: '192.168.99.1', dhcp_to: '192.168.99.5', prefix6: null }), /dasselbe Gateway/);
+});
+
+test('zweites Usernetz derselben Einheit: VRF wird ergänzt, Abbau lässt Einheit stehen', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten(UN901);
+  await u.einrichten({ ...UN901, vlan: 904, gateway: '192.168.98.1', dhcp_from: '192.168.98.2', dhcp_to: '192.168.98.6', prefix6: '2a02:16a:1400:f091::/64' });
+  assert.equal(a.z['/ip/vrf'].find(e => e.name === 'e9').interfaces, 'un-901,un-904');
+  await u.abbauen(901);
+  assert.equal(a.z['/ip/vrf'].find(e => e.name === 'e9').interfaces, 'un-904');
+  assert.deepEqual(nurUnsere(a.z, 'rosenweg: un-901'), {});
+  assert.ok(a.z['/ip/address'].some(e => e.comment === 'rosenweg: e9'));
+  await u.abbauen(904);
+  assert.deepEqual(nurUnsere(a.z, 'rosenweg: e9'), {});
+  assert.deepEqual(nurUnsere(a.z, 'rosenweg: un-904'), {});
+  assert.equal(a.z['/ip/vrf'].length, 1);
+  // Fremdes bleibt
+  assert.ok(a.z['/ip/route'].some(e => e.comment === 'rosenweg: Uplink'));
+  assert.ok(a.z['/interface/vlan'].some(e => e.name === 'SFP8-RW9-Clients'));
+});
+
+test('abbauen: geteiltes DHCP-Netz bleibt für die andere Einheit', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten({ ...UN901, prefix6: null });
+  await u.einrichten({ ...UN901, vlan: 902, einheit: 3, ausgang: '100.64.99.30', prefix6: null });
+  await u.abbauen(901);
+  assert.equal(a.z['/ip/dhcp-server/network'][0].comment, 'rosenweg: un-902');
+  await u.abbauen(902);
+  assert.equal(a.z['/ip/dhcp-server/network'].length, 0);
+});
+
+test('zustand listet eingerichtete Usernetze', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten(UN901);
+  assert.deepEqual(await u.zustand(), [{ vlan: 901, interface: 'un-901', aktiv: true, laeuft: false, vrf: 'e9' }]);
+});

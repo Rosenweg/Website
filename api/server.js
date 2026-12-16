@@ -49,6 +49,7 @@ const pmgRelaySync = require('./lib/pmg-relay-sync');
 const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
 const usernetzVrf = require('./lib/usernetz-vrf');
+const usernetzRouterosLib = require('./lib/usernetz-routeros');
 const usernetzV6 = require('./lib/usernetz-ipv6');
 const clientRouterV6 = require('./lib/client-router-ipv6');
 const portfreigaben = require('./lib/portfreigaben');
@@ -24767,9 +24768,15 @@ async function nocUnifiHandler(req, res) {
     // einzelner Eintrag damit das UI granular anzeigen kann welcher down ist.
     try {
       const rr = await pool.query(
-        "SELECT id, lxc_id, client_vlan_id, bezeichnung FROM isp_client_vlan_routers WHERE active = true ORDER BY client_vlan_id");
+        "SELECT id, lxc_id, art, routeros_switch, client_vlan_id, bezeichnung FROM isp_client_vlan_routers WHERE active = true ORDER BY client_vlan_id");
       const token = routerApiToken();
       out.routers = await Promise.all(rr.rows.map(async r => {
+        const labelRos = ((r.bezeichnung || '').match(/^(R[KW]\d*)/) || [])[1] || r.routeros_switch;
+        if (istRouterosRouter(r)) {
+          let ok = false;
+          try { ok = !!(await routerosLib.anfrage(r.routeros_switch, 'GET', '/system/resource')); } catch {}
+          return { lxc_id: null, routeros_switch: r.routeros_switch, client_vlan: r.client_vlan_id, label: labelRos, ok };
+        }
         const ip = routerLxcMgmtIp(r.lxc_id);
         let ok = false;
         try {
@@ -27012,7 +27019,7 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
     const r = admin
       ? await pool.query(`SELECT v.*, w.bezeichnung AS wohnung_bezeichnung, w.stweg,
                                   cr.client_vlan_id AS router_client_vlan_id, cr.bezeichnung AS router_bezeichnung,
-                                  cr.lxc_id AS router_lxc_id
+                                  cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch
                            FROM isp_vlan_requests v
                            LEFT JOIN wohnungen w ON w.id = v.wohnung_id
                            LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
@@ -27274,15 +27281,10 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     let artWechsel = null;
     if (admin && v.kind === 'subnet' && b.kind === 'vlan' && v.assigned_router_id
         && ['approved', 'deployed'].includes(v.status)) {
-      const rr = await pool.query('SELECT lxc_id, client_vlan_id, bezeichnung FROM isp_client_vlan_routers WHERE id = $1', [v.assigned_router_id]);
+      const rr = await pool.query('SELECT lxc_id, art, routeros_switch, client_vlan_id, bezeichnung FROM isp_client_vlan_routers WHERE id = $1', [v.assigned_router_id]);
       const router = rr.rows[0] || null;
       artWechsel = { steps: [], errors: [] };
-      if (router && v.vlan_id) {
-        try { artWechsel.steps.push({ step: 'router_lxc', ok: true, detail: await routerApiCall(router.lxc_id, 'DELETE', `/vlans/${v.vlan_id}`) }); }
-        catch (e) { artWechsel.errors.push({ step: 'router_lxc', error: e.message }); }
-        try { artWechsel.steps.push({ step: 'pve_trunks', ok: true, detail: await pveRemoveTrunkFromRouter(router, v.vlan_id) }); }
-        catch (e) { artWechsel.errors.push({ step: 'pve_trunks', error: e.message }); }
-      }
+      if (router && v.vlan_id) await routerVlanEntfernen(router, v.vlan_id, artWechsel);
       if (artWechsel.errors.length) {
         return res.status(502).json({ error: 'Router konnte nicht aufgeräumt werden — Art nicht geändert', art_wechsel: artWechsel });
       }
@@ -27384,7 +27386,7 @@ app.delete('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const ex = await pool.query(`
-      SELECT v.*, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id,
+      SELECT v.*, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch,
              cr.bezeichnung AS router_bezeichnung
         FROM isp_vlan_requests v
         LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
@@ -27414,7 +27416,7 @@ app.delete('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     const wasProvisioned = (v.status === 'approved' || v.status === 'deployed') && (v.unifi_network_id || v.vlan_id);
     if (wasProvisioned) {
       const router = v.assigned_router_id ? {
-        lxc_id: v.router_lxc_id, client_vlan_id: v.router_client_vlan_id, bezeichnung: v.router_bezeichnung,
+        lxc_id: v.router_lxc_id, art: v.router_art || 'lxc', routeros_switch: v.router_routeros_switch, client_vlan_id: v.router_client_vlan_id, bezeichnung: v.router_bezeichnung,
       } : null;
       try {
         deprovisioning = await runDeprovisioning(v, router);
@@ -27703,6 +27705,65 @@ async function routerApiCall(lxcId, method, path, body) {
   return json;
 }
 
+// ---- Usernetz-Router auf RouterOS (art = 'routeros', lib/usernetz-routeros.js) ----
+// Statt Router-CT + router-api richtet die Kern-API die Usernetze direkt auf
+// einem MikroTik ein (z. B. CRS309 r9-wohnungen fuer Haus 9, Konzept
+// docs/usernetze-r9-crs309.md). Schreibende Ablaeufe je Geraet nacheinander.
+function istRouterosRouter(router) { return !!router && router.art === 'routeros'; }
+function routerAnzeige(router) {
+  if (!router) return '—';
+  return istRouterosRouter(router) ? `RouterOS ${router.routeros_switch}` : `CT ${router.lxc_id}`;
+}
+const usernetzRouterosKetten = new Map();
+function usernetzRouterosSeriell(name, fn) {
+  const vorher = usernetzRouterosKetten.get(name) || Promise.resolve();
+  const lauf = vorher.catch(() => {}).then(fn);
+  const ende = lauf.catch(() => {});
+  usernetzRouterosKetten.set(name, ende);
+  ende.then(() => { if (usernetzRouterosKetten.get(name) === ende) usernetzRouterosKetten.delete(name); });
+  return lauf;
+}
+function usernetzRouteros(router) {
+  const name = router && router.routeros_switch;
+  const sw = name && routerosLib.konfig().find(x => x.name === name);
+  if (!sw) throw new Error(`RouterOS-Router "${name || ''}" ist nicht in ROUTEROS_SWITCHES konfiguriert`);
+  const u = usernetzRouterosLib.erstelleUsernetzRouteros({ anfrage: (m, pfad, body) => routerosLib.anfrage(name, m, pfad, body) });
+  return {
+    uplink: sw.uplink,
+    einrichten: p => usernetzRouterosSeriell(name, () => u.einrichten({ ...p, uplink: sw.uplink })),
+    abbauen: vlan => usernetzRouterosSeriell(name, () => u.abbauen(vlan)),
+    zustand: () => u.zustand(),
+  };
+}
+// Usernetz vom Router nehmen (CT: router-api + Trunk; RouterOS: alle Eintraege).
+async function routerVlanEntfernen(router, vlan, ergebnis) {
+  if (istRouterosRouter(router)) {
+    try { ergebnis.steps.push({ step: 'router_routeros', ok: true, switch: router.routeros_switch, detail: await usernetzRouteros(router).abbauen(vlan) }); }
+    catch (e) { ergebnis.errors.push({ step: 'router_routeros', error: e.message }); }
+    return;
+  }
+  try { ergebnis.steps.push({ step: 'router_lxc', ok: true, lxc_id: router.lxc_id, detail: await routerApiCall(router.lxc_id, 'DELETE', `/vlans/${vlan}`) }); }
+  catch (e) { ergebnis.errors.push({ step: 'router_lxc', error: e.message }); }
+  try { ergebnis.steps.push({ step: 'pve_trunks', ok: true, detail: await pveRemoveTrunkFromRouter(router, vlan) }); }
+  catch (e) { ergebnis.errors.push({ step: 'pve_trunks', error: e.message }); }
+}
+// Einrichten auf RouterOS: nur mit Einheit (VRF), IPv6 Pflicht wie im CT.
+async function routerosProvisionUsernetz(v, router, v6) {
+  if (!v6 || !v6.prefix6) throw new Error('IPv6-Präfix fehlt');
+  const einheit = usernetzVrf.usernetzEinheit({ haus: v.wohnung_haus, einheit_nr: v.wohnung_einheit_nr }, router.client_vlan_id);
+  if (!einheit) throw new Error(`RouterOS-Router braucht die Einheit der Wohnung (haus/einheit_nr im Hausnetz VLAN ${router.client_vlan_id})`);
+  const cidr = parseCidr(v.subnet_v4);
+  if (!cidr) throw new Error('subnet_v4 ungueltig');
+  const r = await usernetzRouteros(router).einrichten({
+    vlan: Number(v.vlan_id), gateway: v.dhcp_gateway, mask: cidr.mask,
+    dhcp_from: v.dhcp_range_from, dhcp_to: v.dhcp_range_to,
+    einheit: einheit.einheit, ausgang: einheit.ausgang, client_vlan: router.client_vlan_id, prefix6: v6.prefix6,
+  });
+  const udmRoute = await udmUsernetzRoute(router, v6.praefix60, r.nexthop6);
+  return { node: router.routeros_switch, lxc_id: null, user_vlan: Number(v.vlan_id), einheit: einheit.einheit,
+    prefix6: v6.prefix6, udm_route: udmRoute, routeros: r };
+}
+
 // PPSK für eine bestimmte networkconf_id wieder aus der Rosenweg-WLAN raus.
 async function unifiRemovePpskForNetwork(networkconf_id) {
   return mitWlanconfSperre(async () => {
@@ -27768,24 +27829,8 @@ async function runDeprovisioning(v, router) {
   const result = { steps: [], errors: [] };
   try { await antragNetzIdAktuell(v); }
   catch (err) { result.errors.push({ step: 'unifi_network_id', error: err.message }); }
-  // 1) Router-LXC-API: DELETE /vlans/<id>
-  if (router && v.vlan_id) {
-    try {
-      const r = await routerApiCall(router.lxc_id, 'DELETE', `/vlans/${v.vlan_id}`);
-      result.steps.push({ step: 'router_lxc', ok: true, lxc_id: router.lxc_id, detail: r });
-    } catch (err) {
-      result.errors.push({ step: 'router_lxc', error: err.message });
-    }
-  }
-  // 2) Trunks im pct.conf raus
-  if (router && v.vlan_id) {
-    try {
-      const r = await pveRemoveTrunkFromRouter(router, v.vlan_id);
-      result.steps.push({ step: 'pve_trunks', ok: true, detail: r });
-    } catch (err) {
-      result.errors.push({ step: 'pve_trunks', error: err.message });
-    }
-  }
+  // 1+2) Usernetz vom Router: CT (router-api + Trunk) oder RouterOS
+  if (router && v.vlan_id) await routerVlanEntfernen(router, v.vlan_id, result);
   // 3) PPSK raus
   if (v.unifi_network_id) {
     try {
@@ -27811,6 +27856,7 @@ async function runDeprovisioning(v, router) {
 // Setzt voraus dass net0.trunks die User-VLAN-ID enthaelt — sonst kommt der
 // Tag nicht durch eth0. Trunks-Update via PVE-API (hot-apply via PUT /config).
 async function pveProvisionRouterLxc(v, router, v6) {
+  if (istRouterosRouter(router)) return routerosProvisionUsernetz(v, router, v6);
   if (!v6 || !v6.prefix6) throw new Error('IPv6-Präfix fehlt');
   // IPv6 zuerst (nichts halb anlegen): globale eth0-Adresse des CT aus /health,
   // dann die statische Route /60 -> CT auf der UDM. Erst danach Trunk und VLAN.
@@ -27902,7 +27948,7 @@ async function usernetzV6Vorbereiten(v, router) {
     const h = usernetzV6.hausAusClientVlan(router.client_vlan_id);
     await ipv6PraefixEintragen({
       praefix: praefix60, zweck: 'usernetz-router', router_id: router.id, von: 'provisioning',
-      bemerkung: `Usernetz-Router CT ${router.lxc_id}${h === 0 ? ' (RK)' : h ? ` (Haus ${h})` : ''}`,
+      bemerkung: `Usernetz-Router ${routerAnzeige(router)}${h === 0 ? ' (RK)' : h ? ` (Haus ${h})` : ''}`,
     });
   }
   // bestehendes /64 behalten, wenn es im /60 des Routers liegt
@@ -27952,7 +27998,7 @@ const PF_SELECT = `SELECT p.id, p.subscriber_id, p.vlan_request_id, p.haus, HOST
     p.quell_haeuser, p.hinweis, p.status, p.fehler, p.ablehnung_grund, p.erstellt_von, p.bewilligt_von, p.bewilligt_am, p.created_at, p.updated_at,
     COALESCE(ws.id, wv.id) AS wohnung_id, COALESCE(ws.bezeichnung, wv.bezeichnung) AS wohnung_bezeichnung,
     wv.haus AS v_haus, wv.einheit_nr AS v_einheit_nr, v.vlan_id, v.gewuenschter_name AS usernetz_name,
-    v.antragsteller_email, v.mitnutzer_emails, cr.lxc_id AS router_lxc_id, cr.client_vlan_id AS router_client_vlan_id
+    v.antragsteller_email, v.mitnutzer_emails, cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch, cr.client_vlan_id AS router_client_vlan_id
   FROM isp_portfreigaben p
   LEFT JOIN isp_subscribers s ON s.id = p.subscriber_id
   LEFT JOIN wohnungen ws ON ws.id = s.wohnung_id
@@ -27973,7 +28019,7 @@ function pfNormal(z) {
     ziel_port: Number(z.ziel_port), protokoll: z.protokoll, umfang: z.umfang,
     quell_haeuser: portfreigaben.quellHaeuserNormal(z.quell_haeuser),
     oeffentlicher_port: z.oeffentlicher_port ? Number(z.oeffentlicher_port) : null,
-    ausgang, vlan: z.vlan_id ? Number(z.vlan_id) : null, lxc_id: z.router_lxc_id ? Number(z.router_lxc_id) : null, status: z.status,
+    ausgang, vlan: z.vlan_id ? Number(z.vlan_id) : null, lxc_id: z.router_lxc_id ? Number(z.router_lxc_id) : null, router_art: z.router_art || null, status: z.status,
   };
 }
 function pfAntwort(z) {
@@ -28038,6 +28084,8 @@ async function pfPraefix64Von() {
 // ganze GBT oeffnen. nurWennAnders: nur setzen, wenn der CT etwas anderes hat
 // (stuendlicher Abgleich). Danach den IPv6-Hinweis der Freigaben nachfuehren.
 async function pfRouterSetzen(f, liste, { nurWennAnders = false, praefix64Von } = {}) {
+  // RouterOS-Router (CRS309): Portfreigaben dort noch nicht umgesetzt, fail-closed
+  if (f.router_art === 'routeros') throw new Error('Portfreigaben auf RouterOS-Routern (CRS309) sind noch nicht umgesetzt');
   const p64 = praefix64Von !== undefined ? praefix64Von : await pfPraefix64Von();
   const soll = portfreigaben.routerSoll(liste, p64 || undefined);
   const pfad = `/vlans/${Number(f.vlan)}/portfreigaben`;
@@ -28545,7 +28593,7 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Admin' });
     const id = parseInt(req.params.id, 10);
     const ex = await pool.query(`
-      SELECT v.*, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id,
+      SELECT v.*, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch,
              cr.bezeichnung AS router_bezeichnung, cr.mgmt_ip AS router_mgmt_ip, cr.ipv6_praefix AS router_ipv6_praefix,
              w.haus AS wohnung_haus, w.einheit_nr AS wohnung_einheit_nr
         FROM isp_vlan_requests v
@@ -28555,7 +28603,7 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
     if (ex.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const v = ex.rows[0];
     const router = v.assigned_router_id ? {
-      lxc_id: v.router_lxc_id,
+      lxc_id: v.router_lxc_id, art: v.router_art || 'lxc', routeros_switch: v.router_routeros_switch,
       client_vlan_id: v.router_client_vlan_id,
       bezeichnung: v.router_bezeichnung,
       mgmt_ip: v.router_mgmt_ip,
@@ -28568,7 +28616,7 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
     if (v.kind === 'subnet' && !v.dhcp_range_to) issues.push('dhcp_range_to fehlt');
     if (v.kind === 'subnet' && !v.dhcp_gateway) issues.push('dhcp_gateway fehlt');
     if (v.kind === 'subnet' && !v.assigned_router_id) issues.push('assigned_router_id fehlt (Tab "Router zuweisen")');
-    const script = (v.kind === 'subnet' && router) ? buildRouterLxcProvisionScript(v, router) : null;
+    const script = (v.kind === 'subnet' && router && !istRouterosRouter(router)) ? buildRouterLxcProvisionScript(v, router) : null;
     res.json({
       request: v,
       router,
@@ -28583,7 +28631,7 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
 // Provisioning-Kern, wiederverwendbar von POST /provision und vom PUT auto-deploy.
 async function runProvisioning(id) {
   const ex = await pool.query(`
-    SELECT v.*, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id,
+    SELECT v.*, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch,
            cr.bezeichnung AS router_bezeichnung, cr.ipv6_praefix AS router_ipv6_praefix,
            w.haus AS wohnung_haus, w.einheit_nr AS wohnung_einheit_nr
       FROM isp_vlan_requests v
@@ -28597,7 +28645,7 @@ async function runProvisioning(id) {
   }
   if (!v.vlan_id) throw new Error('vlan_id fehlt');
   const router = v.assigned_router_id ? {
-    id: v.assigned_router_id, lxc_id: v.router_lxc_id, client_vlan_id: v.router_client_vlan_id,
+    id: v.assigned_router_id, lxc_id: v.router_lxc_id, art: v.router_art || 'lxc', routeros_switch: v.router_routeros_switch, client_vlan_id: v.router_client_vlan_id,
     bezeichnung: v.router_bezeichnung, ipv6_praefix: v.router_ipv6_praefix,
   } : null;
   const result = { steps: [], errors: [] };
@@ -28665,14 +28713,14 @@ async function runProvisioning(id) {
     try {
       if (!v6) throw new Error('ohne IPv6-Präfix nicht provisioniert (IPv6 Pflicht)');
       const rlxc = await pveProvisionRouterLxc(v, router, v6);
-      result.steps.push({ step: 'router_lxc', ok: true, node: rlxc.node, lxc_id: rlxc.lxc_id, einheit: rlxc.einheit, prefix6: rlxc.prefix6 });
+      result.steps.push({ step: istRouterosRouter(router) ? 'router_routeros' : 'router_lxc', ok: true, node: rlxc.node, lxc_id: rlxc.lxc_id, einheit: rlxc.einheit, prefix6: rlxc.prefix6 });
       if (rlxc.udm_route) result.steps.push({ step: 'udm_route_v6', ok: true, ...rlxc.udm_route });
     } catch (err) {
-      result.errors.push({ step: 'router_lxc', error: err.message });
-      // Fallback-Script für manuelle Ausführung
-      script = buildRouterLxcProvisionScript(v, router);
+      result.errors.push({ step: istRouterosRouter(router) ? 'router_routeros' : 'router_lxc', error: err.message });
+      // Fallback-Script für manuelle Ausführung (nur Router-CT)
+      if (!istRouterosRouter(router)) script = buildRouterLxcProvisionScript(v, router);
     }
-  } else if (v.kind === 'subnet' && router) {
+  } else if (v.kind === 'subnet' && router && !istRouterosRouter(router)) {
     script = buildRouterLxcProvisionScript(v, router);
   }
 
@@ -28717,7 +28765,7 @@ app.get('/api/isp/ipv6-praefixe', authMiddleware, async (req, res) => {
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Admin' });
     const r = await pool.query(`
       SELECT p.id, p.praefix::text AS praefix, p.zweck, p.router_id, p.subscriber_id, p.bemerkung,
-             p.erstellt_am, p.erstellt_von, cr.lxc_id AS router_lxc_id, cr.bezeichnung AS router_bezeichnung,
+             p.erstellt_am, p.erstellt_von, cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch, cr.bezeichnung AS router_bezeichnung,
              cr.client_vlan_id AS router_client_vlan_id, p.geraet_mac, HOST(p.next_hop) AS next_hop,
              w.bezeichnung AS wohnung_bezeichnung,
              (SELECT COUNT(*)::int FROM isp_vlan_requests v WHERE v.subnet_v6 IS NOT NULL AND v.subnet_v6 <<= p.praefix
@@ -29109,7 +29157,17 @@ app.get('/api/isp/client-vlan-routers', authMiddleware, async (req, res) => {
       }
     } catch (err) { pveError = err.message; }
 
-    const rows = r.rows.map(row => ({
+    // RouterOS-Router: erreichbar? (eigene Usernetze aus den Kommentaren)
+    const ros = {};
+    await Promise.all(r.rows.filter(istRouterosRouter).map(async row => {
+      try { ros[row.id] = { status: 'running', usernetze: await usernetzRouteros(row).zustand() }; }
+      catch (e) { ros[row.id] = { status: 'unreachable', fehler: e.message }; }
+    }));
+    const rows = r.rows.map(row => istRouterosRouter(row) ? {
+      ...row,
+      live_node: row.routeros_switch, live_status: ros[row.id]?.status || null, live_name: row.routeros_switch,
+      live_usernetze: ros[row.id]?.usernetze || null, live_fehler: ros[row.id]?.fehler || null,
+    } : ({
       ...row,
       live_node: live[row.lxc_id]?.node || null,
       live_status: live[row.lxc_id]?.status || (Object.keys(live).length > 0 ? 'missing' : null),
@@ -29123,21 +29181,24 @@ app.post('/api/isp/client-vlan-routers', authMiddleware, async (req, res) => {
   try {
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Admin' });
     const b = req.body || {};
-    if (b.client_vlan_id == null || !b.lxc_id) {
-      return res.status(400).json({ error: 'client_vlan_id und lxc_id sind Pflicht' });
+    const art = b.art === 'routeros' ? 'routeros' : 'lxc';
+    if (b.client_vlan_id == null || (art === 'lxc' && !b.lxc_id) || (art === 'routeros' && !b.routeros_switch)) {
+      return res.status(400).json({ error: art === 'lxc' ? 'client_vlan_id und lxc_id sind Pflicht' : 'client_vlan_id und routeros_switch sind Pflicht' });
     }
     const cvi = parseInt(b.client_vlan_id, 10);
-    const lxc = parseInt(b.lxc_id, 10);
+    const lxc = art === 'lxc' ? parseInt(b.lxc_id, 10) : null;
     if (!Number.isInteger(cvi) || cvi < 1 || cvi > 4094) return res.status(400).json({ error: 'client_vlan_id muss 1-4094 sein' });
-    if (!Number.isInteger(lxc) || lxc < 100 || lxc > 99999) return res.status(400).json({ error: 'lxc_id muss eine valide CT-ID sein' });
+    if (art === 'lxc' && (!Number.isInteger(lxc) || lxc < 100 || lxc > 99999)) return res.status(400).json({ error: 'lxc_id muss eine valide CT-ID sein' });
+    if (art === 'routeros' && !routerosLib.istRouterosSwitch(String(b.routeros_switch))) return res.status(400).json({ error: `RouterOS-Gerät "${b.routeros_switch}" ist nicht in ROUTEROS_SWITCHES` });
     const pool_default = b.user_vlan_subnet_pool || `192.168.${cvi}.0/24`;
     const r = await pool.query(
       `INSERT INTO isp_client_vlan_routers
-         (client_vlan_id, bezeichnung, lxc_id, pve_host, mgmt_ip, upstream_gateway, active, notizen, user_vlan_subnet_pool)
-       VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,true),$8,$9)
+         (client_vlan_id, bezeichnung, lxc_id, pve_host, mgmt_ip, upstream_gateway, active, notizen, user_vlan_subnet_pool, art, routeros_switch)
+       VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,true),$8,$9,$10,$11)
        RETURNING *`,
       [cvi, b.bezeichnung || null, lxc, b.pve_host || null,
-       b.mgmt_ip || null, b.upstream_gateway || null, b.active, b.notizen || null, pool_default],
+       b.mgmt_ip || null, b.upstream_gateway || null, b.active, b.notizen || null, pool_default,
+       art, art === 'routeros' ? String(b.routeros_switch) : null],
     );
     res.json(r.rows[0]);
   } catch (err) {
@@ -29153,7 +29214,21 @@ app.put('/api/isp/client-vlan-routers/:id', authMiddleware, async (req, res) => 
     const ex = await pool.query('SELECT * FROM isp_client_vlan_routers WHERE id = $1', [id]);
     if (ex.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const b = req.body || {};
-    const allowed = ['client_vlan_id','bezeichnung','lxc_id','pve_host','mgmt_ip','upstream_gateway','active','notizen','user_vlan_subnet_pool','ipv6_praefix'];
+    const allowed = ['client_vlan_id','bezeichnung','lxc_id','pve_host','mgmt_ip','upstream_gateway','active','notizen','user_vlan_subnet_pool','ipv6_praefix','art','routeros_switch'];
+    // Router-Art/Geraet wechseln nur ohne ausgerollte Usernetze: sonst laege
+    // die .n0 einer Einheit auf beiden Geraeten (Umzug ist ein eigener Ablauf).
+    const artNeu = b.art !== undefined ? b.art : ex.rows[0].art;
+    if (b.art !== undefined && !['lxc', 'routeros'].includes(b.art)) return res.status(400).json({ error: 'art muss lxc oder routeros sein' });
+    if (artNeu === 'routeros' && b.routeros_switch !== undefined && b.routeros_switch !== '' && !routerosLib.istRouterosSwitch(String(b.routeros_switch))) {
+      return res.status(400).json({ error: `RouterOS-Gerät "${b.routeros_switch}" ist nicht in ROUTEROS_SWITCHES` });
+    }
+    const geraetWechsel = (b.art !== undefined && b.art !== ex.rows[0].art)
+      || (b.routeros_switch !== undefined && (b.routeros_switch || null) !== ex.rows[0].routeros_switch)
+      || (b.lxc_id !== undefined && String(b.lxc_id || '') !== String(ex.rows[0].lxc_id || ''));
+    if (geraetWechsel) {
+      const belegt = await pool.query("SELECT COUNT(*)::int AS n FROM isp_vlan_requests WHERE assigned_router_id = $1 AND status IN ('approved','deployed')", [id]);
+      if (belegt.rows[0].n > 0) return res.status(409).json({ error: `Router hat ${belegt.rows[0].n} ausgerollte Usernetze — Gerät erst nach dem Umzug wechseln` });
+    }
     // Override des /60 (sonst aus dem Client-VLAN): nur aus dem Bereich der Usernetz-Router
     if (b.ipv6_praefix !== undefined && b.ipv6_praefix !== null && b.ipv6_praefix !== '') {
       try { b.ipv6_praefix = usernetzV6.routerPraefix({ ipv6_praefix: b.ipv6_praefix }); }
@@ -29169,6 +29244,7 @@ app.put('/api/isp/client-vlan-routers/:id', authMiddleware, async (req, res) => 
     res.json(r.rows[0]);
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'Client-VLAN bereits vergeben' });
+    if (err.code === '23514') return res.status(400).json({ error: 'Art lxc braucht lxc_id, Art routeros braucht routeros_switch' });
     res.status(500).json({ error: err.message });
   }
 });
@@ -29293,6 +29369,7 @@ app.post('/api/isp/client-vlan-routers/:id/bootstrap', authMiddleware, async (re
     const rr = await pool.query('SELECT * FROM isp_client_vlan_routers WHERE id = $1', [id]);
     if (rr.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const router = rr.rows[0];
+    if (istRouterosRouter(router)) return res.status(400).json({ error: 'RouterOS-Router brauchen keinen CT-Bootstrap' });
     if (!router.lxc_id || router.lxc_id < 100) return res.status(400).json({ error: 'lxc_id ungueltig' });
     const nodes = await pveNodes();
     if (nodes.length === 0) return res.status(500).json({ error: 'Keine PVE-Nodes online' });
@@ -29313,6 +29390,7 @@ app.post('/api/isp/client-vlan-routers/bootstrap-all', authMiddleware, async (re
     if (nodes.length === 0) return res.status(500).json({ error: 'Keine PVE-Nodes online' });
     const results = [];
     for (const router of rr.rows) {
+      if (istRouterosRouter(router)) continue;
       try {
         const targetNode = nodes[router.lxc_id % nodes.length];
         const r = await bootstrapOneRouterLxc(router, targetNode);
@@ -35246,6 +35324,16 @@ async function initDB() {
       -- /64 je Antrag aus dem /60 des Routers, /60 optional am Router ueberschreibbar.
       ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS subnet_v6 CIDR;
       ALTER TABLE isp_client_vlan_routers ADD COLUMN IF NOT EXISTS ipv6_praefix CIDR;
+      -- Router-Art (16.12.2026): 'lxc' = Router-CT mit router-api (lxc_id),
+      -- 'routeros' = MikroTik ueber REST (routeros_switch = Name aus
+      -- ROUTEROS_SWITCHES), z. B. CRS309 r9-wohnungen fuer Haus 9.
+      ALTER TABLE isp_client_vlan_routers ADD COLUMN IF NOT EXISTS art VARCHAR(10) NOT NULL DEFAULT 'lxc';
+      ALTER TABLE isp_client_vlan_routers ADD COLUMN IF NOT EXISTS routeros_switch VARCHAR(40);
+      ALTER TABLE isp_client_vlan_routers ALTER COLUMN lxc_id DROP NOT NULL;
+      DO $$ BEGIN
+        ALTER TABLE isp_client_vlan_routers ADD CONSTRAINT isp_cvr_art_chk CHECK (
+          (art = 'lxc' AND lxc_id IS NOT NULL) OR (art = 'routeros' AND routeros_switch IS NOT NULL));
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_vlanreq_subnet_v6 ON isp_vlan_requests(subnet_v6)
         WHERE subnet_v6 IS NOT NULL AND status IN ('approved','deployed');
       -- Verzeichnis 2a02:16a:1400:f000::/52: f000 RK, f010-f180 Usernetz-Router
