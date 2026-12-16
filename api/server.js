@@ -27404,6 +27404,21 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
       }
       console.log(`[isp] Antrag ${id}: Art subnet -> vlan, Router ${v.assigned_router_id} aufgeraeumt durch ${email}`);
     }
+    // Mitnutzer entfernen, die mit einem eigenen Netz im VRF dieses Antrags
+    // haengen: abgelehnt, sonst erreichten sie das Netz weiter (Sicherheitsbefund 17.12.)
+    if (b.mitnutzer_emails !== undefined && v.vrf_id && allowed.includes('mitnutzer_emails')) {
+      const neu = new Set(normalizeMitnutzerEmails(b.mitnutzer_emails, v.antragsteller_email).map(x => String(x).toLowerCase()));
+      const weg = (v.mitnutzer_emails || []).map(x => String(x).toLowerCase()).filter(x => !neu.has(x));
+      if (weg.length) {
+        const haengt = await pool.query(
+          `SELECT id, antragsteller_email FROM isp_vlan_requests
+            WHERE vrf_id = $1 AND id <> $2 AND status IN ('pending','approved','deployed') AND LOWER(antragsteller_email) = ANY($3::text[]) LIMIT 1`,
+          [v.vrf_id, id, weg]);
+        if (haengt.rows.length) {
+          return res.status(409).json({ error: `${haengt.rows[0].antragsteller_email} hat ein eigenes Netz (#${haengt.rows[0].id}) in diesem VRF — zuerst dieses Netz einem anderen VRF zuteilen` });
+        }
+      }
+    }
     if (b.vrf_id !== undefined && (admin || isOwner)) push('vrf_id', b.vrf_id === '' || b.vrf_id === null ? null : Number(b.vrf_id));
     for (const col of allowed) if (b[col] !== undefined) {
       if (col === 'mitnutzer_emails') {
