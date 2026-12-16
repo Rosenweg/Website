@@ -829,6 +829,9 @@
           ${v.ablehnung_grund ? ` · <span class="text-red-700">Ablehnung: ${esc(v.ablehnung_grund)}</span>` : ''}
         </div>
         ${mits.length > 0 ? `<div class="text-xs text-gray-500 mt-1">Mitnutzer: ${mits.map(e => `<span class="font-mono">${esc(e)}</span>`).join(', ')}</div>` : ''}
+        ${v.kind === 'subnet' && ['pending', 'approved', 'deployed'].includes(v.status) ? `<div class="text-xs text-gray-600 mt-1">VRF: <strong>${esc(v.vrf_name || 'eigenes (für sich allein)')}</strong>
+          ${v.is_owner && v.wohnung_id ? ` <button onclick="vrfWechselDialog(${v.id})" class="text-blue-600 hover:underline ml-1">ändern</button>` : ''}
+          ${v.status === 'deployed' && v.router_art !== 'routeros' ? '<span class="text-gray-400 ml-1">(wirkt, sobald dein Haus auf den neuen Router umgestellt ist)</span>' : ''}</div>` : ''}
         ${v.is_owner && v.status === 'pending' ? `<div class="mt-2"><button onclick="editVlanMitnutzer(${v.id})" class="text-xs text-blue-600 hover:underline">✎ Mitnutzer bearbeiten</button></div>` : ''}
         ${wlanHtml(v)}
       </div>`;
@@ -1005,6 +1008,11 @@
             </select>
             <p class="text-xs text-gray-500 mt-0.5">VLAN-Tag = nur der Tag, du verwaltest Router/DHCP. Subnet = wir betreiben einen Router-LXC für dich mit DHCP+NAT, du steckst nur Geräte rein.</p>
           </div>
+          <div id="vl-vrf-feld" class="hidden">
+            <label class="block text-xs font-medium text-gray-700">VRF (welche Netze sich sehen)</label>
+            <select id="vl-vrf" class="w-full border rounded px-2 py-1" onchange="vrfAuswahl(this)"></select>
+            <p class="text-xs text-gray-500 mt-0.5">Netze im selben VRF erreichen sich gegenseitig, Netze in verschiedenen VRFs nicht. «Eigenes» = dieses Netz ist für sich allein.</p>
+          </div>
           <div>
             <label class="flex items-center gap-2 text-sm"><input id="vl-wlan" type="checkbox" class="rounded"> WLAN-Passwort für dieses Netz</label>
             <p class="text-xs text-gray-500 mt-0.5 ml-6">An: ein PPSK wird im 'Rosenweg'-WLAN angelegt, Geräte die's tippen landen in deinem Netz. Aus: nur Kabel/Switch-Port.</p>
@@ -1030,6 +1038,70 @@
         </div>
       </div></div>`;
     document.body.insertAdjacentHTML('beforeend', html);
+    document.getElementById('vl-wohnung')?.addEventListener('change', () => vlKindChange());
+  }
+  // ---- VRFs der Wohnung (Entscheid 16.12.2026): frei anlegen, je Netz waehlen ----
+  async function vrfsLaden(wohnungId) {
+    if (!wohnungId) return [];
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/usernetz-vrfs?wohnung_id=' + encodeURIComponent(wohnungId));
+      return r.ok ? ((await r.json()).vrfs || []) : [];
+    } catch { return []; }
+  }
+  function vrfOptionen(vrfs, gewaehlt) {
+    return `<option value="">Eigenes VRF (für sich allein)</option>`
+      + vrfs.map(f => `<option value="${Number(f.id)}"${Number(gewaehlt) === f.id ? ' selected' : ''}>${esc(f.name)}${f.netze.length ? ' · ' + f.netze.length + ' Netz(e)' : ''}</option>`).join('')
+      + `<option value="neu">➕ Neues VRF anlegen …</option>`;
+  }
+  async function vrfSelectFuellen(sel, wohnungId, gewaehlt) {
+    sel.dataset.wohnung = wohnungId || '';
+    sel.dataset.vorher = gewaehlt || '';
+    sel.innerHTML = vrfOptionen(await vrfsLaden(wohnungId), gewaehlt);
+  }
+  // «Neues VRF»: Namen abfragen, anlegen, gleich auswaehlen
+  async function vrfAuswahl(sel) {
+    if (sel.value !== 'neu') { sel.dataset.vorher = sel.value; return; }
+    const name = (prompt('Name des neuen VRF (z. B. «Heimnetz», «IoT»):') || '').trim();
+    if (!name) { sel.value = sel.dataset.vorher || ''; return; }
+    if (!/^[A-Za-z0-9 ._-]{1,32}$/.test(name)) { alert('Name: max. 32 Zeichen, nur Buchstaben (ohne Umlaute), Ziffern, Leerzeichen und . _ -'); sel.value = sel.dataset.vorher || ''; return; }
+    const r = await AuthentikAuth.apiFetch('/api/isp/usernetz-vrfs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wohnung_id: Number(sel.dataset.wohnung), name }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { alert(d.error || 'Fehler'); sel.value = sel.dataset.vorher || ''; return; }
+    await vrfSelectFuellen(sel, sel.dataset.wohnung, d.id);
+  }
+  // VRF eines bestehenden Netzes wechseln (auch nach dem Ausrollen)
+  async function vrfWechselDialog(id) {
+    const v = vlanRequests.find(x => x.id === id);
+    if (!v) return;
+    document.querySelectorAll('[data-modal="vrf-wechsel"]').forEach(el => el.remove());
+    document.body.insertAdjacentHTML('beforeend', `<div data-modal="vrf-wechsel" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-1">VRF für «${esc(v.gewuenschter_name || 'Netz')}»</h2>
+        <p class="text-xs text-gray-500 mb-3">Netze im selben VRF erreichen sich gegenseitig, Netze in verschiedenen VRFs nicht.${v.status === 'deployed' ? ' Beim Wechsel sind bestehende Verbindungen des Netzes kurz unterbrochen.' : ''}</p>
+        <select id="vw-vrf" class="w-full border rounded px-2 py-1 text-sm" onchange="vrfAuswahl(this)"></select>
+        <p id="vw-hinweis" class="text-xs mt-2 text-red-600"></p>
+        <div class="flex justify-end gap-2 mt-3">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button id="vw-speichern" onclick="vrfWechselSpeichern(${Number(id)})" class="px-3 py-1.5 bg-blue-600 text-white rounded text-sm">Speichern</button>
+        </div>
+      </div></div>`);
+    await vrfSelectFuellen(document.getElementById('vw-vrf'), v.wohnung_id, v.vrf_id);
+  }
+  async function vrfWechselSpeichern(id) {
+    const sel = document.getElementById('vw-vrf'), hinweis = document.getElementById('vw-hinweis'), knopf = document.getElementById('vw-speichern');
+    if (sel.value === 'neu') return;
+    knopf.disabled = true;
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ vrf_id: sel.value ? Number(sel.value) : null }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { hinweis.textContent = d.error || `Fehler (HTTP ${r.status})`; knopf.disabled = false; return; }
+      if (d.provisioning && d.provisioning.ok === false) {
+        hinweis.textContent = 'Gespeichert, aber der Router meldet: ' + (d.provisioning.errors || []).map(e => e.error).join('; ');
+        knopf.disabled = false; await loadVlan(); return;
+      }
+      document.querySelector('[data-modal="vrf-wechsel"]')?.remove();
+      await loadVlan();
+    } catch (e) { hinweis.textContent = 'Fehler: ' + e.message; knopf.disabled = false; }
   }
   // Felder des Dialogs "Adresse reservieren". Nur Anschluesse mit zugeteiltem Block;
   // die Liste bietet nur freie, nicht technikverwaltete Adressen an — die
@@ -1063,7 +1135,14 @@
     el.value = (hex.match(/.{1,2}/g) || []).join(':');
   }
   function vlKindChange() {
-    // Heute nur Hinweistext — kann später konditionale Felder ein/ausblenden.
+    // VRF-Wahl nur fuer «Subnet mit Router» (beim VLAN-Tag routet der Bewohner selbst)
+    const modal = document.querySelector('[data-modal="vlan-antrag"]');
+    if (!modal) return;
+    const subnet = modal.querySelector('#vl-kind').value === 'subnet';
+    const feld = modal.querySelector('#vl-vrf-feld'), sel = modal.querySelector('#vl-vrf');
+    const wohnung = modal.querySelector('#vl-wohnung')?.value || '';
+    feld.classList.toggle('hidden', !subnet || !wohnung);
+    if (subnet && wohnung && sel.dataset.wohnung !== wohnung) vrfSelectFuellen(sel, wohnung, '');
   }
   // Eigener Dialog "Adresse reservieren" unter "Mein Anschluss". Derselbe
   // Server-Weg wie der Link im Adressblock, gleiche Pruefungen, sofort
@@ -1123,6 +1202,8 @@
       with_wlan: get('vl-wlan').checked,
       mitnutzer_emails: mitnutzer,
     };
+    const vrfWahl = get('vl-vrf')?.value;
+    if (body.kind === 'subnet' && vrfWahl && vrfWahl !== 'neu') body.vrf_id = Number(vrfWahl);
     if (!body.zweck) { alert('Zweck Pflicht.'); return; }
     // Gleiche Regel wie der Server (VLAN_NAME_RE) — sonst kommt nur ein 400 zurueck.
     if (body.gewuenschter_name && !/^[A-Za-z0-9 ._-]{1,32}$/.test(body.gewuenschter_name)) {
