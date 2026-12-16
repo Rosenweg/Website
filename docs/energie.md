@@ -107,8 +107,15 @@ Für Geräte gibt es offene Abfragen ohne Anmeldung. Anleitungen:
 Die App fragt im Hintergrund nach Warnungen und zeigt sie als Benachrichtigung:
 „Dein Zähler „…“ ist offline“ und „Hoher Verbrauch: … W (sonst Ø … W)“ für die eigenen
 Zähler (auch Gemeinschaftszähler). Technik und wer die Energie-Konfiguration lesen darf,
-bekommen zusätzlich „offline“ aller Zähler. Es gibt keinen Push-Dienst; die
-Telegram-Wächter bleiben, wie sie sind.
+bekommen zusätzlich „offline“ aller Zähler. Die API stösst die App bei Neuem per Push an
+(ohne Inhalt); die Telegram-Wächter bleiben, wie sie sind.
+
+**Heizstab** (SmartFox, Zähler `r9-heizstab`): Wem der Zähler gehört, bekommt eine
+Meldung, wenn der Heizstab ein- oder ausschaltet und bei jeder Änderung der Regelung in
+5-%-Schritten, mit Prozent und eingestellter Leistung – z. B. „Heizstab ein: 35 % ·
+1.1 kW“, „Heizstab 35 % → 40 % · 1.3 kW“, „Heizstab aus“. Eine neue Stufe zählt erst,
+wenn sie eine Minute lang anliegt (kein Flattern). Die App muss das ausdrücklich
+abfragen (`?mit=regelung`, Einzelheiten in [`energie-api.md`](energie-api.md) 8.3/8.6).
 
 ## 7. ZEV-Rechnungen
 

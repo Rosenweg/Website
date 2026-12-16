@@ -462,16 +462,41 @@ router.get('/dashboard', async (req, res) => {
 // Mit vollem Zugriff (Technik/energie-config:read) zusaetzlich "offline" aller
 // Zaehler (Entscheid E4 b: Technik bekommt offline). Die STWEG-Sicht allein
 // meldet nichts (sonst Hinweise auf fremde Wohnungen).
+// Heizstab-Regelung (art 'regelung', SmartFox): nur mit ?mit=regelung (bzw. arten
+// enthaelt 'regelung') und nur fuer die, denen der Zaehler gehoert (wie 'hoch').
+// Opt-in, weil die heutige App jede Warnung als «Hoher Verbrauch» anzeigt und sie
+// je Zaehler+Art nur einmal meldet (Schluessel ohne seit).
+function regelungText(a) {
+  const w = Number(a.wert_w);
+  const kw = a.wert_w == null || !Number.isFinite(w) ? '' : ` · ${(w / 1000).toFixed(1)} kW`;
+  const stufe = a.stufe ?? a.prozent;
+  if (!a.aktiv) return 'Heizstab aus';
+  if (a.ereignis === 'stufe' && a.vorher_stufe != null) return `Heizstab ${a.vorher_stufe} % → ${stufe} %${kw}`;
+  return `Heizstab ein: ${stufe} %${kw}`;
+}
+function mitRegelung(req) {
+  const mit = req?.query?.mit;
+  return String(Array.isArray(mit) ? mit.join(',') : (mit || '')).split(',').includes('regelung');
+}
 async function warnungenFuer(req) {
   const alerts = await teuer('/alerts');
   const [eigene, voll] = await Promise.all([zaehlerDerPerson(req.user, true), vollerZugriff(req)]);
   const eigenIds = new Set(eigene.map(m => String(m.id)));
+  const arten = mitRegelung(req) ? ['offline', 'hoch', 'regelung'] : ['offline', 'hoch'];
   return (Array.isArray(alerts) ? alerts : [])
-    .filter(a => a && a.meter_id && ['offline', 'hoch'].includes(a.art))
+    .filter(a => a && a.meter_id && arten.includes(a.art))
     .filter(a => eigenIds.has(String(a.meter_id)) || (voll && a.art === 'offline'))
     .map(a => {
       const eigen = eigenIds.has(String(a.meter_id));
       const name = a.meter_name || a.meter_id;
+      if (a.art === 'regelung') {
+        return {
+          zaehler: String(a.meter_id), name, art: a.art, seit: a.seit || null, text: regelungText(a), eigen,
+          wert_w: a.wert_w ?? null, schnitt_w: null,
+          aktiv: !!a.aktiv, ereignis: a.ereignis ?? null, stufe: a.stufe ?? null, prozent: a.prozent ?? null,
+          vorher_stufe: a.vorher_stufe ?? null, vorher_prozent: a.vorher_prozent ?? null,
+        };
+      }
       const text = a.art === 'offline'
         ? `${eigen ? 'Dein Zähler' : 'Zähler'} „${name}“ ist offline`
         : `Hoher Verbrauch: ${Math.round(Number(a.wert_w) || 0)} W (sonst Ø ${Math.round(Number(a.schnitt_w) || 0)} W)`;
@@ -515,9 +540,38 @@ async function warnungenPruefen({ melden = push.melden } = {}) {
   });
   return neu.length;
 }
-function warnungenWaechter(ms = 5 * 60 * 1000) {
+
+// Heizstab-Regelung: eigener, schnellerer Vergleich (jede Minute statt 5 min), damit
+// jede gemeldete Stufe einzeln hinausgeht. Der Collector meldet hoechstens eine
+// Stufe je 60 s (Stabilitaetspruefung), /alerts ist dort nur ein Speicherzugriff.
+// Schluessel mit seit: jede neue Meldung (Ein, Aus, neue Stufe) ist neu. Nur an die,
+// denen der Zaehler gehoert. offline/hoch bleiben unveraendert bei warnungenPruefen.
+let bekannteRegelung = null;
+const regelungSchluessel = (a) => `${a.meter_id}|${a.art}|${a.seit || ''}`;
+async function regelungPruefen({ melden = push.melden } = {}) {
+  const r = await collector('/alerts', 30000);
+  if (!r.ok) throw new Error(`Collector ${r.status}`);
+  const alerts = await r.json();
+  const liste = (Array.isArray(alerts) ? alerts : []).filter(a => a && a.meter_id && a.art === 'regelung' && a.seit);
+  const vorher = bekannteRegelung;
+  bekannteRegelung = new Set(liste.map(regelungSchluessel));
+  if (!vorher) return 0;
+  const neu = liste.filter(a => !vorher.has(regelungSchluessel(a)));
+  if (!neu.length) return 0;
+  await melden({
+    app: push.APPS.energie, art: 'regelung',
+    wer: async (p) => {
+      const eigene = new Set((await zaehlerDerPerson(p, true)).map(m => String(m.id)));
+      return neu.some(a => eigene.has(String(a.meter_id)));
+    },
+  });
+  return neu.length;
+}
+function warnungenWaechter(ms = 5 * 60 * 1000, regelungMs = 60 * 1000) {
   const t = setInterval(() => warnungenPruefen().catch(e => console.warn('[energie] Warnungen pruefen:', e.message)), ms);
   if (t.unref) t.unref();
+  const t2 = setInterval(() => regelungPruefen().catch(e => console.warn('[energie] Regelung pruefen:', e.message)), regelungMs);
+  if (t2.unref) t2.unref();
   return t;
 }
 
@@ -642,7 +696,7 @@ router.use((req, res) => res.status(404).json({ error: 'Unbekannter Energie-Endp
 //   energy/<anlage>/solar[/…]                alle Angemeldeten (Anlagen aus /anlagen)
 //   energy/<haus>/<bereich>[/…]              Zaehler <haus>-<bereich> sichtbar (HTTP-Regel)
 //   energy/<haus>/ueberschuss/<wohnung>[/…]  Zaehler <haus>-<wohnung> sichtbar
-//   energy/alerts/<zaehler>                  Zaehler sichtbar
+//   energy/alerts/<zaehler>[/regelung]       Zaehler sichtbar
 // Voller Zugriff (energie-config:read) liest alles unter energy/. Wildcards in
 // den Zaehler-Ebenen nur mit vollem Zugriff. Ergebnis je Konto 60 s merken.
 const mqttSichtCache = new Map();
@@ -671,7 +725,7 @@ async function mqttEnergieErlaubt(person, topic) {
   const ids = await mqttSicht(person);
   if (ids === null) return true;
   let kandidaten;
-  if (teile[1] === 'alerts') kandidaten = teile.length === 3 ? [teile[2]] : [];
+  if (teile[1] === 'alerts') kandidaten = teile.length === 3 || (teile.length === 4 && teile[3] === 'regelung') ? [teile[2]] : [];
   else if (teile[2] === 'ueberschuss') kandidaten = teile.length >= 4 && !WILDCARD(teile[3]) ? [`${teile[1]}-${teile[3]}`] : [];
   else if (teile.length >= 3) kandidaten = [`${teile[1]}-${teile[2]}`].concat(teile[1] === teile[2] ? [teile[1]] : []);
   else kandidaten = [];
@@ -689,4 +743,5 @@ module.exports.elcomSetzen = elcomSetzen;
 module.exports.mqttThemaVon = mqttThemaVon;
 module.exports.warnungenPruefen = warnungenPruefen;
 module.exports.warnungenWaechter = warnungenWaechter;
-module.exports.warnungenZuruecksetzen = () => { bekannteWarnungen = null; };
+module.exports.warnungenZuruecksetzen = () => { bekannteWarnungen = null; bekannteRegelung = null; };
+module.exports.regelungPruefen = regelungPruefen;
