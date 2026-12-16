@@ -60,9 +60,9 @@ test('PPSK-Liste: nur der eigene Eintrag wird ersetzt, Rest unveraendert', () =>
   ]);
   // weitere Felder des Eintrags bleiben
   assert.deepEqual(w.ppskErsetzen([{ networkconf_id: 'a', password: 'x', extra: 1 }], 'a', 'y'), [{ networkconf_id: 'a', password: 'y', extra: 1 }]);
-  // mehrere Eintraege: der mit dem bisherigen Passwort
-  assert.deepEqual(w.ppskErsetzen([{ networkconf_id: 'a', password: 'p1' }, { networkconf_id: 'a', password: 'p2' }], 'a', 'neu', 'p2'),
-    [{ networkconf_id: 'a', password: 'p1' }, { networkconf_id: 'a', password: 'neu' }]);
+  // mehrere Eintraege desselben Netzes: alle alten weg, genau ein neuer
+  assert.deepEqual(w.ppskErsetzen([{ networkconf_id: 'a', password: 'p1' }, { networkconf_id: 'b', password: 'q' }, { networkconf_id: 'a', password: 'p2' }], 'a', 'neu', 'p2'),
+    [{ networkconf_id: 'a', password: 'neu' }, { networkconf_id: 'b', password: 'q' }]);
   // bisheriges unbekannt: der erste
   assert.deepEqual(w.ppskErsetzen([{ networkconf_id: 'b', password: 'q' }, { networkconf_id: 'a', password: 'p1' }], 'a', 'neu', 'weg'),
     [{ networkconf_id: 'b', password: 'q' }, { networkconf_id: 'a', password: 'neu' }]);

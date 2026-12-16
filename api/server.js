@@ -27013,6 +27013,11 @@ app.put('/api/isp/vlan-requests/:id/wlan-passwort', authMiddleware, async (req, 
     if (!wuerfeln) {
       const fehler = wlanPpsk.passwortFehler(wunsch);
       if (fehler) return res.status(400).json({ error: fehler });
+      // «schon vergeben» verraet, dass ein geratenes Passwort irgendwo gilt: eigene
+      // Passwoerter darum streng begrenzen (Zufall ist frei, der verraet nichts).
+      if (!rateLimitGuard('wlan-pw-eigen', email, 5, 60 * 60 * 1000).ok) {
+        return res.status(429).json({ error: 'Zu viele Versuche mit eigenem Passwort — in einer Stunde wieder, oder «zufällig» wählen' });
+      }
     }
 
     const erg = await mitWlanconfSperre(async () => {
@@ -27034,7 +27039,11 @@ app.put('/api/isp/vlan-requests/:id/wlan-passwort', authMiddleware, async (req, 
       await pool.query('UPDATE isp_vlan_requests SET wlan_password = $1, updated_at = NOW() WHERE id = $2', [neu, id]);
       return { neu };
     });
-    if (erg.vergeben) return res.status(409).json({ error: 'Dieses Passwort ist schon vergeben, bitte ein anderes wählen' });
+    if (erg.vergeben) {
+      console.warn(`[isp] WLAN-Passwort Netz #${id}: gewähltes Passwort schon vergeben (durch ${email})`);
+      notifyTechnik(`⚠️ WLAN-Passwort: ${email} wollte für Netz #${id} ein Passwort setzen, das im WLAN schon vergeben ist. Bei Häufung: Ratversuch?`, 'wlan-pw-kollision').catch(() => {});
+      return res.status(409).json({ error: 'Dieses Passwort ist schon vergeben, bitte ein anderes wählen' });
+    }
 
     console.log(`[isp] WLAN-Passwort von Netz #${id} geändert durch ${email}${eigen ? '' : ' (Technik)'}${wuerfeln ? ', zufällig' : ''}`);
     if (!eigen) {
@@ -27534,16 +27543,27 @@ async function gastnetzPortsNachziehen() {
 // sich nicht gegenseitig ueberschreiben, laufen alle Aenderungen an der Liste nacheinander:
 // Postgres-Advisory-Lock, gilt auch ueber mehrere API-Instanzen.
 const WLANCONF_SPERRE = 'unifi_wlanconf_rosenweg';
-async function mitWlanconfSperre(fn) {
-  const client = await pool.connect();
-  let kaputt = false;
-  try {
-    await client.query('SELECT pg_advisory_lock(hashtext($1))', [WLANCONF_SPERRE]);
-    try { return await fn(); }
-    finally {
-      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [WLANCONF_SPERRE]).catch(() => { kaputt = true; });
-    }
-  } finally { client.release(kaputt); }
+async function mitWlanconfSperre(fn, wartenMs = 30000) {
+  // Try-Lock mit Warten OHNE gehaltene Verbindung: blockierendes pg_advisory_lock
+  // hielte je Wartendem eine Pool-Verbindung, und fn braucht selbst eine — bei vielen
+  // gleichzeitigen Anfragen liefe der Pool leer (Verklemmung).
+  const bis = Date.now() + wartenMs;
+  for (;;) {
+    const client = await pool.connect();
+    let kaputt = false;
+    let haben = false;
+    try {
+      haben = (await client.query('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [WLANCONF_SPERRE])).rows[0].ok;
+      if (haben) {
+        try { return await fn(); }
+        finally {
+          await client.query('SELECT pg_advisory_unlock(hashtext($1))', [WLANCONF_SPERRE]).catch(() => { kaputt = true; });
+        }
+      }
+    } finally { client.release(kaputt); }
+    if (Date.now() > bis) throw new Error('UniFi-WLAN-Einstellungen gerade in Bearbeitung — bitte gleich nochmals versuchen');
+    await new Promise(r => setTimeout(r, 250 + Math.floor(Math.random() * 250)));
+  }
 }
 
 async function unifiAddPpskToRosenwegWlan(networkconf_id, password) {

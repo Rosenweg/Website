@@ -44,11 +44,20 @@ function passwortVergeben(pw, wlanconf, eigeneNetzId, andereAntraege = []) {
  * angehaengt. Die uebergebene Liste wird nicht veraendert.
  */
 function ppskErsetzen(liste, networkconfId, neu, bisher) {
-  const out = (Array.isArray(liste) ? liste : []).map((p) => (p && typeof p === 'object' ? { ...p } : p));
-  let i = bisher ? out.findIndex((p) => p && p.networkconf_id === networkconfId && p.password === bisher) : -1;
-  if (i < 0) i = out.findIndex((p) => p && p.networkconf_id === networkconfId);
-  if (i < 0) out.push({ password: neu, networkconf_id: networkconfId });
-  else out[i] = { ...out[i], password: neu };
+  // ALLE Eintraege dieses Netzes fallen weg (auch alte Doppel), genau einer mit dem
+  // neuen Passwort kommt an die Stelle des ersten — sonst gaelte ein altes Passwort weiter.
+  const ein = Array.isArray(liste) ? liste : [];
+  const out = [];
+  let platz = -1, vorlage = null;
+  for (const p of ein) {
+    if (p && typeof p === 'object' && p.networkconf_id === networkconfId) {
+      if (platz < 0) { platz = out.length; vorlage = p; }
+      continue;
+    }
+    out.push(p && typeof p === 'object' ? { ...p } : p);
+  }
+  if (platz < 0) out.push({ password: neu, networkconf_id: networkconfId });
+  else out.splice(platz, 0, { ...vorlage, password: neu });
   return out;
 }
 
