@@ -116,12 +116,13 @@ http:
         domains:
           - main: passwort.rosenweg4303.ch
     # speedtest.rosenweg4303.ch -> LibreSpeed (CT 146, 100.64.2.64) fuer die Rosenweg-Internet-App.
-    # NUR intern: Name existiert nur im internen DNS (nicht in Cloudflare) + ipAllowList 100.64.0.0/10.
+    # Oeffentlich (Stefan 16.12.2026): DNS in Cloudflare ohne Proxy (A + AAAA direkt auf die Edge),
+    # damit die echte Leitung gemessen wird. Schutz gegen Dauer-Saugen: speedtest-grenzen (je IP).
     speedtest-rw4303:
       entryPoints: [websecure]
       rule: Host(`speedtest.rosenweg4303.ch`)
       service: speedtest-lxc-svc
-      middlewares: [speedtest-nur-intern]
+      middlewares: [speedtest-grenzen, speedtest-gleichzeitig]
       tls:
         certResolver: cf
         domains:
@@ -341,13 +342,20 @@ http:
           - 10.0.0.0/8
           - 172.16.0.0/12
           - 192.168.0.0/16
-    speedtest-nur-intern:
-      ipAllowList:
-        sourceRange:
-          - 100.64.0.0/10
-          - 10.0.0.0/8
-          - 172.16.0.0/12
-          - 192.168.0.0/16
+    # Speedtest oeffentlich: eine Messung (LibreSpeed) braucht ~100 Anfragen in ~20 s mit
+    # hoechstens 6 parallelen Stroemen. Mehr je IP ist kein Speedtest mehr.
+    speedtest-grenzen:
+      rateLimit:
+        average: 10
+        burst: 150
+        period: 1s
+        sourceCriterion:
+          requestHeaderName: X-Real-Ip
+    speedtest-gleichzeitig:
+      inFlightReq:
+        amount: 8
+        sourceCriterion:
+          requestHeaderName: X-Real-Ip
     cast-empfaenger-rewrite:
       replacePath:
         path: /cast-empfaenger.html
