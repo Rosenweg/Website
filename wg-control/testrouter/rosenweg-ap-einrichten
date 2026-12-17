@@ -14,11 +14,15 @@
 //
 // Das Skript ist wiederholbar: Es entfernt zuerst alles, was es selbst angelegt hat, und baut neu.
 // Fremde Einstellungen (Uplink per Kabel oder WLAN, SSH, Weboberfläche) bleiben stehen.
+// Ändert sich das WLAN, gilt Funk-Pause (Entscheid Stefan 17.12.2026): Die neuen Einstellungen liegen
+// zuerst unter /etc/rosenweg/umbau. rosenweg-ap-anwenden schaltet «Rosenweg» im alten Stand aus, spielt
+// sie ein und schaltet den Funk gestaffelt wieder ein. Alles auf einmal kostete am 16.12.2026 rund
+// 18 Minuten Funk bei Last 14 und am 17.12.2026 einen Absturz; mit Pause rund 4 Minuten bei Last unter 4.
 // Die Vorgabe enthält Passwörter und gehört dem Benutzer root allein (Modus 600).
 
 'use strict';
 
-import { readfile, writefile, mkdir } from 'fs';
+import { readfile, writefile, mkdir, chmod, lstat } from 'fs';
 import { cursor } from 'uci';
 
 // Gegenstelle der VXLAN im Tunnel: wg-control (CT 113).
@@ -29,6 +33,8 @@ const VXLAN_PORT = 4789;
 const AP_NETZ = '100.65';
 const NOTBETRIEB_DNSMASQ = '/etc/rosenweg/dnsmasq.d';
 const VXLAN_LISTE = '/etc/rosenweg/vxlan';
+const UMBAU = '/etc/rosenweg/umbau';
+const KONFIGS = ['network', 'dhcp', 'firewall', 'wireless', 'system'];
 // Tunnelbetrieb: alle VLANs getaggt in EINEM VXLAN je Router (Entscheid Stefan 15.12.2026) an der
 // VLAN-Brücke br-rw; das VLAN <n> erscheint als br-rw.<n>. VNI = 100000 + letzte Stelle der
 // Tunnel-Adresse, gleiche Regel in wg-control/server.js (l2Vni).
@@ -110,6 +116,11 @@ if (modus == 'siedlung' && !match(anschluss ?? '', /^[a-zA-Z0-9]+$/))
 	abbruch('Siedlung: Feld «siedlung.anschluss» fehlt (z. B. «eth0»).');
 
 const uci = ziel ? cursor(ziel) : cursor();
+// Stand vor dem Einrichten, für die Funk-Pause.
+let vorher = {};
+if (!ziel)
+	for (let k in KONFIGS)
+		vorher[k] = readfile(`/etc/config/${k}`);
 
 // ---------- Aufräumen: alles, was dieses Skript früher angelegt hat ----------
 function entferne(konfig, pruefer) {
@@ -324,9 +335,46 @@ for (let k in ['network', 'dhcp', 'firewall', 'wireless', 'system'])
 
 printf('Eingerichtet: %s, %d Netze, %d Passwörter, %d Funkmodule.\n', modus == 'tunnel' ? 'Tunnelbetrieb' : 'Siedlungsbetrieb', length(netze), length(ppsk), length(funk));
 
+// Der Umbau enthält WLAN-Passwörter: nur root, kein Symlink.
+function geheimer_ordner(dir) {
+	let st = lstat(dir);
+	if (st && st.type != 'directory')
+		abbruch(`${dir} ist kein Ordner.`);
+	if (!st && !mkdir(dir, 0700))
+		abbruch(`${dir} lässt sich nicht anlegen.`);
+	chmod(dir, 0700);
+}
+
+// Funk-Pause vorbereiten: neue Einstellungen (mit «Rosenweg» aus) nach UMBAU, im System wieder den alten Stand.
+function umbau_ablegen() {
+	geheimer_ordner(UMBAU);
+	for (let k in KONFIGS) {
+		let neu = readfile(`/etc/config/${k}`);
+		if (neu == null)
+			continue;
+		if (writefile(`${UMBAU}/${k}`, neu) == null)
+			abbruch(`${UMBAU}/${k} lässt sich nicht schreiben.`);
+		chmod(`${UMBAU}/${k}`, 0600);
+	}
+	let u = cursor(UMBAU), aus = [];
+	u.foreach('wireless', 'wifi-iface', x => { if (match(x['.name'], /^rw[0-9]+$/)) push(aus, x['.name']); });
+	for (let name in aus)
+		u.set('wireless', name, 'disabled', '1');
+	u.commit('wireless');
+	chmod(`${UMBAU}/wireless`, 0600);
+	for (let k in KONFIGS)
+		if (vorher[k] != null)
+			writefile(`/etc/config/${k}`, vorher[k]);
+}
+
 if (!ziel && !nur_schreiben) {
+	let pause = vorher.wireless != null && readfile('/etc/config/wireless') != vorher.wireless
+		&& readfile('/etc/rosenweg/funk-aus') == null;
+	if (pause)
+		umbau_ablegen();
 	// Stürzt das Gerät beim Umstellen ab, schaltet /etc/init.d/wlanschutz den Funk beim Neustart aus.
 	writefile('/etc/wlan-probe', '');
-	system('( /sbin/reload_config; /etc/init.d/dnsmasq restart; /etc/init.d/rosenweg-notbetrieb restart; sleep 120; rm -f /etc/wlan-probe ) >/dev/null 2>&1 &');
-	print('Die Einstellungen werden jetzt angewendet (bis zu zwei Minuten).\n');
+	system('/usr/sbin/rosenweg-ap-anwenden </dev/null >/dev/null 2>&1 &');
+	print(pause ? 'Das WLAN «Rosenweg» ist für den Umbau einige Minuten aus.\n'
+		: 'Die Einstellungen werden jetzt angewendet (bis zu zwei Minuten).\n');
 }
