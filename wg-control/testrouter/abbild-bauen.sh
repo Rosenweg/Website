@@ -38,6 +38,7 @@ trap 'rm -rf "$DATEIEN"' EXIT
 
 lege() { install -D -m "$1" "$HIER/$2" "$DATEIEN/$3"; }
 lege 0755 rosenweg-ap-einrichten usr/sbin/rosenweg-ap-einrichten
+lege 0755 rosenweg-ap-anwenden  usr/sbin/rosenweg-ap-anwenden
 lege 0755 rosenweg-stats         usr/sbin/rosenweg-stats
 lege 0755 rosenweg-anmelden      usr/sbin/rosenweg-anmelden
 lege 0755 rosenweg-stats.init    etc/init.d/rosenweg-stats

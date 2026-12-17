@@ -44,10 +44,11 @@ ende() {
 	rm -rf "$TMP" "$SPERRE"
 }
 
-# Nur ein Lauf zur Zeit. Eine Sperre, die älter als 10 Minuten ist, stammt von einem abgebrochenen Lauf.
+# Nur ein Lauf zur Zeit. Eine Sperre, die älter als 30 Minuten ist, stammt von einem abgebrochenen Lauf
+# (ein Abgleich mit Funk-Pause kann rund 15 Minuten dauern).
 sperren() {
 	if ! mkdir "$SPERRE" 2>/dev/null; then
-		[ -n "$(find "$SPERRE" -maxdepth 0 -mmin +10 2>/dev/null)" ] || return 1
+		[ -n "$(find "$SPERRE" -maxdepth 0 -mmin +30 2>/dev/null)" ] || return 1
 		rm -rf "$SPERRE"; mkdir "$SPERRE" || return 1
 	fi
 	mkdir -p "$TMP" "$ORDNER"
@@ -213,8 +214,17 @@ abbild_pruefen() {
 	return 1
 }
 
+# Läuft noch ein rosenweg-ap-anwenden (Funk-Pause), zuerst dessen Ende abwarten, höchstens 10 Minuten.
+anwenden_warten() {
+	local i=0
+	while [ $i -lt 120 ] && kill -0 "$(cat /var/run/rosenweg-anwenden.pid 2>/dev/null)" 2>/dev/null; do
+		sleep 5; i=$((i + 1))
+	done
+}
+
 # Erst in einer Kopie der Einstellungen bauen: eine unbrauchbare Vorgabe bricht dort ab, bevor etwas geändert ist.
 anwenden() {
+	anwenden_warten
 	mkdir -p "$TMP/probe"
 	for k in network dhcp firewall wireless system; do cp /etc/config/$k "$TMP/probe/" 2>/dev/null; done
 	/usr/sbin/rosenweg-ap-einrichten --vorgabe "$1" --nach "$TMP/probe" >/dev/null 2>&1 || return 1
@@ -267,6 +277,14 @@ anmelden)
 abgleich)
 	[ -s $TOKEN ] || exit 0	# von Hand eingerichtet oder noch nie angemeldet
 	sperren || exit 0
+	# Übrig aus einem abgebrochenen Umbau mit Funk-Pause (rosenweg-ap-anwenden): erst fertig machen (im
+	# Vordergrund, nie gleichzeitig mit einem neuen Einrichten). Der Abgleich läuft danach trotzdem weiter,
+	# damit eine neue Vorgabe (z. B. gesperrte Passwörter) nie daran hängen bleibt.
+	if [ -s $ORDNER/umbau/wireless ] || [ -e $ORDNER/funk-umbau ]; then
+		logger -t rosenweg "Abgleich: Umbau mit Funk-Pause war nicht fertig, wird fortgesetzt"
+		anwenden_warten
+		/usr/sbin/rosenweg-ap-anwenden </dev/null >/dev/null 2>&1
+	fi
 	if ! anfrage /vorgabe "$TMP/antwort" --header="Authorization: Bearer $(cat $TOKEN)"; then
 		case "$status" in
 			401) stand abgewiesen "Die Anlage kennt diesen Access Point nicht mehr (gesperrt oder entfernt)."

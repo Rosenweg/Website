@@ -55,6 +55,18 @@ WLAN-Passwörter) und kann zwei Betriebsarten:
   mit DSA-Switch braucht es statt `eth0.<vlan>` eine Brücke mit VLAN-Filter.
 
 Mit `--nach <verzeichnis>` schreibt das Skript in eine Kopie von `/etc/config` statt ins laufende System (zum Prüfen).
+
+Ändert sich das WLAN (neue oder entfernte VLANs, Passwörter), gilt die **Funk-Pause** (Entscheid Stefan 17.12.2026).
+`rosenweg-ap-einrichten` legt die neuen Einstellungen unter `/etc/rosenweg/umbau` ab (nur root). `rosenweg-ap-anwenden` macht dann:
+
+1. Es schaltet WLAN «Rosenweg» im alten Stand aus. Der Uplink bleibt an.
+2. Es spielt die neuen Einstellungen ein, weiterhin mit «Rosenweg» aus.
+3. Es schaltet den Funk gestaffelt ein: erst 5 GHz, mit mindestens 6 MB frei dann 2,4 GHz.
+
+Merker `/etc/rosenweg/funk-umbau`: Bricht der Ablauf ab, macht der nächste Abgleich weiter. Ein ausgeschaltetes WLAN (`funk-aus`) bleibt aus.
+Jeder Schritt schreibt ins Log (`logread -e rosenweg-anwenden`).
+Messung 17.12.2026 am Testrouter (20 VLANs): rund 4 Minuten bei Last unter 4.
+Ohne Pause waren es 18 Minuten bei Last 14, ein Stufenversuch (#416) endete im Absturz.
 Woher die Vorgabe kommt, steht unter «Anmeldung über die Rosenweg-API».
 
 Felder: `name`, `modus`, `ssid`, `land`, `netze` (`vlan`, im Tunnelbetrieb `tunnel_ip`), `ppsk` (`vlan`, `passwort`),
@@ -109,9 +121,9 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
   Dafür hat er eine eigene nft-Tabelle `inet rosenweg_nb`, die ein Neuladen der Firewall übersteht.
   `rosenweg-notbetrieb` öffnet sie nur im Notbetrieb und schliesst sie vor dem Entfernen der Notadressen.
   Am 16.12.2026 bestätigte dnsmasq nach dem Notbetrieb noch knapp 2 Minuten lang Notadressen.
-- Stufenweises Einspielen (PR #416) ist zurückgenommen: Am 17.12.2026 stürzte der Testrouter schon in der
-  ersten Stufe ab. netifd baut auch bei reinen Netzänderungen die AP-VLAN-Schnittstellen beider Funkmodule
-  neu auf (Last 13, 5,8 MB frei).
+- Stufenweises Einspielen mit Funk an (PR #416) ist zurückgenommen: Am 17.12.2026 stürzte der Testrouter schon
+  in der ersten Stufe ab. netifd baut auch bei reinen Netzänderungen die AP-VLAN-Schnittstellen beider Funkmodule
+  neu auf (Last 13, 5,8 MB frei). Deshalb Funk-Pause.
 - Notfall-WLAN: «Rosenweg» **offen** auf 2,4 GHz, ohne VLANs, Netz `100.65.255.0/24` (Router `100.65.255.1`,
   `router.rosenweg`). Erreichbar ist nur die Oberfläche (DHCP, DNS, Web, Ping), nichts wird weitergeleitet.
   Es sendet, wenn eine Minute kein Uplink da ist oder das WLAN «Rosenweg» aus ist (`funk-aus`, auch nach
