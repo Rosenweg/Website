@@ -21,7 +21,7 @@
 
 'use strict';
 
-import { readfile, writefile, mkdir, unlink } from 'fs';
+import { readfile, writefile, mkdir, unlink, chmod, lstat } from 'fs';
 import { cursor } from 'uci';
 
 // Gegenstelle der VXLAN im Tunnel: wg-control (CT 113).
@@ -336,15 +336,32 @@ for (let k in ['network', 'dhcp', 'firewall', 'wireless', 'system'])
 printf('Eingerichtet: %s, %d Netze, %d Passwörter, %d Funkmodule.\n', modus == 'tunnel' ? 'Tunnelbetrieb' : 'Siedlungsbetrieb', length(netze), length(ppsk), length(funk));
 
 // Das WLAN nicht sofort umstellen, sondern als Stufen ablegen (siehe oben). Ohne Änderung keine Stufe.
+// Die Stufen enthalten WLAN-Passwörter: nur root, kein Symlink.
+function geheimer_ordner(dir) {
+	let st = lstat(dir);
+	if (st && st.type != 'directory')
+		abbruch(`${dir} ist kein Ordner.`);
+	if (!st && !mkdir(dir, 0700))
+		abbruch(`${dir} lässt sich nicht anlegen.`);
+	chmod(dir, 0700);
+}
+function geheim_schreiben(datei, text) {
+	if (writefile(datei, text) == null)
+		abbruch(`${datei} lässt sich nicht schreiben.`);
+	chmod(datei, 0600);
+}
+
 // Entfernte oder geänderte Passwörter gelten nie weiter: Sie fallen schon im alten Stand weg, der bis zu
 // den Stufen läuft (hostapd lädt dafür nur die Passwortliste neu). Gestuft kommt nur Neues.
 function ohne_alte_passwoerter(text) {
 	let gilt = {};
 	for (let p in ppsk)
 		gilt[`${p.vlan} ${p.passwort}`] = true;
-	const dir = '/tmp/rosenweg-stufe-alt';
-	mkdir(dir);
-	writefile(`${dir}/wireless`, text);
+	const dir = '/etc/rosenweg/stufe-alt';
+	geheimer_ordner(dir);
+	if (writefile(`${dir}/wireless`, text) == null)
+		abbruch(`${dir}/wireless lässt sich nicht schreiben.`);
+	chmod(`${dir}/wireless`, 0600);
 	let a = cursor(dir), weg = [];
 	a.foreach('wireless', 'wifi-station', x => {
 		if (match(x['.name'], /^rw[0-9]+s[0-9]+$/) && !gilt[`${x.vid} ${x.key}`])
@@ -355,6 +372,8 @@ function ohne_alte_passwoerter(text) {
 	a.commit('wireless');
 	let r = readfile(`${dir}/wireless`);
 	unlink(`${dir}/wireless`);
+	if (r == null)
+		abbruch('WLAN-Stand ohne alte Passwörter liess sich nicht bilden.');
 	return r;
 }
 
@@ -365,13 +384,13 @@ function stufen_ablegen() {
 	if (neu == vorher.wireless || vorher.wireless == null)
 		return false;
 	vorher.wireless = ohne_alte_passwoerter(vorher.wireless);
-	mkdir(STUFE_NEU);
-	writefile(`${STUFE_NEU}/wireless`, neu);
+	geheimer_ordner(STUFE_NEU);
+	geheim_schreiben(`${STUFE_NEU}/wireless`, neu);
 	// Mischung: der alte Stand, darin die Abschnitte der 5/6-GHz-Module durch die neuen ersetzt.
 	let gross = map(filter(funk, f => f.band != '2g'), f => ({ geraet: f.name, kurz: f.band == '5g' ? 'rw5' : 'rw6' }));
 	if (length(gross) && length(gross) < length(funk)) {
-		mkdir(STUFE_MISCH);
-		writefile(`${STUFE_MISCH}/wireless`, vorher.wireless);
+		geheimer_ordner(STUFE_MISCH);
+		geheim_schreiben(`${STUFE_MISCH}/wireless`, vorher.wireless);
 		let m = cursor(STUFE_MISCH), weg = [];
 		let gehoert = name => length(filter(gross, g => name == g.kurz || match(name, regexp(`^${g.kurz}[vs][0-9]+$`))));
 		m.foreach('wireless', null, x => { if (gehoert(x['.name'])) push(weg, x['.name']); });
@@ -388,6 +407,7 @@ function stufen_ablegen() {
 					m.set('wireless', x['.name'], k, w);
 		});
 		m.commit('wireless');
+		chmod(`${STUFE_MISCH}/wireless`, 0600);
 		if (readfile(`${STUFE_MISCH}/wireless`) == neu)
 			unlink(`${STUFE_MISCH}/wireless`);
 	}
