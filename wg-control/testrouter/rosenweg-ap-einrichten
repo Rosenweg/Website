@@ -336,12 +336,35 @@ for (let k in ['network', 'dhcp', 'firewall', 'wireless', 'system'])
 printf('Eingerichtet: %s, %d Netze, %d Passwörter, %d Funkmodule.\n', modus == 'tunnel' ? 'Tunnelbetrieb' : 'Siedlungsbetrieb', length(netze), length(ppsk), length(funk));
 
 // Das WLAN nicht sofort umstellen, sondern als Stufen ablegen (siehe oben). Ohne Änderung keine Stufe.
+// Entfernte oder geänderte Passwörter gelten nie weiter: Sie fallen schon im alten Stand weg, der bis zu
+// den Stufen läuft (hostapd lädt dafür nur die Passwortliste neu). Gestuft kommt nur Neues.
+function ohne_alte_passwoerter(text) {
+	let gilt = {};
+	for (let p in ppsk)
+		gilt[`${p.vlan} ${p.passwort}`] = true;
+	const dir = '/tmp/rosenweg-stufe-alt';
+	mkdir(dir);
+	writefile(`${dir}/wireless`, text);
+	let a = cursor(dir), weg = [];
+	a.foreach('wireless', 'wifi-station', x => {
+		if (match(x['.name'], /^rw[0-9]+s[0-9]+$/) && !gilt[`${x.vid} ${x.key}`])
+			push(weg, x['.name']);
+	});
+	for (let name in weg)
+		a.delete('wireless', name);
+	a.commit('wireless');
+	let r = readfile(`${dir}/wireless`);
+	unlink(`${dir}/wireless`);
+	return r;
+}
+
 function stufen_ablegen() {
 	let neu = readfile('/etc/config/wireless');
 	unlink(`${STUFE_MISCH}/wireless`);
 	unlink(`${STUFE_NEU}/wireless`);
 	if (neu == vorher.wireless || vorher.wireless == null)
 		return false;
+	vorher.wireless = ohne_alte_passwoerter(vorher.wireless);
 	mkdir(STUFE_NEU);
 	writefile(`${STUFE_NEU}/wireless`, neu);
 	// Mischung: der alte Stand, darin die Abschnitte der 5/6-GHz-Module durch die neuen ersetzt.
