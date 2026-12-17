@@ -267,11 +267,11 @@ anmelden)
 abgleich)
 	[ -s $TOKEN ] || exit 0	# von Hand eingerichtet oder noch nie angemeldet
 	sperren || exit 0
-	# Übrig aus einem abgebrochenen Umbau mit Funk-Pause (rosenweg-ap-anwenden): erst den fertig machen.
+	# Übrig aus einem abgebrochenen Umbau mit Funk-Pause (rosenweg-ap-anwenden): fortsetzen. Der Abgleich
+	# läuft trotzdem weiter, damit eine neue Vorgabe (z. B. gesperrte Passwörter) nie daran hängen bleibt.
 	if [ -s $ORDNER/umbau/wireless ] || [ -e $ORDNER/funk-umbau ]; then
 		logger -t rosenweg "Abgleich: Umbau mit Funk-Pause war nicht fertig, wird fortgesetzt"
 		/usr/sbin/rosenweg-ap-anwenden </dev/null >/dev/null 2>&1 &
-		exit 0
 	fi
 	if ! anfrage /vorgabe "$TMP/antwort" --header="Authorization: Bearer $(cat $TOKEN)"; then
 		case "$status" in
