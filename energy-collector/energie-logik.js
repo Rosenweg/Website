@@ -50,6 +50,55 @@ function solarAnteil({ production_kwh, export_kwh, import_kwh }) {
   return total > 0 ? eigen / total : 0;
 }
 
+// ─── Solaranteil je Zaehler im 15-Minuten-Raster (Entscheid Stefan 17.12.2026) ───
+// Vorher bekam jeder Zaehler den Tagesschnitt der Gruppe: der Heizstab, der nur mit
+// Ueberschuss laeuft, kam so auf 57 % Solar. Jetzt: je Viertelstunde den Solaranteil der
+// Gruppe in genau dieser Zeit, gewichtet mit dem Verbrauch des Zaehlers in derselben Zeit.
+const SLOT_MS = 15 * 60 * 1000;
+
+// Staende je Slot (Map slotMs -> { imp, exp, tag? } = letzter Stand im Slot) in Verbrauch je Slot
+// umrechnen. Slots vor dem Tag (tag === false bzw. slot < vonMs) dienen nur als Ausgangsstand.
+// Ruecksetzer zaehlen 0.
+function slotVerbrauch(staende, vonMs) {
+  const out = new Map();
+  let prev = null;
+  for (const slot of [...staende.keys()].sort((a, b) => a - b)) {
+    const st = staende.get(slot);
+    const imTag = typeof st.tag === 'boolean' ? st.tag : (vonMs == null || slot >= vonMs);
+    if (prev && imTag) {
+      const d = (a, b) => (a == null || b == null ? null : Math.max(0, a - b));
+      out.set(slot, { imp: d(st.imp, prev.imp), exp: d(st.exp, prev.exp) });
+    }
+    prev = { imp: st.imp ?? prev?.imp ?? null, exp: st.exp ?? prev?.exp ?? null };
+  }
+  return out;
+}
+
+// Solaranteil der Gruppe je Slot aus Netz- (imp/exp) und Produktionszaehler (exp).
+function slotAnteile(netz, produktion) {
+  const out = new Map();
+  for (const [slot, g] of netz) {
+    const p = produktion.get(slot);
+    if (!p || p.exp == null || g.imp == null || g.exp == null) continue;
+    out.set(slot, solarAnteil({ production_kwh: p.exp, export_kwh: g.exp, import_kwh: g.imp }));
+  }
+  return out;
+}
+
+// Gewichteter Solaranteil eines Zaehlers: Summe(Verbrauch_s * Anteil_s) / Summe(Verbrauch_s).
+// verbrauch: Map slot -> kWh (Kinder schon abgezogen). Slots ohne Gruppenanteil nehmen den
+// Tagesanteil; ohne Verbrauch in Slots gilt ebenfalls der Tagesanteil.
+function zaehlerAnteil(verbrauch, anteile, tagesAnteil) {
+  if (tagesAnteil == null) return null;
+  let summe = 0, solar = 0;
+  for (const [slot, kwh] of verbrauch) {
+    if (!(kwh > 0)) continue;
+    const a = anteile.has(slot) ? anteile.get(slot) : tagesAnteil;
+    summe += kwh; solar += kwh * a;
+  }
+  return summe > 0 ? solar / summe : tagesAnteil;
+}
+
 // Verbrauch eines Wohnungszaehlers nach dem Solaranteil der Gruppe aufteilen.
 // anteil null = Gruppe ohne Solar (keine Aufteilung, alles Netz).
 function solarAufteilen(kwh, anteil) {
@@ -338,6 +387,7 @@ module.exports = {
   mqttThema,
   TARIF_ARTEN, tarifArtAusName, tarifFelder,
   solarAnteil, solarAufteilen, runde,
+  SLOT_MS, slotVerbrauch, slotAnteile, zaehlerAnteil,
   LIVE_ANLAGEN, anlagenName, anlagenAusZaehlern, anlageEintrag,
   WARN_REGELN, warnSchritt, warnBedingungen, warnNachricht, nettoLeistung, nettoSchnitte,
   REGELUNG, regelungStufe, heizstabSchritt, regelungNachricht,
