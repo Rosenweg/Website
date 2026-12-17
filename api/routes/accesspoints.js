@@ -151,6 +151,10 @@ function accesspointsRouter(deps = {}) {
   const belegtLaden = deps.belegtLaden || (async () => []);
   const dnsSetzen = deps.dnsSetzen || (async () => ({ ok: false, grund: 'nicht verbunden' }));
   const dnsLoeschen = deps.dnsLoeschen || (async () => ({ ok: false, grund: 'nicht verbunden' }));
+  // Zertifikat für <name>.ap.rosenweg4303.ch (lib/ap-zertifikat.js); ohne Anbindung kein «https».
+  const zertifikatFuer = deps.zertifikatFuer || (async () => null);
+  // Beim Sperren/Entfernen: Zertifikat widerrufen und löschen (der Schlüssel lag auf dem Gerät).
+  const zertifikatWiderrufen = deps.zertifikatWiderrufen || (async () => {});
   const releasesLaden = deps.releasesLaden || (async () => []);
   const macZuIp = deps.macZuIp || (async () => null);
   const staLaden = deps.staLaden || (async () => null);
@@ -385,8 +389,9 @@ function accesspointsRouter(deps = {}) {
       });
       await vermerk(req, 'accesspoint-angemeldet', zeile.name,
         `${zeile.modus}, ${vorgabe.netze.length} Netze, ${vorgabe.ppsk.length} WLAN-Passwörter ausgeliefert, von ${absenderIp(req)}`);
-      const { abbild } = await abbildAbgleich(req, { ...stand, ...(await speicher.nachId(zeile.id)) });
-      res.json({ token, vorgabe, abbild });
+      const nachher = { ...stand, ...(await speicher.nachId(zeile.id)) };
+      const { abbild } = await abbildAbgleich(req, nachher);
+      res.json({ token, vorgabe, abbild, https: await zertifikatFuer(nachher) });
     } catch (e) { fehler(res, e, 'anmelden'); }
   });
 
@@ -438,7 +443,8 @@ function accesspointsRouter(deps = {}) {
         await vermerk(req, 'accesspoint-vorgabe-geaendert', zeile.name,
           `${vorgabe.netze.length} Netze, ${vorgabe.ppsk.length} WLAN-Passwörter neu ausgeliefert, an ${absenderIp(req)}`);
       }
-      res.json({ vorgabe, geaendert, abbild });
+      // Zertifikat neben der Vorgabe: eine Erneuerung ändert die Vorgabe nicht (kein WLAN-Umbau).
+      res.json({ vorgabe, geaendert, abbild, https: await zertifikatFuer(gemeldet) });
     } catch (e) { fehler(res, e, 'vorgabe'); }
   });
 
@@ -527,6 +533,8 @@ function accesspointsRouter(deps = {}) {
       status: 'gesperrt', token_hash: null, code_hash: null, code_ablauf: null, gesperrt_am: new Date(jetzt()),
       wg_peer_id: tunnelWeg ? null : zeile.wg_peer_id,
     });
+    // Das Token ist schon ungültig; ein Fehler beim Widerruf hält das Sperren nicht auf.
+    try { await zertifikatWiderrufen(zeile); } catch (e) { console.error('[accesspoints] Zertifikat widerrufen:', e.message); }
     return { neu, tunnelWeg };
   }
 

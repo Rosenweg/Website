@@ -1,4 +1,6 @@
 <!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Rosenweg-Testrouter</title>
-<script>/* eigene IP oder router.rosenweg: dort bleiben, nur auf https; fremde Namen (Anmeldetest) -> router.rosenweg */
-location.replace(location.protocol === 'https:' ? '/rosenweg/' : 'https://' + (function(){var h=location.hostname;return (h==='router.rosenweg'||/^[0-9.]+$/.test(h)||h.indexOf(':')>=0||h.charAt(0)==='[')?location.host:'router.rosenweg';})() + '/rosenweg/');</script>
-</head><body><a href="https://router.rosenweg/rosenweg/">Rosenweg-Testrouter</a></body></html>
+<script>/* eigene IP, eigener Name (*.ap.rosenweg4303.ch) oder router.rosenweg: dort bleiben, nur auf https;
+   fremde Namen (Anmeldetest) -> /cgi-bin/umleitung, die kennt den öffentlichen Namen des Routers */
+(function(){var h=location.hostname,eigen=/\.ap\.rosenweg4303\.ch$/.test(h)||/^[0-9.]+$/.test(h)||h.indexOf(':')>=0||h.charAt(0)==='[';
+location.replace(location.protocol==='https:'?'/rosenweg/':(eigen?'https://'+location.host+'/rosenweg/':'/cgi-bin/umleitung'));})();</script>
+</head><body><a href="/rosenweg/">Rosenweg-Testrouter</a></body></html>

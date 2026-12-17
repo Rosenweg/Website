@@ -78,6 +78,8 @@ async function aufbau(opt = {}) {
     }),
     rateLimitGuard: opt.rateLimitGuard,
     vlansDynamisch: opt.vlansDynamisch,
+    zertifikatFuer: opt.zertifikatFuer,
+    zertifikatWiderrufen: opt.zertifikatWiderrufen,
   }));
   const server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const basis = `http://127.0.0.1:${server.address().port}/api/accesspoints`;
@@ -486,4 +488,73 @@ test('Neue VLANs: nicht freigegebene APs bleiben bei ihrer Momentaufnahme', asyn
     await a.ruf('GET', '/vorgabe', { token });
     assert.deepEqual(rufe, ['POST /peers'], 'kein GET/PATCH bei wg-control');
   } finally { await a.zu(); }
+});
+
+// ─── Zertifikat je Access Point (17.12.2026) ───
+const apz = require('../lib/ap-zertifikat');
+
+test('Zertifikat: neben der Vorgabe, ändert die Vorgabe nicht', async () => {
+  let https = null;
+  const a = await aufbau({ zertifikatFuer: async () => https });
+  try {
+    const { daten: { code } } = await a.ruf('POST', '/', { als: 'technik', body: { name: 'Testrouter', modus: 'tunnel' } });
+    const an = await a.ruf('POST', '/anmelden', { body: { code, public_key: GERAET_KEY } });
+    assert.equal(an.daten.https, null);
+    const r1 = await a.ruf('GET', '/vorgabe', { token: an.daten.token });
+    assert.equal(r1.daten.https, null);
+    https = { name: 'testrouter.ap.rosenweg4303.ch', cert: '-----BEGIN CERTIFICATE-----x', key: '-----BEGIN PRIVATE KEY-----y' };
+    const r2 = await a.ruf('GET', '/vorgabe', { token: an.daten.token });
+    assert.deepEqual(r2.daten.https, https);
+    assert.equal(r2.daten.geaendert, false, 'ein neues Zertifikat ist keine geänderte Vorgabe');
+    assert.equal(JSON.stringify(r2.daten.vorgabe).includes('PRIVATE KEY'), false);
+  } finally { await a.zu(); }
+});
+
+test('Zertifikat: wann erneuern, was das Gerät bekommt', () => {
+  const jetzt = Date.parse('2026-12-17T12:00:00Z');
+  const tag = 86400000;
+  const name = 'testrouter1.ap.rosenweg4303.ch';
+  const gut = { dns_name: name, cert_pem: 'C', key_pem: 'K', gueltig_bis: new Date(jetzt + 60 * tag) };
+  assert.equal(apz.erneuernNoetig(null, name, jetzt), true);
+  assert.equal(apz.erneuernNoetig(gut, name, jetzt), false);
+  assert.equal(apz.erneuernNoetig({ ...gut, gueltig_bis: new Date(jetzt + 29 * tag) }, name, jetzt), true);
+  assert.equal(apz.erneuernNoetig(gut, 'neu.ap.rosenweg4303.ch', jetzt), true, 'Name geändert');
+  assert.equal(apz.erneuernNoetig(null, 'fremd.example.com', jetzt), false, 'nur *.ap.rosenweg4303.ch');
+  assert.equal(apz.erneuernNoetig({ dns_name: name, fehler_am: new Date(jetzt - 3600000) }, name, jetzt), false, 'nach Fehler warten');
+  assert.equal(apz.erneuernNoetig({ dns_name: name, fehler_am: new Date(jetzt - 7 * 3600000) }, name, jetzt), true);
+  assert.deepEqual(apz.fuerGeraet(gut, name, jetzt), { name, cert: 'C', key: 'K' });
+  assert.equal(apz.fuerGeraet(gut, 'anderer.ap.rosenweg4303.ch', jetzt), null);
+  assert.equal(apz.fuerGeraet({ ...gut, gueltig_bis: new Date(jetzt - 1) }, name, jetzt), null, 'abgelaufen');
+});
+
+test('Zertifikat: Sperren und Entfernen widerrufen es, ein Fehler dabei hält nichts auf', async () => {
+  const widerrufen = [];
+  let fehlschlag = false;
+  const a = await aufbau({ zertifikatWiderrufen: async (z) => { widerrufen.push(z.id); if (fehlschlag) throw new Error('LE weg'); } });
+  try {
+    const { daten: { accesspoint: { id }, code } } = await a.ruf('POST', '/', { als: 'technik', body: { name: 'Testrouter', modus: 'tunnel' } });
+    await a.ruf('POST', '/anmelden', { body: { code, public_key: GERAET_KEY } });
+    assert.equal((await a.ruf('POST', `/${id}/sperren`, { als: 'technik' })).status, 200);
+    assert.deepEqual(widerrufen, [id]);
+    fehlschlag = true;
+    assert.equal((await a.ruf('DELETE', `/${id}`, { als: 'technik' })).status, 200);
+    assert.deepEqual(widerrufen, [id, id]);
+  } finally { await a.zu(); }
+});
+
+test('Zertifikat: widerrufen löscht den Eintrag, auch wenn Let\'s Encrypt scheitert', async () => {
+  const abfragen = [];
+  const pool = { query: async (sql, p) => {
+    abfragen.push(sql.trim().split(/\s+/).slice(0, 3).join(' '));
+    if (/SELECT \* FROM accesspoint_zertifikate/.test(sql)) return { rows: [{ ap_id: 5, cert_pem: 'C', key_pem: 'K', gueltig_bis: new Date(Date.now() + 86400000) }] };
+    if (/SELECT key_pem, url FROM acme_konto/.test(sql)) return { rows: [{ key_pem: 'K', url: 'u' }] };
+    return { rows: [] };
+  } };
+  let widerrufenMit = null;
+  const acmeAttrappe = { directory: { letsencrypt: { production: 'x' } }, crypto: {},
+    Client: class { async revokeCertificate(c, o) { widerrufenMit = [c, o]; throw new Error('LE weg'); } } };
+  const z = apz.erstelleApZertifikate({ pool, acme: acmeAttrappe, txtSetzen: async () => {}, txtLoeschen: async () => {} });
+  await assert.rejects(z.widerrufen(5), /LE weg/);
+  assert.deepEqual(widerrufenMit, ['C', { reason: 1 }]);
+  assert.ok(abfragen.some((q) => q.startsWith('DELETE FROM accesspoint_zertifikate')));
 });

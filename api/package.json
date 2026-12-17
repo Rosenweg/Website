@@ -8,10 +8,10 @@
     "dev": "node --watch server.js"
   },
   "dependencies": {
-    "zod": "^3.25.0",
-    "cors": "^2.8.5",
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "acme-client": "^5.4.0",
     "castv2": "0.1.10",
+    "cors": "^2.8.5",
     "express": "^4.21.0",
     "imapflow": "^1.0.160",
     "ldapts": "^7.3.0",
@@ -19,8 +19,9 @@
     "mqtt": "^5.10.1",
     "nodemailer": "^6.9.0",
     "pg": "^8.13.0",
+    "qrcode": "^1.5.4",
     "sanitize-html": "^2.13.0",
     "web-push": "^3.6.7",
-    "qrcode": "^1.5.4"
+    "zod": "^3.25.0"
   }
 }

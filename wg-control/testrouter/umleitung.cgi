@@ -3,9 +3,11 @@
 # - Aufruf über eine EIGENE Adresse des Routers (IP aus dem Uplink- oder internen Netz,
 #   router.rosenweg, Hostname): auf derselben Adresse bleiben, nur auf https wechseln.
 #   Sonst landet man aus dem internen Netz auf router.rosenweg, das dort niemand auflöst.
-# - Jede fremde Adresse (Anmeldetest der Telefone ohne Uplink): weiter zu https://router.rosenweg/,
+# - Jede fremde Adresse (Anmeldetest der Telefone ohne Uplink): weiter zum öffentlichen Namen des Routers
+#   (<name>.ap.rosenweg4303.ch, mit gültigem Zertifikat; seit 17.12.2026), ohne ihn zu router.rosenweg,
 #   damit Telefone «Im Netzwerk anmelden» zeigen.
-ziel=router.rosenweg
+name=$(cat /etc/rosenweg/oeffentlicher-name 2>/dev/null | tr -cd 'a-z0-9.-')
+ziel=${name:-router.rosenweg}
 h=$HTTP_HOST
 case "$h" in
   \[*\]*) h=${h#\[}; h=${h%%\]*}; klammer=1 ;;   # [IPv6]:port
@@ -17,7 +19,9 @@ h=$(printf '%s' "$h" | tr 'A-Z' 'a-z')
 case "$h" in ''|*[!0-9a-z.:-]*) h= ;; esac
 if [ -n "$h" ]; then
   eigen=
-  [ "$h" = router.rosenweg ] && eigen=1
+  # router.rosenweg nur ohne öffentlichen Namen: sonst auch von dort zum Namen mit Zertifikat.
+  [ "$h" = router.rosenweg ] && [ -z "$name" ] && eigen=1
+  [ -n "$name" ] && [ "$h" = "$name" ] && eigen=1
   [ "$h" = "$(cat /proc/sys/kernel/hostname 2>/dev/null | tr 'A-Z' 'a-z')" ] && eigen=1
   [ -z "$eigen" ] && ip addr 2>/dev/null | grep -qE "inet6? $(printf '%s' "$h" | sed 's/\./\\./g')/" && eigen=1
   if [ -n "$eigen" ]; then
