@@ -2370,6 +2370,73 @@ async function gruppenAnteile(gids, von, bis, meters) {
   return out;
 }
 
+// Verbrauch je 15-Minuten-Slot und Zaehler (Map id -> Map slotMs -> { imp, exp }).
+// Aus Rohdaten (letzter Stand je Slot, Ausgangsstand aus der Stunde davor); aeltere Tage
+// ohne Rohdaten aus readings_hourly (dann Stunden statt Viertelstunden).
+async function slotDeltas(ids, von, bis) {
+  const out = new Map();
+  if (!ids.length) return out;
+  const zahl = (v) => (v == null ? null : Number(v));
+  const roh = von.getTime() >= Date.now() - (RAW_RETENTION_DAYS - 1) * 86400000;
+  if (roh) {
+    const vor = new Date(von.getTime() - 3600000);
+    const r = await pool.query(
+      `SELECT meter_id, to_timestamp(floor(extract(epoch from ts) / 900) * 900) AS slot,
+         (ARRAY_AGG(energy_import_kwh ORDER BY ts DESC) FILTER (WHERE energy_import_kwh IS NOT NULL))[1] AS imp,
+         (ARRAY_AGG(energy_export_kwh ORDER BY ts DESC) FILTER (WHERE energy_export_kwh IS NOT NULL))[1] AS exp,
+         MIN(ts) >= $4 AS tag
+       FROM readings WHERE meter_id = ANY($1::text[]) AND ts >= $2 AND ts < $3
+       GROUP BY 1, 2`, [ids, vor.toISOString(), bis.toISOString(), von.toISOString()]);
+    const staende = new Map();
+    for (const z of r.rows) {
+      if (!staende.has(z.meter_id)) staende.set(z.meter_id, new Map());
+      staende.get(z.meter_id).set(new Date(z.slot).getTime(), { imp: zahl(z.imp), exp: zahl(z.exp), tag: z.tag === true });
+    }
+    // Ob ein Slot zum Tag gehoert, sagt die Datenbank (tag), nicht ein Zeitvergleich in JS (Zeitzonen).
+    for (const [id, st] of staende) out.set(id, logik.slotVerbrauch(st, null));
+    return out;
+  }
+  const r = await pool.query(
+    `SELECT meter_id, hour, consumption_kwh AS imp, export_kwh AS exp FROM readings_hourly
+      WHERE meter_id = ANY($1::text[]) AND hour >= $2 AND hour < $3`, [ids, von.toISOString(), bis.toISOString()]);
+  for (const z of r.rows) {
+    if (!out.has(z.meter_id)) out.set(z.meter_id, new Map());
+    out.get(z.meter_id).set(new Date(z.hour).getTime(), { imp: zahl(z.imp), exp: zahl(z.exp) });
+  }
+  return out;
+}
+
+// Solaranteil je Zaehler im 15-Minuten-Raster (logik.zaehlerAnteil); Map id -> Anteil.
+async function zaehlerAnteile(gewollt, byId, meters, tagesAnteile, von, bis) {
+  const paare = new Map();
+  for (const gid of tagesAnteile.keys()) {
+    const grid = meters.find(m => m.group_id === gid && m.category === 'grid');
+    const prod = meters.find(m => m.group_id === gid && m.category === 'production');
+    if (grid && prod) paare.set(gid, { grid: grid.id, prod: prod.id });
+  }
+  const ids = new Set([...[...paare.values()].flatMap(x => [x.grid, x.prod])]);
+  for (const id of gewollt) { ids.add(id); for (const k of childrenMap[id] || []) ids.add(k); }
+  const d = await slotDeltas([...ids], von, bis);
+  const leer = new Map();
+  const gruppe = new Map();
+  for (const [gid, x] of paare) gruppe.set(gid, logik.slotAnteile(d.get(x.grid) || leer, d.get(x.prod) || leer));
+  const out = new Map();
+  for (const id of gewollt) {
+    const m = byId.get(id);
+    const tag = tagesAnteile.has(m.group_id) ? tagesAnteile.get(m.group_id) : null;
+    if (tag == null || !gruppe.has(m.group_id)) { out.set(id, tag); continue; }
+    const verbrauch = new Map();
+    for (const [slot, x] of d.get(id) || leer) {
+      if (x.imp == null) continue;
+      let kwh = x.imp;
+      for (const k of childrenMap[id] || []) { const c = (d.get(k) || leer).get(slot); if (c && c.imp != null) kwh -= c.imp; }
+      verbrauch.set(slot, Math.max(0, kwh));
+    }
+    out.set(id, logik.zaehlerAnteil(verbrauch, gruppe.get(m.group_id), tag));
+  }
+  return out;
+}
+
 async function heuteFuer(ids, von, bis) {
   const meters = (await pool.query('SELECT id, group_id, category FROM meters WHERE active = true')).rows;
   const byId = new Map(meters.map(m => [m.id, m]));
@@ -2378,10 +2445,16 @@ async function heuteFuer(ids, von, bis) {
   for (const id of gewollt) for (const k of childrenMap[id] || []) alle.add(k);
   const deltas = await tagesDeltas([...alle], von, bis);
   const anteile = await gruppenAnteile([...new Set(gewollt.map(id => byId.get(id).group_id).filter(Boolean))], von, bis, meters);
+  // Je Zaehler im 15-Minuten-Raster; scheitert das, gilt wie frueher der Tagesanteil der Gruppe.
+  let jeZaehler = null;
+  try { jeZaehler = await zaehlerAnteile(gewollt, byId, meters, anteile, von, bis); }
+  catch (e) { console.error('[heute] Anteil je Zaehler:', e.message); }
   const out = {};
   for (const id of gewollt) {
     const m = byId.get(id);
-    out[id] = logik.heuteEintrag(m, deltas, childrenMap[id] || [], anteile.has(m.group_id) ? anteile.get(m.group_id) : null, MQTT_PREFIX);
+    const tag = anteile.has(m.group_id) ? anteile.get(m.group_id) : null;
+    const a = jeZaehler && jeZaehler.has(id) ? jeZaehler.get(id) : tag;
+    out[id] = logik.heuteEintrag(m, deltas, childrenMap[id] || [], a, MQTT_PREFIX);
   }
   return out;
 }

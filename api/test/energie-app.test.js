@@ -696,3 +696,46 @@ test('Regelung: MQTT energy/alerts/<zaehler>/regelung wie der Zähler sichtbar; 
   assert.match(src, /if \(meter\.type === 'smartfox'\) await regelungMessen\(meter, data, ts\);/);
   assert.match(src, /mqttClient\.publish\(`\$\{MQTT_PREFIX\}\/alerts\/\$\{meter\.id\}\/regelung`/);
 });
+
+// ─── Solaranteil je Zaehler im 15-Minuten-Raster (17.12.2026) ───
+test('L8b: Heizstab nur bei Ueberschuss -> fast 100 % Solar, nicht der Tagesschnitt', () => {
+  // Gruppe: mittags 2 Slots mit Ueberschuss (Anteil 1), abends 2 Slots nur Netz (Anteil 0).
+  const anteile = new Map([[1, 1], [2, 1], [3, 0], [4, 0]]);
+  const tagesAnteil = 0.57;
+  const heizstab = new Map([[1, 1.5], [2, 1.0], [3, 0], [4, 0]]);
+  assert.equal(logik.zaehlerAnteil(heizstab, anteile, tagesAnteil), 1);
+  const abendkoch = new Map([[1, 0], [2, 0], [3, 2], [4, 1]]);
+  assert.equal(logik.zaehlerAnteil(abendkoch, anteile, tagesAnteil), 0);
+  const gemischt = new Map([[1, 1], [3, 1]]);
+  assert.equal(logik.zaehlerAnteil(gemischt, anteile, tagesAnteil), 0.5);
+  // Slot ohne Gruppenanteil -> Tagesanteil; kein Verbrauch -> Tagesanteil; Gruppe ohne Solar -> null.
+  assert.equal(logik.zaehlerAnteil(new Map([[9, 2]]), anteile, tagesAnteil), 0.57);
+  assert.equal(logik.zaehlerAnteil(new Map(), anteile, tagesAnteil), 0.57);
+  assert.equal(logik.zaehlerAnteil(heizstab, anteile, null), null);
+});
+
+test('L8b: Staende je Slot -> Verbrauch je Slot, Ausgangsstand vor dem Tag, Ruecksetzer 0', () => {
+  const st = new Map([
+    [0, { imp: 100, exp: 5, tag: false }],
+    [1, { imp: 101, exp: 5, tag: true }],
+    [2, { imp: 103.5, exp: 6, tag: true }],
+    [3, { imp: 2, exp: 6, tag: true }],
+  ]);
+  const v = logik.slotVerbrauch(st, null);
+  assert.deepEqual([...v.keys()], [1, 2, 3]);
+  assert.deepEqual(v.get(1), { imp: 1, exp: 0 });
+  assert.deepEqual(v.get(2), { imp: 2.5, exp: 1 });
+  assert.deepEqual(v.get(3), { imp: 0, exp: 0 });
+  // Ohne tag-Merker: vonMs entscheidet
+  const ohne = logik.slotVerbrauch(new Map([[0, { imp: 1, exp: 0 }], [900000, { imp: 3, exp: 0 }]]), 900000);
+  assert.deepEqual([...ohne.entries()], [[900000, { imp: 2, exp: 0 }]]);
+});
+
+test('L8b: Gruppenanteil je Slot aus Netz- und Produktionszaehler', () => {
+  const netz = new Map([[1, { imp: 0, exp: 2 }], [2, { imp: 3, exp: 0 }], [3, { imp: 1, exp: 0 }]]);
+  const prod = new Map([[1, { imp: 0, exp: 5 }], [2, { imp: 0, exp: 1 }]]);
+  const a = logik.slotAnteile(netz, prod);
+  assert.equal(a.get(1), 1);
+  assert.equal(a.get(2), 0.25);
+  assert.equal(a.has(3), false);
+});
