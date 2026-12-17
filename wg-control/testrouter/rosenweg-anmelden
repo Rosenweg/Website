@@ -278,12 +278,6 @@ abgleich)
 	vorgabe_lesen "$TMP/antwort" "$TMP/vorgabe.json" $VORGABE ""
 	case $? in
 		3) date +%s > $ABGLEICH
-		   # Liegt noch eine WLAN-Stufe (Speicher fehlte, Absturz), zuerst die fertig einspielen.
-		   if [ -s /etc/rosenweg/stufe-misch/wireless ] || [ -s /etc/rosenweg/stufe-neu/wireless ]; then
-			logger -t rosenweg "Abgleich: offene WLAN-Stufe wird eingespielt"
-			/usr/sbin/rosenweg-ap-anwenden </dev/null >/dev/null 2>&1 &
-			exit 0
-		   fi
 		   # Nur wenn an der Vorgabe nichts zu tun war: ein Update nie zusammen mit einer Umstellung.
 		   abbild_pruefen "$TMP/antwort"
 		   exit 0 ;;
