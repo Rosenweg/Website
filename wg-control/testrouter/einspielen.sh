@@ -15,7 +15,6 @@ cd "$(dirname "$0")"
 "${SSH[@]}" 'cat > /usr/sbin/rosenweg-stats; chmod +x /usr/sbin/rosenweg-stats' < rosenweg-stats
 "${SSH[@]}" 'cat > /etc/init.d/rosenweg-stats; chmod +x /etc/init.d/rosenweg-stats; /etc/init.d/rosenweg-stats enable; /etc/init.d/rosenweg-stats restart' < rosenweg-stats.init
 "${SSH[@]}" 'cat > /usr/sbin/rosenweg-ap-einrichten; chmod +x /usr/sbin/rosenweg-ap-einrichten' < rosenweg-ap-einrichten
-"${SSH[@]}" 'cat > /usr/sbin/rosenweg-ap-anwenden; chmod +x /usr/sbin/rosenweg-ap-anwenden' < rosenweg-ap-anwenden
 "${SSH[@]}" 'cat > /usr/sbin/rosenweg-anmelden; chmod +x /usr/sbin/rosenweg-anmelden' < rosenweg-anmelden
 "${SSH[@]}" 'cat > /etc/init.d/wlanschutz; chmod +x /etc/init.d/wlanschutz; /etc/init.d/wlanschutz enable' < wlanschutz.init
 "${SSH[@]}" 'cat > /usr/share/rpcd/ucode/rosenweg' < rosenweg.uc

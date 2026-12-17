@@ -14,14 +14,11 @@
 //
 // Das Skript ist wiederholbar: Es entfernt zuerst alles, was es selbst angelegt hat, und baut neu.
 // Fremde Einstellungen (Uplink per Kabel oder WLAN, SSH, Weboberfläche) bleiben stehen.
-// Eingespielt wird in Stufen (rosenweg-ap-anwenden): erst Netz, Firewall und VXLAN, dann das WLAN
-// auf 5 GHz, zuletzt auf 2,4 GHz. Alles auf einmal kostete am 16.12.2026 für drei neue VLANs rund
-// 18 Minuten Funk bei Last 14. Das neue WLAN liegt bis dahin unter /etc/rosenweg/stufe-*.
 // Die Vorgabe enthält Passwörter und gehört dem Benutzer root allein (Modus 600).
 
 'use strict';
 
-import { readfile, writefile, mkdir, unlink, chmod, lstat } from 'fs';
+import { readfile, writefile, mkdir } from 'fs';
 import { cursor } from 'uci';
 
 // Gegenstelle der VXLAN im Tunnel: wg-control (CT 113).
@@ -32,9 +29,6 @@ const VXLAN_PORT = 4789;
 const AP_NETZ = '100.65';
 const NOTBETRIEB_DNSMASQ = '/etc/rosenweg/dnsmasq.d';
 const VXLAN_LISTE = '/etc/rosenweg/vxlan';
-// Zwischenstufen des WLANs für rosenweg-ap-anwenden: «misch» = 5/6 GHz neu, 2,4 GHz noch alt; «neu» = fertig.
-const STUFE_MISCH = '/etc/rosenweg/stufe-misch';
-const STUFE_NEU = '/etc/rosenweg/stufe-neu';
 // Tunnelbetrieb: alle VLANs getaggt in EINEM VXLAN je Router (Entscheid Stefan 15.12.2026) an der
 // VLAN-Brücke br-rw; das VLAN <n> erscheint als br-rw.<n>. VNI = 100000 + letzte Stelle der
 // Tunnel-Adresse, gleiche Regel in wg-control/server.js (l2Vni).
@@ -116,11 +110,6 @@ if (modus == 'siedlung' && !match(anschluss ?? '', /^[a-zA-Z0-9]+$/))
 	abbruch('Siedlung: Feld «siedlung.anschluss» fehlt (z. B. «eth0»).');
 
 const uci = ziel ? cursor(ziel) : cursor();
-// Stand vor dem Einrichten: daran misst rosenweg-ap-anwenden, was sich geändert hat.
-const vorher = ziel ? {} : {
-	wireless: readfile('/etc/config/wireless'),
-	notbetrieb: readfile(`${NOTBETRIEB_DNSMASQ}/notbetrieb.conf`),
-};
 
 // ---------- Aufräumen: alles, was dieses Skript früher angelegt hat ----------
 function entferne(konfig, pruefer) {
@@ -335,93 +324,9 @@ for (let k in ['network', 'dhcp', 'firewall', 'wireless', 'system'])
 
 printf('Eingerichtet: %s, %d Netze, %d Passwörter, %d Funkmodule.\n', modus == 'tunnel' ? 'Tunnelbetrieb' : 'Siedlungsbetrieb', length(netze), length(ppsk), length(funk));
 
-// Das WLAN nicht sofort umstellen, sondern als Stufen ablegen (siehe oben). Ohne Änderung keine Stufe.
-// Die Stufen enthalten WLAN-Passwörter: nur root, kein Symlink.
-function geheimer_ordner(dir) {
-	let st = lstat(dir);
-	if (st && st.type != 'directory')
-		abbruch(`${dir} ist kein Ordner.`);
-	if (!st && !mkdir(dir, 0700))
-		abbruch(`${dir} lässt sich nicht anlegen.`);
-	chmod(dir, 0700);
-}
-function geheim_schreiben(datei, text) {
-	if (writefile(datei, text) == null)
-		abbruch(`${datei} lässt sich nicht schreiben.`);
-	chmod(datei, 0600);
-}
-
-// Entfernte oder geänderte Passwörter gelten nie weiter: Sie fallen schon im alten Stand weg, der bis zu
-// den Stufen läuft (hostapd lädt dafür nur die Passwortliste neu). Gestuft kommt nur Neues.
-function ohne_alte_passwoerter(text) {
-	let gilt = {};
-	for (let p in ppsk)
-		gilt[`${p.vlan} ${p.passwort}`] = true;
-	const dir = '/etc/rosenweg/stufe-alt';
-	geheimer_ordner(dir);
-	if (writefile(`${dir}/wireless`, text) == null)
-		abbruch(`${dir}/wireless lässt sich nicht schreiben.`);
-	chmod(`${dir}/wireless`, 0600);
-	let a = cursor(dir), weg = [];
-	a.foreach('wireless', 'wifi-station', x => {
-		if (match(x['.name'], /^rw[0-9]+s[0-9]+$/) && !gilt[`${x.vid} ${x.key}`])
-			push(weg, x['.name']);
-	});
-	for (let name in weg)
-		a.delete('wireless', name);
-	a.commit('wireless');
-	let r = readfile(`${dir}/wireless`);
-	unlink(`${dir}/wireless`);
-	if (r == null)
-		abbruch('WLAN-Stand ohne alte Passwörter liess sich nicht bilden.');
-	return r;
-}
-
-function stufen_ablegen() {
-	let neu = readfile('/etc/config/wireless');
-	unlink(`${STUFE_MISCH}/wireless`);
-	unlink(`${STUFE_NEU}/wireless`);
-	if (neu == vorher.wireless || vorher.wireless == null)
-		return false;
-	vorher.wireless = ohne_alte_passwoerter(vorher.wireless);
-	geheimer_ordner(STUFE_NEU);
-	geheim_schreiben(`${STUFE_NEU}/wireless`, neu);
-	// Mischung: der alte Stand, darin die Abschnitte der 5/6-GHz-Module durch die neuen ersetzt.
-	let gross = map(filter(funk, f => f.band != '2g'), f => ({ geraet: f.name, kurz: f.band == '5g' ? 'rw5' : 'rw6' }));
-	if (length(gross) && length(gross) < length(funk)) {
-		geheimer_ordner(STUFE_MISCH);
-		geheim_schreiben(`${STUFE_MISCH}/wireless`, vorher.wireless);
-		let m = cursor(STUFE_MISCH), weg = [];
-		let gehoert = name => length(filter(gross, g => name == g.kurz || match(name, regexp(`^${g.kurz}[vs][0-9]+$`))));
-		m.foreach('wireless', null, x => { if (gehoert(x['.name'])) push(weg, x['.name']); });
-		for (let name in weg)
-			m.delete('wireless', name);
-		uci.foreach('wireless', null, x => {
-			let ist_geraet = length(filter(gross, g => g.geraet == x['.name']));
-			if (!ist_geraet && !gehoert(x['.name']))
-				return;
-			if (!ist_geraet)
-				m.set('wireless', x['.name'], x['.type']);
-			for (let k, w in x)
-				if (substr(k, 0, 1) != '.')
-					m.set('wireless', x['.name'], k, w);
-		});
-		m.commit('wireless');
-		chmod(`${STUFE_MISCH}/wireless`, 0600);
-		if (readfile(`${STUFE_MISCH}/wireless`) == neu)
-			unlink(`${STUFE_MISCH}/wireless`);
-	}
-	// Bis rosenweg-ap-anwenden die Stufen einspielt, gilt der alte Stand.
-	writefile('/etc/config/wireless', vorher.wireless);
-	return true;
-}
-
 if (!ziel && !nur_schreiben) {
-	let stufen = stufen_ablegen();
-	let dnsmasq_neu = readfile(`${NOTBETRIEB_DNSMASQ}/notbetrieb.conf`) != vorher.notbetrieb;
 	// Stürzt das Gerät beim Umstellen ab, schaltet /etc/init.d/wlanschutz den Funk beim Neustart aus.
 	writefile('/etc/wlan-probe', '');
-	system(`/usr/sbin/rosenweg-ap-anwenden${dnsmasq_neu ? ' --dnsmasq' : ''} </dev/null >/dev/null 2>&1 &`);
-	print(stufen ? 'Die Einstellungen werden jetzt in Stufen angewendet (einige Minuten).\n'
-		: 'Die Einstellungen werden jetzt angewendet (bis zu zwei Minuten).\n');
+	system('( /sbin/reload_config; /etc/init.d/dnsmasq restart; /etc/init.d/rosenweg-notbetrieb restart; sleep 120; rm -f /etc/wlan-probe ) >/dev/null 2>&1 &');
+	print('Die Einstellungen werden jetzt angewendet (bis zu zwei Minuten).\n');
 }

@@ -55,17 +55,6 @@ WLAN-Passwörter) und kann zwei Betriebsarten:
   mit DSA-Switch braucht es statt `eth0.<vlan>` eine Brücke mit VLAN-Filter.
 
 Mit `--nach <verzeichnis>` schreibt das Skript in eine Kopie von `/etc/config` statt ins laufende System (zum Prüfen).
-
-Eingespielt wird in Stufen durch `rosenweg-ap-anwenden` (seit 17.12.2026, Entscheid Stefan «nur Neues ergänzen»):
-
-1. Netz, Firewall und DHCP per `reload_config`. Das WLAN bleibt dabei auf dem alten Stand.
-2. VXLAN: neue VLANs an `vxrw` anhängen, verschwundene abhängen.
-3. WLAN 5 GHz (`/etc/rosenweg/stufe-misch`), dann 2,4 GHz mit dem Uplink (`/etc/rosenweg/stufe-neu`).
-   Vor 2,4 GHz müssen mindestens 6 MB frei sein. Sonst bleibt die Stufe liegen und der nächste Abgleich macht weiter.
-
-Jede Stufe wartet, bis die Last unter 2 liegt. dnsmasq startet nur neu, wenn sich die Notbetriebs-Vorlage geändert hat.
-Last, freier Speicher und Zahl der Funk-Schnittstellen stehen je Stufe im Log (`logread -e rosenweg-anwenden`).
-Grund: Vorher lud alles gleichzeitig neu. Am 16.12.2026 kosteten drei neue VLANs so rund 18 Minuten Funk bei Last 14.
 Woher die Vorgabe kommt, steht unter «Anmeldung über die Rosenweg-API».
 
 Felder: `name`, `modus`, `ssid`, `land`, `netze` (`vlan`, im Tunnelbetrieb `tunnel_ip`), `ppsk` (`vlan`, `passwort`),
@@ -120,6 +109,9 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
   Dafür hat er eine eigene nft-Tabelle `inet rosenweg_nb`, die ein Neuladen der Firewall übersteht.
   `rosenweg-notbetrieb` öffnet sie nur im Notbetrieb und schliesst sie vor dem Entfernen der Notadressen.
   Am 16.12.2026 bestätigte dnsmasq nach dem Notbetrieb noch knapp 2 Minuten lang Notadressen.
+- Stufenweises Einspielen (PR #416) ist zurückgenommen: Am 17.12.2026 stürzte der Testrouter schon in der
+  ersten Stufe ab. netifd baut auch bei reinen Netzänderungen die AP-VLAN-Schnittstellen beider Funkmodule
+  neu auf (Last 13, 5,8 MB frei).
 - Notfall-WLAN: «Rosenweg» **offen** auf 2,4 GHz, ohne VLANs, Netz `100.65.255.0/24` (Router `100.65.255.1`,
   `router.rosenweg`). Erreichbar ist nur die Oberfläche (DHCP, DNS, Web, Ping), nichts wird weitergeleitet.
   Es sendet, wenn eine Minute kein Uplink da ist oder das WLAN «Rosenweg» aus ist (`funk-aus`, auch nach
