@@ -253,6 +253,7 @@ anwenden() {
 	[ -f $VORGABE ] && cp -p $VORGABE $VORGABE.alt
 	mv "$1" $VORGABE
 	/usr/sbin/rosenweg-ap-einrichten >/dev/null 2>&1 || return 1
+	cat $ABBILD > $ORDNER/eingerichtet-mit 2>/dev/null
 	/etc/init.d/rosenweg-notbetrieb enable 2>/dev/null
 	return 0
 }
@@ -321,6 +322,19 @@ abgleich)
 	https_setzen "$TMP/antwort"
 	case $vl in
 		3) date +%s > $ABGLEICH
+		   # Neues Abbild, Vorgabe gleich: einmal neu einrichten, damit Neues im Abbild (z. B. der
+		   # öffentliche Name für die Weiterleitung) auch ohne geänderte Vorgabe ankommt. Das Funknetz
+		   # bleibt dabei gleich, es gibt also keine Funk-Pause. Update erst beim nächsten Abgleich.
+		   if [ "$(cat $ABBILD 2>/dev/null)" != "$(cat $ORDNER/eingerichtet-mit 2>/dev/null)" ]; then
+			anwenden_warten
+			if /usr/sbin/rosenweg-ap-einrichten >/dev/null 2>&1; then
+				cat $ABBILD > $ORDNER/eingerichtet-mit 2>/dev/null
+				logger -t rosenweg "Abgleich: neues Abbild, Vorgabe neu eingerichtet"
+			else
+				logger -t rosenweg "Abgleich: neues Abbild, Einrichten fehlgeschlagen"
+			fi
+			exit 0
+		   fi
 		   # Nur wenn an der Vorgabe nichts zu tun war: ein Update nie zusammen mit einer Umstellung.
 		   abbild_pruefen "$TMP/antwort"
 		   exit 0 ;;
