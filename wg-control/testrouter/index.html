@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#b91c1c">
 <title>Rosenweg-Testrouter</title>
-<script>if (location.protocol !== 'https:') location.replace('https://' + (function(){var h=location.hostname;return (h==='router.rosenweg'||/^[0-9.]+$/.test(h)||h.indexOf(':')>=0||h.charAt(0)==='[')?location.host:'router.rosenweg';})() + '/rosenweg/');</script>
+<script>if (location.protocol !== 'https:') (function(){var h=location.hostname,eigen=/\.ap\.rosenweg4303\.ch$/.test(h)||/^[0-9.]+$/.test(h)||h.indexOf(':')>=0||h.charAt(0)==='[';
+location.replace(eigen?'https://'+location.host+'/rosenweg/':'/cgi-bin/umleitung');})();</script>
 <style>
 :root { --rot:#b91c1c; --rot-hell:#fee2e2; --text:#1e293b; --grau:#64748b; --linie:#e2e8f0; --flaeche:#f8fafc; --gut:#15803d; --warn:#b45309; }
 * { box-sizing:border-box; }

@@ -12880,6 +12880,47 @@ async function apDnsLoeschen(name) {
   }
   return { ok: true };
 }
+// TXT-Einträge für die DNS-Prüfung von Let's Encrypt (_acme-challenge.<name>.ap.rosenweg4303.ch).
+async function apTxtSetzen(name, wert) {
+  const tok = process.env.CLOUDFLARE_API_TOKEN;
+  if (!tok) throw new Error('CLOUDFLARE_API_TOKEN fehlt');
+  const zone = await ispCfZoneFuer(name);
+  if (!zone) throw new Error('Zone nicht gefunden');
+  const r = await fetch(`https://api.cloudflare.com/client/v4/zones/${zone.id}/dns_records`, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'TXT', name, content: wert, ttl: 60, comment: AP_DNS_KOMMENTAR + ' (ACME)' }),
+    signal: AbortSignal.timeout(10000),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!d.success) throw new Error(`TXT ${name}: ${(d.errors || []).map((e) => e.message).join('; ') || r.status}`);
+  // Cloudflare verteilt in Sekunden; Let's Encrypt fragt die autoritativen Server direkt.
+  await new Promise((res) => setTimeout(res, 15000));
+  return { zone: zone.id, id: d.result.id };
+}
+async function apTxtLoeschen(name, ref) {
+  const tok = process.env.CLOUDFLARE_API_TOKEN;
+  if (!tok || !ref) return;
+  await fetch(`https://api.cloudflare.com/client/v4/zones/${ref.zone}/dns_records/${ref.id}`, {
+    method: 'DELETE', headers: { Authorization: 'Bearer ' + tok }, signal: AbortSignal.timeout(10000),
+  });
+}
+const apZertifikate = require('./lib/ap-zertifikat').erstelleApZertifikate({
+  pool, txtSetzen: apTxtSetzen, txtLoeschen: apTxtLoeschen,
+});
+async function apZertifikatePflegen() {
+  try {
+    const aps = (await pool.query("SELECT id, name, status, dns_name FROM accesspoints WHERE status = 'aktiv' AND dns_name IS NOT NULL")).rows;
+    for (const e of await apZertifikate.pflegen(aps)) {
+      if (e.ok) console.log(`[ap-zertifikat] ${e.name}: neu bis ${new Date(e.bis).toISOString()}`);
+      else console.error(`[ap-zertifikat] ${e.name}: ${e.grund}`);
+    }
+  } catch (e) { console.error('[ap-zertifikat]', e.message); }
+}
+if (process.env.NODE_ENV !== 'test' && process.env.CLOUDFLARE_API_TOKEN) {
+  setTimeout(apZertifikatePflegen, 2 * 60 * 1000).unref();
+  setInterval(apZertifikatePflegen, 6 * 3600 * 1000).unref();
+}
+
 // Releases der Access-Point-Abbilder (öffentliches Repo, ohne Token; 10 Minuten zwischengespeichert).
 let apReleasesGemerkt = { zeit: 0, liste: [] };
 const apSha256Gemerkt = new Map();
@@ -12925,6 +12966,7 @@ app.use('/api/accesspoints', require('./routes/accesspoints').accesspointsRouter
   gatewayLaden: apGatewayLaden,
   dnsSetzen: apDnsSetzen,
   dnsLoeschen: apDnsLoeschen,
+  zertifikatFuer: (zeile) => apZertifikate.fuerAp(zeile),
   releasesLaden: apReleasesLaden,
   vlansDynamisch: apVlansDynamisch,
   wgControl: async (methode, pfad, body) => {

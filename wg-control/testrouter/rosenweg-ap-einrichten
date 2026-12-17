@@ -22,7 +22,7 @@
 
 'use strict';
 
-import { readfile, writefile, mkdir, chmod, lstat } from 'fs';
+import { readfile, writefile, mkdir, chmod, lstat, unlink } from 'fs';
 import { cursor } from 'uci';
 
 // Gegenstelle der VXLAN im Tunnel: wg-control (CT 113).
@@ -115,6 +115,13 @@ const anschluss = v.siedlung?.anschluss;
 if (modus == 'siedlung' && !match(anschluss ?? '', /^[a-zA-Z0-9]+$/))
 	abbruch('Siedlung: Feld «siedlung.anschluss» fehlt (z. B. «eth0»).');
 
+// Öffentlicher Name (<name>.ap.rosenweg4303.ch) mit Zertifikat: Ziel der Umleitungen statt router.rosenweg.
+const oeffentlich = match(v.verwaltung?.name ?? '', /^[a-z0-9-]+\.ap\.rosenweg4303\.ch$/) ? v.verwaltung.name : null;
+if (!ziel) {
+	if (oeffentlich) writefile('/etc/rosenweg/oeffentlicher-name', oeffentlich + '\n');
+	else unlink('/etc/rosenweg/oeffentlicher-name');
+}
+
 const uci = ziel ? cursor(ziel) : cursor();
 // Stand vor dem Einrichten, für die Funk-Pause.
 let vorher = {};
@@ -196,6 +203,9 @@ if (modus == 'tunnel') {
 		if (n.vlan > 254) continue;
 		push(notbetrieb, `dhcp-range=set:nb${n.vlan},${AP_NETZ}.${n.vlan}.20,${AP_NETZ}.${n.vlan}.120,255.255.255.0,2m`);
 		push(notbetrieb, `interface-name=router.rosenweg,${BRUECKE}.${n.vlan}`);
+		// Auch der öffentliche Name zeigt im Notbetrieb auf den Router: sein Zertifikat gilt ohne Internet.
+		if (oeffentlich)
+			push(notbetrieb, `interface-name=${oeffentlich},${BRUECKE}.${n.vlan}`);
 	}
 	// VXLAN-Liste für rosenweg-notbetrieb: «VNI eigene-Adresse Gegenstelle Port» je Zeile. VNI = VLAN,
 	// MTU 1500 wie im Haus; was nicht in den Tunnel passt, zerlegt der Kernel aussen (Entscheid

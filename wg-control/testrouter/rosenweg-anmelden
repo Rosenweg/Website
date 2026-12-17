@@ -222,6 +222,28 @@ anwenden_warten() {
 	done
 }
 
+# Zertifikat für <name>.ap.rosenweg4303.ch (Entscheid Stefan 17.12.2026): kommt neben der Vorgabe im Feld
+# «https» (Zertifikat und Schlüssel von der Kern-API, je Access Point eigen). Nur wenn es sich geändert hat:
+# ablegen, uhttpd darauf zeigen lassen, nur uhttpd neu starten (kein WLAN-Umbau).
+https_setzen() {
+	local crt key
+	crt=$(jsonfilter -i "$1" -e '@.https.cert' 2>/dev/null)
+	key=$(jsonfilter -i "$1" -e '@.https.key' 2>/dev/null)
+	case "$crt" in "-----BEGIN CERTIFICATE-----"*) ;; *) return 0 ;; esac
+	case "$key" in "-----BEGIN "*"PRIVATE KEY-----"*) ;; *) return 0 ;; esac
+	if [ "$crt" = "$(cat $ORDNER/https.crt 2>/dev/null)" ] && [ "$key" = "$(cat $ORDNER/https.key 2>/dev/null)" ] \
+		&& [ "$(uci -q get uhttpd.main.cert)" = $ORDNER/https.crt ]; then
+		return 0
+	fi
+	( umask 077; printf '%s\n' "$key" > $ORDNER/https.key.neu; printf '%s\n' "$crt" > $ORDNER/https.crt.neu ) || return 1
+	mv $ORDNER/https.key.neu $ORDNER/https.key && mv $ORDNER/https.crt.neu $ORDNER/https.crt
+	uci set uhttpd.main.cert=$ORDNER/https.crt
+	uci set uhttpd.main.key=$ORDNER/https.key
+	uci commit uhttpd
+	/etc/init.d/uhttpd restart
+	logger -t rosenweg "Zertifikat für $(jsonfilter -i "$1" -e '@.https.name' 2>/dev/null) eingespielt"
+}
+
 # Erst in einer Kopie der Einstellungen bauen: eine unbrauchbare Vorgabe bricht dort ab, bevor etwas geändert ist.
 anwenden() {
 	anwenden_warten
@@ -271,6 +293,7 @@ anmelden)
 		exit 1
 	fi
 	date +%s > $ABGLEICH
+	https_setzen "$TMP/antwort"
 	logger -t rosenweg "Am Rosenweg angemeldet, Vorgabe eingerichtet"
 	stand ok "Angemeldet. Tunnel und WLAN werden eingerichtet; das dauert bis zu zwei Minuten."
 	;;
@@ -294,7 +317,9 @@ abgleich)
 		exit 1
 	fi
 	vorgabe_lesen "$TMP/antwort" "$TMP/vorgabe.json" $VORGABE ""
-	case $? in
+	vl=$?
+	https_setzen "$TMP/antwort"
+	case $vl in
 		3) date +%s > $ABGLEICH
 		   # Nur wenn an der Vorgabe nichts zu tun war: ein Update nie zusammen mit einer Umstellung.
 		   abbild_pruefen "$TMP/antwort"

@@ -6,7 +6,12 @@ und hat in jedem Client-VLAN eine Tunnel-Adresse. Gedacht zum Testen der geteilt
 
 ## Weboberfläche
 
-`https://<adresse-des-routers>/` (selbst ausgestelltes Zertifikat), Anmeldung mit dem root-Passwort des Routers.
+`https://<name>.ap.rosenweg4303.ch/` mit gültigem Let's-Encrypt-Zertifikat (seit 17.12.2026), Anmeldung mit dem
+root-Passwort des Routers. Das Zertifikat holt die Kern-API je Access Point (eigener Schlüssel, DNS-01 über Cloudflare,
+`api/lib/ap-zertifikat.js`) und liefert es beim Abgleich im Feld `https` neben der Vorgabe aus. `rosenweg-anmelden` legt
+es unter `/etc/rosenweg/https.crt|key` ab und startet nur uhttpd neu. Alle Umleitungen gehen auf diesen Namen
+(`/etc/rosenweg/oeffentlicher-name`), im Notbetrieb beantwortet der Router ihn selbst. `router.rosenweg` gilt nur noch,
+solange der Router seinen Namen nicht kennt.
 Erreichbar aus dem Uplink-Netz und – im Tunnelbetrieb – aus dem eigenen WLAN «Rosenweg» unter `https://router.rosenweg/`
 (alle VLANs, Entscheid Stefan 13.12.2026): so lässt sich der Uplink auch ohne Kabel einrichten. Die Anmeldung von rpcd
 kennt keine Sperre nach Fehlversuchen – das root-Passwort muss lang sein.
