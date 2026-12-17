@@ -12967,6 +12967,7 @@ app.use('/api/accesspoints', require('./routes/accesspoints').accesspointsRouter
   dnsSetzen: apDnsSetzen,
   dnsLoeschen: apDnsLoeschen,
   zertifikatFuer: (zeile) => apZertifikate.fuerAp(zeile),
+  zertifikatWiderrufen: (zeile) => apZertifikate.widerrufen(zeile.id),
   releasesLaden: apReleasesLaden,
   vlansDynamisch: apVlansDynamisch,
   wgControl: async (methode, pfad, body) => {

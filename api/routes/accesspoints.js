@@ -153,6 +153,8 @@ function accesspointsRouter(deps = {}) {
   const dnsLoeschen = deps.dnsLoeschen || (async () => ({ ok: false, grund: 'nicht verbunden' }));
   // Zertifikat für <name>.ap.rosenweg4303.ch (lib/ap-zertifikat.js); ohne Anbindung kein «https».
   const zertifikatFuer = deps.zertifikatFuer || (async () => null);
+  // Beim Sperren/Entfernen: Zertifikat widerrufen und löschen (der Schlüssel lag auf dem Gerät).
+  const zertifikatWiderrufen = deps.zertifikatWiderrufen || (async () => {});
   const releasesLaden = deps.releasesLaden || (async () => []);
   const macZuIp = deps.macZuIp || (async () => null);
   const staLaden = deps.staLaden || (async () => null);
@@ -531,6 +533,8 @@ function accesspointsRouter(deps = {}) {
       status: 'gesperrt', token_hash: null, code_hash: null, code_ablauf: null, gesperrt_am: new Date(jetzt()),
       wg_peer_id: tunnelWeg ? null : zeile.wg_peer_id,
     });
+    // Das Token ist schon ungültig; ein Fehler beim Widerruf hält das Sperren nicht auf.
+    try { await zertifikatWiderrufen(zeile); } catch (e) { console.error('[accesspoints] Zertifikat widerrufen:', e.message); }
     return { neu, tunnelWeg };
   }
 

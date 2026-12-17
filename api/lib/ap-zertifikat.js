@@ -8,6 +8,7 @@
 // und CSR (kein openssl/px5g, 8 MB Flash): die Kern-API erzeugt den Schlüssel und liefert ihn mit dem
 // Abgleich aus, über denselben Weg wie die WLAN-Passwörter (Geräte-Token).
 //
+// Beim Sperren oder Entfernen eines Access Points wird das Zertifikat widerrufen und gelöscht.
 // Erneuert wird 30 Tage vor Ablauf. Das Gerät bekommt Zertifikat und Schlüssel NEBEN der Vorgabe
 // (Feld «https»), nicht in ihr: sonst löste jede Erneuerung einen WLAN-Umbau aus.
 
@@ -138,11 +139,28 @@ function erstelleApZertifikate(opts) {
     return laeuft;
   }
 
+  /**
+   * Gesperrt oder entfernt: Zertifikat bei Let's Encrypt widerrufen (Grund keyCompromise, der Schlüssel
+   * lag auf dem Gerät) und den Eintrag löschen. Eine neue Anmeldung bekommt so einen neuen Schlüssel.
+   * Gelöscht wird auch, wenn der Widerruf scheitert; der Fehler geht an den Aufrufer.
+   */
+  async function widerrufen(apId) {
+    const z = await holen(apId);
+    if (!z) return false;
+    let fehler = null;
+    if (z.cert_pem && (!z.gueltig_bis || new Date(z.gueltig_bis).getTime() > jetzt())) {
+      try { await (await client()).revokeCertificate(z.cert_pem, { reason: 1 }); } catch (e) { fehler = e; }
+    }
+    await pool.query('DELETE FROM accesspoint_zertifikate WHERE ap_id = $1', [apId]);
+    if (fehler) throw fehler;
+    return true;
+  }
+
   async function fuerAp(ap) {
     try { return fuerGeraet(await holen(ap.id), ap.dns_name, jetzt()); } catch { return null; }
   }
 
-  return { holen, pflegen, fuerAp, ausstellen };
+  return { holen, pflegen, fuerAp, ausstellen, widerrufen };
 }
 
 module.exports = { erstelleApZertifikate, erneuernNoetig, fuerGeraet, NAME_RE, ERNEUERN_VOR_MS };
