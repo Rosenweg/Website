@@ -8,8 +8,12 @@
 #   1. VXLAN ab (nichts aus dem Notbetrieb darf in ein echtes VLAN gelangen),
 #   2. je VLAN br-rw.<vlan> die Adresse 100.65.<vlan>.1/24; dnsmasq vergibt dort Adressen mit
 #      2 Minuten Gültigkeit und nennt router.rosenweg (Vorlage: /etc/rosenweg/dnsmasq.d/).
-# Kommt der Tunnel zurück: zuerst die Adressen weg, dann VXLAN wieder an. Die Geräte holen sich
-# nach Ablauf der kurzen Leases ihre echte Adresse beim Router des VLANs.
+# Kommt der Tunnel zurück: zuerst DHCP zu und die Adressen weg, dann VXLAN wieder an. Die Geräte
+# holen sich nach Ablauf der kurzen Leases ihre echte Adresse beim Router des VLANs.
+#
+# DHCP-Sperre: Ausserhalb des Notbetriebs nimmt der Router auf br-rw.* keine DHCP-Anfragen an (eigene
+# nft-Tabelle, übersteht ein Neuladen der Firewall). Am 16.12.2026 bestätigte dnsmasq einem Telefon
+# nach dem Ende des Notbetriebs noch knapp 2 Minuten lang seine Notadresse, im durchgereichten Netz.
 #
 # Zustand für Oberfläche und rosenweg-stats: /var/run/rosenweg-notbetrieb (vorhanden = aktiv).
 
@@ -20,6 +24,20 @@ ZUSTAND=/var/run/rosenweg-notbetrieb
 LISTE=/etc/rosenweg/vxlan   # von rosenweg-ap-einrichten: «vni <vni> <eigene> <Gegenstelle> <Port>», dann «vlan <n>»
 BRUECKE=br-rw               # VLAN-Brücke; VLAN <n> = br-rw.<n>
 VX=vxrw                     # das eine VXLAN ins Backend, alle VLANs getaggt (Entscheid Stefan 15.12.2026)
+
+dhcp_zu() {
+	nft -f - 2>/dev/null <<-EOF
+		table inet rosenweg_nb
+		delete table inet rosenweg_nb
+		table inet rosenweg_nb {
+			chain ein {
+				type filter hook input priority -5; policy accept;
+				iifname "$BRUECKE.*" udp dport 67 drop
+			}
+		}
+	EOF
+}
+dhcp_auf() { nft delete table inet rosenweg_nb 2>/dev/null; }
 
 vlans() { [ -r "$LISTE" ] && awk '$1 == "vlan" && $2 ~ /^[0-9]+$/ {print $2}' "$LISTE"; }
 
@@ -37,11 +55,13 @@ an() {
 	for v in $(vlans); do
 		[ "$v" -le 254 ] && ip addr replace "100.65.$v.1/24" dev "$BRUECKE.$v" 2>/dev/null
 	done
+	dhcp_auf
 	touch "$ZUSTAND"
 }
 
 aus() {
 	logger -t rosenweg-notbetrieb "Tunnel zurück: Notbetrieb aus"
+	dhcp_zu
 	for v in $(vlans); do ip addr del "100.65.$v.1/24" dev "$BRUECKE.$v" 2>/dev/null; done
 	ip link set "$VX" up 2>/dev/null
 	rm -f "$ZUSTAND"
@@ -100,6 +120,7 @@ aufraeumen() {
 	# die VXLAN wieder hoch (das übernimmt netifd bzw. aus()).
 	# NUR auf Brücken mit VXLAN: im alten Tunnelaufbau (ohne vx) ist 100.65.<vlan>.1 die echte,
 	# von netifd gesetzte Adresse und muss bleiben (am 14.12.2026 so gelöscht worden).
+	dhcp_zu
 	for v in $(vlans); do
 		ip addr del "100.65.$v.1/24" dev "$BRUECKE.$v" 2>/dev/null
 	done
