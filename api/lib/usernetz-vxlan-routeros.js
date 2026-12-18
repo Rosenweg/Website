@@ -12,7 +12,7 @@
 //                          (keine BPDUs, optional Flut-Grenze), Adressliste
 //                          vx-<vni>-gegenstellen, Filter input (UDP nur von den
 //                          Gegenstellen), Quelle im Hausnetz (wenn sie nicht schon da ist)
-//                          und ihr Eintrag in der Adressliste vx-quellen (wer sie braucht);
+//                          und ihr Eintrag in der Adressliste vx-<vni>-quelle (wer sie braucht);
 //                          bei unterlage wireguard zusätzlich /interface/wireguard wg-vx<vni>,
 //                          Peers je Gegenstelle und die Transferadresse <transfer .1>/24
 //   «rosenweg: un-<vlan>»  je Netz: VLAN-Interface un-<vlan> auf dem Uplink, Brückenport
@@ -34,14 +34,16 @@
 //     (RouterOS 7.x), VXLAN mit local-address auf einer WireGuard-Adresse, MTU 1420.
 'use strict';
 
-const { brueckenVids, TUNNEL_PORT, WG_MTU, SCHLUESSEL_RE } = require('./usernetz-vxlan');
+const { brueckenVids, TUNNEL_PORT, WG_MTU, SCHLUESSEL_RE, portGesperrt } = require('./usernetz-vxlan');
 
 const K = 'rosenweg:';
 const kVx = vni => `${K} vx-${vni}`;
 const kUn = v => `${K} un-${v}`;
 const istWahr = v => v === true || v === 'true' || v === 'yes';
-// Adressliste: welche Quelle welches VXLAN braucht
-const QUELLEN = 'vx-quellen';
+// Adressliste je VXLAN: welche Quelle es braucht (je VXLAN eigene Liste, denn RouterOS
+// lehnt dieselbe Adresse zweimal in einer Liste ab, und zwei VXLANs teilen oft die .n0)
+const quellenListe = vni => `vx-${vni}-quelle`;
+const QUELLEN_RE = /^vx-\d+-quelle$/;
 // WireGuard-Schnittstellen nur mit diesen Feldern lesen: nie den privaten Schlüssel
 const WG_FELDER = '/interface/wireguard?.proplist=.id,name,comment,listen-port,mtu,public-key';
 // Belegte Ports eines VXLANs auf RouterOS: aussen (Filter) und im Tunnel
@@ -65,6 +67,7 @@ function ip4(v, name) {
 function plan(p) {
   const vni = ganz(p.vni, 1, 16777215, 'VNI');
   const port = ganz(p.port, 1, 65535, 'Port');
+  if (portGesperrt(port)) throw new VxlanRouterosFehler(`Port ${port} gehört einem Dienst des Routers (${portGesperrt(port)})`);
   const mtu = ganz(p.mtu, 1280, 1500, 'MTU');
   const cv = ganz(p.client_vlan, 2, 254, 'Client-VLAN');
   const quelle = ip4(p.quelle, 'Quelle');
@@ -162,6 +165,11 @@ function erstelleVxlanRouteros({ anfrage }) {
     // VNI je Router eindeutig (auch über verschiedene Ports)
     const andereVni = vxlans.find(e => Number(e.vni) === x.vni && e.name !== x.vx);
     if (andereVni) throw new VxlanRouterosFehler(`VNI ${x.vni} ist auf diesem Router belegt`);
+    // RouterOS trennt VXLANs im Tunnel (alle auf 4789) nicht nach der VNI: bis zum
+    // Hardware-Test höchstens ein VXLAN mit WireGuard je Router
+    if (x.unterlage === 'wireguard' && vxlans.some(v => /^rosenweg: vx-\d+$/.test(String(v.comment || '')) && v.name !== x.vx && String(v['local-address'] || '').startsWith('100.127.'))) {
+      throw new VxlanRouterosFehler('Auf diesem Router gibt es schon ein VXLAN mit WireGuard — vorerst nur eines je RouterOS-Router');
+    }
     // Port je Router eindeutig (RouterOS filtert nicht nach VNI): aussen der Port des
     // VXLANs bzw. von WireGuard, im Tunnel 4789 (nur WireGuard-VXLANs teilen ihn)
     const belegt = portsVon(x.unterlage, x.port);
@@ -205,13 +213,15 @@ function erstelleVxlanRouteros({ anfrage }) {
     for (const e of inListe) if (!x.gegenstellen.includes(e.address)) { await weg('/ip/firewall/address-list', e); s.push(`weg Gegenstelle ${e.address}`); }
     for (const g of x.gegenstellen) if (!inListe.some(e => e.address === g)) { await neu('/ip/firewall/address-list', { list: x.liste, address: g, comment: c }); s.push(`neu Gegenstelle ${g}`); }
     // Welche Quelle dieses VXLAN braucht (für Quellenwechsel und Abbau)
-    for (const e of liste.filter(e => e.list === QUELLEN && e.comment === c && e.address !== x.quelle)) await weg('/ip/firewall/address-list', e);
-    if (!liste.some(e => e.list === QUELLEN && e.comment === c && e.address === x.quelle)) await neu('/ip/firewall/address-list', { list: QUELLEN, address: x.quelle, comment: c });
+    const ql = quellenListe(x.vni);
+    for (const e of liste.filter(e => e.list === ql && e.comment === c && e.address !== x.quelle)) await weg('/ip/firewall/address-list', e);
+    if (!liste.some(e => e.list === ql && e.comment === c && e.address === x.quelle)) await neu('/ip/firewall/address-list', { list: ql, address: x.quelle, comment: c });
     // Soll der Filter, ohne Zieladresse (VXLAN und WireGuard lauschen auf allen Adressen):
     // Port nur von den Gegenstellen, sonst drop; wireguard: aus dem Tunnel nur UDP 4789
     // an <transfer .1>, 4789 von aussen drop, sonst aus dem Tunnel drop.
     const fSoll = [
-      { chain: 'input', protocol: 'udp', 'dst-port': String(x.port), action: 'accept', 'src-address-list': x.liste },
+      // annehmen nur aus dem Hausnetz (Unterlage); verwerfen auf jeder Schnittstelle
+      { chain: 'input', 'in-interface': haus, protocol: 'udp', 'dst-port': String(x.port), action: 'accept', 'src-address-list': x.liste },
       { chain: 'input', protocol: 'udp', 'dst-port': String(x.port), action: 'drop' },
     ];
     if (x.unterlage === 'wireguard') {
@@ -304,9 +314,9 @@ function erstelleVxlanRouteros({ anfrage }) {
   }
 
   // Eine Quelle (Adresse mit Kommentar c) freigeben: braucht ein anderes VXLAN sie
-  // noch (Eintrag in vx-quellen), bekommt sie dessen Kommentar, sonst weg.
+  // noch (Eintrag in vx-<vni>-quelle eines anderen VXLANs), bekommt sie dessen Kommentar, sonst weg.
   async function quelleLoesen(a, ip, c, liste, s) {
-    const anderes = liste.find(e => e.list === QUELLEN && /^rosenweg: vx-\d+$/.test(String(e.comment || '')) && e.comment !== c && e.address === ip);
+    const anderes = liste.find(e => QUELLEN_RE.test(String(e.list || '')) && /^rosenweg: vx-\d+$/.test(String(e.comment || '')) && e.comment !== c && e.address === ip);
     if (anderes) { await patch('/ip/address', a, { comment: anderes.comment }); s.push(`Quelle ${ip} bleibt für ${anderes.comment.replace(`${K} `, '')}`); }
     else { await weg('/ip/address', a); s.push(`weg Quelle ${ip}`); }
   }

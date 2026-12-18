@@ -1125,6 +1125,9 @@ function removeVlan(vlan) {
 const VXLAN_TABELLE_BASIS = 2000;
 const VXLAN_GEGENSTELLEN_MAX = 32;
 const FLUT_MAC = '00:00:00:00:00:00';
+// UDP-Ports eigener Dienste (dnsmasq DNS/DHCP/DHCPv6, NTP …): nie VXLAN-/WireGuard-Port,
+// sonst verwirft "-zu" den Dienst (Liste wie api/lib/usernetz-vxlan.js GESPERRTE_PORTS)
+const VXLAN_GESPERRTE_PORTS = new Set([53, 67, 68, 69, 123, 161, 162, 500, 514, 546, 547, 1701, 1900, 4500, 5353, 5678, 20561]);
 const VXLAN_TUNNEL_PORT = 4789;   // VXLAN im WireGuard-Tunnel (api/lib/usernetz-vxlan.js TUNNEL_PORT)
 const WG_MTU = 1420;
 const WG_DIR = '/etc/rosenweg-router-api/wg';
@@ -1166,6 +1169,7 @@ function vxlanEingabenPruefen(j) {
     throw new Error(`gegenstellen muss eine Liste (hoechstens ${VXLAN_GEGENSTELLEN_MAX}) sein`);
   }
   if (j.unterlage !== 'klar' && j.unterlage !== 'wireguard') throw new Error("unterlage muss 'klar' oder 'wireguard' sein");
+  if (VXLAN_GESPERRTE_PORTS.has(port)) throw new Error(`port ${port} gehoert einem Dienst des Routers`);
   const wg = j.unterlage === 'wireguard';
   let transfer = null, tPraefix = null;
   if (wg) {
@@ -1445,6 +1449,9 @@ function vxlanNftSkript(p, altInet, altBridge) {
   // Kein `ip daddr`: VXLAN und WireGuard lauschen auf 0.0.0.0 (Linux: ein Socket je
   // Port, er unterscheidet nur die VNI). Ein Filter auf die Quelle liesse Rahmen an
   // jede andere Adresse des Routers (Hauptadresse, .n0, Transfer) durch.
+  // Annehmen nur aus der Unterlage (eth0, Hausnetz). Verwerfen auf jeder Schnittstelle:
+  // der Socket nimmt auch aus den Usernetzen (eth0.<vlan>) an. Dienste des Routers
+  // trifft das nicht, deren Ports sind gesperrt (VXLAN_GESPERRTE_PORTS).
   const port = `udp dport ${p.port}`;
   const adressen = vxlanAdressen(p);
   // VNI im VXLAN-Kopf: UDP-Nutzlast Byte 4-6 = Transport-Kopf Bit 96, 24 Bit
@@ -1455,14 +1462,14 @@ function vxlanNftSkript(p, altInet, altBridge) {
     // WireGuard prueft ohnehin jeden Rahmen kryptografisch.
     const { wg } = vxlanNamen(p.vni);
     const t = p.transfer.split('/')[0];
-    if (adressen.length) z.push(`insert rule inet rosenweg input ${port} ip saddr { ${adressen.join(', ')} } accept comment "${tag}-ein"`);
+    if (adressen.length) z.push(`insert rule inet rosenweg input iifname "eth0" ${port} ip saddr { ${adressen.join(', ')} } accept comment "${tag}-ein"`);
     z.push(`insert rule inet rosenweg input iifname "${wg}" ip daddr ${t} udp dport ${VXLAN_TUNNEL_PORT} ${vniTreffer} accept comment "${tag}-tunnel"`);
     z.push(`add rule inet rosenweg input ${port} drop comment "${tag}-zu"`);
     // VXLAN im Tunnel lauscht auf allen Adressen: 4789 nur ueber den Tunnel
     z.push(`add rule inet rosenweg input udp dport ${VXLAN_TUNNEL_PORT} drop comment "${tag}-tunnelport"`);
     z.push(`add rule inet rosenweg input iifname "${wg}" drop comment "${tag}-tunnelzu"`);
   } else {
-    if (adressen.length) z.push(`insert rule inet rosenweg input ${port} ${vniTreffer} ip saddr { ${adressen.join(', ')} } accept comment "${tag}-ein"`);
+    if (adressen.length) z.push(`insert rule inet rosenweg input iifname "eth0" ${port} ${vniTreffer} ip saddr { ${adressen.join(', ')} } accept comment "${tag}-ein"`);
     z.push(`add rule inet rosenweg input ${port} drop comment "${tag}-zu"`);
   }
   // nur wirksam, wenn br_netfilter geladen ist: dann nicht an policy drop scheitern

@@ -127,7 +127,7 @@ test('nft: UDP nur von den Gegenstellen mit dieser VNI, sonst drop; keine BPDUs'
   const z = s.trim().split('\n');
   assert.ok(z.includes('delete rule inet rosenweg input handle 7'));
   assert.ok(z.includes('delete rule bridge rosenweg forward handle 3'));
-  assert.ok(z.includes('insert rule inet rosenweg input udp dport 4789 @th,96,24 900 ip saddr { 100.64.99.92, 100.64.99.31, 100.64.99.93 } accept comment "vx-900-ein"'));
+  assert.ok(z.includes('insert rule inet rosenweg input iifname "eth0" udp dport 4789 @th,96,24 900 ip saddr { 100.64.99.92, 100.64.99.31, 100.64.99.93 } accept comment "vx-900-ein"'));
   // B1: VXLAN lauscht auf 0.0.0.0 - der Drop gilt für jede Adresse des Routers
   assert.ok(z.includes('add rule inet rosenweg input udp dport 4789 drop comment "vx-900-zu"'));
   assert.ok(!z.some(x => / input .*ip daddr/.test(x)), 'kein Filter auf die Zieladresse');
@@ -213,7 +213,7 @@ test('WireGuard: Peers abgleichen (fremde weg, jede Gegenstelle mit Endpunkt und
 test('WireGuard: nft nur Gegenstellen (an jede Adresse), Port sonst zu, 4789 nur aus dem Tunnel und nur diese VNI', () => {
   const z = r.vxlanNftSkript(r.eingabenPruefen(W), [], []).trim().split('\n');
   // B2: ohne ip daddr - der Router antwortet von der Hauptadresse, die Gegenstelle roamt dorthin
-  assert.ok(z.includes('insert rule inet rosenweg input udp dport 51820 ip saddr { 100.64.99.92, 100.64.99.31 } accept comment "vx-900-ein"'));
+  assert.ok(z.includes('insert rule inet rosenweg input iifname "eth0" udp dport 51820 ip saddr { 100.64.99.92, 100.64.99.31 } accept comment "vx-900-ein"'));
   // B1: VXLAN im Tunnel lauscht auf 0.0.0.0:4789 - von aussen zu
   assert.ok(z.includes('add rule inet rosenweg input udp dport 4789 drop comment "vx-900-tunnelport"'));
   assert.ok(!z.some(x => /udp dport 51820.*ip daddr|ip daddr 100\.64/.test(x)));
@@ -229,6 +229,16 @@ test('Quelle eines VXLANs: VNI und Port je Router eindeutig, WireGuard-Port auf 
   assert.throws(() => r.vxlanUmgebungPruefen(r.eingabenPruefen(J), UMG, [{ ...J, vlan: 905, vxlan_id: 6, vni: 901 }]), /quelle 100.64.99.90 und port 4789/);
   r.vxlanUmgebungPruefen(r.eingabenPruefen(J), UMG, [{ ...J, vlan: 905, vxlan_id: 6, vni: 901, port: 4790 }]);
   assert.throws(() => r.vxlanUmgebungPruefen(p, UMG, [{ ...W, vlan: 905, vxlan_id: 6, vni: 901, port: 51821 }]), /transfer/);
+});
+
+test('N1: Ports eigener Dienste nie als VXLAN-Port; annehmen nur aus eth0, verwerfen überall', () => {
+  for (const port of [53, 67, 68, 123, 547]) assert.throws(() => r.eingabenPruefen({ ...J, port }), /Dienst des Routers/, String(port));
+  for (const p of [r.eingabenPruefen(J), r.eingabenPruefen(W)]) {
+    const z = r.vxlanNftSkript(p, [], []).trim().split('\n');
+    assert.ok(z.filter(x => / accept comment "vx-900-ein"/.test(x)).every(x => x.includes('iifname "eth0"')));
+    // Drops ohne iifname: der VXLAN-Socket nimmt auch aus den Usernetzen (eth0.<vlan>) an
+    assert.ok(z.filter(x => /-zu"|-tunnelport"/.test(x)).every(x => !x.includes('iifname')));
+  }
 });
 
 test('Server: nft-Regeln vor dem Hochfahren, nie wg show dump', () => {
