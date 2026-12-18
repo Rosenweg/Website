@@ -273,3 +273,20 @@ test('Nachtrag 5: Grenze offener Änderungsanträge atomar unter der Sperre', ()
   assert.ok(i < put.indexOf('SELECT COUNT(*)::int AS n FROM isp_vxlan_aenderungen') && put.indexOf('SELECT COUNT(*)::int AS n FROM isp_vxlan_aenderungen') < put.indexOf('INSERT INTO isp_vxlan_aenderungen'));
   assert.doesNotMatch(put, /pool\.query\('INSERT INTO isp_vxlan_aenderungen/);
 });
+
+test('Nachtrag 3b: Anhalten fällt weg bei neuer Besitzerin, Übernahme durch die Technik und Quelle wieder im Block', () => {
+  const an = route('post', '/api/isp/vxlans/:id/besitz/annehmen');
+  assert.match(an, /quelle = \$2::inet, angehalten = NULL/);
+  assert.match(an, /if \(x\.angehalten\) await vxlanVermerk\(c, \{ vxlanId: id, wohnungId: wid, was: `Anhalten aufgehoben/);
+  const t = funktion('vxlanTechnikUebernimmt');
+  assert.match(t, /besitzer_wohnung_id = NULL, angehalten = NULL/);
+  assert.match(t, /if \(x\.angehalten && alte\) await vxlanVermerk/);
+  const n = funktion('vxlanNeuBewerten');
+  assert.match(n, /\} else if \(q === null && x\.angehalten\) \{\n\s+\/\/ Quelle liegt wieder im Block der Besitzerin: Anhalten aufheben\n\s+await c\.query\('UPDATE isp_vxlans SET angehalten = NULL/);
+});
+
+test('Nachtrag 2b: nach dem Löschen nur beteiligte oder geänderte VXLANs abgleichen', () => {
+  const f = funktion('vxlanWohnungWeg');
+  assert.match(f, /return \[\.\.\.new Set\(\[\.\.\.beteiligt, \.\.\.wartet\.map\(e => Number\(e\.vxlan_id\)\)\]\)\]/);
+  assert.doesNotMatch(f, /\n  return ids;\n/);
+});
