@@ -27613,8 +27613,15 @@ app.get('/api/isp/vxlans/formular', authMiddleware, async (req, res) => {
     const router = b.block ? await vxlanRouterFuer(b.block) : null;
     const netze = (await vxlanEigeneNetze(wid)).map(n => ({ ...n, anderes_vxlan: n.vxlan_id && (!x || Number(n.vxlan_id) !== Number(x.id)) ? { id: n.vxlan_id, name: n.vxlan_name, vni: n.vxlan_vni } : null }));
     const belegteInnen = x ? (await vxlanNetze(x.id)).filter(n => Number(n.wohnung_id) !== wid).map(n => ({ innen: n.vxlan_innen, wohnung_bezeichnung: n.wohnung_bezeichnung })) : [];
+    // Vorschlag fuer die VNI: kleinste freie ab 1000 auf diesem Router (frei waehlbar)
+    let vniVorschlag = x ? x.vni : null;
+    if (!x && router) {
+      const belegt = new Set((await pool.query('SELECT vni FROM isp_vxlans WHERE router_id = $1', [router.id])).rows.map(r => Number(r.vni)));
+      vniVorschlag = 1000;
+      while (belegt.has(vniVorschlag)) vniVorschlag++;
+    }
     res.json({
-      wohnung_id: wid, netze, belegte_innen: belegteInnen,
+      wohnung_id: wid, netze, belegte_innen: belegteInnen, vni_vorschlag: vniVorschlag,
       quellen: usernetzVxlan.quellenOptionen(b.block, b.belegung),
       vorschlaege: usernetzVxlan.gegenstellenVorschlaege(belegungen.filter(Boolean)),
       router: router ? { id: router.id, bezeichnung: router.bezeichnung, art: router.art, client_vlan_id: router.client_vlan_id } : null,

@@ -9,6 +9,7 @@
   <script src="/js/authentik-auth.js?v=6"></script>
   <script src="/js/noc-cockpit.js?v=13"></script>
   <script src="/js/nav.js?v=isp5"></script>
+  <script src="/js/vxlan-formular.js?v=1"></script>
   <style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap'); body { font-family: 'Inter', sans-serif; }</style>
 </head>
 <body class="bg-gray-50 min-h-screen">
@@ -53,6 +54,16 @@
       <div id="tab-vlan" class="tab-view hidden">
         <div id="vlan-list" class="space-y-2"></div>
         <div id="vlan-empty" class="hidden bg-white border rounded-lg p-8 text-center text-gray-400 italic">Keine offenen Netzwerk-Anträge.</div>
+        <!-- VXLANs (docs/usernetze-vxlan.md): direkte Eintraege der Technik, ohne Antrag
+             und ohne Freigabeschritt; die Kern-API richtet sie sofort auf dem Router ein -->
+        <div class="mt-6">
+          <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
+            <h2 class="text-base font-semibold">🔗 VXLANs</h2>
+            <button onclick="RosenwegVxlan.neu({ admin: true, wohnungen: [] })" class="text-sm bg-blue-600 text-white px-3 py-1.5 rounded">+ VXLAN direkt anlegen</button>
+          </div>
+          <p class="text-xs text-gray-500 mb-2">Brücke zwischen Netzen einer oder mehrerer Wohnungen und einem VXLAN auf dem Usernetz-Router. Direkt angelegt oder geändert wirkt sofort, ohne Antrag. Bearbeiten öffnet das Formular für die jeweilige Wohnung.</p>
+          <div id="vx-liste" class="space-y-2"></div>
+        </div>
       </div>
 
       <!-- Portweiterleitungen (Antraege der Bewohner, Bewilligung richtet ein) -->
@@ -831,6 +842,7 @@
     if (pending > 0) { badge.classList.remove('hidden'); badge.textContent = pending; }
     else badge.classList.add('hidden');
     renderVlans();
+    RosenwegVxlan.liste(document.getElementById('vx-liste'), { admin: true, wohnungen: [] });
   }
   function renderVlans() {
     const wrap = document.getElementById('vlan-list');
@@ -858,7 +870,7 @@
         <div class="flex flex-wrap gap-1 mb-1">
           <span class="text-xs bg-${(v.kind||'vlan')==='subnet'?'indigo':'gray'}-100 text-${(v.kind||'vlan')==='subnet'?'indigo':'gray'}-800 px-2 py-0.5 rounded font-semibold">${esc(String(v.kind||'vlan').toUpperCase())}</span>
           ${v.with_wlan ? '<span class="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">📶 WLAN</span>' : ''}
-          ${v.assigned_router_id ? `<span class="text-xs bg-sky-100 text-sky-800 px-2 py-0.5 rounded" title="Client-VLAN ${esc(v.router_client_vlan_id||'?')}, ${esc(routerGeraet(v.router_art, v.router_lxc_id, v.router_routeros_switch))}">🛣 ${esc(v.router_bezeichnung || ('Router #'+v.assigned_router_id))}</span>${v.kind === 'subnet' ? ` <span class="text-xs bg-violet-100 text-violet-800 px-2 py-0.5 rounded" title="Netze im selben VRF erreichen sich">VRF ${esc(v.vrf_name || 'eigenes')}</span>` : ''}` : (v.status === 'approved' || v.status === 'deployed' ? '<span class="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded">⚠ kein Router</span>' : '')}
+          ${v.assigned_router_id ? `<span class="text-xs bg-sky-100 text-sky-800 px-2 py-0.5 rounded" title="Client-VLAN ${esc(v.router_client_vlan_id||'?')}, ${esc(routerGeraet(v.router_art, v.router_lxc_id, v.router_routeros_switch))}">🛣 ${esc(v.router_bezeichnung || ('Router #'+v.assigned_router_id))}</span>${v.art === 'vxlan' ? ` <span class="text-xs bg-teal-100 text-teal-800 px-2 py-0.5 rounded" title="Brücke ohne Gateway/DHCP">VXLAN ${esc(v.vxlan_name || '')} VNI ${esc(v.vxlan_vni)} · innen ${esc(v.vxlan_innen)}</span>` : v.kind === 'subnet' ? ` <span class="text-xs bg-violet-100 text-violet-800 px-2 py-0.5 rounded" title="Netze im selben VRF erreichen sich">VRF ${esc(v.vrf_name || 'eigenes')}</span>` : ''}` : (v.status === 'approved' || v.status === 'deployed' ? '<span class="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded">⚠ kein Router</span>' : '')}
           ${(v.status === 'pending' || v.status === 'approved') ? `<button onclick="vlanAssignRouter(${v.id})" class="text-[10px] text-sky-700 hover:underline">Router zuweisen…</button>` : ''}
         </div>
         <p class="text-sm mb-1"><strong>Zweck:</strong> ${esc(v.zweck)}</p>
@@ -950,7 +962,7 @@
           </div>
         </div>
         <div class="flex justify-between items-center gap-2 mt-4">
-          ${kind === 'subnet' ? '<p class="text-xs text-emerald-700">⚡ UniFi + PPSK werden automatisch provisioniert</p>' : '<p class="text-xs text-gray-500">VLAN-only — nur Tag-Reservierung</p>'}
+          ${req.art === 'vxlan' ? `<p class="text-xs text-emerald-700">⚡ UniFi + PPSK + Brücke ins VXLAN «${esc(req.vxlan_name || '')}» (VNI ${esc(req.vxlan_vni)}, innen ${esc(req.vxlan_innen)}) werden eingerichtet — Router gibt das VXLAN vor</p>` : kind === 'subnet' ? '<p class="text-xs text-emerald-700">⚡ UniFi + PPSK werden automatisch provisioniert</p>' : '<p class="text-xs text-gray-500">VLAN-only — nur Tag-Reservierung</p>'}
           <div class="flex gap-2">
             <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
             <button onclick="vlanApproveSubmit(${id})" class="px-3 py-1.5 bg-green-600 text-white rounded text-sm">Genehmigen ${kind === 'subnet' ? '& Deployen' : ''}</button>
