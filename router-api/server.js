@@ -1383,11 +1383,16 @@ function wgBefehle(p) {
   ];
 }
 
-// `wg show <if> dump`: erste Zeile die Schnittstelle, danach je Peer
-// public-key, preshared-key, endpoint, allowed-ips, … -> [{ schluessel, endpoint, allowed }]
-function wgDumpParsen(out) {
-  return String(out || '').split('\n').slice(1).map(z => z.split('\t')).filter(t => t.length >= 4 && WG_SCHLUESSEL_RE.test(t[0]))
-    .map(t => ({ schluessel: t[0], endpoint: t[2], allowed: t[3] }));
+// `wg show <if> endpoints` und `wg show <if> allowed-ips` (je Zeile: Schluessel TAB Wert);
+// bewusst nicht `dump`, das auch den privaten Schluessel ausgibt.
+// -> [{ schluessel, endpoint, allowed }]
+function wgPeersParsen(endpoints, allowed) {
+  const zeilen = t => String(t || '').split('\n').map(z => z.trim().split('\t')).filter(t => t.length >= 2 && WG_SCHLUESSEL_RE.test(t[0]));
+  const al = new Map(zeilen(allowed).map(t => [t[0], t[1].trim()]));
+  return zeilen(endpoints).map(t => ({ schluessel: t[0], endpoint: t[1].trim(), allowed: al.get(t[0]) || '' }));
+}
+function wgPeersLesen(wg) {
+  return wgPeersParsen(shTry(`wg show ${wg} endpoints`).out, shTry(`wg show ${wg} allowed-ips`).out);
 }
 // Peers auf das Soll bringen: fremde entfernen, jede Gegenstelle setzen (wg set ist idempotent)
 function wgPeerBefehle(p, ist) {
@@ -1437,21 +1442,28 @@ function vxlanNftSkript(p, altInet, altBridge) {
   ];
   for (const { chain, handle } of altInet || []) z.push(`delete rule inet rosenweg ${chain} handle ${Number(handle)}`);
   for (const { chain, handle } of altBridge || []) z.push(`delete rule bridge rosenweg ${chain} handle ${Number(handle)}`);
-  const ziel = `ip daddr ${p.quelle} udp dport ${p.port}`;
+  // Kein `ip daddr`: VXLAN und WireGuard lauschen auf 0.0.0.0 (Linux: ein Socket je
+  // Port, er unterscheidet nur die VNI). Ein Filter auf die Quelle liesse Rahmen an
+  // jede andere Adresse des Routers (Hauptadresse, .n0, Transfer) durch.
+  const port = `udp dport ${p.port}`;
   const adressen = vxlanAdressen(p);
   // VNI im VXLAN-Kopf: UDP-Nutzlast Byte 4-6 = Transport-Kopf Bit 96, 24 Bit
   const vniTreffer = `@th,96,24 ${p.vni}`;
   if (istWireguard(p)) {
-    // WireGuard lauscht auf allen Adressen: nur an die Quelle und nur von den Gegenstellen
+    // Nur von den Gegenstellen, an jede Adresse: der Router antwortet von seiner
+    // Hauptadresse (die Quelle ist noprefixroute), die Gegenstelle roamt dorthin.
+    // WireGuard prueft ohnehin jeden Rahmen kryptografisch.
     const { wg } = vxlanNamen(p.vni);
     const t = p.transfer.split('/')[0];
-    if (adressen.length) z.push(`insert rule inet rosenweg input ${ziel} ip saddr { ${adressen.join(', ')} } accept comment "${tag}-ein"`);
+    if (adressen.length) z.push(`insert rule inet rosenweg input ${port} ip saddr { ${adressen.join(', ')} } accept comment "${tag}-ein"`);
     z.push(`insert rule inet rosenweg input iifname "${wg}" ip daddr ${t} udp dport ${VXLAN_TUNNEL_PORT} ${vniTreffer} accept comment "${tag}-tunnel"`);
-    z.push(`add rule inet rosenweg input udp dport ${p.port} drop comment "${tag}-zu"`);
+    z.push(`add rule inet rosenweg input ${port} drop comment "${tag}-zu"`);
+    // VXLAN im Tunnel lauscht auf allen Adressen: 4789 nur ueber den Tunnel
+    z.push(`add rule inet rosenweg input udp dport ${VXLAN_TUNNEL_PORT} drop comment "${tag}-tunnelport"`);
     z.push(`add rule inet rosenweg input iifname "${wg}" drop comment "${tag}-tunnelzu"`);
   } else {
-    if (adressen.length) z.push(`insert rule inet rosenweg input ${ziel} ${vniTreffer} ip saddr { ${adressen.join(', ')} } accept comment "${tag}-ein"`);
-    z.push(`add rule inet rosenweg input ${ziel} drop comment "${tag}-zu"`);
+    if (adressen.length) z.push(`insert rule inet rosenweg input ${port} ${vniTreffer} ip saddr { ${adressen.join(', ')} } accept comment "${tag}-ein"`);
+    z.push(`add rule inet rosenweg input ${port} drop comment "${tag}-zu"`);
   }
   // nur wirksam, wenn br_netfilter geladen ist: dann nicht an policy drop scheitern
   z.push(`add rule inet rosenweg forward iifname "${br}" oifname "${br}" accept comment "${tag}-bruecke"`);
@@ -1529,11 +1541,12 @@ function addVlanVxlan(p, alt, steps) {
   if (det.ok && !vxlanLinkStimmt(det.out, p)) steps.push({ step: 'vx_neu', ...shTry(`ip link delete ${vx}`) });
   // Unterlage klar: eine WireGuard-Schnittstelle von frueher weg (der Schluessel bleibt)
   if (!istWireguard(p) && shTry(`ip link show ${wg}`).ok) steps.push({ step: 'wg_del', ...shTry(`ip link delete ${wg}`) });
+  // Regeln zuerst: das VXLAN lauscht ab dem Hochfahren auf allen Adressen
+  vxlanRegelnSetzen(p, steps);
   befehleAusfuehren(vxlanBefehle(p, umg), steps);
-  if (istWireguard(p)) befehleAusfuehren(wgPeerBefehle(p, wgDumpParsen(shTry(`wg show ${wg} dump`).out)), steps);
+  if (istWireguard(p)) befehleAusfuehren(wgPeerBefehle(p, wgPeersLesen(wg)), steps);
   befehleAusfuehren(fdbAbgleichBefehle(vx, fdbFlutParsen(shTry(`bridge fdb show dev ${vx}`).out), vxlanUnterlage(p).ziele), steps);
   vxlanVidsAbgleichen(p.vni, [p, ...andere.filter(z => istVxlan(z) && Number(z.vni) === p.vni)], steps);
-  vxlanRegelnSetzen(p, steps);
   return { ok: true, vlan: p.vlan, art: 'vxlan', vni: p.vni, vxlan: vx, bruecke: br, vrf, unterlage: p.unterlage,
     ...(istWireguard(p) ? { wireguard: wg, wg_schluessel: wgOeffentlich(p.vxlan_id) } : {}), steps };
 }
@@ -1585,7 +1598,7 @@ function vxlanVollstaendig(p) {
   if (!ok) return false;
   const det = shTry(`ip -d -o link show ${vx}`);
   if (!det.ok || !vxlanLinkStimmt(det.out, p)) return false;
-  if (istWireguard(p) && !wgPeersStimmen(p, wgDumpParsen(shTry(`wg show ${vxlanNamen(p.vni).wg} dump`).out))) return false;
+  if (istWireguard(p) && !wgPeersStimmen(p, wgPeersLesen(vxlanNamen(p.vni).wg))) return false;
   const ziele = vxlanUnterlage(p).ziele;
   const ist = fdbFlutParsen(shTry(`bridge fdb show dev ${vx}`).out);
   return ist.length === ziele.length && ziele.every(g => ist.includes(g));
@@ -1755,5 +1768,5 @@ module.exports = {
   portfreigabenPruefen, pfQuellen4, pfQuellen6, pfRegeln, pfSkript, pfSuchtexte, pfTag, pfBindung, pfBindungGleich,
   vxlanEingabenPruefen, vxlanNamen, vxlanUmgebungPruefen, vxlanVids, vxlanBrueckeSoll, bridgeVlansParsen, bridgeVlanAbgleichBefehle,
   vxlanLinkStimmt, fdbFlutParsen, fdbAbgleichBefehle, vxlanBefehle, vxlanAbbauBefehle, vxlanNftSkript, vxlanSuchtexte, vxlanUebersicht, istVxlan,
-  istWireguard, vxlanUnterlage, wgBefehle, wgDumpParsen, wgPeerBefehle, wgPeersStimmen, wgSchluesselDatei, quelleGebraucht,
+  istWireguard, vxlanUnterlage, wgBefehle, wgPeersParsen, wgPeerBefehle, wgPeersStimmen, wgSchluesselDatei, quelleGebraucht,
 };

@@ -127,8 +127,10 @@ test('nft: UDP nur von den Gegenstellen mit dieser VNI, sonst drop; keine BPDUs'
   const z = s.trim().split('\n');
   assert.ok(z.includes('delete rule inet rosenweg input handle 7'));
   assert.ok(z.includes('delete rule bridge rosenweg forward handle 3'));
-  assert.ok(z.includes('insert rule inet rosenweg input ip daddr 100.64.99.90 udp dport 4789 @th,96,24 900 ip saddr { 100.64.99.92, 100.64.99.31, 100.64.99.93 } accept comment "vx-900-ein"'));
-  assert.ok(z.includes('add rule inet rosenweg input ip daddr 100.64.99.90 udp dport 4789 drop comment "vx-900-zu"'));
+  assert.ok(z.includes('insert rule inet rosenweg input udp dport 4789 @th,96,24 900 ip saddr { 100.64.99.92, 100.64.99.31, 100.64.99.93 } accept comment "vx-900-ein"'));
+  // B1: VXLAN lauscht auf 0.0.0.0 - der Drop gilt für jede Adresse des Routers
+  assert.ok(z.includes('add rule inet rosenweg input udp dport 4789 drop comment "vx-900-zu"'));
+  assert.ok(!z.some(x => / input .*ip daddr/.test(x)), 'kein Filter auf die Zieladresse');
   assert.ok(z.findIndex(x => x.includes('delete')) < z.findIndex(x => x.includes('vx-900-ein')), 'erst alte weg');
   assert.ok(z.includes('add rule bridge rosenweg forward meta ibrname "br-vx900" ether daddr 01:80:c2:00:00:00 drop comment "vx-900-bpdu"'));
   assert.ok(!s.includes('vx-900-flut'), 'ohne Grenzwert keine Flut-Regel (offene Frage 2)');
@@ -195,8 +197,9 @@ test('WireGuard: Schnittstelle mit Schlüssel vom Router, VXLAN im Tunnel auf da
 test('WireGuard: Peers abgleichen (fremde weg, jede Gegenstelle mit Endpunkt und Transferadresse)', () => {
   const p = r.eingabenPruefen(W);
   const S3 = `${'C'.repeat(42)}M=`;
-  const dump = [`PRIV\tPUB\t51820\toff`, `${S1}\t(none)\t100.64.99.92:51820\t100.127.3.2/32\t0\t0\t0\t25`, `${S3}\t(none)\t(none)\t100.127.3.9/32\t0\t0\t0\toff`].join('\n');
-  const ist = r.wgDumpParsen(dump);
+  // `wg show … endpoints` / `allowed-ips` (nie `dump`: der enthält den privaten Schlüssel)
+  const ist = r.wgPeersParsen(`${S1}\t100.64.99.92:51820\n${S3}\t(none)\n`, `${S1}\t100.127.3.2/32\n${S3}\t100.127.3.9/32\n`);
+  assert.deepEqual(ist[1], { schluessel: S3, endpoint: '(none)', allowed: '100.127.3.9/32' });
   assert.deepEqual(ist.map(x => x.schluessel), [S1, S3]);
   assert.deepEqual(r.wgPeerBefehle(p, ist).map(x => x.cmd), [
     `wg set wg-vx900 peer ${S3} remove`,
@@ -207,9 +210,13 @@ test('WireGuard: Peers abgleichen (fremde weg, jede Gegenstelle mit Endpunkt und
   assert.equal(r.wgPeersStimmen(p, [ist[0], { schluessel: S2, endpoint: '100.64.99.31:51820', allowed: '100.127.3.3/32' }]), true);
 });
 
-test('WireGuard: nft nur Gegenstellen an die Quelle, Port sonst auf jeder Adresse zu, aus dem Tunnel nur diese VNI', () => {
+test('WireGuard: nft nur Gegenstellen (an jede Adresse), Port sonst zu, 4789 nur aus dem Tunnel und nur diese VNI', () => {
   const z = r.vxlanNftSkript(r.eingabenPruefen(W), [], []).trim().split('\n');
-  assert.ok(z.includes('insert rule inet rosenweg input ip daddr 100.64.99.90 udp dport 51820 ip saddr { 100.64.99.92, 100.64.99.31 } accept comment "vx-900-ein"'));
+  // B2: ohne ip daddr - der Router antwortet von der Hauptadresse, die Gegenstelle roamt dorthin
+  assert.ok(z.includes('insert rule inet rosenweg input udp dport 51820 ip saddr { 100.64.99.92, 100.64.99.31 } accept comment "vx-900-ein"'));
+  // B1: VXLAN im Tunnel lauscht auf 0.0.0.0:4789 - von aussen zu
+  assert.ok(z.includes('add rule inet rosenweg input udp dport 4789 drop comment "vx-900-tunnelport"'));
+  assert.ok(!z.some(x => /udp dport 51820.*ip daddr|ip daddr 100\.64/.test(x)));
   assert.ok(z.includes('insert rule inet rosenweg input iifname "wg-vx900" ip daddr 100.127.3.1 udp dport 4789 @th,96,24 900 accept comment "vx-900-tunnel"'));
   assert.ok(z.includes('add rule inet rosenweg input udp dport 51820 drop comment "vx-900-zu"'));
   assert.ok(z.includes('add rule inet rosenweg input iifname "wg-vx900" drop comment "vx-900-tunnelzu"'));
@@ -222,6 +229,13 @@ test('Quelle eines VXLANs: VNI und Port je Router eindeutig, WireGuard-Port auf 
   assert.throws(() => r.vxlanUmgebungPruefen(r.eingabenPruefen(J), UMG, [{ ...J, vlan: 905, vxlan_id: 6, vni: 901 }]), /quelle 100.64.99.90 und port 4789/);
   r.vxlanUmgebungPruefen(r.eingabenPruefen(J), UMG, [{ ...J, vlan: 905, vxlan_id: 6, vni: 901, port: 4790 }]);
   assert.throws(() => r.vxlanUmgebungPruefen(p, UMG, [{ ...W, vlan: 905, vxlan_id: 6, vni: 901, port: 51821 }]), /transfer/);
+});
+
+test('Server: nft-Regeln vor dem Hochfahren, nie wg show dump', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server.js'), 'utf8');
+  const f = src.slice(src.indexOf('function addVlanVxlan('), src.indexOf('function vxlanVlanAbbauen('));
+  assert.ok(f.indexOf('vxlanRegelnSetzen(p, steps)') > 0 && f.indexOf('vxlanRegelnSetzen(p, steps)') < f.indexOf('vxlanBefehle(p, umg)'));
+  assert.ok(!/wg show [^`]*dump/.test(src), 'dump gibt den privaten Schlüssel aus');
 });
 
 test('Quellenwechsel: alte Quelle nur weg, wenn kein VXLAN und keine Einheit sie braucht', () => {
