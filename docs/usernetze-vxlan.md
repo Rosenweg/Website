@@ -3,7 +3,7 @@
 Entwurf 18.12.2026. Entscheid Stefan: Neben dem heutigen Usernetz (ein GBT-VLAN,
 geroutet vom Usernetz-Router) kann eine Wohnung im ISP-Portal ein Usernetz der Art
 **VXLAN** beantragen. Das Netz ist wie heute an Ports und per WLAN-Passwort (PPSK)
-im Rosenweg verfügbar. Der Usernetz-Router legt im VRF der Einheit eine Brücke
+im Rosenweg verfügbar. Der Usernetz-Router legt in einem eigenen VRF des VXLANs eine Brücke
 zwischen diesem VLAN und einem VXLAN an, dessen Gegenstellen die Wohnung selbst angibt.
 
 **Fest ist nur die Brücke VXLAN ↔ Rosenweg-VLAN** (Entscheid Stefan 18.12.).
@@ -30,7 +30,7 @@ Usernetz-VLAN.
 
 ```
 Port/WLAN im Rosenweg ── GBT-VLAN des Usernetzes ── Brücke auf dem Usernetz-Router ══ VXLAN ══ Gegenstellen
-                         (vlan-only in UniFi)        (im VRF der Einheit, ohne IP)          (vom Bewohner angegeben)
+                         (vlan-only in UniFi)        (eigenes VRF je VXLAN, ohne IP)          (vom Bewohner angegeben)
 ```
 
 ## Antrag
@@ -57,8 +57,8 @@ richtet die Kern-API sofort auf dem Router ein, wie heute den VRF-Wechsel.
 
 Ein VXLAN kann mehrere Netze der Wohnung tragen, nicht nur das eigene Usernetz-VLAN.
 
-- Eintragen lassen sich nur Rosenweg-VLANs, die **eigenen Netzen derselben Wohnung**
-  zugeordnet sind. Das prüft die Kern-API. Fremde VLANs, GBT-Hausnetze und
+- Eintragen lassen sich nur Rosenweg-VLANs, die **eigenen Netzen der Wohnung**
+  zugeordnet sind, die gerade einträgt. Das prüft die Kern-API. Fremde VLANs, GBT-Hausnetze und
   Infrastruktur-VLANs gehen nicht.
 - Je VLAN wählt die Wohnung die Lage im VXLAN:
   - `untagged`: höchstens ein VLAN je VXLAN.
@@ -66,6 +66,7 @@ Ein VXLAN kann mehrere Netze der Wohnung tragen, nicht nur das eigene Usernetz-V
     sein oder abweichen, zum Beispiel Rosenweg 901 → innen 913. Jede innere ID nur einmal
     je VXLAN.
 - Ein Rosenweg-VLAN hängt höchstens an einem VXLAN.
+- Netze anderer Wohnungen kommen nur über ein geteiltes VXLAN dazu (siehe «Geteilte VXLANs»).
 - Auf dem Router wird die Brücke VLAN-fähig. Jedes Rosenweg-VLAN wird als Port mit
   seiner inneren ID eingehängt, ungetaggt dort, wo es im GBT ankommt. Das VXLAN ist
   Mitglied aller inneren IDs, getaggt bzw. als PVID für `untagged`.
@@ -82,6 +83,29 @@ bridge vlan del dev eth0.<vlan> vid 1; bridge vlan del dev vx<vni> vid 1
 RouterOS: `/interface bridge` mit `vlan-filtering=yes`, `bridge port`
 `un-<vlan>` mit `pvid=<innen>`, `/interface bridge vlan` mit `tagged=vx-<vni>`
 bzw. `untagged=vx-<vni>`.
+
+## Geteilte VXLANs
+
+Ein VXLAN kann Netze **mehrerer Wohnungen** tragen. Beispiel: Juro mit den Wohnungen
+56 (9.EG.3) und 57 (9.2OG.3).
+
+- Das VXLAN ist ein **eigenes Objekt** mit einer Besitzer-Wohnung. Diese legt Quelle
+  (aus ihrem Hausblock), VNI, Port, MTU, Lernen und Gegenstellen fest.
+- Die Besitzerin lädt weitere Wohnungen ein. Eine eingeladene Wohnung nimmt an und
+  hängt danach eigene Netze an. Jede Wohnung wählt nur aus ihren eigenen Netzen und
+  kann sie jederzeit wieder herausnehmen.
+- Eine Einladung lässt sich zurückziehen. Dabei fallen die Netze dieser Wohnung aus dem VXLAN.
+- Innere VLAN-IDs sind im ganzen VXLAN eindeutig, über alle Wohnungen hinweg.
+- Jedes VXLAN bekommt ein **eigenes VRF** (`vx<vni>`), nicht das einer Einheit.
+  Sonst gehörte es faktisch einer Wohnung allein. Die Brücke hat heute keine
+  IP-Adresse. Das VRF hält sie trotzdem sauber getrennt und lässt später L3 im VXLAN zu,
+  ohne Einheits-VRFs zu berühren.
+- Gegenstellen-Vorschläge kommen aus den Hausblöcken aller beteiligten Wohnungen.
+- Wird eine Wohnung gekündigt oder fällt sie aus der Kern-API, nimmt der Router ihre Netze heraus. Gehört ihr das VXLAN, wird es erst gelöscht, wenn keine andere Wohnung mehr daran hängt. Vorher übernimmt eine andere Wohnung den Besitz.
+
+Datenmodell (Vorschlag): `isp_vxlans` (Besitzer-Wohnung, Router, VNI, Port, Quelle,
+MTU, Lernen), `isp_vxlan_gegenstellen`, `isp_vxlan_wohnungen` (Einladung, Annahme)
+und im Netz-Antrag `vxlan_id` und `vxlan_innen` (`untagged` oder Tag).
 
 ## Formular
 
@@ -114,7 +138,7 @@ Die Kern-API richtet den Eintrag sofort auf dem Router ein. Für Bewohner bleibt
   `quelle`/`port` nur UDP von den eingetragenen Gegenstellen zu. Alles andere
   verwirft sie. Wer nicht in der Liste steht, kommt nicht ins Netz.
 - Der Router selbst ist keine Gegenstelle.
-- Unterlage ist das Hausnetz (Tabelle `main`). Nur die Brücke liegt im VRF der Einheit.
+- Unterlage ist das Hausnetz (Tabelle `main`). Nur die Brücke liegt im VRF des VXLANs.
 - Ohne `lernen` geht Flut-Verkehr (Broadcast, unbekannte Ziele) als Kopie an jede
   Gegenstelle. Eine Multicast-Unterlage gibt es nicht.
 
@@ -130,7 +154,8 @@ bridge fdb append 00:00:00:00:00:00 dev vx<vni> dst <gegenstelle>   # je Gegenst
 ip link add br-vx<vni> type bridge vlan_filtering 1   # siehe «Weitere VLANs»
 ip link set eth0.<vlan> master br-vx<vni>
 ip link set vx<vni> master br-vx<vni>
-ip link set br-vx<vni> master vrf-e<n>      # keine Adresse, kein dnsmasq, kein NAT
+ip link add vrf-vx<vni> type vrf table <2000+…>  # eigenes VRF je VXLAN
+ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, kein NAT
 # quelle ≠ .n0: als Zusatzadresse auf eth0 (noprefixroute), wie die .n0
 # nft: udp dport <port> ip daddr <quelle> ip saddr { <gegenstellen> } accept, sonst drop
 ```
@@ -154,7 +179,7 @@ ip link set br-vx<vni> master vrf-e<n>      # keine Adresse, kein dnsmasq, kein 
 /interface bridge add name=br-vx<vni> comment="rosenweg: vx-<vni>"
 /interface bridge port add bridge=br-vx<vni> interface=un-<vlan> comment="rosenweg: un-<vlan>"
 /interface bridge port add bridge=br-vx<vni> interface=vx-<vni> comment="rosenweg: vx-<vni>"
-# br-vx<vni> ins VRF der Einheit, ohne Adresse, Pool und DHCP
+/ip vrf add name=vx<vni> interfaces=br-vx<vni> comment="rosenweg: vx-<vni>"   # eigenes VRF, ohne Adresse, Pool und DHCP
 /ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> src-address-list=vx-<vni>-gegenstellen action=accept comment="rosenweg: vx-<vni>"
 /ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> action=drop comment="rosenweg: vx-<vni>"
 ```
@@ -190,8 +215,9 @@ Kabel am Hausnetz hängen.
 |---|---|---|
 | MAC (Ethernet) | `30:c6:f7:81:ce:e7` | `30:c6:f7:89:ec:a3` |
 | Port | USW-Pro-24 R9 Heizungsraum, Port 19 | Port 20 |
-| Netz | Usernetz A der Wohnung 57 | Usernetz B der Wohnung 57 |
-| VXLAN | ein gemeinsames, VNI von Juro gewählt | dasselbe |
+| Wohnung | 57 (9.2OG.3) | 56 (9.EG.3) |
+| Netz | Usernetz der Wohnung 57 | Usernetz der Wohnung 56 |
+| VXLAN | geteilt, Besitzerin Wohnung 57, VNI von Juro gewählt | dasselbe, Wohnung 56 eingeladen |
 | Lage innen | `tag 913` | `tag 914` |
 | Gegenstellen | `.92` MTRR9Core1, `.31` pve4, `.93` Keller-AP | dieselben |
 | Bei Juro | VNI in die Brücke, 913 getaggt | dieselbe VNI, 914 getaggt |
