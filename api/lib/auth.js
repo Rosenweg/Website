@@ -42,7 +42,7 @@ const TOKEN_CACHE_TTL = 60 * 1000; // 1 minute
 setInterval(() => {
   const now = Date.now();
   for (const [k, v] of tokenCache) { if (now - v.time > TOKEN_CACHE_TTL) tokenCache.delete(k); }
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref?.();
 
 let usersSubSpalte = null; // einmalig: ALTER TABLE users ADD COLUMN authentik_sub
 async function validateAuthentikToken(token) {
@@ -242,7 +242,7 @@ const pwLoginCache = new Map(); // sha256(user\0pass) -> { user, time, ttl }
 setInterval(() => {
   const now = Date.now();
   for (const [k, v] of pwLoginCache) { if (now - v.time > v.ttl) pwLoginCache.delete(k); }
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref?.();
 
 async function authentikPasswordLogin(username, password) {
   if (!username || !password) return null;
