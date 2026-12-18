@@ -40,8 +40,8 @@ Neue Felder im Netz-Antrag, neben dem heutigen `kind subnet`:
 | Feld | Vorgabe | Bemerkung |
 |---|---|---|
 | `art` | `vlan` (heute) \| `vxlan` | |
-| `vni` | frei, 1–16777215 | Die Kern-API prüft nur, dass die VNI auf diesem Router mit dieser Quelladresse nicht schon vergeben ist. |
-| `port` | 4789 | UDP-Zielport |
+| `vni` | frei, 1–16777215 | Die Kern-API prüft nur, dass die VNI auf diesem Router nicht schon vergeben ist. Die Gerätenamen (`vx<vni>`, `br-vx<vni>`, `vrf-vx<vni>`) hängen an der VNI. |
+| `port` | 4789 | UDP-Zielport. Quelle und Port zusammen sind je Router eindeutig (siehe «Gegenstellen»). |
 | `quelle` | `.n0` der Einheit | jede Adresse aus dem eigenen Hausblock (`100.64.<VLAN>.<n·10>`–`.<n·10+9>`), die nicht anderweitig belegt ist |
 | `gegenstellen` | Liste von IPv4-Adressen | frei; siehe «Gegenstellen» |
 | `mtu` | 1500 | MTU von VXLAN und Brücke |
@@ -66,6 +66,10 @@ Ein VXLAN kann mehrere Netze der Wohnung tragen, nicht nur das eigene Usernetz-V
     sein oder abweichen, zum Beispiel Rosenweg 901 → innen 913. Jede innere ID nur einmal
     je VXLAN.
 - Ein Rosenweg-VLAN hängt höchstens an einem VXLAN.
+- Ein Netz im VXLAN ist reine Schicht 2: Der Router ist darin kein Gateway, kein
+  DHCP und kein NAT. Hängt eine Wohnung ein bestehendes, geroutetes Usernetz ein,
+  verliert es beim Einhängen Gateway, DHCP und NAT im Einheits-VRF. Nimmt sie es
+  wieder heraus, bekommt es sie zurück. Das Formular zeigt das vor dem Speichern an.
 - Netze anderer Wohnungen kommen nur über ein geteiltes VXLAN dazu (siehe «Geteilte VXLANs»).
 - Auf dem Router wird die Brücke VLAN-fähig. Jedes Rosenweg-VLAN wird als Port mit
   seiner inneren ID eingehängt, ungetaggt dort, wo es im GBT ankommt. Das VXLAN ist
@@ -133,10 +137,22 @@ Die Kern-API richtet den Eintrag sofort auf dem Router ein. Für Bewohner bleibt
 
 ## Gegenstellen
 
-- Die Wohnung trägt sie frei ein, auch ausserhalb ihres Hausblocks.
+- Die Wohnung trägt sie frei ein, auch ausserhalb ihres Hausblocks, aber vorerst
+  nur Adressen im Hausnetz (`100.64.0.0/10`). Gegenstellen im Internet sind offen
+  (Frage 1).
 - Die Liste ist zugleich die Freigabe: Die Firewall des Routers lässt auf
   `quelle`/`port` nur UDP von den eingetragenen Gegenstellen zu. Alles andere
   verwirft sie. Wer nicht in der Liste steht, kommt nicht ins Netz.
+- **Quelle und Port sind je VXLAN eindeutig.** Die Firewall sieht die VNI nicht.
+  Teilten sich zwei VXLANs Quelle und Port, verwürfe die Drop-Regel des einen die
+  Gegenstellen des anderen. Ausserdem könnte jede freigegebene Gegenstelle mit einer
+  fremden VNI in das andere VXLAN senden. Ein zweites VXLAN braucht darum eine andere
+  Quelle oder einen anderen Port. Das prüft die Kern-API.
+- Die Freigabe prüft nur die Absenderadresse. Wer im Hausnetz hängt, kann sie
+  fälschen und Rahmen ins VXLAN einspielen. Antworten bekäme er nicht, Einspielen
+  ginge aber. Wer das ausschliessen muss, sichert selbst ab, zum Beispiel mit
+  WireGuard zwischen den Gegenstellen und dem VXLAN darüber. Das gehört wie alles
+  im Netz der Wohnung.
 - Der Router selbst ist keine Gegenstelle.
 - Unterlage ist das Hausnetz (Tabelle `main`). Nur die Brücke liegt im VRF des VXLANs.
 - Ohne `lernen` geht Flut-Verkehr (Broadcast, unbekannte Ziele) als Kopie an jede
@@ -187,14 +203,15 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
 - Vor dem Bau auf der CRS309 prüfen:
   - Lässt sich eine VXLAN-Brücke einem VRF zuordnen, während `local-address` in `main` liegt?
   - Wie viel Durchsatz bleibt? VXLAN und Software-Brücke laufen über die CPU, nicht über den Switch-Chip.
+  - Fragmentiert RouterOS das äussere UDP bei innen 1500, oder setzt es DF und verwirft? Sonst gilt die MTU-Vorgabe auf der CRS309 nicht.
 - Kommentare: `rosenweg: vx-<vni>` für alles, was zum VXLAN gehört, `rosenweg: un-<vlan>` für den Brückenport des Usernetzes. So findet die Kern-API die Einträge wieder (`api/lib/usernetz-routeros.js`).
 
 ## MTU
 
 Vorgabe ist innen 1500 Byte. Die Unterlage (Hausnetz) hat ebenfalls 1500, darum
-fragmentieren die Endpunkte das äussere UDP-Paket. Wer das nicht will, setzt `mtu`
-tiefer (1450) und sorgt im eigenen Netz für passende MTU bzw. MSS. So läuft es auch bei Juro
-(VNI 900). Über Kabel geht das gut. Über WLAN- und Mesh-Strecken gehen
+fragmentieren die Endpunkte das äussere UDP-Paket. So läuft es bei Juro (VNI 900,
+seit 18.12.2026 mit 1500). Wer keine Fragmente will, setzt `mtu` tiefer (1450) und
+sorgt im eigenen Netz für passende MTU bzw. MSS. Über Kabel geht das gut. Über WLAN- und Mesh-Strecken gehen
 Fragmente verloren (Messung Keller-AP, 18.12.2026). Gegenstellen sollten darum per
 Kabel am Hausnetz hängen.
 
