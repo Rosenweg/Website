@@ -45,12 +45,43 @@ Neue Felder im Netz-Antrag, neben dem heutigen `kind subnet`:
 | `quelle` | `.n0` der Einheit | jede Adresse aus dem eigenen Hausblock (`100.64.<VLAN>.<n·10>`–`.<n·10+9>`), die nicht anderweitig belegt ist |
 | `gegenstellen` | Liste von IPv4-Adressen | frei; siehe «Gegenstellen» |
 | `mtu` | 1500 | MTU von VXLAN und Brücke |
+| `vlans` | das Usernetz-VLAN selbst, ungetaggt | Liste der Rosenweg-VLANs, die das VXLAN trägt, je mit Lage innen (siehe «Weitere VLANs») |
 | `lernen` | aus | aus: nur Flut-Einträge je Gegenstelle (Kopf-Replikation); an: MAC-Lernen aus der Unterlage |
 | WLAN-Passwort | wie heute | PPSK im WLAN «Rosenweg», zeigt auf das Usernetz-VLAN (`api/lib/wlan-ppsk.js`) |
 
 Das Usernetz-VLAN, die Portfreigaben und das WLAN-Passwort laufen wie bei
 `art = vlan`. Neu ist nur die Brücke auf dem Router. Änderungen an VXLAN-Feldern
 richtet die Kern-API sofort auf dem Router ein, wie heute den VRF-Wechsel.
+
+## Weitere VLANs
+
+Ein VXLAN kann mehrere Netze der Wohnung tragen, nicht nur das eigene Usernetz-VLAN.
+
+- Eintragen lassen sich nur Rosenweg-VLANs, die **eigenen Netzen derselben Wohnung**
+  zugeordnet sind. Das prüft die Kern-API. Fremde VLANs, GBT-Hausnetze und
+  Infrastruktur-VLANs gehen nicht.
+- Je VLAN wählt die Wohnung die Lage im VXLAN:
+  - `untagged`: höchstens ein VLAN je VXLAN.
+  - `tag <id>`: frei wählbare innere VLAN-ID von 1 bis 4094. Sie darf gleich der Rosenweg-ID
+    sein oder abweichen, zum Beispiel Rosenweg 901 → innen 913. Jede innere ID nur einmal
+    je VXLAN.
+- Ein Rosenweg-VLAN hängt höchstens an einem VXLAN.
+- Auf dem Router wird die Brücke VLAN-fähig. Jedes Rosenweg-VLAN wird als Port mit
+  seiner inneren ID eingehängt, ungetaggt dort, wo es im GBT ankommt. Das VXLAN ist
+  Mitglied aller inneren IDs, getaggt bzw. als PVID für `untagged`.
+
+```
+# LXC: VLAN-fähige Brücke
+ip link add br-vx<vni> type bridge vlan_filtering 1
+ip link set eth0.<vlan> master br-vx<vni>
+bridge vlan add dev eth0.<vlan> vid <innen> pvid untagged
+bridge vlan add dev vx<vni> vid <innen> [pvid untagged]   # untagged nur beim einen VLAN
+bridge vlan del dev eth0.<vlan> vid 1; bridge vlan del dev vx<vni> vid 1
+```
+
+RouterOS: `/interface bridge` mit `vlan-filtering=yes`, `bridge port`
+`un-<vlan>` mit `pvid=<innen>`, `/interface bridge vlan` mit `tagged=vx-<vni>`
+bzw. `untagged=vx-<vni>`.
 
 ## ISP-Admin
 
@@ -142,10 +173,11 @@ Kabel am Hausnetz hängen.
 |---|---|---|
 | MAC (Ethernet) | `30:c6:f7:81:ce:e7` | `30:c6:f7:89:ec:a3` |
 | Port | USW-Pro-24 R9 Heizungsraum, Port 19 | Port 20 |
-| Netz | Usernetz Wohnung 57, `art vxlan` | zweites Usernetz, `art vxlan` |
-| VNI | von Juro gewählt | von Juro gewählt |
+| Netz | Usernetz A der Wohnung 57 | Usernetz B der Wohnung 57 |
+| VXLAN | ein gemeinsames, VNI von Juro gewählt | dasselbe |
+| Lage innen | `tag 913` | `tag 914` |
 | Gegenstellen | `.92` MTRR9Core1, `.31` pve4, `.93` Keller-AP | dieselben |
-| Bei Juro | VNI an VLAN 913 | VNI an VLAN 914 |
+| Bei Juro | VNI in die Brücke, 913 getaggt | dieselbe VNI, 914 getaggt |
 
 Bei Juro hängt die Gegenstelle die VNI in ihre Brücke an das jeweilige VLAN.
 Das ist Juro-seitig und gehört ins Juro-Repo.
