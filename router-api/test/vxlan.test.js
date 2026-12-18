@@ -10,7 +10,7 @@ const UMG = r.eth0Parsen(
 
 // Juro: Wohnung 57 (Einheit 9), VNI 900, Gegenstellen MTRR9Core1, pve4, Keller-AP
 const J = { vlan: 901, art: 'vxlan', vxlan_id: 5, vni: 900, port: 4789, quelle: '100.64.99.90',
-  gegenstellen: ['100.64.99.92', '100.64.99.31', '100.64.99.93'], mtu: 1450, lernen: false, innen: 913 };
+  gegenstellen: ['100.64.99.92', '100.64.99.31', '100.64.99.93'], mtu: 1450, lernen: false, innen: 913, unterlage: 'klar' };
 
 test('Eingaben: art vxlan, streng geprüft, ohne Gateway/DHCP/NAT', () => {
   const p = r.eingabenPruefen(J);
@@ -143,12 +143,101 @@ test('nft: UDP nur von den Gegenstellen mit dieser VNI, sonst drop; keine BPDUs'
 
 test('Abbau: Geräte, VRF-Tabelle, Quelle nur wenn mitgegeben', () => {
   const b = r.vxlanAbbauBefehle(900, '100.64.99.95', 24).map(x => x.cmd);
-  assert.deepEqual(b, ['ip link delete vx900', 'ip link delete br-vx900', 'ip route flush table 2900', 'ip -6 route flush table 2900',
+  assert.deepEqual(b, ['ip link delete vx900', 'ip link delete wg-vx900', 'ip link delete br-vx900', 'ip route flush table 2900', 'ip -6 route flush table 2900',
     'ip link delete vrf-vx900', 'ip addr del 100.64.99.95/24 dev eth0']);
   assert.ok(!r.vxlanAbbauBefehle(900, null, null).some(x => x.cmd.includes('addr del')));
 });
 
 test('Übersicht für /health', () => {
   const u = r.vxlanUebersicht([J, { ...J, vlan: 905, innen: 914 }, { vlan: 902, gateway: '192.168.99.1' }]);
-  assert.deepEqual(u, [{ vni: 900, vxlan_id: 5, quelle: '100.64.99.90', port: 4789, gegenstellen: 3, vlans: [{ vlan: 901, innen: 913 }, { vlan: 905, innen: 914 }] }]);
+  assert.deepEqual(u, [{ vni: 900, vxlan_id: 5, quelle: '100.64.99.90', port: 4789, unterlage: 'klar', gegenstellen: 3, vlans: [{ vlan: 901, innen: 913 }, { vlan: 905, innen: 914 }] }]);
+});
+
+// WireGuard als Unterlage (Vorgabe der Kern-API): Transfernetz 100.127.3.0/24
+const S1 = `${'A'.repeat(42)}E=`, S2 = `${'B'.repeat(42)}I=`;
+const W = { ...J, unterlage: 'wireguard', port: 51820, mtu: 1370, transfer: '100.127.3.1/24',
+  gegenstellen: [{ adresse: '100.64.99.92', schluessel: S1, transfer: '100.127.3.2' }, { adresse: '100.64.99.31', schluessel: S2, transfer: '100.127.3.3' }] };
+
+test('WireGuard: Eingaben streng geprüft', () => {
+  const p = r.eingabenPruefen(W);
+  assert.deepEqual(p, W);
+  for (const [k, v] of [['transfer', '100.127.3.0/24'], ['transfer', '100.64.3.1/24'], ['transfer', '100.127.03.1/24'], ['port', 4789],
+    ['gegenstellen', [{ adresse: '100.64.99.92', schluessel: 'x', transfer: '100.127.3.2' }]],
+    ['gegenstellen', [{ adresse: '100.64.99.92', schluessel: S1, transfer: '100.127.4.2' }]],
+    ['gegenstellen', [{ adresse: '100.64.99.92', schluessel: S1, transfer: '100.127.3.1' }]],
+    ['gegenstellen', [{ adresse: '100.64.99.92', schluessel: S1, transfer: '100.127.3.2' }, { adresse: '100.64.99.93', schluessel: S1, transfer: '100.127.3.3' }]],
+    ['gegenstellen', [{ adresse: '100.64.99.92', schluessel: `${S1}; reboot`, transfer: '100.127.3.2' }]],
+    ['gegenstellen', ['100.64.99.92']], ['unterlage', undefined]]) {
+    assert.throws(() => r.eingabenPruefen({ ...W, [k]: v }), Error, `${k}=${JSON.stringify(v)}`);
+  }
+});
+
+test('WireGuard: Schnittstelle mit Schlüssel vom Router, VXLAN im Tunnel auf das Transfernetz', () => {
+  const p = r.eingabenPruefen(W);
+  const b = r.vxlanBefehle(p, UMG);
+  const cmd = b.map(x => x.cmd);
+  const datei = r.wgSchluesselDatei(5);
+  assert.equal(datei, '/etc/rosenweg-router-api/wg/vx-5.key');
+  assert.equal(b.find(x => x.schritt === 'wg_schluessel').pruef, `test -s ${datei}`);
+  assert.ok(cmd.includes(`umask 077 && mkdir -p /etc/rosenweg-router-api/wg && wg genkey > ${datei}`), 'Schlüssel entsteht auf dem Router');
+  assert.ok(cmd.includes('ip link add wg-vx900 type wireguard'));
+  assert.ok(cmd.includes(`wg set wg-vx900 listen-port 51820 private-key ${datei}`));
+  assert.ok(cmd.includes('ip addr replace 100.127.3.1/24 dev wg-vx900'));
+  assert.ok(cmd.includes('ip link set wg-vx900 mtu 1420'));
+  assert.ok(cmd.includes('ip link add vx900 type vxlan id 900 local 100.127.3.1 dstport 4789 nolearning'));
+  assert.ok(cmd.includes('ip addr add 100.64.99.90/24 dev eth0 noprefixroute'), 'Quelle bleibt Adresse im Hausnetz');
+  assert.ok(cmd.findIndex(c => c.includes('wg-vx900 up')) < cmd.findIndex(c => c.includes('type vxlan')));
+  assert.ok(!cmd.some(c => /PRIVATE|genkey \|/.test(c)), 'kein Schlüssel in einem Befehl');
+  assert.deepEqual(r.vxlanUnterlage(p), { local: '100.127.3.1', dstport: 4789, ziele: ['100.127.3.2', '100.127.3.3'] });
+  assert.deepEqual(r.vxlanUnterlage(r.eingabenPruefen(J)).ziele, J.gegenstellen);
+});
+
+test('WireGuard: Peers abgleichen (fremde weg, jede Gegenstelle mit Endpunkt und Transferadresse)', () => {
+  const p = r.eingabenPruefen(W);
+  const S3 = `${'C'.repeat(42)}M=`;
+  const dump = [`PRIV\tPUB\t51820\toff`, `${S1}\t(none)\t100.64.99.92:51820\t100.127.3.2/32\t0\t0\t0\t25`, `${S3}\t(none)\t(none)\t100.127.3.9/32\t0\t0\t0\toff`].join('\n');
+  const ist = r.wgDumpParsen(dump);
+  assert.deepEqual(ist.map(x => x.schluessel), [S1, S3]);
+  assert.deepEqual(r.wgPeerBefehle(p, ist).map(x => x.cmd), [
+    `wg set wg-vx900 peer ${S3} remove`,
+    `wg set wg-vx900 peer ${S1} endpoint 100.64.99.92:51820 allowed-ips 100.127.3.2/32 persistent-keepalive 25`,
+    `wg set wg-vx900 peer ${S2} endpoint 100.64.99.31:51820 allowed-ips 100.127.3.3/32 persistent-keepalive 25`,
+  ]);
+  assert.equal(r.wgPeersStimmen(p, ist), false);
+  assert.equal(r.wgPeersStimmen(p, [ist[0], { schluessel: S2, endpoint: '100.64.99.31:51820', allowed: '100.127.3.3/32' }]), true);
+});
+
+test('WireGuard: nft nur Gegenstellen an die Quelle, Port sonst auf jeder Adresse zu, aus dem Tunnel nur diese VNI', () => {
+  const z = r.vxlanNftSkript(r.eingabenPruefen(W), [], []).trim().split('\n');
+  assert.ok(z.includes('insert rule inet rosenweg input ip daddr 100.64.99.90 udp dport 51820 ip saddr { 100.64.99.92, 100.64.99.31 } accept comment "vx-900-ein"'));
+  assert.ok(z.includes('insert rule inet rosenweg input iifname "wg-vx900" ip daddr 100.127.3.1 udp dport 4789 @th,96,24 900 accept comment "vx-900-tunnel"'));
+  assert.ok(z.includes('add rule inet rosenweg input udp dport 51820 drop comment "vx-900-zu"'));
+  assert.ok(z.includes('add rule inet rosenweg input iifname "wg-vx900" drop comment "vx-900-tunnelzu"'));
+  assert.ok(!z.some(x => /forward .*wg-vx900.*accept/.test(x)), 'aus dem Tunnel wird nichts weitergeleitet');
+});
+
+test('Quelle eines VXLANs: VNI und Port je Router eindeutig, WireGuard-Port auf allen Adressen', () => {
+  const p = r.eingabenPruefen(W);
+  assert.throws(() => r.vxlanUmgebungPruefen(p, UMG, [{ ...J, vlan: 905, vxlan_id: 6, vni: 901, port: 51820, quelle: '100.64.99.95' }]), /WireGuard lauscht/);
+  assert.throws(() => r.vxlanUmgebungPruefen(r.eingabenPruefen(J), UMG, [{ ...J, vlan: 905, vxlan_id: 6, vni: 901 }]), /quelle 100.64.99.90 und port 4789/);
+  r.vxlanUmgebungPruefen(r.eingabenPruefen(J), UMG, [{ ...J, vlan: 905, vxlan_id: 6, vni: 901, port: 4790 }]);
+  assert.throws(() => r.vxlanUmgebungPruefen(p, UMG, [{ ...W, vlan: 905, vxlan_id: 6, vni: 901, port: 51821 }]), /transfer/);
+});
+
+test('Quellenwechsel: alte Quelle nur weg, wenn kein VXLAN und keine Einheit sie braucht', () => {
+  const zust = [{ ...J, quelle: '100.64.99.95' }, { vlan: 902, einheit: 9, ausgang: '100.64.99.90' }];
+  assert.equal(r.quelleGebraucht('100.64.99.90', zust), true, '.n0 einer Einheit');
+  assert.equal(r.quelleGebraucht('100.64.99.95', zust), true);
+  assert.equal(r.quelleGebraucht('100.64.99.95', zust, { ohneVni: 900 }), false);
+  assert.equal(r.quelleGebraucht('100.64.99.96', zust), false);
+});
+
+test('Abbau mit WireGuard: Schlüssel nur weg, wenn das VXLAN den Router verlässt', () => {
+  const b = r.vxlanAbbauBefehle(900, null, null, { schluesselVon: 5 }).map(x => x.cmd);
+  assert.ok(b.includes('ip link delete wg-vx900'));
+  assert.ok(b.includes('rm -f /etc/rosenweg-router-api/wg/vx-5.key'));
+  assert.ok(!r.vxlanAbbauBefehle(900, null, null).some(x => x.cmd.includes('rm -f')));
+  const u = r.vxlanUebersicht([W], () => S1);
+  assert.equal(u[0].unterlage, 'wireguard');
+  assert.equal(u[0].wg_schluessel, S1);
 });

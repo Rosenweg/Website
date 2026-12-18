@@ -6,8 +6,10 @@
 //                             VRF vrf-e<n>, snat auf ausgang (siehe «VRF je Einheit»).
 //                             Mit prefix6 (/64 aus 2a02:16a:1400:f000::/52):
 //                             IPv6 dazu, Gateway ::1, RA/SLAAC, kein NAT (siehe «IPv6»).
-//                          -> {vlan, art:'vxlan', vxlan_id, vni, port, quelle, gegenstellen[],
-//                              mtu, lernen, innen ('untagged'|1-4094)[, flut_pps]}
+//                          -> {vlan, art:'vxlan', vxlan_id, vni, port, quelle, mtu, lernen,
+//                              innen ('untagged'|1-4094), unterlage:'klar', gegenstellen[ip][, flut_pps]}
+//                             oder unterlage:'wireguard', transfer '100.127.N.1/24',
+//                              gegenstellen[{adresse, schluessel, transfer}]
 //                             VLAN ohne Gateway/DHCP/NAT auf die Bruecke br-vx<vni> zum
 //                             VXLAN vx<vni> im VRF vrf-vx<vni> (siehe «VXLAN»).
 //                             Idempotent: bei bereits konfiguriertem VLAN
@@ -967,12 +969,14 @@ function addVlan(json, { ohneZustand = false } = {}) {
     const r = addVlanVxlan(p, alt, steps);
     if (!ohneZustand) zustandSchreiben(p);
     vxlanGeschwisterNachfuehren(p);
+    // Quellenwechsel (PUT, Besitzuebergabe): alte Quelle weg, wenn sonst unbenutzt
+    if (istVxlan(alt) && alt.quelle !== p.quelle) quelleFreigeben(alt.quelle, r.steps);
     // Portfreigaben gibt es im VXLAN nicht (kein .n0-Ausgang): alte verwerfen
     portfreigabenWiederherstellen(p.vlan, r.steps, p);
     return r;
   }
   // Aus einem VXLAN zurueck ins geroutete Usernetz: zuerst aus der Bruecke
-  if (istVxlan(alt)) vxlanVlanAbbauen(p.vlan, alt, steps);
+  if (istVxlan(alt)) vxlanVlanAbbauen(p.vlan, alt, steps, { schluesselWeg: true });
   // Einheit gewechselt oder zurueck ohne Einheit: alte VRF-Teile zuerst weg
   // IPv6 vorab pruefen (nichts halb anlegen): Einheit braucht den RA-Router
   // (nur der UDM: RA-Schutz vorher anwenden/nachfuehren).
@@ -1067,7 +1071,7 @@ function removeVlan(vlan) {
   const iface = `eth0.${vlan}`;
   const steps = [];
   const z = zustandLesen(vlan);
-  if (istVxlan(z)) vxlanVlanAbbauen(vlan, z, steps);
+  if (istVxlan(z)) vxlanVlanAbbauen(vlan, z, steps, { schluesselWeg: true });
   if (z && z.prefix6) befehleAusfuehren(v6AbbauBefehle(z), steps);
   if (hatEinheit(z)) vrfVlanAbbauen(vlan, z, steps);
   steps.push({ step: 'ip_link_del', ...shTry(`ip link delete ${iface}`) });
@@ -1099,10 +1103,19 @@ function removeVlan(vlan) {
 //   vrf-vx<vni>  eigenes VRF je VXLAN (Tabelle 2000+vni, nur unreachable): die
 //                Bruecke hat keine Adresse, das VRF trennt sie trotzdem sauber
 //   Quelle       Zusatzadresse auf eth0 (noprefixroute) wie die .n0; Unterlage = main
-//   nft          inet rosenweg input: UDP an <quelle>:<port> mit dieser VNI nur von
-//                den Gegenstellen (vx-<vni>-ein, oben eingefuegt), sonst drop
-//                (vx-<vni>-zu, unten angehaengt; so stehen alle «ein» vor allen «zu»,
-//                auch wenn mehrere VXLANs Quelle und Port teilen)
+//   Unterlage    klar: vx<vni> local <quelle> dstport <port>, Flut-Eintraege auf die
+//                Gegenstellen. wireguard (Vorgabe der Kern-API): wg-vx<vni> lauscht auf
+//                <port>, Adresse <transfer .1>/24, je Gegenstelle ein Peer (Schluessel,
+//                Endpunkt <adresse>:<port>, allowed-ips <transfer>/32); vx<vni> local
+//                <transfer .1> dstport 4789, Flut-Eintraege auf die Transferadressen.
+//                Den privaten Schluessel erzeugt der Router (WG_DIR/vx-<vxlan_id>.key,
+//                0600); er verlaesst den Router nie, heraus geht nur der oeffentliche.
+//   nft          inet rosenweg input: UDP an <quelle>:<port> nur von den Gegenstellen
+//                (klar: mit dieser VNI; vx-<vni>-ein, oben eingefuegt), sonst drop
+//                (vx-<vni>-zu, unten angehaengt; bei wireguard auf jeder Adresse, weil
+//                WireGuard auf allen lauscht). wireguard: aus dem Tunnel nur VXLAN mit
+//                dieser VNI an <transfer .1> (vx-<vni>-tunnel), sonst drop (vx-<vni>-tunnelzu);
+//                weiterleiten aus dem Tunnel verwirft die forward-Kette (policy drop).
 //                bridge rosenweg forward: keine BPDUs ueber die Bruecke (vx-<vni>-bpdu),
 //                optional Grenzwert fuer Broadcast/Multicast (vx-<vni>-flut)
 // Zustand je VLAN in ZUSTAND_DIR/<vlan>.json mit art=vxlan und den Feldern des
@@ -1112,11 +1125,24 @@ function removeVlan(vlan) {
 const VXLAN_TABELLE_BASIS = 2000;
 const VXLAN_GEGENSTELLEN_MAX = 32;
 const FLUT_MAC = '00:00:00:00:00:00';
+const VXLAN_TUNNEL_PORT = 4789;   // VXLAN im WireGuard-Tunnel (api/lib/usernetz-vxlan.js TUNNEL_PORT)
+const WG_MTU = 1420;
+const WG_DIR = '/etc/rosenweg-router-api/wg';
+const WG_SCHLUESSEL_RE = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/;
 
 function istVxlan(z) { return !!z && z.art === 'vxlan'; }
+function istWireguard(z) { return istVxlan(z) && z.unterlage === 'wireguard'; }
 function vxlanNamen(vni) {
   const n = Number(vni);
-  return { vx: `vx${n}`, br: `br-vx${n}`, vrf: `vrf-vx${n}`, tabelle: VXLAN_TABELLE_BASIS + n, tag: `vx-${n}` };
+  return { vx: `vx${n}`, br: `br-vx${n}`, vrf: `vrf-vx${n}`, wg: `wg-vx${n}`, tabelle: VXLAN_TABELLE_BASIS + n, tag: `vx-${n}` };
+}
+function wgSchluesselDatei(vxlanId) { return `${WG_DIR}/vx-${Number(vxlanId)}.key`; }
+// Adressen der Gegenstellen in der Unterlage (Hausnetz)
+function vxlanAdressen(p) { return (p.gegenstellen || []).map(g => (typeof g === 'object' ? g.adresse : g)); }
+// Wohin das VXLAN sendet: klar direkt ueber das Hausnetz, wireguard ueber das Transfernetz
+function vxlanUnterlage(p) {
+  if (!istWireguard(p)) return { local: p.quelle, dstport: p.port, ziele: vxlanAdressen(p) };
+  return { local: p.transfer.split('/')[0], dstport: VXLAN_TUNNEL_PORT, ziele: p.gegenstellen.map(g => g.transfer) };
 }
 
 function ganzImBereich(v, min, max, name) {
@@ -1139,14 +1165,34 @@ function vxlanEingabenPruefen(j) {
   if (!Array.isArray(j.gegenstellen) || j.gegenstellen.length > VXLAN_GEGENSTELLEN_MAX) {
     throw new Error(`gegenstellen muss eine Liste (hoechstens ${VXLAN_GEGENSTELLEN_MAX}) sein`);
   }
+  if (j.unterlage !== 'klar' && j.unterlage !== 'wireguard') throw new Error("unterlage muss 'klar' oder 'wireguard' sein");
+  const wg = j.unterlage === 'wireguard';
+  let transfer = null, tPraefix = null;
+  if (wg) {
+    const m = /^100\.127\.(\d{1,3})\.1\/24$/.exec(String(j.transfer || ''));
+    if (!m || Number(m[1]) > 255 || String(Number(m[1])) !== m[1]) throw new Error('transfer muss 100.127.<n>.1/24 sein');
+    transfer = j.transfer;
+    tPraefix = `100.127.${m[1]}.`;
+    if (port === VXLAN_TUNNEL_PORT) throw new Error(`port ${VXLAN_TUNNEL_PORT} ist bei wireguard der VXLAN-Port im Tunnel`);
+  }
   const gegenstellen = [];
   for (const g of j.gegenstellen) {
-    if (typeof g !== 'string' || !net.isIPv4(g)) throw new Error(`gegenstelle ${String(g).slice(0, 40)} ist keine IPv4-Adresse`);
-    if (g === j.quelle) throw new Error('der Router ist nie seine eigene Gegenstelle');
-    if (!gegenstellen.includes(g)) gegenstellen.push(g);
+    const adresse = wg ? g && g.adresse : g;
+    if (typeof adresse !== 'string' || !net.isIPv4(adresse)) throw new Error(`gegenstelle ${String(adresse).slice(0, 40)} ist keine IPv4-Adresse`);
+    if (adresse === j.quelle) throw new Error('der Router ist nie seine eigene Gegenstelle');
+    if (vxlanAdressen({ gegenstellen }).includes(adresse)) continue;
+    if (!wg) { gegenstellen.push(adresse); continue; }
+    if (typeof g.schluessel !== 'string' || !WG_SCHLUESSEL_RE.test(g.schluessel)) throw new Error(`gegenstelle ${adresse}: schluessel ist kein oeffentlicher WireGuard-Schluessel`);
+    const t = g.transfer;
+    if (typeof t !== 'string' || !net.isIPv4(t) || !t.startsWith(tPraefix)) throw new Error(`gegenstelle ${adresse}: transfer liegt nicht in ${transfer}`);
+    const letzte = Number(t.split('.')[3]);
+    if (letzte < 2 || letzte > 254) throw new Error(`gegenstelle ${adresse}: transfer ${t} ist keine Geraeteadresse (.2-.254)`);
+    if (gegenstellen.some(x => x.transfer === t)) throw new Error(`transfer ${t} doppelt`);
+    if (gegenstellen.some(x => x.schluessel === g.schluessel)) throw new Error(`gegenstelle ${adresse}: schluessel doppelt`);
+    gegenstellen.push({ adresse, schluessel: g.schluessel, transfer: t });
   }
   const innen = j.innen === 'untagged' ? 'untagged' : ganzImBereich(j.innen, 1, 4094, 'innen');
-  const p = { vlan, art: 'vxlan', vxlan_id, vni, port, quelle: j.quelle, gegenstellen, mtu, lernen: j.lernen === true, innen };
+  const p = { vlan, art: 'vxlan', vxlan_id, vni, port, quelle: j.quelle, unterlage: j.unterlage, ...(wg ? { transfer } : {}), gegenstellen, mtu, lernen: j.lernen === true, innen };
   if (j.flut_pps !== undefined && j.flut_pps !== null) p.flut_pps = ganzImBereich(j.flut_pps, 1, 1000000, 'flut_pps');
   for (const k of ['einheit', 'ausgang', 'prefix6', 'gateway']) if (j[k] !== undefined && j[k] !== null && j[k] !== '') throw new Error(`${k} gibt es bei art vxlan nicht (kein Gateway, kein DHCP, kein NAT)`);
   return p;
@@ -1159,9 +1205,17 @@ function vxlanUmgebungPruefen(p, umg, andere) {
   if (!imNetz(p.quelle, eth0)) throw new Error(`quelle ${p.quelle} liegt nicht im eth0-Netz ${eth0.cidr}`);
   if (p.quelle === umg.adresse) throw new Error('quelle darf nicht die eigene Adresse des Routers sein');
   if (p.quelle === umg.gateway) throw new Error('quelle darf nicht das Haus-Gateway sein');
-  if (p.gegenstellen.includes(umg.adresse)) throw new Error('der Router ist nie seine eigene Gegenstelle');
+  if (vxlanAdressen(p).includes(umg.adresse)) throw new Error('der Router ist nie seine eigene Gegenstelle');
   for (const z of andere || []) {
-    if (!istVxlan(z) || Number(z.vni) !== p.vni) continue;
+    if (!istVxlan(z)) continue;
+    if (Number(z.vni) === p.vni && Number(z.vxlan_id) !== p.vxlan_id) throw new Error(`VNI ${p.vni} gehoert auf diesem Router schon zu VXLAN #${z.vxlan_id} (VLAN ${z.vlan})`);
+    if (Number(z.vxlan_id) !== p.vxlan_id && Number(z.port) === p.port) {
+      // WireGuard lauscht auf allen Adressen; ohne WireGuard trennt nur die Quelle
+      if (z.quelle === p.quelle) throw new Error(`quelle ${p.quelle} und port ${p.port} hat schon VNI ${z.vni} (VLAN ${z.vlan})`);
+      if (istWireguard(z) || istWireguard(p)) throw new Error(`port ${p.port} hat schon VNI ${z.vni} (VLAN ${z.vlan}, WireGuard lauscht auf allen Adressen)`);
+    }
+    if (istWireguard(p) && istWireguard(z) && Number(z.vxlan_id) !== p.vxlan_id && z.transfer === p.transfer) throw new Error(`transfer ${p.transfer} hat schon VNI ${z.vni}`);
+    if (Number(z.vni) !== p.vni) continue;
     if (Number(z.vxlan_id) !== p.vxlan_id) throw new Error(`VNI ${p.vni} gehoert auf diesem Router schon zu VXLAN #${z.vxlan_id} (VLAN ${z.vlan})`);
     if (String(z.innen) === String(p.innen)) {
       throw new Error(p.innen === 'untagged' ? `ungetaggt ist in VNI ${p.vni} schon VLAN ${z.vlan}` : `innere ID ${p.innen} ist in VNI ${p.vni} schon VLAN ${z.vlan}`);
@@ -1236,12 +1290,13 @@ function bridgeVlanAbgleichBefehle(soll, ist, vorhanden) {
 // `ip -d -o link show vx<vni>`: stimmen VNI, Quelle, Port, Lernen und gibt es kein remote/group?
 function vxlanLinkStimmt(detailOut, p) {
   const s = String(detailOut || '');
+  const u = vxlanUnterlage(p);
   const m = /\bvxlan id (\d+)\b/.exec(s);
   if (!m || Number(m[1]) !== p.vni) return false;
-  if (!new RegExp(`\\blocal ${p.quelle.replace(/\./g, '\\.')}\\b`).test(s)) return false;
+  if (!new RegExp(`\\blocal ${u.local.replace(/\./g, '\\.')}\\b`).test(s)) return false;
   if (/\b(remote|group) \d/.test(s)) return false;
   const d = /\bdstport (\d+)\b/.exec(s);
-  if (!d || Number(d[1]) !== p.port) return false;
+  if (!d || Number(d[1]) !== u.dstport) return false;
   return /\bnolearning\b/.test(s) === !p.lernen;
 }
 
@@ -1267,6 +1322,7 @@ function vxlanBefehle(p, umg) {
   const { vx, br, vrf, tabelle } = vxlanNamen(p.vni);
   const iface = `eth0.${p.vlan}`;
   const unreachable = 'unreachable default metric 4278198272';
+  const u = vxlanUnterlage(p);
   return [
     { schritt: 'vx_vrf_add', pruef: `ip link show ${vrf}`, cmd: `ip link add ${vrf} type vrf table ${tabelle}`, fatal: true },
     { schritt: 'vx_vrf_up', cmd: `ip link set ${vrf} up`, fatal: true },
@@ -1274,7 +1330,8 @@ function vxlanBefehle(p, umg) {
     { schritt: 'vx_vrf_unreachable6', cmd: `ip -6 route replace table ${tabelle} ${unreachable}` },
     // Quelle nur als Zusatzadresse (noprefixroute), wie die .n0
     { schritt: 'vx_quelle', pruef: `ip -4 -o addr show dev eth0 | grep -qF ' inet ${p.quelle}/'`, cmd: `ip addr add ${p.quelle}/${umg.maske} dev eth0 noprefixroute`, fatal: true },
-    { schritt: 'vx_add', pruef: `ip link show ${vx}`, cmd: `ip link add ${vx} type vxlan id ${p.vni} local ${p.quelle} dstport ${p.port}${p.lernen ? ' learning' : ' nolearning'}`, fatal: true },
+    ...(istWireguard(p) ? wgBefehle(p) : []),
+    { schritt: 'vx_add', pruef: `ip link show ${vx}`, cmd: `ip link add ${vx} type vxlan id ${p.vni} local ${u.local} dstport ${u.dstport}${p.lernen ? ' learning' : ' nolearning'}`, fatal: true },
     { schritt: 'vx_mtu', cmd: `ip link set ${vx} mtu ${p.mtu}`, fatal: true },
     { schritt: 'br_add', pruef: `ip link show ${br}`, cmd: `ip link add ${br} type bridge vlan_filtering 1 vlan_default_pvid 0 stp_state 0`, fatal: true },
     { schritt: 'br_vlan_filtering', cmd: `ip link set ${br} type bridge vlan_filtering 1 stp_state 0`, fatal: true },
@@ -1293,10 +1350,11 @@ function vxlanBefehle(p, umg) {
 
 // Abbau eines ganzen VXLANs (letztes VLAN draussen). quelleMaske: Praefix der
 // Quelle auf eth0, wenn sie mit weg soll (sonst null).
-function vxlanAbbauBefehle(vni, quelle, quelleMaske) {
-  const { vx, br, vrf, tabelle } = vxlanNamen(vni);
+function vxlanAbbauBefehle(vni, quelle, quelleMaske, { schluesselVon = null } = {}) {
+  const { vx, br, vrf, wg, tabelle } = vxlanNamen(vni);
   const b = [
     { schritt: 'vx_del', pruef: `! ip link show ${vx}`, cmd: `ip link delete ${vx}` },
+    { schritt: 'wg_del', pruef: `! ip link show ${wg}`, cmd: `ip link delete ${wg}` },
     { schritt: 'br_del', pruef: `! ip link show ${br}`, cmd: `ip link delete ${br}` },
     { schritt: 'vx_vrf_routen', cmd: `ip route flush table ${tabelle}` },
     { schritt: 'vx_vrf_routen6', cmd: `ip -6 route flush table ${tabelle}` },
@@ -1305,7 +1363,63 @@ function vxlanAbbauBefehle(vni, quelle, quelleMaske) {
   if (quelle && net.isIPv4(quelle) && Number.isInteger(Number(quelleMaske))) {
     b.push({ schritt: 'vx_quelle_del', pruef: `! ip -4 -o addr show dev eth0 | grep -qF ' inet ${quelle}/'`, cmd: `ip addr del ${quelle}/${Number(quelleMaske)} dev eth0` });
   }
+  // Schluessel nur weg, wenn das VXLAN den Router ganz verlaesst (nicht beim VNI-Wechsel)
+  if (schluesselVon !== null && Number.isInteger(Number(schluesselVon))) b.push({ schritt: 'wg_schluessel_del', cmd: `rm -f ${wgSchluesselDatei(schluesselVon)}` });
   return b;
+}
+
+// WireGuard-Schnittstelle des VXLANs (ohne Peers). Der private Schluessel entsteht
+// auf dem Router (umask 077) und steht nie in einem Befehl oder einer Ausgabe.
+function wgBefehle(p) {
+  const { wg } = vxlanNamen(p.vni);
+  const datei = wgSchluesselDatei(p.vxlan_id);
+  return [
+    { schritt: 'wg_schluessel', pruef: `test -s ${datei}`, cmd: `umask 077 && mkdir -p ${WG_DIR} && wg genkey > ${datei}`, fatal: true },
+    { schritt: 'wg_add', pruef: `ip link show ${wg}`, cmd: `ip link add ${wg} type wireguard`, fatal: true },
+    { schritt: 'wg_set', cmd: `wg set ${wg} listen-port ${p.port} private-key ${datei}`, fatal: true },
+    { schritt: 'wg_addr', cmd: `ip addr replace ${p.transfer} dev ${wg}`, fatal: true },
+    { schritt: 'wg_mtu', cmd: `ip link set ${wg} mtu ${WG_MTU}`, fatal: true },
+    { schritt: 'wg_up', cmd: `ip link set ${wg} up`, fatal: true },
+  ];
+}
+
+// `wg show <if> dump`: erste Zeile die Schnittstelle, danach je Peer
+// public-key, preshared-key, endpoint, allowed-ips, … -> [{ schluessel, endpoint, allowed }]
+function wgDumpParsen(out) {
+  return String(out || '').split('\n').slice(1).map(z => z.split('\t')).filter(t => t.length >= 4 && WG_SCHLUESSEL_RE.test(t[0]))
+    .map(t => ({ schluessel: t[0], endpoint: t[2], allowed: t[3] }));
+}
+// Peers auf das Soll bringen: fremde entfernen, jede Gegenstelle setzen (wg set ist idempotent)
+function wgPeerBefehle(p, ist) {
+  const { wg } = vxlanNamen(p.vni);
+  const soll = p.gegenstellen;
+  return [
+    ...(ist || []).filter(x => !soll.some(g => g.schluessel === x.schluessel))
+      .map(x => ({ schritt: 'wg_peer_del', cmd: `wg set ${wg} peer ${x.schluessel} remove` })),
+    ...soll.map(g => ({ schritt: 'wg_peer', cmd: `wg set ${wg} peer ${g.schluessel} endpoint ${g.adresse}:${p.port} allowed-ips ${g.transfer}/32 persistent-keepalive 25`, fatal: true })),
+  ];
+}
+function wgPeersStimmen(p, ist) {
+  return ist.length === p.gegenstellen.length && p.gegenstellen.every(g => ist.some(x => x.schluessel === g.schluessel
+    && x.allowed === `${g.transfer}/32` && x.endpoint === `${g.adresse}:${p.port}`));
+}
+function wgOeffentlich(vxlanId) {
+  const r = shTry(`test -s ${wgSchluesselDatei(vxlanId)} && wg pubkey < ${wgSchluesselDatei(vxlanId)}`);
+  const s = r.ok ? String(r.out).trim() : '';
+  return WG_SCHLUESSEL_RE.test(s) ? s : null;
+}
+
+// Wird eine Quelle noch gebraucht (anderes VXLAN oder .n0-Ausgang einer Einheit)?
+// zustaende: alle Zustaende, wie sie nach der Aenderung gelten.
+function quelleGebraucht(quelle, zustaende, { ohneVni = null } = {}) {
+  return (zustaende || []).some(z => (istVxlan(z) && z.quelle === quelle && (ohneVni === null || Number(z.vni) !== Number(ohneVni)))
+    || (hatEinheit(z) && z.ausgang === quelle));
+}
+// Quelle von eth0 nehmen, wenn sie niemand mehr braucht (Quellenwechsel, Abbau)
+function quelleFreigeben(quelle, steps, opt) {
+  if (!quelle || !net.isIPv4(String(quelle)) || quelleGebraucht(quelle, alleZustaende(), opt)) return;
+  const m = new RegExp(` inet ${String(quelle).replace(/\./g, '\\.')}/(\\d+)`).exec(shTry('ip -4 -o addr show dev eth0').out || '');
+  if (m) steps.push({ step: 'vx_quelle_alt_del', ...shTry(`ip addr del ${quelle}/${Number(m[1])} dev eth0`) });
 }
 
 function vxlanSuchtexte(vni) { return [`comment "vx-${Number(vni)}-`]; }
@@ -1324,9 +1438,21 @@ function vxlanNftSkript(p, altInet, altBridge) {
   for (const { chain, handle } of altInet || []) z.push(`delete rule inet rosenweg ${chain} handle ${Number(handle)}`);
   for (const { chain, handle } of altBridge || []) z.push(`delete rule bridge rosenweg ${chain} handle ${Number(handle)}`);
   const ziel = `ip daddr ${p.quelle} udp dport ${p.port}`;
+  const adressen = vxlanAdressen(p);
   // VNI im VXLAN-Kopf: UDP-Nutzlast Byte 4-6 = Transport-Kopf Bit 96, 24 Bit
-  if (p.gegenstellen.length) z.push(`insert rule inet rosenweg input ${ziel} @th,96,24 ${p.vni} ip saddr { ${p.gegenstellen.join(', ')} } accept comment "${tag}-ein"`);
-  z.push(`add rule inet rosenweg input ${ziel} drop comment "${tag}-zu"`);
+  const vniTreffer = `@th,96,24 ${p.vni}`;
+  if (istWireguard(p)) {
+    // WireGuard lauscht auf allen Adressen: nur an die Quelle und nur von den Gegenstellen
+    const { wg } = vxlanNamen(p.vni);
+    const t = p.transfer.split('/')[0];
+    if (adressen.length) z.push(`insert rule inet rosenweg input ${ziel} ip saddr { ${adressen.join(', ')} } accept comment "${tag}-ein"`);
+    z.push(`insert rule inet rosenweg input iifname "${wg}" ip daddr ${t} udp dport ${VXLAN_TUNNEL_PORT} ${vniTreffer} accept comment "${tag}-tunnel"`);
+    z.push(`add rule inet rosenweg input udp dport ${p.port} drop comment "${tag}-zu"`);
+    z.push(`add rule inet rosenweg input iifname "${wg}" drop comment "${tag}-tunnelzu"`);
+  } else {
+    if (adressen.length) z.push(`insert rule inet rosenweg input ${ziel} ${vniTreffer} ip saddr { ${adressen.join(', ')} } accept comment "${tag}-ein"`);
+    z.push(`add rule inet rosenweg input ${ziel} drop comment "${tag}-zu"`);
+  }
   // nur wirksam, wenn br_netfilter geladen ist: dann nicht an policy drop scheitern
   z.push(`add rule inet rosenweg forward iifname "${br}" oifname "${br}" accept comment "${tag}-bruecke"`);
   z.push(`add rule bridge rosenweg forward meta ibrname "${br}" ether daddr 01:80:c2:00:00:00 drop comment "${tag}-bpdu"`);
@@ -1335,11 +1461,12 @@ function vxlanNftSkript(p, altInet, altBridge) {
 }
 
 // Uebersicht fuer /health: je VNI die VLANs
-function vxlanUebersicht(zustaende) {
+function vxlanUebersicht(zustaende, oeffentlich = () => null) {
   const m = {};
   for (const z of zustaende || []) {
     if (!istVxlan(z)) continue;
-    const e = m[z.vni] || (m[z.vni] = { vni: z.vni, vxlan_id: z.vxlan_id, quelle: z.quelle, port: z.port, gegenstellen: z.gegenstellen.length, vlans: [] });
+    const e = m[z.vni] || (m[z.vni] = { vni: z.vni, vxlan_id: z.vxlan_id, quelle: z.quelle, port: z.port, unterlage: z.unterlage || 'klar',
+      gegenstellen: z.gegenstellen.length, ...(istWireguard(z) ? { wg_schluessel: oeffentlich(z.vxlan_id) } : {}), vlans: [] });
     e.vlans.push({ vlan: z.vlan, innen: z.innen });
   }
   return Object.values(m);
@@ -1396,19 +1523,25 @@ function addVlanVxlan(p, alt, steps) {
   nftGrundlage();
   if (alt && !istVxlan(alt)) l3Abbauen(p.vlan, alt, steps);
   if (istVxlan(alt) && Number(alt.vni) !== p.vni) vxlanVlanAbbauen(p.vlan, alt, steps);
-  const { vx, br, vrf } = vxlanNamen(p.vni);
-  // Parameter geaendert (Quelle, Port, Lernen): VXLAN neu anlegen
+  const { vx, br, vrf, wg } = vxlanNamen(p.vni);
+  // Parameter geaendert (Quelle, Port, Lernen, Unterlage): VXLAN neu anlegen
   const det = shTry(`ip -d -o link show ${vx}`);
   if (det.ok && !vxlanLinkStimmt(det.out, p)) steps.push({ step: 'vx_neu', ...shTry(`ip link delete ${vx}`) });
+  // Unterlage klar: eine WireGuard-Schnittstelle von frueher weg (der Schluessel bleibt)
+  if (!istWireguard(p) && shTry(`ip link show ${wg}`).ok) steps.push({ step: 'wg_del', ...shTry(`ip link delete ${wg}`) });
   befehleAusfuehren(vxlanBefehle(p, umg), steps);
-  befehleAusfuehren(fdbAbgleichBefehle(vx, fdbFlutParsen(shTry(`bridge fdb show dev ${vx}`).out), p.gegenstellen), steps);
+  if (istWireguard(p)) befehleAusfuehren(wgPeerBefehle(p, wgDumpParsen(shTry(`wg show ${wg} dump`).out)), steps);
+  befehleAusfuehren(fdbAbgleichBefehle(vx, fdbFlutParsen(shTry(`bridge fdb show dev ${vx}`).out), vxlanUnterlage(p).ziele), steps);
   vxlanVidsAbgleichen(p.vni, [p, ...andere.filter(z => istVxlan(z) && Number(z.vni) === p.vni)], steps);
   vxlanRegelnSetzen(p, steps);
-  return { ok: true, vlan: p.vlan, art: 'vxlan', vni: p.vni, vxlan: vx, bruecke: br, vrf, steps };
+  return { ok: true, vlan: p.vlan, art: 'vxlan', vni: p.vni, vxlan: vx, bruecke: br, vrf, unterlage: p.unterlage,
+    ...(istWireguard(p) ? { wireguard: wg, wg_schluessel: wgOeffentlich(p.vxlan_id) } : {}), steps };
 }
 
 // Ein VLAN aus seinem VXLAN nehmen; mit dem letzten VLAN alles des VXLANs weg.
-function vxlanVlanAbbauen(vlan, alt, steps) {
+// schluesselWeg: das VXLAN verlaesst den Router (DELETE, zurueck ins geroutete
+// Usernetz); beim VNI-Wechsel bleibt der WireGuard-Schluessel.
+function vxlanVlanAbbauen(vlan, alt, steps, { schluesselWeg = false } = {}) {
   const iface = `eth0.${Number(vlan)}`;
   steps.push({ step: 'vx_vlan_nomaster', ...shTry(`ip link set ${iface} nomaster`) });
   const rest = vxlanMitglieder(alt.vni, vlan);
@@ -1416,14 +1549,14 @@ function vxlanVlanAbbauen(vlan, alt, steps) {
   steps.push({ step: 'vx_nft_rm', ok: true, removed: vxlanRegelnLoeschen(alt.vni) });
   // Quelle weg, wenn kein anderes VXLAN und keine Einheit (.n0) sie braucht
   const alle = alleZustaende().filter(z => Number(z.vlan) !== Number(vlan));
-  const gebraucht = alle.some(z => (istVxlan(z) && z.quelle === alt.quelle && Number(z.vni) !== Number(alt.vni))
-    || (hatEinheit(z) && z.ausgang === alt.quelle));
+  const gebraucht = quelleGebraucht(alt.quelle, alle, { ohneVni: alt.vni });
   let maske = null;
   if (!gebraucht && net.isIPv4(String(alt.quelle))) {
     const m = new RegExp(` inet ${String(alt.quelle).replace(/\./g, '\\.')}/(\\d+)`).exec(shTry('ip -4 -o addr show dev eth0').out || '');
     if (m) maske = Number(m[1]);
   }
-  befehleAusfuehren(vxlanAbbauBefehle(alt.vni, maske ? alt.quelle : null, maske), steps);
+  const nochDa = alle.some(z => istVxlan(z) && Number(z.vxlan_id) === Number(alt.vxlan_id));
+  befehleAusfuehren(vxlanAbbauBefehle(alt.vni, maske ? alt.quelle : null, maske, { schluesselVon: schluesselWeg && !nochDa ? alt.vxlan_id : null }), steps);
 }
 
 // Felder des VXLANs (nicht vlan/innen) in den Zustaenden der anderen VLANs
@@ -1452,8 +1585,10 @@ function vxlanVollstaendig(p) {
   if (!ok) return false;
   const det = shTry(`ip -d -o link show ${vx}`);
   if (!det.ok || !vxlanLinkStimmt(det.out, p)) return false;
+  if (istWireguard(p) && !wgPeersStimmen(p, wgDumpParsen(shTry(`wg show ${vxlanNamen(p.vni).wg} dump`).out))) return false;
+  const ziele = vxlanUnterlage(p).ziele;
   const ist = fdbFlutParsen(shTry(`bridge fdb show dev ${vx}`).out);
-  return ist.length === p.gegenstellen.length && p.gegenstellen.every(g => ist.includes(g));
+  return ist.length === ziele.length && ziele.every(g => ist.includes(g));
 }
 
 // ----------------------------------- Job-Queue --------------------------
@@ -1515,7 +1650,7 @@ const server = http.createServer((req, res) => {
       if (req.method === 'GET' && path === '/health') {
         const v6 = umgebungV6();
         return res.end(JSON.stringify({ ok: true, hostname: os.hostname(), vlans: listVlans(), uptime_s: Math.floor(os.uptime()),
-          ipv6_eth0: v6.adresse, ipv6_router: v6.router, ra_schutz: udmMacLesen(), vxlans: vxlanUebersicht(alleZustaende()) }));
+          ipv6_eth0: v6.adresse, ipv6_router: v6.router, ra_schutz: udmMacLesen(), vxlans: vxlanUebersicht(alleZustaende(), wgOeffentlich) }));
       }
       if (req.method === 'GET' && path === '/vlans') {
         return res.end(JSON.stringify({ vlans: listVlans() }));
@@ -1620,4 +1755,5 @@ module.exports = {
   portfreigabenPruefen, pfQuellen4, pfQuellen6, pfRegeln, pfSkript, pfSuchtexte, pfTag, pfBindung, pfBindungGleich,
   vxlanEingabenPruefen, vxlanNamen, vxlanUmgebungPruefen, vxlanVids, vxlanBrueckeSoll, bridgeVlansParsen, bridgeVlanAbgleichBefehle,
   vxlanLinkStimmt, fdbFlutParsen, fdbAbgleichBefehle, vxlanBefehle, vxlanAbbauBefehle, vxlanNftSkript, vxlanSuchtexte, vxlanUebersicht, istVxlan,
+  istWireguard, vxlanUnterlage, wgBefehle, wgDumpParsen, wgPeerBefehle, wgPeersStimmen, wgSchluesselDatei, quelleGebraucht,
 };
