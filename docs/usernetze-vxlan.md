@@ -16,11 +16,11 @@ Bewohner werden nicht unnötig eingeschränkt. Was die Plattform absichern kann,
 sie ab, mit sicherer Vorgabe; Lockerungen sind bewusst wählbar.
 
 **Zustimmung:** Betrifft ein Antrag eine andere Partei, braucht es deren OK
-(siehe «Zustimmung»). Der Router macht in diesem Netz kein Gateway, kein DHCP und kein NAT.
+(siehe «Zustimmung»). Eine Wohnung ist eine Partei. Der Router macht in diesem Netz kein Gateway, kein DHCP und kein NAT.
 Das gilt für **alle Usernetz-Router**: die LXC-Router mit `router-api`
 (CT 500–518) und die CRS309 `r9-wohnungen` (RouterOS).
 
-Noch nichts davon ist gebaut.
+Umsetzung: PR #423 (noch nicht ausgerollt, auf Hardware ungetestet).
 
 ## Anlass
 
@@ -47,8 +47,8 @@ Neue Felder im Netz-Antrag, neben dem heutigen `kind subnet`:
 | Feld | Vorgabe | Bemerkung |
 |---|---|---|
 | `art` | `vlan` (heute) \| `vxlan` | |
-| `vni` | frei, 1–16777215 | Die Kern-API prüft nur, dass die VNI auf diesem Router nicht schon vergeben ist. Die Gerätenamen (`vx<vni>`, `br-vx<vni>`, `vrf-vx<vni>`) hängen an der VNI. |
-| `port` | 4789 | UDP-Zielport. Quelle und Port zusammen sind je Router eindeutig (siehe «Gegenstellen»). |
+| `vni` | frei, 1–16777215 | Die Kern-API prüft nur, dass die VNI auf diesem Router nicht schon vergeben ist. Ist sie belegt, lehnt sie mit «VNI auf diesem Router belegt» ab, ohne zu nennen, wer sie hat; Formular und Antwort schlagen die nächste freie vor (Stefan 18.12.). Die Gerätenamen (`vx<vni>`, `br-vx<vni>`, `vrf-vx<vni>`, `wg-vx<vni>`) hängen an der VNI. |
+| `port` | 4789 (`klar`), 51820 (`wireguard`) | UDP-Zielport der Unterlage, bei `wireguard` der Port von WireGuard (siehe «Unterlage»). Quelle und Port zusammen sind je Router eindeutig (siehe «Gegenstellen»). |
 | `unterlage` | `wireguard` | `wireguard`: VXLAN läuft verschlüsselt über WireGuard (siehe «Unterlage»). `klar`: VXLAN direkt über das Hausnetz, bewusst gewählt. |
 | `quelle` | `.n0` der Einheit | jede Adresse aus dem eigenen Hausblock (`100.64.<VLAN>.<n·10>`–`.<n·10+9>`), die nicht anderweitig belegt ist |
 | `gegenstellen` | Liste von IPv4-Adressen im Rosenweg, bei `wireguard` je mit öffentlichem Schlüssel | siehe «Gegenstellen» und «Zustimmung» |
@@ -74,8 +74,10 @@ Ein VXLAN kann mehrere Netze der Wohnung tragen, nicht nur das eigene Usernetz-V
     sein oder abweichen, zum Beispiel Rosenweg 901 → innen 913. Jede innere ID nur einmal
     je VXLAN.
 - Ein Rosenweg-VLAN hängt höchstens an einem VXLAN.
-- Ein Netz einer anderen Partei, auch in derselben Wohnung (z.B. WG), hängt erst
-  im VXLAN, wenn dessen Antragsteller zugestimmt hat (siehe «Zustimmung»).
+- Eine Wohnung ist eine Partei (Stefan 18.12.): Wer dort wohnt, hängt alle Netze der
+  Wohnung ein und nimmt sie heraus, ohne Zustimmung, auch Netze von Mitbewohnern
+  (z.B. WG). Es zählen nur Bewohner (Mieter, Mitbewohner, selbst bewohnende
+  Eigentümer), nicht ein Eigentümer, der nicht dort wohnt (wie beim VRF-Beitritt).
 - Ein Netz im VXLAN ist reine Schicht 2: Der Router ist darin kein Gateway, kein
   DHCP und kein NAT. Hängt eine Wohnung ein bestehendes, geroutetes Usernetz ein,
   verliert es beim Einhängen Gateway, DHCP und NAT im Einheits-VRF. Nimmt sie es
@@ -182,7 +184,8 @@ die nicht beantragt hat (Entscheid Stefan 18.12.).
 
 | Fall | Wer stimmt zu |
 |---|---|
-| Netz einer anderen Partei ins VXLAN (auch dieselbe Wohnung) | Antragsteller des Netzes |
+| Netz derselben Wohnung | niemand (eine Wohnung ist eine Partei) |
+| Netz einer anderen Wohnung | nur über ein geteiltes VXLAN (Einladung, siehe unten) |
 | Gegenstelle im Hausblock einer anderen Wohnung | diese Wohnung |
 | Gegenstelle ausserhalb aller Wohnungsblöcke (Infrastruktur) | die Technik; siehe unten |
 | Wohnung als Teilnehmerin (Einladung) | die eingeladene Wohnung |
@@ -195,8 +198,11 @@ die nicht beantragt hat (Entscheid Stefan 18.12.).
   angenommene Teilnehmerin, ihre Netze bleiben im VXLAN. Lehnt die Technik ab, bleibt
   die Wohnung Besitzerin, und die Gegenstelle wird nicht freigegeben.
 - Was noch wartet, sieht die betroffene Partei in «Mein Zugang» bzw. die Technik im
-  ISP-Admin. Eine Zustimmung lässt sich zurückziehen; dann fällt das Netz bzw. die
-  Gegenstelle wieder heraus.
+  ISP-Admin. Eine Zustimmung lässt sich zurückziehen; dann fällt die Gegenstelle wieder
+  heraus. Eine Wohnung nimmt ihre Netze jederzeit selbst heraus oder tritt aus.
+- Zustimmen kann nur, wer in der betroffenen Wohnung wohnt. Die Technik stimmt nicht
+  für eine Wohnung zu; was sie im ISP-Admin selbst einträgt, gilt nur als von der
+  Technik bewilligt.
 - Vorschläge und Formulare zeigen Reservierungen einer Wohnung erst, wenn sie
   angenommen hat.
 
@@ -212,6 +218,13 @@ die nicht beantragt hat (Entscheid Stefan 18.12.).
   wählbar, mit Hinweis auf die fälschbare Absenderadresse.
 - Bei `wireguard` sinkt die nutzbare MTU um 80 Byte (aussen 1420). Innen 1500 geht
   dann nur mit Fragmentierung; Vorgabe innen für `wireguard`: 1370.
+- Port bei `wireguard` (Umsetzung PR #423): WireGuard und VXLAN lauschen unter Linux
+  und RouterOS auf allen Adressen des Routers. Darum ist `port` der Port von WireGuard
+  (Vorgabe 51820, nie 4789) und je Router nur einmal vergeben; im Tunnel läuft VXLAN
+  immer auf 4789. Peers: Endpunkt `<gegenstelle>:<port>`, `allowed-ips <transfer>/32`,
+  Keepalive 25 s; die Gegenstelle lauscht also auf demselben Port.
+- Aus dem Tunnel nimmt der Router nur VXLAN an seine Transferadresse an (im CT auch nur
+  mit der eigenen VNI) und leitet nichts weiter.
 - Vor dem Bau prüfen: WireGuard und VXLAN über WireGuard im CT und auf der CRS309
   (RouterOS 7), Durchsatz.
 

@@ -117,6 +117,11 @@ Je Haus ein CT: `eth0` = Hausnetz ungetaggt (z. B. 100.64.99.9/24, Gateway
   - nft `inet rosenweg input`: UDP an Quelle/Port mit dieser VNI nur von den
     Gegenstellen (`vx-<vni>-ein`, oben), sonst `drop` (`vx-<vni>-zu`, unten);
     `bridge rosenweg forward`: keine BPDUs (`vx-<vni>-bpdu`).
+  - Unterlage `wireguard` (Vorgabe): `wg-vx<vni>` lauscht auf dem Port, Adresse
+    `<transfer .1>/24` aus `100.127.0.0/16`, je Gegenstelle ein Peer; `vx<vni>` läuft
+    mit `local <transfer .1>` auf 4789 durch den Tunnel. Den privaten Schlüssel erzeugt
+    der CT (`/etc/rosenweg-router-api/wg/vx-<vxlan_id>.key`, 0600), heraus geht nur der
+    öffentliche (`/health`). Braucht `wireguard-tools` im CT.
   - `POST /vlans` mit `art: 'vxlan'` (Felder des VXLANs + `innen`), `DELETE
     /vlans/<vlan>` nimmt das VLAN aus der Brücke; mit dem letzten VLAN gehen
     VXLAN, Brücke, VRF, Regeln und die unbenutzte Quelle. Die Kern-API schickt
