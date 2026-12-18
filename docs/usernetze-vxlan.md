@@ -169,6 +169,17 @@ Die Kern-API richtet den Eintrag sofort auf dem Router ein. Für Bewohner bleibt
   Gegenstellen des anderen. Ausserdem könnte jede freigegebene Gegenstelle mit einer
   fremden VNI in das andere VXLAN senden. Ein zweites VXLAN braucht darum eine andere
   Quelle oder einen anderen Port. Das prüft die Kern-API.
+- **Die Firewall prüft keine Zieladresse** (Umsetzung PR #423, zweite Durchsicht).
+  VXLAN und WireGuard lauschen auf allen Adressen des Routers (Linux: ein Socket je
+  Port, er unterscheidet nur die VNI). Ein Filter auf `quelle` liesse Rahmen an die
+  Hauptadresse, eine `.n0` oder die Transferadresse durch. Darum:
+  - CT: `udp dport <port> @vni ip saddr { <gegenstellen> } accept`, sonst
+    `udp dport <port> drop`, beides ohne Zieladresse. Bei `wireguard` zusätzlich
+    `udp dport 4789 drop` für alles, was nicht aus `wg-vx<vni>` kommt.
+  - RouterOS sieht die VNI nicht: Der Port ist dort je Router eindeutig, auch bei
+    `klar` und auf verschiedenen Quellen. Ein klares VXLAN auf 4789 und WireGuard auf
+    demselben Router schliessen sich aus (VXLAN im Tunnel läuft auf 4789).
+  - Die Regeln stehen, bevor das VXLAN hochfährt.
 - Bei `unterlage = klar` prüft die Freigabe nur die Absenderadresse. Wer im Hausnetz
   hängt, kann sie fälschen und Rahmen ins VXLAN einspielen. Darum ist `wireguard` die
   Vorgabe (siehe «Unterlage»).
@@ -200,9 +211,18 @@ die nicht beantragt hat (Entscheid Stefan 18.12.).
 - Was noch wartet, sieht die betroffene Partei in «Mein Zugang» bzw. die Technik im
   ISP-Admin. Eine Zustimmung lässt sich zurückziehen; dann fällt die Gegenstelle wieder
   heraus. Eine Wohnung nimmt ihre Netze jederzeit selbst heraus oder tritt aus.
-- Zustimmen kann nur, wer in der betroffenen Wohnung wohnt. Die Technik stimmt nicht
-  für eine Wohnung zu; was sie im ISP-Admin selbst einträgt, gilt nur als von der
-  Technik bewilligt.
+- Zustimmen kann nur, wer in der betroffenen Wohnung wohnt. **Ausnahme ISP-Admin**
+  (Entscheid Stefan 18.12.): Die Technik darf im ISP-Admin direkt für eine Wohnung
+  handeln (anlegen, Netze einhängen, Gegenstellen im Block der Wohnung freigeben),
+  ohne Zustimmung, aber mit Vermerk. Die Wohnung sieht in «Mein Zugang» am VXLAN und
+  am betroffenen Netz, was die Technik wann geändert hat, und kann ihre Netze
+  jederzeit selbst herausnehmen bzw. Zustimmungen zurückziehen. Die Rolle der Technik
+  gilt nur im ausdrücklichen ISP-Admin-Weg, nie still, wenn eine Person mit
+  Technik-Rechten in «Mein Zugang» als Bewohnerin handelt.
+- Besitzwechsel: Gegenstellen im Block der bisherigen Besitzerin gelten danach als von
+  ihr bewilligt (widerrufbar; tritt sie aus, warten sie wieder). Gegenstellen im Block
+  der neuen Besitzerin brauchen keine fremde Zustimmung mehr. Bekommt eine Gegenstelle
+  mit fremder Zustimmung einen neuen Schlüssel, wartet sie wieder.
 - Vorschläge und Formulare zeigen Reservierungen einer Wohnung erst, wenn sie
   angenommen hat.
 
@@ -218,6 +238,13 @@ die nicht beantragt hat (Entscheid Stefan 18.12.).
   wählbar, mit Hinweis auf die fälschbare Absenderadresse.
 - Bei `wireguard` sinkt die nutzbare MTU um 80 Byte (aussen 1420). Innen 1500 geht
   dann nur mit Fragmentierung; Vorgabe innen für `wireguard`: 1370.
+- **Quelle bei `wireguard`:** die Adresse, die die Gegenstellen als WireGuard-Endpunkt
+  eintragen (veröffentlichter Endpunkt). Der Router antwortet unter Umständen von seiner
+  Hauptadresse (die Quelle ist `noprefixroute`), und WireGuard folgt dem Absender
+  (Roaming). Darum lässt die Firewall den WireGuard-Port von den Gegenstellen an jede
+  Adresse des Routers zu; WireGuard prüft jeden Rahmen ohnehin mit dem Schlüssel.
+  Eine Routing-Regel mit `fwmark` und `src <quelle>` wäre die Alternative; sie
+  vertrüge sich schlechter mit den VRFs und brächte keine zusätzliche Sicherheit.
 - Port bei `wireguard` (Umsetzung PR #423): WireGuard und VXLAN lauschen unter Linux
   und RouterOS auf allen Adressen des Routers. Darum ist `port` der Port von WireGuard
   (Vorgabe 51820, nie 4789) und je Router nur einmal vergeben; im Tunnel läuft VXLAN
@@ -243,7 +270,8 @@ ip link set vx<vni> master br-vx<vni>
 ip link add vrf-vx<vni> type vrf table <2000+…>  # eigenes VRF je VXLAN
 ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, kein NAT
 # quelle ≠ .n0: als Zusatzadresse auf eth0 (noprefixroute), wie die .n0
-# nft: udp dport <port> ip daddr <quelle> ip saddr { <gegenstellen> } accept, sonst drop
+# nft (vor dem Hochfahren): udp dport <port> @th,96,24 <vni> ip saddr { <gegenstellen> } accept,
+#      sonst udp dport <port> drop - ohne ip daddr (siehe «Gegenstellen»)
 ```
 
 - Muster wie die Rolle `pve-vxlan` bei Juro: VXLAN ohne `remote`, Flut-Einträge
@@ -255,7 +283,8 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
 - Neue Endpunkte sind nicht nötig, `POST /vlans` bekommt die zusätzlichen Felder.
 - Beim Ausrollen prüfen:
   - Das Modul `vxlan` ist auf allen PVE-Hosts geladen.
-  - Der PVE-Filter auf `net0` lässt UDP 4789 zu.
+  - Der PVE-Filter auf `net0` lässt UDP 4789 bzw. den Port des VXLANs zu, bei
+    `wireguard` den WireGuard-Port (Vorgabe 51820).
 
 ### RouterOS (CRS309 `r9-wohnungen`)
 
@@ -266,8 +295,11 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
 /interface bridge port add bridge=br-vx<vni> interface=un-<vlan> comment="rosenweg: un-<vlan>"
 /interface bridge port add bridge=br-vx<vni> interface=vx-<vni> comment="rosenweg: vx-<vni>"
 /ip vrf add name=vx<vni> interfaces=br-vx<vni> comment="rosenweg: vx-<vni>"   # eigenes VRF, ohne Adresse, Pool und DHCP
-/ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> src-address-list=vx-<vni>-gegenstellen action=accept comment="rosenweg: vx-<vni>"
-/ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> action=drop comment="rosenweg: vx-<vni>"
+/ip firewall filter add chain=input protocol=udp dst-port=<port> src-address-list=vx-<vni>-gegenstellen action=accept comment="rosenweg: vx-<vni>"
+/ip firewall filter add chain=input protocol=udp dst-port=<port> action=drop comment="rosenweg: vx-<vni>"
+# wireguard zusätzlich: in-interface=wg-vx<vni> dst-address=<transfer .1> dst-port=4789 accept,
+#   dst-port=4789 drop, in-interface=wg-vx<vni> drop; welche Quelle ein VXLAN braucht,
+#   steht in der Adressliste vx-quellen
 ```
 
 - Vor dem Bau auf der CRS309 prüfen:

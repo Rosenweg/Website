@@ -9,7 +9,10 @@
   'use strict';
   const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const api = (pfad, opt) => AuthentikAuth.apiFetch(pfad, opt);
-  const json = (methode, body) => ({ method: methode, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  // Die Technik handelt nur ausdrücklich im ISP-Admin (als_technik); in «Mein Zugang»
+  // handelt auch ein Admin als Bewohner.
+  const alsTechnik = () => !!((f && f.admin) || zustand.admin);
+  const json = (methode, body = {}) => ({ method: methode, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...(alsTechnik() ? { als_technik: true } : {}) }) });
   async function antwort(r) { const d = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(d.error || `HTTP ${r.status}`), { daten: d }); return d; }
   const lage = i => (i === 'untagged' ? 'ungetaggt' : 'tag ' + i);
   const FREIGABE = { frei: ['frei', 'text-green-700'], wartet: ['wartet auf Zustimmung', 'text-amber-700'], abgelehnt: ['nicht freigegeben', 'text-red-700'] };
@@ -65,7 +68,7 @@
     const offen = x.wohnungen.filter(w => !w.angenommen_am && x.meine_wohnungen.includes(Number(w.wohnung_id)));
     const dabei = x.meine_wohnungen.filter(w => Number(w) !== Number(x.besitzer_wohnung_id) && x.wohnungen.some(v => Number(v.wohnung_id) === Number(w) && v.angenommen_am));
     const netze = x.netze.map(n => n.eigen
-      ? `<li><strong>${esc(n.name || 'Netz #' + n.id)}</strong> · VLAN ${esc(n.vlan_id || '—')} · innen <code>${esc(lage(n.innen))}</code> <span class="text-gray-400">${esc(n.wohnung_bezeichnung || '')} · ${esc(n.status)}</span></li>`
+      ? `<li><strong>${esc(n.name || 'Netz #' + n.id)}</strong> · VLAN ${esc(n.vlan_id || '—')} · innen <code>${esc(lage(n.innen))}</code> <span class="text-gray-400">${esc(n.wohnung_bezeichnung || '')} · ${esc(n.status)}</span>${n.vermerk ? ` <span class="text-amber-700">(${esc(n.vermerk)})</span>` : ''}</li>`
       : `<li class="text-gray-500">innen <code>${esc(lage(n.innen))}</code> · ${esc(n.wohnung_bezeichnung || 'andere Wohnung')}</li>`).join('');
     return `<div class="border rounded p-3 bg-gray-50 text-sm space-y-1">
       <div class="flex items-start justify-between flex-wrap gap-2">
@@ -90,6 +93,9 @@
         ${besitz ? `<button onclick="RosenwegVxlan.aenderungEntscheid(${Number(x.id)}, ${Number(a.id)}, 'ja')" class="text-green-700 hover:underline">bewilligen</button> <button onclick="RosenwegVxlan.aenderungEntscheid(${Number(x.id)}, ${Number(a.id)}, 'nein')" class="text-red-600 hover:underline">ablehnen</button>`
           : `<button onclick="RosenwegVxlan.aenderungZurueck(${Number(x.id)}, ${Number(a.id)})" class="text-red-600 hover:underline">zurückziehen</button>`}</div>`).join('')}
       <ul class="text-xs list-disc ml-5">${netze || '<li class="text-gray-400">noch keine Netze</li>'}</ul>
+      ${(x.vermerke || []).length ? `<details class="text-xs text-gray-700"><summary class="cursor-pointer">Von der Technik für ${x.vermerke.length === 1 ? 'eine Wohnung' : 'Wohnungen'} geändert (${x.vermerke.length})</summary>
+        <ul class="list-disc ml-5">${x.vermerke.map(v => `<li>${esc(new Date(v.am).toLocaleString('de-CH'))}: ${esc(v.was)}${v.wohnung_bezeichnung ? ' · ' + esc(v.wohnung_bezeichnung) : ''}</li>`).join('')}</ul>
+        <div class="text-gray-500">Netze herausnehmen und Zustimmungen zurückziehen geht jederzeit selbst.</div></details>` : ''}
       ${x.wohnungen.length || besitz ? `<div class="text-xs text-gray-600">Wohnungen: ${x.wohnungen.map(w => `${esc(w.bezeichnung)} <span class="${w.angenommen_am ? 'text-green-700' : 'text-amber-700'}">(${w.angenommen_am ? 'dabei' : 'eingeladen'})</span>${besitz ? ` <button onclick="RosenwegVxlan.zurueckziehen(${Number(x.id)}, ${Number(w.wohnung_id)})" class="text-red-600 hover:underline">${w.angenommen_am ? 'entfernen' : 'zurückziehen'}</button>${w.angenommen_am ? ` <button onclick="RosenwegVxlan.besitzUebergeben(${Number(x.id)}, ${Number(w.wohnung_id)})" class="text-blue-600 hover:underline">Besitz übergeben</button>` : ''}` : ''}`).join(' · ') || '—'}
         ${besitz ? `<span class="ml-2"><input data-vx-einladen="${Number(x.id)}" placeholder="z. B. 9.EG.3" class="border rounded px-1 py-0.5 w-28"> <button onclick="RosenwegVxlan.einladen(${Number(x.id)})" class="text-blue-600 hover:underline">einladen</button></span>` : ''}</div>` : ''}
     </div>`;
@@ -103,10 +109,10 @@
   async function aktion(fn) { try { const d = await fn(); const t = abgleichText(d); if (t) alert(t); } catch (e) { alert('Fehler: ' + e.message); } await neuLaden(); }
 
   const annehmen = (id, w) => aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/annehmen`, json('POST', { wohnung_id: w }))));
-  const austreten = (id, w) => confirm('Aus dem VXLAN austreten? Deine Netze fallen heraus.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/wohnungen/${w}`, { method: 'DELETE' })));
-  const zurueckziehen = (id, w) => confirm('Einladung zurückziehen? Die Netze dieser Wohnung fallen aus dem VXLAN.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/wohnungen/${w}`, { method: 'DELETE' })));
-  const loeschen = id => confirm('VXLAN löschen? Alle Netze fallen heraus.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}`, { method: 'DELETE' })));
-  const abgleich = id => aktion(async () => ({ abgleich: await antwort(await api(`/api/isp/vxlans/${id}/abgleich`, { method: 'POST' })) }));
+  const austreten = (id, w) => confirm('Aus dem VXLAN austreten? Deine Netze fallen heraus.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/wohnungen/${w}`, json('DELETE'))));
+  const zurueckziehen = (id, w) => confirm('Einladung zurückziehen? Die Netze dieser Wohnung fallen aus dem VXLAN.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/wohnungen/${w}`, json('DELETE'))));
+  const loeschen = id => confirm('VXLAN löschen? Alle Netze fallen heraus.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}`, json('DELETE'))));
+  const abgleich = id => aktion(async () => ({ abgleich: await antwort(await api(`/api/isp/vxlans/${id}/abgleich`, json('POST'))) }));
   function einladen(id) {
     const el = document.querySelector(`[data-vx-einladen="${Number(id)}"]`);
     const w = (el && el.value || '').trim();
@@ -120,12 +126,12 @@
     if (q === null) return;
     aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/besitz/annehmen`, json('POST', { wohnung_id: w, quelle: q.trim() || undefined }))));
   }
-  const besitzAblehnen = id => aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/besitz/ablehnen`, { method: 'POST' })));
+  const besitzAblehnen = id => aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/besitz/ablehnen`, json('POST'))));
   const technikUebernimmt = id => confirm('Die Technik übernimmt den Besitz (die Wohnung bleibt Teilnehmerin)?') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/besitz`, json('PUT', { technik: true }))));
   const gegenstelleEntscheid = (id, adresse, entscheid) => (entscheid !== 'nein' || confirm('Gegenstelle nicht (mehr) freigeben? Sie fällt aus dem VXLAN.'))
     && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/gegenstellen/entscheid`, json('POST', { adresse, entscheid }))));
   const aenderungEntscheid = (id, aid, entscheid) => aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/aenderungen/${aid}`, json('POST', { entscheid }))));
-  const aenderungZurueck = (id, aid) => aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/aenderungen/${aid}`, { method: 'DELETE' })));
+  const aenderungZurueck = (id, aid) => aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/aenderungen/${aid}`, json('DELETE'))));
 
   // ---------------- Formular ----------------
   let f = null;   // { wohnungId, x, daten, admin, nachher }

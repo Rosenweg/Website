@@ -36,8 +36,79 @@ test('Eine Wohnung ist eine Partei: nur Bewohner (wohntSql) handeln für sie, ke
     assert.match(route(m, p), /\(await vxlanMeineWohnungen\(req\)\)\.includes\(wid\)/, p);
     assert.doesNotMatch(route(m, p), /vrfWohnungErlaubt/, p);
   }
-  assert.match(route('post', '/api/isp/vxlans/:id/gegenstellen/entscheid'), /\(await vxlanMeineWohnungen\(req\)\)\.includes\(Number\(g\.zustimmung_wohnung_id\)\)/);
-  assert.match(route('post', '/api/isp/vxlans/:id/gegenstellen/entscheid'), /technikFall \? !ispIsAdmin\(req\)/);
+  const ent = route('post', '/api/isp/vxlans/:id/gegenstellen/entscheid');
+  assert.match(ent, /const meine = technik \? \[\] : await vxlanMeineWohnungen\(req\)/);
+  assert.match(ent, /usernetzVxlan\.entscheidFehler\(g, \{ meine, admin: ispIsAdmin\(req\), alsTechnik: technik \}\)/);
+});
+
+test('Punkt 3: Technik nur ausdrücklich im ISP-Admin (als_technik), nie still aus «Mein Zugang»', () => {
+  assert.match(server, /function vxlanAlsTechnik\(req\) \{ return usernetzVxlan\.alsTechnik\(ispIsAdmin\(req\), req\.body, req\.query\); \}/);
+  // vxlanRolle: Technik nur mit diesem Weg (Vorgabe), nicht mit ispIsAdmin allein
+  const rolle = funktion('vxlanRolle');
+  assert.match(rolle, /technik = vxlanAlsTechnik\(req\)/);
+  assert.doesNotMatch(rolle, /if \(ispIsAdmin\(req\)\)/);
+  // Planen: technik nur durchgereicht, nie aus ispIsAdmin
+  assert.doesNotMatch(funktion('vxlanPlanen'), /technik: ispIsAdmin/);
+  // Ändernde Wege lesen den Technik-Weg ausdrücklich
+  for (const [m, p] of [['post', '/api/isp/vxlans'], ['put', '/api/isp/vxlans/:id'], ['post', '/api/isp/vxlans/:id/gegenstellen/entscheid'],
+    ['put', '/api/isp/vxlans/:id/netze'], ['post', '/api/isp/vxlans/:id/einladungen'], ['delete', '/api/isp/vxlans/:id/wohnungen/:wid'],
+    ['put', '/api/isp/vxlans/:id/besitz'], ['delete', '/api/isp/vxlans/:id']]) {
+    assert.match(route(m, p), /const technik = vxlanAlsTechnik\(req\)/, `${m} ${p}`);
+  }
+  // Formular: als_technik nur im ISP-Admin (admin: true), «Mein Zugang» ohne
+  assert.match(formular, /const alsTechnik = \(\) => !!\(\(f && f\.admin\) \|\| zustand\.admin\)/);
+  assert.match(formular, /\.\.\.\(alsTechnik\(\) \? \{ als_technik: true \} : \{\}\)/);
+  assert.doesNotMatch(formular, /method: 'DELETE' \}|method: 'POST' \}/, 'alle Aufrufe über json()');
+  assert.match(lies('isp-mein-zugang.html'), /RosenwegVxlan\.liste\(document\.getElementById\('vx-liste'\), \{ wohnungen: vxWohnungen \}\)/);
+});
+
+test('Punkt 3: Technik handelt für eine Wohnung mit Vermerk, den die Wohnung sieht', () => {
+  assert.match(server, /CREATE TABLE IF NOT EXISTS isp_vxlan_vermerke \(/);
+  assert.match(funktion('vxlanLaden'), /FROM isp_vxlan_vermerke m/);
+  assert.match(server, /vermerke: \(x\.vermerke \|\| \[\]\)\.filter\(v => rolle\.admin \|\| rolle\.wohnungen\.includes\(Number\(v\.wohnung_id\)\)\)/);
+  assert.match(funktion('vxlanZuordnungSetzen'), /technik && vxlanVermerk\(db, \{ vxlanId: x\.id, wohnungId, antragId: n\.id/);
+  assert.match(funktion('vxlanAendern'), /vxlanFreigabeVermerke\(client, x\.id, plan\.gegenstellen/);
+  assert.match(route('post', '/api/isp/vxlans/:id/gegenstellen/entscheid'), /if \(technik && g\.zustimmung_wohnung_id\) \{\n\s+await vxlanVermerk/);
+  assert.match(route('post', '/api/isp/vxlans'), /if \(technik && !besitzTechnik\) await vxlanVermerk/);
+  assert.match(formular, /Von der Technik für/);
+  assert.match(formular, /Netze herausnehmen und Zustimmungen zurückziehen geht jederzeit selbst/);
+});
+
+test('Punkt 1: ändernde Wege sperren das VXLAN und lesen in der Transaktion neu', () => {
+  assert.match(server, /function vxlanSperren\(id, fn\) \{ return usernetzVxlan\.sperren\(pool, id, vxlanLaden, fn\); \}/);
+  for (const [m, p] of [['put', '/api/isp/vxlans/:id/netze'], ['post', '/api/isp/vxlans/:id/gegenstellen/entscheid'], ['post', '/api/isp/vxlans/:id/einladungen'],
+    ['post', '/api/isp/vxlans/:id/annehmen'], ['delete', '/api/isp/vxlans/:id/wohnungen/:wid'], ['put', '/api/isp/vxlans/:id/besitz'],
+    ['post', '/api/isp/vxlans/:id/besitz/annehmen'], ['post', '/api/isp/vxlans/:id/besitz/ablehnen'], ['delete', '/api/isp/vxlans/:id'],
+    ['post', '/api/isp/vxlans/:id/aenderungen/:aid'], ['delete', '/api/isp/vxlans/:id/aenderungen/:aid']]) {
+    assert.match(route(m, p), /vxlanSperren\(id,|vxlanAendern\(id,/, `${m} ${p}`);
+  }
+  assert.match(funktion('vxlanAendern'), /const r = await vxlanSperren\(id, async \(client, x\) => \{/);
+  // Netze: in der Transaktion des gesperrten VXLANs, nicht in einer eigenen
+  assert.doesNotMatch(funktion('vxlanZuordnungSetzen'), /pool\.connect|BEGIN/);
+});
+
+test('Punkt 2: Besitzwechsel und Austritt setzen Zustimmungen der Gegenstellen', () => {
+  assert.match(funktion('vxlanTechnikUebernimmt'), /usernetzVxlan\.besitzwechselGegenstellen\(gegenstellen, \{ alteWohnungId: alte \}\)/);
+  assert.match(route('post', '/api/isp/vxlans/:id/besitz/annehmen'), /usernetzVxlan\.besitzwechselGegenstellen\(x\.gegenstellen, \{ alteWohnungId: alte, neueWohnungId: wid \}\)/);
+  assert.match(route('delete', '/api/isp/vxlans/:id/wohnungen/:wid'), /usernetzVxlan\.austrittGegenstellen\(x\.gegenstellen, wid\)/);
+});
+
+test('Punkt 4: Löschen oder neuer Hausblock einer Wohnung löst den Abgleich ihrer VXLANs aus', () => {
+  const del = route('delete', '/api/wohnungen/:stweg/:id');
+  assert.ok(del.indexOf('vxlanVonWohnung(') < del.indexOf('DELETE FROM wohnungen'), 'betroffene VXLANs vor dem Löschen sammeln');
+  assert.ok(del.indexOf('vxlanAbgleichNachWohnung(vxlans') > del.indexOf('DELETE FROM wohnungen'));
+  assert.match(route('put', '/api/wohnungen/:stweg/:id'), /vxlanVonWohnung\(result\.rows\[0\]\.id\)\.then\(ids => vxlanAbgleichNachWohnung/);
+  const v = funktion('vxlanVonWohnung');
+  for (const t of ['besitzer_wohnung_id = $1', 'isp_vxlan_wohnungen WHERE wohnung_id = $1', 'zustimmung_wohnung_id = $1', 'isp_vlan_requests WHERE wohnung_id = $1']) assert.ok(v.includes(t), t);
+});
+
+test('Router-Meldungen nur für die Technik; 23505 mit passender Meldung; vxlan_id nur Zahl', () => {
+  for (const [m, p] of [['put', '/api/isp/vxlans/:id/netze'], ['post', '/api/isp/vxlans/:id/gegenstellen/entscheid'], ['delete', '/api/isp/vxlans/:id/wohnungen/:wid'], ['post', '/api/isp/vxlans/:id/besitz/annehmen']]) {
+    assert.match(route(m, p), /abgleich: vxlanAbgleichFuer\(/, `${m} ${p}`);
+  }
+  assert.match(server, /res\.status\(409\)\.json\(\{ error: usernetzVxlan\.eindeutigMeldung\(e\.constraint\) \}\)/);
+  assert.match(route('post', '/api/isp/vlan-requests'), /err\.constraint === 'idx_isp_vlanreq_vxlan_innen'\) return res\.status\(409\)/);
+  assert.match(funktion('vxlanAntragFehler'), /vxlan_id muss eine Zahl sein/);
 });
 
 test('VNI je Router eindeutig: neuer Index, alter weg, Meldung ohne Besitzer, Vorschlag', () => {
@@ -75,8 +146,9 @@ test('Teilnehmerinnen beantragen Änderungen, die Besitzerin bewilligt', () => {
   assert.match(put, /INSERT INTO isp_vxlan_aenderungen/);
   assert.match(put, /status\(202\)/);
   const ent = route('post', '/api/isp/vxlans/:id/aenderungen/:aid');
-  assert.match(ent, /\.besitzer\) return res\.status\(403\)/);
-  assert.match(ent, /mitFuer: \[Number\(a\.wohnung_id\)\]/);
+  assert.match(ent, /\.besitzer\) throw vxlanAblehnung\('Nur die Besitzerin entscheidet', 403\)/);
+  assert.match(ent, /mitFuer: \[Number\(a0\.wohnung_id\)\]/);
+  assert.match(ent, /DELETE FROM isp_vxlan_aenderungen WHERE id = \$1 AND vxlan_id = \$2 RETURNING/);
 });
 
 test('Formular-Vorschläge nur aus Besitzerin und angenommenen Wohnungen', () => {
@@ -102,7 +174,11 @@ test('Router-CT: Abgleich nimmt überzählige VLANs (laut /health) heraus', () =
 
 test('Gegenstellen: nur freigegebene auf den Router, Zustimmung gespeichert, Schlüssel nur öffentlich', () => {
   assert.match(server, /ADD COLUMN IF NOT EXISTS freigabe VARCHAR\(10\) NOT NULL DEFAULT 'frei'/);
-  assert.match(server, /ADD COLUMN IF NOT EXISTS transfernetz CIDR UNIQUE/);
+  // Transfernetz: nur WireGuard, je Router eindeutig (eigener Index statt UNIQUE an der Spalte)
+  assert.match(server, /ADD COLUMN IF NOT EXISTS transfernetz CIDR;/);
+  assert.match(server, /CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_vxlans_router_transfer ON isp_vxlans\(router_id, transfernetz\) WHERE transfernetz IS NOT NULL;/);
+  assert.match(funktion('vxlanPlanen'), /p\.unterlage !== 'wireguard' \? null/);
+  assert.match(funktion('vxlanPlanen'), /transfernetzVergeben\(aufRouter\.map/);
   assert.match(server, /ADD COLUMN IF NOT EXISTS unterlage VARCHAR\(10\) NOT NULL DEFAULT 'klar';\n\s+ALTER TABLE isp_vxlans ALTER COLUMN unterlage SET DEFAULT 'wireguard'/);
   assert.match(funktion('vxlanPlanen'), /usernetzVxlan\.zustimmungenBestimmen\(/);
   const abschnitt = server.slice(server.indexOf('// ---------------- Usernetze mit VXLAN'), server.indexOf('// Netz-Antrag der Art vxlan'));
