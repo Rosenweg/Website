@@ -9,6 +9,7 @@
   <script src="/js/authentik-auth.js?v=6"></script>
   <script src="/js/nav.js?v=isp5"></script>
   <script src="/js/qrious.min.js"></script>
+  <script src="/js/vxlan-formular.js?v=4"></script>
   <style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap'); body { font-family: 'Inter', sans-serif; }</style>
 </head>
 <body class="bg-gray-50 min-h-screen">
@@ -79,6 +80,16 @@
         <div id="vlan-list" class="space-y-2"></div>
       </section>
 
+      <!-- Usernetze mit VXLAN (docs/usernetze-vxlan.md): Bruecke eigener Netze zu eigenen Gegenstellen -->
+      <section class="bg-white rounded-lg shadow p-5">
+        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
+          <h2 class="text-lg font-semibold">🔗 VXLAN</h2>
+          <button onclick="RosenwegVxlan.neu({ wohnungen: vxWohnungen })" class="text-sm bg-blue-600 text-white px-3 py-1.5 rounded">+ VXLAN anlegen</button>
+        </div>
+        <p class="text-xs text-gray-500 mb-2">Deine Netze über ein VXLAN zu eigenen Gegenstellen bringen (z. B. eigener Router oder Server im Haus). Der Usernetz-Router legt nur die Brücke an — Adressen, Routing und Sicherheit im Netz bestimmst du. Andere Wohnungen kannst du einladen; sie hängen dann ihre eigenen Netze an.</p>
+        <div id="vx-liste" class="space-y-2"></div>
+      </section>
+
       <!-- Web-Routing (Reverse-Proxy + Umleitungen) -->
       <section class="bg-white rounded-lg shadow p-5">
         <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
@@ -131,7 +142,7 @@
     if (!u) return;
     document.getElementById('auth-gate').classList.add('hidden');
     document.getElementById('content').classList.remove('hidden');
-    ladeAnschluss(); ladePortfreigaben(); ladeV6Client(); loadVpn(); loadVlan(); loadRp(); loadRelays(); loadMailboxes();
+    ladeAnschluss(); ladePortfreigaben(); ladeV6Client(); loadVpn(); loadVlan(); ladeVxlan(); loadRp(); loadRelays(); loadMailboxes();
   });
 
   // VPN
@@ -788,6 +799,18 @@
   }
 
   // VLAN
+  // VXLANs der eigenen Wohnungen (js/vxlan-formular.js)
+  let vxWohnungen = [];
+  async function ladeVxlan() {
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/vpn-accounts/options');
+      const opts = r.ok ? ((await r.json()).options || []) : [];
+      const m = new Map();
+      for (const o of opts) if (o.wohnung_id && !m.has(o.wohnung_id)) m.set(o.wohnung_id, { wohnung_id: o.wohnung_id, bezeichnung: o.bezeichnung });
+      vxWohnungen = [...m.values()];
+    } catch {}
+    await RosenwegVxlan.liste(document.getElementById('vx-liste'), { wohnungen: vxWohnungen });
+  }
   async function loadVlan() {
     const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests?nur=meine');
     if (!r.ok) return;
@@ -829,7 +852,8 @@
           ${v.ablehnung_grund ? ` · <span class="text-red-700">Ablehnung: ${esc(v.ablehnung_grund)}</span>` : ''}
         </div>
         ${mits.length > 0 ? `<div class="text-xs text-gray-500 mt-1">Mitnutzer: ${mits.map(e => `<span class="font-mono">${esc(e)}</span>`).join(', ')}</div>` : ''}
-        ${v.kind === 'subnet' && ['pending', 'approved', 'deployed'].includes(v.status) ? `<div class="text-xs text-gray-600 mt-1">VRF: <strong>${esc(v.vrf_name || 'eigenes (für sich allein)')}</strong>
+        ${v.art === 'vxlan' ? `<div class="text-xs text-gray-600 mt-1">VXLAN: <strong>${esc(v.vxlan_name || 'VXLAN')}</strong> (VNI ${esc(v.vxlan_vni)}) · innen <code>${esc(v.vxlan_innen === 'untagged' ? 'ungetaggt' : 'tag ' + v.vxlan_innen)}</code> — der Router macht hier kein Gateway und kein DHCP</div>` : ''}
+        ${v.kind === 'subnet' && v.art !== 'vxlan' && ['pending', 'approved', 'deployed'].includes(v.status) ? `<div class="text-xs text-gray-600 mt-1">VRF: <strong>${esc(v.vrf_name || 'eigenes (für sich allein)')}</strong>
           ${v.is_owner && v.wohnung_id ? ` <button onclick="vrfWechselDialog(${v.id})" class="text-blue-600 hover:underline ml-1">ändern</button>` : ''}
           ${v.status === 'deployed' && v.router_art !== 'routeros' ? '<span class="text-gray-400 ml-1">(wirkt, sobald dein Haus auf den neuen Router umgestellt ist)</span>' : ''}</div>` : ''}
         ${v.is_owner && v.status === 'pending' ? `<div class="mt-2"><button onclick="editVlanMitnutzer(${v.id})" class="text-xs text-blue-600 hover:underline">✎ Mitnutzer bearbeiten</button></div>` : ''}
@@ -1005,8 +1029,19 @@
             <select id="vl-kind" class="w-full border rounded px-2 py-1" onchange="vlKindChange()">
               <option value="vlan">VLAN-Tag — du machst Router/DHCP selbst</option>
               <option value="subnet">Subnet mit Router+DHCP — wir machen das für dich</option>
+              <option value="vxlan">VXLAN — Brücke zu deinen Gegenstellen, ohne Router/DHCP</option>
             </select>
             <p class="text-xs text-gray-500 mt-0.5">VLAN-Tag = nur der Tag, du verwaltest Router/DHCP. Subnet = wir betreiben einen Router-LXC für dich mit DHCP+NAT, du steckst nur Geräte rein.</p>
+          </div>
+          <div id="vl-vxlan-feld" class="hidden space-y-2">
+            <div><label class="block text-xs font-medium text-gray-700">VXLAN *</label>
+              <select id="vl-vxlan" class="w-full border rounded px-2 py-1"></select>
+              <p class="text-xs text-gray-500 mt-0.5">Ein VXLAN legst du unten unter «VXLAN» an (oder nimmst eine Einladung an).</p></div>
+            <div><label class="block text-xs font-medium text-gray-700">Lage innen</label>
+              <label class="mr-3 text-sm"><input type="radio" name="vl-lage" value="untagged" onchange="vlLageChange()"> ungetaggt</label>
+              <label class="text-sm"><input type="radio" name="vl-lage" value="tag" checked onchange="vlLageChange()"> Tag innen</label>
+              <input id="vl-innen" type="number" min="1" max="4094" placeholder="z. B. 913" class="border rounded px-2 py-1 w-24 ml-1"></div>
+            <label class="flex items-start gap-2 text-xs bg-amber-50 border border-amber-200 rounded p-2"><input id="vl-schleife" type="checkbox" class="mt-0.5"> <span>Eine Gegenstelle darf das Netz nie zurück auf ein Rosenweg-VLAN legen, das ohnehin beim Router ankommt — sonst entsteht eine Schleife durch das GBT. Ich habe das geprüft.</span></label>
           </div>
           <div id="vl-vrf-feld" class="hidden">
             <label class="block text-xs font-medium text-gray-700">VRF (welche Netze sich sehen)</label>
@@ -1143,6 +1178,22 @@
     const wohnung = modal.querySelector('#vl-wohnung')?.value || '';
     feld.classList.toggle('hidden', !subnet || !wohnung);
     if (subnet && wohnung && sel.dataset.wohnung !== wohnung) vrfSelectFuellen(sel, wohnung, '');
+    // VXLAN: nur VXLANs, an denen die gewaehlte Wohnung beteiligt ist (Besitz oder angenommen)
+    const vx = modal.querySelector('#vl-kind').value === 'vxlan';
+    modal.querySelector('#vl-vxlan-feld').classList.toggle('hidden', !vx);
+    const vsel = modal.querySelector('#vl-vxlan');
+    if (vx && wohnung && vsel.dataset.wohnung !== wohnung) {
+      vsel.dataset.wohnung = wohnung;
+      vsel.innerHTML = '<option value="">Lade…</option>';
+      AuthentikAuth.apiFetch('/api/isp/vxlans?wohnung_id=' + encodeURIComponent(wohnung)).then(r => r.ok ? r.json() : { vxlans: [] }).then(d => {
+        const dabei = (d.vxlans || []).filter(x => Number(x.besitzer_wohnung_id) === Number(wohnung) || (x.wohnungen || []).some(w => Number(w.wohnung_id) === Number(wohnung) && w.angenommen_am));
+        vsel.innerHTML = dabei.length ? dabei.map(x => `<option value="${Number(x.id)}">${esc(x.name || 'VXLAN')} (VNI ${esc(x.vni)})</option>`).join('') : '<option value="">— noch kein VXLAN —</option>';
+      }).catch(() => { vsel.innerHTML = '<option value="">— nicht ladbar —</option>'; });
+    }
+  }
+  function vlLageChange() {
+    const tag = document.querySelector('[data-modal="vlan-antrag"] input[name="vl-lage"]:checked')?.value !== 'untagged';
+    document.getElementById('vl-innen').disabled = !tag;
   }
   // Eigener Dialog "Adresse reservieren" unter "Mein Anschluss". Derselbe
   // Server-Weg wie der Link im Adressblock, gleiche Pruefungen, sofort
@@ -1204,6 +1255,14 @@
     };
     const vrfWahl = get('vl-vrf')?.value;
     if (body.kind === 'subnet' && vrfWahl && vrfWahl !== 'neu') body.vrf_id = Number(vrfWahl);
+    if (body.kind === 'vxlan') {
+      const lage = modal.querySelector('input[name="vl-lage"]:checked')?.value;
+      Object.assign(body, { kind: 'vlan', art: 'vxlan', vxlan_id: Number(get('vl-vxlan').value) || null,
+        vxlan_innen: lage === 'untagged' ? 'untagged' : Number(get('vl-innen').value), schleife_bestaetigt: get('vl-schleife').checked });
+      if (!body.vxlan_id) { alert('Bitte ein VXLAN wählen.'); return; }
+      if (body.vxlan_innen !== 'untagged' && !(body.vxlan_innen >= 1 && body.vxlan_innen <= 4094)) { alert('Tag innen: 1–4094.'); return; }
+      if (!body.schleife_bestaetigt) { alert('Bitte den Hinweis zu Schleifen bestätigen.'); return; }
+    }
     if (!body.zweck) { alert('Zweck Pflicht.'); return; }
     // Gleiche Regel wie der Server (VLAN_NAME_RE) — sonst kommt nur ein 400 zurueck.
     if (body.gewuenschter_name && !/^[A-Za-z0-9 ._-]{1,32}$/.test(body.gewuenschter_name)) {
