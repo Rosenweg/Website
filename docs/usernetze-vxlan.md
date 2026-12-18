@@ -1,4 +1,4 @@
-# Usernetze mit VXLAN
+# Usernetze mit VXLAN (Entwurf)
 
 Entwurf 18.12.2026. Entscheid Stefan: Neben dem heutigen Usernetz (ein GBT-VLAN,
 geroutet vom Usernetz-Router) kann eine Wohnung im ISP-Portal ein Usernetz der Art
@@ -7,50 +7,20 @@ im Rosenweg verfügbar. Der Usernetz-Router legt in einem eigenen VRF des VXLANs
 zwischen diesem VLAN und einem VXLAN an, dessen Gegenstellen die Wohnung selbst angibt.
 
 **Fest ist nur die Brücke VXLAN ↔ Rosenweg-VLAN** (Entscheid Stefan 18.12.).
-Alles andere am VXLAN bestimmt die Wohnung: VNI, Port, Quelladresse,
-Gegenstellen, MTU und Lernen. Auch Adressen, Routing und Sicherheit im Netz
-gehören ihr. Der Router macht in diesem Netz kein Gateway, kein DHCP und kein NAT.
+Alles andere am VXLAN bestimmt seine Besitzerin (eine Wohnung oder die Technik):
+VNI, Port, Quelladresse, Gegenstellen, Unterlage, MTU und Lernen. Auch Adressen
+und Routing im Netz gehören ihr.
+
+Leitziel (Stefan 18.12.): das dynamischste Netz mit der grösstmöglichen Sicherheit.
+Bewohner werden nicht unnötig eingeschränkt. Was die Plattform absichern kann, sichert
+sie ab, mit sicherer Vorgabe; Lockerungen sind bewusst wählbar.
+
+**Zustimmung:** Betrifft ein Antrag eine andere Partei, braucht es deren OK
+(siehe «Zustimmung»). Der Router macht in diesem Netz kein Gateway, kein DHCP und kein NAT.
 Das gilt für **alle Usernetz-Router**: die LXC-Router mit `router-api`
 (CT 500–518) und die CRS309 `r9-wohnungen` (RouterOS).
 
-## Stand
-
-Gebaut (Code und Tests, noch nicht ausgerollt, nicht auf der CRS309 geprüft):
-
-| Teil | Wo |
-|---|---|
-| Prüfungen der Kern-API, Vorschläge der offenen Fragen | `api/lib/usernetz-vxlan.js` (`OFFENE_FRAGEN`) |
-| Datenmodell, Endpunkte `/api/isp/vxlans…`, Netz-Antrag `art = vxlan` | `api/server.js` |
-| Router-CT | `router-api/server.js`, Abschnitt «VXLAN» |
-| RouterOS (CRS309) | `api/lib/usernetz-vxlan-routeros.js` |
-| Formular (Portal und ISP-Admin) | `js/vxlan-formular.js`, `isp-mein-zugang.html`, `isp-admin.html` |
-| Tests | `api/test/usernetz-vxlan*.test.js`, `router-api/test/vxlan.test.js` |
-
-Abweichungen und Ergänzungen zum Entwurf:
-
-- Ein Netz der Art `vxlan` hat im Antrag `kind = vlan`: der Router routet es
-  nicht. Ein schon geroutetes Usernetz (`kind = subnet`) kann an ein VXLAN
-  gehängt werden; dann baut der Router das Gateway ab und richtet es beim
-  Herausnehmen wieder ein.
-- Ein Netz mit Portweiterleitungen kommt nicht ins VXLAN (es gibt dort keine `.n0`).
-- Ein Netz hängt nur an einem VXLAN desselben Usernetz-Routers. VXLANs über
-  Häuser mit verschiedenen Routern gehen (noch) nicht.
-- `router-api` merkt sich im Zustand zusätzlich `vxlan_id`. Gehört eine VNI auf
-  dem Router schon einem anderen VXLAN, lehnt er ab (Gerätename `vx<vni>`).
-- Die Firewall prüft im CT die VNI im VXLAN-Kopf (`@th,96,24`), damit eine
-  Gegenstelle eines VXLANs nicht in ein anderes VXLAN mit derselben Quelle und
-  demselben Port senden kann. Auf RouterOS geht das nicht (siehe unten).
-- Das ungetaggte Netz bekommt in der Brücke intern seine Rosenweg-ID als VID,
-  ist die innen schon getaggt belegt, die höchste freie.
-- MTU 1280–1500 (mehr geht über das GBT-VLAN nicht).
-- Endpunkte: `GET /api/isp/vxlans`, `GET /api/isp/vxlans/formular`,
-  `POST /api/isp/vxlans`, `PUT /api/isp/vxlans/:id`, `PUT …/:id/netze`,
-  `POST …/:id/einladungen`, `POST …/:id/annehmen`, `DELETE …/:id/wohnungen/:wid`,
-  `PUT …/:id/besitz`, `DELETE …/:id`, `POST …/:id/abgleich` (Technik).
-
-Noch nicht gebaut: Wird eine Wohnung gekündigt, nimmt erst der nächste Abgleich
-des VXLANs ihre Netze heraus (die Kern-API berücksichtigt nur Besitzerin und
-angenommene Wohnungen); ein eigener Auslöser bei der Kündigung fehlt.
+Noch nichts davon ist gebaut.
 
 ## Anlass
 
@@ -77,10 +47,11 @@ Neue Felder im Netz-Antrag, neben dem heutigen `kind subnet`:
 | Feld | Vorgabe | Bemerkung |
 |---|---|---|
 | `art` | `vlan` (heute) \| `vxlan` | |
-| `vni` | frei, 1–16777215 | Die Kern-API prüft nur, dass die VNI auf diesem Router mit dieser Quelladresse nicht schon vergeben ist. |
-| `port` | 4789 | UDP-Zielport |
+| `vni` | frei, 1–16777215 | Die Kern-API prüft nur, dass die VNI auf diesem Router nicht schon vergeben ist. Die Gerätenamen (`vx<vni>`, `br-vx<vni>`, `vrf-vx<vni>`) hängen an der VNI. |
+| `port` | 4789 | UDP-Zielport. Quelle und Port zusammen sind je Router eindeutig (siehe «Gegenstellen»). |
+| `unterlage` | `wireguard` | `wireguard`: VXLAN läuft verschlüsselt über WireGuard (siehe «Unterlage»). `klar`: VXLAN direkt über das Hausnetz, bewusst gewählt. |
 | `quelle` | `.n0` der Einheit | jede Adresse aus dem eigenen Hausblock (`100.64.<VLAN>.<n·10>`–`.<n·10+9>`), die nicht anderweitig belegt ist |
-| `gegenstellen` | Liste von IPv4-Adressen | frei; siehe «Gegenstellen» |
+| `gegenstellen` | Liste von IPv4-Adressen im Rosenweg, bei `wireguard` je mit öffentlichem Schlüssel | siehe «Gegenstellen» und «Zustimmung» |
 | `mtu` | 1500 | MTU von VXLAN und Brücke |
 | `vlans` | das Usernetz-VLAN selbst, ungetaggt | Liste der Rosenweg-VLANs, die das VXLAN trägt, je mit Lage innen (siehe «Weitere VLANs») |
 | `lernen` | aus | aus: nur Flut-Einträge je Gegenstelle (Kopf-Replikation); an: MAC-Lernen aus der Unterlage |
@@ -103,6 +74,12 @@ Ein VXLAN kann mehrere Netze der Wohnung tragen, nicht nur das eigene Usernetz-V
     sein oder abweichen, zum Beispiel Rosenweg 901 → innen 913. Jede innere ID nur einmal
     je VXLAN.
 - Ein Rosenweg-VLAN hängt höchstens an einem VXLAN.
+- Ein Netz einer anderen Partei, auch in derselben Wohnung (z.B. WG), hängt erst
+  im VXLAN, wenn dessen Antragsteller zugestimmt hat (siehe «Zustimmung»).
+- Ein Netz im VXLAN ist reine Schicht 2: Der Router ist darin kein Gateway, kein
+  DHCP und kein NAT. Hängt eine Wohnung ein bestehendes, geroutetes Usernetz ein,
+  verliert es beim Einhängen Gateway, DHCP und NAT im Einheits-VRF. Nimmt sie es
+  wieder heraus, bekommt es sie zurück. Das Formular zeigt das vor dem Speichern an.
 - Netze anderer Wohnungen kommen nur über ein geteiltes VXLAN dazu (siehe «Geteilte VXLANs»).
 - Auf dem Router wird die Brücke VLAN-fähig. Jedes Rosenweg-VLAN wird als Port mit
   seiner inneren ID eingehängt, ungetaggt dort, wo es im GBT ankommt. Das VXLAN ist
@@ -126,8 +103,9 @@ bzw. `untagged=vx-<vni>`.
 Ein VXLAN kann Netze **mehrerer Wohnungen** tragen. Beispiel: Juro mit den Wohnungen
 56 (9.EG.3) und 57 (9.2OG.3).
 
-- Das VXLAN ist ein **eigenes Objekt** mit einer Besitzer-Wohnung. Diese legt Quelle
-  (aus ihrem Hausblock), VNI, Port, MTU, Lernen und Gegenstellen fest.
+- Das VXLAN ist ein **eigenes Objekt** mit einer Besitzerin: einer Wohnung oder der
+  Technik. Sie legt Quelle, VNI, Port, Unterlage, MTU, Lernen und Gegenstellen fest.
+  Teilnehmerinnen beantragen Änderungen daran, die Besitzerin bewilligt.
 - Die Besitzerin lädt weitere Wohnungen ein. Eine eingeladene Wohnung nimmt an und
   hängt danach eigene Netze an. Jede Wohnung wählt nur aus ihren eigenen Netzen und
   kann sie jederzeit wieder herausnehmen.
@@ -138,9 +116,10 @@ Ein VXLAN kann Netze **mehrerer Wohnungen** tragen. Beispiel: Juro mit den Wohnu
   IP-Adresse. Das VRF hält sie trotzdem sauber getrennt und lässt später L3 im VXLAN zu,
   ohne Einheits-VRFs zu berühren.
 - Gegenstellen-Vorschläge kommen aus den Hausblöcken aller beteiligten Wohnungen.
-- Wird eine Wohnung gekündigt oder fällt sie aus der Kern-API, nimmt der Router ihre Netze heraus. Gehört ihr das VXLAN, wird es erst gelöscht, wenn keine andere Wohnung mehr daran hängt. Vorher übernimmt eine andere Wohnung den Besitz.
+- Wird eine Wohnung gekündigt oder fällt sie aus der Kern-API, nimmt der Router ihre Netze heraus. Gehört ihr das VXLAN, wird es erst gelöscht, wenn keine andere Wohnung mehr daran hängt. Vorher übernimmt eine andere Wohnung den Besitz; sie muss die Übergabe annehmen. Ein VXLAN der Technik bleibt bestehen.
 
-Datenmodell (Vorschlag): `isp_vxlans` (Besitzer-Wohnung, Router, VNI, Port, Quelle,
+Datenmodell (Vorschlag): `isp_vxlans` (Besitz `wohnung` oder `technik` ausdrücklich,
+nie als leeres Feld; Besitzer-Wohnung, Router, VNI, Port, Quelle,
 MTU, Lernen), `isp_vxlan_gegenstellen`, `isp_vxlan_wohnungen` (Einladung, Annahme)
 und im Netz-Antrag `vxlan_id` und `vxlan_innen` (`untagged` oder Tag).
 
@@ -155,8 +134,11 @@ Keine freie Eingabe von VLAN-Nummern (Stefan 18.12.).
   das Zahlenfeld «Tag innen», vorbelegt mit der Rosenweg-ID. Doppelte IDs markiert das
   Formular sofort.
 - **Gegenstellen:** Liste mit Vorschlägen aus den belegten Adressen des eigenen
-  Hausblocks (Reservierungen mit Namen). Freie Eingabe ist zusätzlich möglich, weil
-  Gegenstellen beliebig sein dürfen.
+  Hausblocks und der Blöcke angenommener Teilnehmerinnen (Reservierungen mit Namen).
+  Freie Eingabe im Rosenweg ist zusätzlich möglich. Das Formular zeigt je Gegenstelle,
+  ob eine Zustimmung nötig ist und von wem.
+- **Geroutete Netze:** Zeile mit Hinweis «verliert Gateway, DHCP und NAT, bekommt sie
+  beim Herausnehmen zurück».
 - **Quelle:** Dropdown mit den freien Adressen des eigenen Hausblocks, vorbelegt
   mit `.n0`.
 - **VNI, Port, MTU, Lernen:** Felder mit Vorgabe, eingeklappt unter «Erweitert».
@@ -164,20 +146,74 @@ Keine freie Eingabe von VLAN-Nummern (Stefan 18.12.).
 ## ISP-Admin
 
 Im ISP-Admin (`isp-admin`) legt die Technik VXLAN-Netze als **direkte Einträge** an
-und ändert sie dort, ohne Antrag und ohne Freigabeschritt. Es gelten dieselben Felder.
+und ändert sie dort, ohne Antrag und ohne Freigabeschritt. Was die Technik selbst
+einträgt, gilt als von ihr bewilligt. Die Zustimmung betroffener Wohnungen braucht es
+trotzdem. Es gelten dieselben Felder.
 Die Kern-API richtet den Eintrag sofort auf dem Router ein. Für Bewohner bleibt der Weg
 über den Netz-Antrag in «Mein Zugang».
 
 ## Gegenstellen
 
-- Die Wohnung trägt sie frei ein, auch ausserhalb ihres Hausblocks.
+- **Nur Adressen im Rosenweg** (`100.64.0.0/10`), auch ausserhalb des eigenen
+  Hausblocks. Gegenstellen im Internet gibt es von ISP-Seite her nicht (Entscheid
+  Stefan 18.12.).
+- Gegenstellen ausserhalb des eigenen Blocks brauchen eine Zustimmung (siehe
+  «Zustimmung»). Bis dahin gibt der Router sie nicht frei; der Rest des VXLANs läuft.
 - Die Liste ist zugleich die Freigabe: Die Firewall des Routers lässt auf
   `quelle`/`port` nur UDP von den eingetragenen Gegenstellen zu. Alles andere
   verwirft sie. Wer nicht in der Liste steht, kommt nicht ins Netz.
+- **Quelle und Port sind je VXLAN eindeutig.** Die Firewall sieht die VNI nicht.
+  Teilten sich zwei VXLANs Quelle und Port, verwürfe die Drop-Regel des einen die
+  Gegenstellen des anderen. Ausserdem könnte jede freigegebene Gegenstelle mit einer
+  fremden VNI in das andere VXLAN senden. Ein zweites VXLAN braucht darum eine andere
+  Quelle oder einen anderen Port. Das prüft die Kern-API.
+- Bei `unterlage = klar` prüft die Freigabe nur die Absenderadresse. Wer im Hausnetz
+  hängt, kann sie fälschen und Rahmen ins VXLAN einspielen. Darum ist `wireguard` die
+  Vorgabe (siehe «Unterlage»).
 - Der Router selbst ist keine Gegenstelle.
 - Unterlage ist das Hausnetz (Tabelle `main`). Nur die Brücke liegt im VRF des VXLANs.
 - Ohne `lernen` geht Flut-Verkehr (Broadcast, unbekannte Ziele) als Kopie an jede
   Gegenstelle. Eine Multicast-Unterlage gibt es nicht.
+
+## Zustimmung
+
+Betrifft ein Antrag eine andere Partei, braucht es ihr OK, mindestens das der Partei,
+die nicht beantragt hat (Entscheid Stefan 18.12.).
+
+| Fall | Wer stimmt zu |
+|---|---|
+| Netz einer anderen Partei ins VXLAN (auch dieselbe Wohnung) | Antragsteller des Netzes |
+| Gegenstelle im Hausblock einer anderen Wohnung | diese Wohnung |
+| Gegenstelle ausserhalb aller Wohnungsblöcke (Infrastruktur) | die Technik; siehe unten |
+| Wohnung als Teilnehmerin (Einladung) | die eingeladene Wohnung |
+| Besitzübergabe an eine andere Wohnung | die neue Besitzerin |
+
+- Die eigene `.n0` gehört zum Block der Wohnung. Als Quelle löst sie nichts aus; als
+  Gegenstelle ist sie gesperrt (der Router ist nie Gegenstelle).
+- **Adressen ausserhalb aller Wohnungsblöcke:** Die Technik bewilligt den Antrag und
+  wird damit **Besitzerin des ganzen VXLANs**. Die beantragende Wohnung wird
+  angenommene Teilnehmerin, ihre Netze bleiben im VXLAN. Lehnt die Technik ab, bleibt
+  die Wohnung Besitzerin, und die Gegenstelle wird nicht freigegeben.
+- Was noch wartet, sieht die betroffene Partei in «Mein Zugang» bzw. die Technik im
+  ISP-Admin. Eine Zustimmung lässt sich zurückziehen; dann fällt das Netz bzw. die
+  Gegenstelle wieder heraus.
+- Vorschläge und Formulare zeigen Reservierungen einer Wohnung erst, wenn sie
+  angenommen hat.
+
+## Unterlage
+
+- **`wireguard` (Vorgabe):** Der Router hat je VXLAN eine WireGuard-Schnittstelle
+  `wg-vx<vni>` auf `quelle`/`port`. Den Schlüssel erzeugt der Router; das Portal zeigt
+  nur den öffentlichen. Je Gegenstelle trägt die Besitzerin deren öffentlichen
+  Schlüssel ein. Das VXLAN läuft über ein Transfernetz in diesem Tunnel, das die
+  Kern-API je VXLAN vergibt (Vorschlag: ein `/24` aus `100.127.0.0/16`, Router `.1`).
+  Ohne gültigen Schlüssel kommt niemand ins VXLAN, auch nicht mit gefälschter Adresse.
+- **`klar`:** VXLAN direkt über das Hausnetz, wie bei Juro (VNI 900). Nur bewusst
+  wählbar, mit Hinweis auf die fälschbare Absenderadresse.
+- Bei `wireguard` sinkt die nutzbare MTU um 80 Byte (aussen 1420). Innen 1500 geht
+  dann nur mit Fragmentierung; Vorgabe innen für `wireguard`: 1370.
+- Vor dem Bau prüfen: WireGuard und VXLAN über WireGuard im CT und auf der CRS309
+  (RouterOS 7), Durchsatz.
 
 ## Router
 
@@ -206,13 +242,7 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
 - Neue Endpunkte sind nicht nötig, `POST /vlans` bekommt die zusätzlichen Felder.
 - Beim Ausrollen prüfen:
   - Das Modul `vxlan` ist auf allen PVE-Hosts geladen.
-  - Der PVE-Filter auf `net0` lässt UDP 4789 zu (und die Quelle, wenn sie nicht die `.n0` ist).
-  - Die Unterlage bleibt `main`, obwohl `vx<vni>` über die Brücke im VRF hängt.
-  - Mit `br_netfilter` auf dem Host: die Regel `vx-<vni>-bruecke` in `forward` lässt
-    den Brückenverkehr durch.
-- Gebaut: Brücke mit `vlan_default_pvid 0` und `stp_state 0`; nft-Kommentare
-  `vx-<vni>-ein`, `-zu`, `-bruecke` (Tabelle `inet rosenweg`) und `-bpdu`, `-flut`
-  (Tabelle `bridge rosenweg`).
+  - Der PVE-Filter auf `net0` lässt UDP 4789 zu.
 
 ### RouterOS (CRS309 `r9-wohnungen`)
 
@@ -227,21 +257,18 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
 /ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> action=drop comment="rosenweg: vx-<vni>"
 ```
 
-- Gebaut gegen eine Attrappe der REST-API, **nicht auf der CRS309 geprüft**. Vor dem Ausrollen prüfen:
-  - Ein Filter input nach Quelle und Port trennt VXLANs mit derselben Quelle
-    und demselben Port nicht nach VNI. Bis das geklärt ist: je VXLAN eine
-    eigene Quelle oder einen eigenen Port.
-  - Brückenfilter `limit` (nur mit Grenzwert, Frage 2) in der Schreibweise `n/1s,n`.
+- Vor dem Bau auf der CRS309 prüfen:
   - Lässt sich eine VXLAN-Brücke einem VRF zuordnen, während `local-address` in `main` liegt?
   - Wie viel Durchsatz bleibt? VXLAN und Software-Brücke laufen über die CPU, nicht über den Switch-Chip.
+  - Fragmentiert RouterOS das äussere UDP bei innen 1500, oder setzt es DF und verwirft? Sonst gilt die MTU-Vorgabe auf der CRS309 nicht.
 - Kommentare: `rosenweg: vx-<vni>` für alles, was zum VXLAN gehört, `rosenweg: un-<vlan>` für den Brückenport des Usernetzes. So findet die Kern-API die Einträge wieder (`api/lib/usernetz-routeros.js`).
 
 ## MTU
 
 Vorgabe ist innen 1500 Byte. Die Unterlage (Hausnetz) hat ebenfalls 1500, darum
-fragmentieren die Endpunkte das äussere UDP-Paket. Wer das nicht will, setzt `mtu`
-tiefer (1450) und sorgt im eigenen Netz für passende MTU bzw. MSS. So läuft es auch bei Juro
-(VNI 900). Über Kabel geht das gut. Über WLAN- und Mesh-Strecken gehen
+fragmentieren die Endpunkte das äussere UDP-Paket. So läuft es bei Juro (VNI 900,
+seit 18.12.2026 mit 1500). Wer keine Fragmente will, setzt `mtu` tiefer (1450) und
+sorgt im eigenen Netz für passende MTU bzw. MSS. Über Kabel geht das gut. Über WLAN- und Mesh-Strecken gehen
 Fragmente verloren (Messung Keller-AP, 18.12.2026). Gegenstellen sollten darum per
 Kabel am Hausnetz hängen.
 
@@ -267,6 +294,8 @@ Kabel am Hausnetz hängen.
 | VXLAN | geteilt, Besitzerin Wohnung 57, VNI von Juro gewählt | dasselbe, Wohnung 56 eingeladen |
 | Lage innen | `tag 913` | `tag 914` |
 | Gegenstellen | `.92` MTRR9Core1, `.31` pve4, `.93` Keller-AP | dieselben |
+| Zustimmung | `.92`, `.93` im Block von 57: keine; `.31` im Block von 56: Wohnung 56 | stimmt als Teilnehmerin zu |
+| Unterlage | `wireguard` (Vorgabe) oder `klar`, Wahl von Juro | dieselbe |
 | Bei Juro | VNI in die Brücke, 913 getaggt | dieselbe VNI, 914 getaggt |
 
 Bei Juro hängt die Gegenstelle die VNI in ihre Brücke an das jeweilige VLAN.
@@ -274,21 +303,7 @@ Das ist Juro-seitig und gehört ins Juro-Repo.
 
 ## Offene Fragen
 
-Gebaut ist jeweils der Vorschlag, an einer Stelle änderbar (`OFFENE_FRAGEN` in
-`api/lib/usernetz-vxlan.js`); zu bestätigen:
-
-1. Gegenstellen ausserhalb des Hausnetzes, also über die UDM ins Internet: erlauben?
-   Die Unterlage wäre dann nicht mehr nur das GBT, und die Antworten kämen von
-   aussen. Vorschlag: zuerst nur Hausnetze, später Internet als eigene Option.
+1. ~~Gegenstellen im Internet?~~ Entschieden 18.12.: nein, nur Adressen im Rosenweg.
 2. Grenzwert für Broadcast und Multicast auf `vx<vni>`: gar keiner, damit die Wohnung frei bleibt, oder ein grosszügiger Schutz für den Router?
 3. Altbestand ohne Einheit (kein VRF): VXLAN nur mit Einheit?
 4. CRS309: Software-Brücke und Durchsatz, siehe oben.
-
-Gebaut:
-
-| Frage | gebaut | Schalter |
-|---|---|---|
-| 1 | nur Gegenstellen in `100.64.0.0/10` | `gegenstellenNurHausnetz: true` |
-| 2 | kein Grenzwert; die Regel ist vorbereitet (CT: nft `limit rate over`, RouterOS: Brückenfilter) | `flutGrenzePps: null` (Zahl = Pakete/s) |
-| 3 | VXLAN nur mit Einheit: ohne Hausblock keine Quelle | `nurMitEinheit: true` |
-| 4 | offen, nur auf der CRS309 zu messen | — |
