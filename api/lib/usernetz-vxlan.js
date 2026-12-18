@@ -1,22 +1,41 @@
 // Usernetze mit VXLAN (Entwurf docs/usernetze-vxlan.md, Entscheide Stefan 18.12.2026).
 // Fest ist nur die Brücke VXLAN <-> Rosenweg-VLAN auf dem Usernetz-Router; alles
-// andere am VXLAN bestimmt die Besitzer-Wohnung (VNI, Port, Quelle, Gegenstellen,
-// MTU, Lernen). Der Router macht in diesem Netz kein Gateway, kein DHCP, kein NAT.
+// andere am VXLAN bestimmt seine Besitzerin, eine Wohnung oder die Technik (VNI,
+// Port, Quelle, Gegenstellen, Unterlage, MTU, Lernen). Der Router macht in diesem
+// Netz kein Gateway, kein DHCP, kein NAT. Leitziel: das dynamischste Netz mit der
+// grösstmöglichen Sicherheit (sichere Vorgaben, Lockerungen bewusst wählbar).
 //
 // Hier nur reine Funktionen (ohne Datenbank, ohne Router): Prüfungen der Kern-API,
-// Formular-Angaben und die Soll-Zustände für router-api (LXC) und RouterOS.
+// Zustimmungen, Formular-Angaben und die Soll-Zustände für router-api (LXC) und RouterOS.
 // Umsetzung: router-api/server.js (LXC), lib/usernetz-vxlan-routeros.js (CRS309).
 'use strict';
 
 const adressblock = require('./adressblock');
 
-// Vorgaben des Formulars (Entwurf «Antrag»)
-const VORGABEN = Object.freeze({ port: 4789, mtu: 1500, lernen: false });
+// Unterlage: 'wireguard' (Vorgabe, verschlüsselt, Schlüssel je Gegenstelle) oder
+// 'klar' (VXLAN direkt über das Hausnetz, Absenderadresse fälschbar).
+const UNTERLAGEN = Object.freeze(['wireguard', 'klar']);
+// Im WireGuard-Tunnel läuft VXLAN immer auf diesem Port. WireGuard und VXLAN
+// lauschen unter Linux (und RouterOS) auf allen Adressen: derselbe Port ginge
+// nicht, darum ist der Port bei wireguard der von WireGuard (Vorgabe 51820).
+const TUNNEL_PORT = 4789;
+const WG_MTU = 1420;            // MTU der WireGuard-Schnittstelle (aussen 1500 - 80)
+// Transfernetze der Tunnel: je VXLAN ein /24 aus 100.127.0.0/16, Router .1
+const TRANSFER_PRAEFIX = '100.127';
+
+// Vorgaben des Formulars (Entwurf «Antrag» und «Unterlage»)
+const VORGABEN = Object.freeze({
+  unterlage: 'wireguard', port: 4789, mtu: 1500, lernen: false,
+  port_wireguard: 51820, mtu_wireguard: 1370,
+});
+function vorgabenFuer(unterlage) {
+  return unterlage === 'wireguard' ? { port: VORGABEN.port_wireguard, mtu: VORGABEN.mtu_wireguard } : { port: VORGABEN.port, mtu: VORGABEN.mtu };
+}
 
 // Offene Fragen des Entwurfs: hier die dort genannten Vorschläge, an EINER Stelle,
 // damit ein anderer Entscheid nur hier geändert wird (siehe PR «zu bestätigen»).
 const OFFENE_FRAGEN = Object.freeze({
-  // Frage 1: Gegenstellen nur im Hausnetz (100.64.0.0/10), Internet später als eigene Option
+  // Frage 1 (entschieden 18.12.): Gegenstellen nur im Rosenweg (100.64.0.0/10)
   gegenstellenNurHausnetz: true,
   // Frage 2: Grenzwert für Broadcast/Multicast auf vx<vni> in Paketen/s; null = keiner
   flutGrenzePps: null,
@@ -30,6 +49,9 @@ const GRENZEN = Object.freeze({
 });
 
 const NAME_RE = /^[A-Za-z0-9 ._-]{1,32}$/;
+// Öffentlicher WireGuard-Schlüssel: 32 Byte in Base64, also 43 Zeichen und «=»;
+// das letzte Zeichen vor «=» trägt nur 4 Bit (A E I M … 0 4 8).
+const SCHLUESSEL_RE = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/;
 
 class VxlanFehler extends Error {}
 
@@ -50,13 +72,27 @@ function ip4(v) {
   return t.join('.');
 }
 function ipZahl(ip) { return ip.split('.').reduce((n, o) => n * 256 + Number(o), 0); }
+const ohneMaske = v => (v === null || v === undefined ? null : String(v).split('/')[0]);
 // 100.64.0.0/10 (alle Hausnetze im GBT)
 function imHausnetz(ip) { const z = ipZahl(ip); return z >= ipZahl('100.64.0.0') && z <= ipZahl('100.127.255.255'); }
+// 100.127.0.0/16: Transfernetze der WireGuard-Tunnel, nie Gegenstelle
+function imTransfer(ip) { return String(ip).startsWith(`${TRANSFER_PRAEFIX}.`); }
 
 function wahr(v) {
   if (v === true || v === 'true' || v === 1 || v === '1' || v === 'an') return true;
   if (v === false || v === 'false' || v === 0 || v === '0' || v === 'aus' || v === undefined || v === null || v === '') return false;
   throw new VxlanFehler('lernen muss an oder aus sein');
+}
+
+function unterlagePruefen(v) {
+  const u = v === undefined || v === null || v === '' ? VORGABEN.unterlage : String(v);
+  if (!UNTERLAGEN.includes(u)) throw new VxlanFehler("Unterlage muss 'wireguard' oder 'klar' sein");
+  return u;
+}
+function schluesselPruefen(v, wofuer = 'Schlüssel') {
+  const s = String(v ?? '').trim();
+  if (!SCHLUESSEL_RE.test(s)) throw new VxlanFehler(`${wofuer}: öffentlicher WireGuard-Schlüssel erwartet (44 Zeichen Base64)`);
+  return s;
 }
 
 // Lage eines Rosenweg-VLANs im VXLAN: 'untagged' oder innere VLAN-ID 1–4094.
@@ -67,24 +103,34 @@ function innenPruefen(v) {
 // Datenbankform (Text) <-> Wert
 function innenText(v) { return v === 'untagged' ? 'untagged' : String(Number(v)); }
 
-// Gegenstellen-Liste prüfen. eingabe: ['100.64.99.92', …] oder [{ adresse, bezeichnung }].
+// Gegenstellen-Liste prüfen. eingabe: ['100.64.99.92', …] oder [{ adresse, bezeichnung, schluessel }].
 // ctx.verboten: Adressen, die der Router selbst hat (Quelle, .n0, Verwaltung …).
-function gegenstellenPruefen(eingabe, { quelle = null, verboten = [], nurHausnetz = OFFENE_FRAGEN.gegenstellenNurHausnetz } = {}) {
+// Bei unterlage 'wireguard' braucht jede Gegenstelle ihren öffentlichen Schlüssel.
+function gegenstellenPruefen(eingabe, { quelle = null, verboten = [], nurHausnetz = OFFENE_FRAGEN.gegenstellenNurHausnetz, unterlage = 'klar' } = {}) {
   if (!Array.isArray(eingabe)) throw new VxlanFehler('gegenstellen muss eine Liste sein');
   if (eingabe.length > GRENZEN.gegenstellen) throw new VxlanFehler(`Höchstens ${GRENZEN.gegenstellen} Gegenstellen`);
   const aus = [];
   const eigene = new Set([quelle, ...verboten].filter(Boolean).map(String));
   for (const g of eingabe) {
-    const roh = g && typeof g === 'object' ? g.adresse : g;
-    const a = ip4(roh);
+    const obj = g && typeof g === 'object';
+    const roh = obj ? g.adresse : g;
+    const a = ip4(ohneMaske(roh));
     if (!a) throw new VxlanFehler(`Gegenstelle ${String(roh ?? '').slice(0, 40)} ist keine IPv4-Adresse`);
     const z = ipZahl(a);
     if (z === 0 || (z >>> 24) === 127 || (z >>> 28) >= 14 || (z & 0xff) === 255) throw new VxlanFehler(`Gegenstelle ${a} ist keine Geräteadresse`);
     if (eigene.has(a)) throw new VxlanFehler(`Gegenstelle ${a} ist eine Adresse des Routers selbst`);
-    if (nurHausnetz && !imHausnetz(a)) throw new VxlanFehler(`Gegenstelle ${a} liegt nicht im Hausnetz (100.64.0.0/10) — Gegenstellen im Internet sind noch nicht erlaubt`);
+    if (nurHausnetz && !imHausnetz(a)) throw new VxlanFehler(`Gegenstelle ${a} liegt nicht im Rosenweg (100.64.0.0/10) — Gegenstellen im Internet gibt es nicht`);
+    if (imTransfer(a)) throw new VxlanFehler(`Gegenstelle ${a} liegt im Transfernetz der WireGuard-Tunnel (${TRANSFER_PRAEFIX}.0.0/16)`);
     if (aus.some(x => x.adresse === a)) continue;
-    const bez = g && typeof g === 'object' && g.bezeichnung ? String(g.bezeichnung).replace(/[<>\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) : null;
-    aus.push({ adresse: a, bezeichnung: bez || null });
+    const bez = obj && g.bezeichnung ? String(g.bezeichnung).replace(/[<>\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) : null;
+    const sRoh = obj && g.schluessel !== undefined && g.schluessel !== null && String(g.schluessel).trim() !== '' ? g.schluessel : null;
+    if (unterlage === 'wireguard' && !sRoh) throw new VxlanFehler(`Gegenstelle ${a}: bei WireGuard braucht es ihren öffentlichen Schlüssel`);
+    const schluessel = sRoh ? schluesselPruefen(sRoh, `Gegenstelle ${a}`) : null;
+    aus.push({ adresse: a, bezeichnung: bez || null, schluessel });
+  }
+  if (unterlage === 'wireguard') {
+    const doppelt = aus.find((x, i) => aus.findIndex(y => y.schluessel === x.schluessel) !== i);
+    if (doppelt) throw new VxlanFehler(`Gegenstelle ${doppelt.adresse}: derselbe Schlüssel steht schon bei einer anderen Gegenstelle`);
   }
   return aus;
 }
@@ -102,6 +148,19 @@ function quellePruefen(v, block, belegung = null) {
   return a;
 }
 
+// Quelle eines VXLANs der Technik: irgendwo im Hausnetz des Routers
+// (100.64.<cv>.2–.254), nie das Haus-Gateway und nie eine eigene Adresse des
+// Routers ausser einer .n0. eigene: routerAdressen(...) ohne die .n0.
+function quelleTechnikPruefen(v, clientVlan, eigene = []) {
+  const a = ip4(v);
+  const cv = Number(clientVlan);
+  if (!a || !a.startsWith(`100.64.${cv}.`)) throw new VxlanFehler(`Quelle ${String(v ?? '').slice(0, 40)} liegt nicht im Hausnetz 100.64.${cv}.0/24`);
+  const letzte = Number(a.split('.')[3]);
+  if (letzte < 2 || letzte > 254) throw new VxlanFehler(`Quelle ${a} ist keine Geräteadresse (nicht .0, .1, .255)`);
+  if (eigene.includes(a)) throw new VxlanFehler(`Quelle ${a} ist schon eine Adresse des Routers`);
+  return a;
+}
+
 // Freie Quellen für das Dropdown: .n0 zuerst, dann jede nicht belegte Adresse.
 function quellenOptionen(block, belegung = null) {
   if (!block) return [];
@@ -111,7 +170,8 @@ function quellenOptionen(block, belegung = null) {
 }
 
 // Vorschläge für Gegenstellen: belegte Adressen (Reservierungen mit Namen) aus
-// den Hausblöcken aller beteiligten Wohnungen, ohne Technik-Adressen.
+// den Hausblöcken der Besitzerin und der angenommenen Teilnehmerinnen (die
+// Kern-API reicht nur deren Belegungen herein), ohne Technik-Adressen.
 function gegenstellenVorschlaege(belegungen) {
   const aus = [];
   for (const l of belegungen || []) {
@@ -122,42 +182,193 @@ function gegenstellenVorschlaege(belegungen) {
   }
   return aus;
 }
+// Wohnungen, deren Reservierungen ein Formular zeigen darf: die Besitzerin und
+// Wohnungen, die die Einladung angenommen haben (offene Einladungen nicht).
+function beteiligteWohnungen(vxlan) {
+  if (!vxlan) return [];
+  const l = [vxlan.besitz !== 'technik' ? vxlan.besitzer_wohnung_id : null,
+    ...(vxlan.wohnungen || []).filter(w => w.angenommen_am).map(w => w.wohnung_id)];
+  return [...new Set(l.filter(x => x !== null && x !== undefined).map(Number))];
+}
 
-// VXLAN-Felder prüfen (Anlegen/Ändern). ctx: { block, belegung, verboten, alt }
-// alt: bestehender Eintrag (fehlende Felder bleiben dann wie sie sind).
+// VXLAN-Felder prüfen (Anlegen/Ändern). ctx: { block, belegung, verboten, alt,
+// besitz ('wohnung'|'technik'), clientVlan, routerEigene }.
+// alt: bestehender Eintrag (fehlende Felder bleiben dann wie sie sind). Wechselt
+// die Unterlage, folgen Port und MTU, die noch auf der alten Vorgabe stehen, der neuen.
 function vxlanPruefen(e, ctx = {}) {
   e = e || {};
   const alt = ctx.alt || null;
-  const nimm = (k, vorgabe) => (e[k] === undefined ? (alt && alt[k] !== undefined && alt[k] !== null ? alt[k] : vorgabe) : e[k]);
+  const hat = k => alt && alt[k] !== undefined && alt[k] !== null;
+  const nimm = (k, vorgabe) => (e[k] === undefined ? (hat(k) ? alt[k] : vorgabe) : e[k]);
   const name = String(nimm('name', '') || '').trim();
   if (name && !NAME_RE.test(name)) throw new VxlanFehler('Name: 1–32 Zeichen, nur Buchstaben, Ziffern, Leerzeichen und . _ -');
+  const unterlage = unterlagePruefen(nimm('unterlage', VORGABEN.unterlage));
+  const vorg = vorgabenFuer(unterlage);
+  const wechsel = hat('unterlage') && alt.unterlage !== unterlage;
+  const nimmV = k => {
+    if (e[k] !== undefined) return e[k];
+    if (!hat(k)) return vorg[k];
+    return wechsel && Number(alt[k]) === vorgabenFuer(alt.unterlage)[k] ? vorg[k] : alt[k];
+  };
   const vni = ganz(nimm('vni', null), GRENZEN.vni, 'VNI');
-  const port = ganz(nimm('port', VORGABEN.port), GRENZEN.port, 'Port');
-  const mtu = ganz(nimm('mtu', VORGABEN.mtu), GRENZEN.mtu, 'MTU');
+  const port = ganz(nimmV('port'), GRENZEN.port, 'Port');
+  const mtu = ganz(nimmV('mtu'), GRENZEN.mtu, 'MTU');
+  if (unterlage === 'wireguard' && port === TUNNEL_PORT) throw new VxlanFehler(`Bei WireGuard ist Port ${TUNNEL_PORT} der VXLAN-Port im Tunnel — bitte einen anderen wählen (Vorgabe ${VORGABEN.port_wireguard})`);
   const lernen = wahr(nimm('lernen', VORGABEN.lernen));
-  const quelleRoh = e.quelle === undefined && alt ? String(alt.quelle).split('/')[0] : e.quelle;
-  const quelle = quellePruefen(quelleRoh, ctx.block, ctx.belegung);
+  const quelleRoh = e.quelle === undefined && alt ? ohneMaske(alt.quelle) : e.quelle;
+  let quelle;
+  if (ctx.besitz === 'technik') {
+    if (alt && ip4(quelleRoh) === ohneMaske(alt.quelle)) quelle = ohneMaske(alt.quelle);
+    else quelle = quelleTechnikPruefen(quelleRoh, ctx.clientVlan, ctx.routerEigene || []);
+  } else quelle = quellePruefen(quelleRoh, ctx.block, ctx.belegung);
   const gRoh = e.gegenstellen === undefined && alt ? (alt.gegenstellen || []) : (e.gegenstellen || []);
-  const gegenstellen = gegenstellenPruefen(gRoh, { quelle, verboten: ctx.verboten || [] });
-  return { name: name || null, vni, port, mtu, lernen, quelle, gegenstellen };
+  const gegenstellen = gegenstellenPruefen(gRoh, { quelle, verboten: ctx.verboten || [], unterlage });
+  return { name: name || null, vni, port, mtu, lernen, quelle, gegenstellen, unterlage };
 }
 
-// VNI je Router und Quelle eindeutig. bestehende: [{ id, router_id, quelle, vni }]
-function vniKonflikt({ id = null, router_id, quelle, vni }, bestehende) {
+// VNI je Router eindeutig (die Gerätenamen vx<vni>, br-vx<vni>, vrf-vx<vni>
+// hängen nur an der VNI). bestehende: [{ id, router_id, vni }]
+function vniKonflikt({ id = null, router_id, vni }, bestehende) {
   return (bestehende || []).find(x => Number(x.id) !== Number(id) && Number(x.router_id) === Number(router_id)
-    && String(x.quelle).split('/')[0] === String(quelle) && Number(x.vni) === Number(vni)) || null;
+    && Number(x.vni) === Number(vni)) || null;
+}
+
+// Quelle und Port je Router eindeutig: die Firewall sieht die VNI nicht. WireGuard
+// lauscht auf allen Adressen, darum belegt ein VXLAN mit WireGuard seinen Port auf
+// dem ganzen Router. Liefert null oder { vxlan, grund }.
+// bestehende: [{ id, router_id, quelle, port, unterlage }]
+function portKonflikt({ id = null, router_id, quelle, port, unterlage }, bestehende) {
+  for (const x of bestehende || []) {
+    if (Number(x.id) === Number(id) || Number(x.router_id) !== Number(router_id) || Number(x.port) !== Number(port)) continue;
+    if (ohneMaske(x.quelle) === ohneMaske(quelle)) return { vxlan: x, grund: `Quelle ${ohneMaske(quelle)} und Port ${port} hat auf diesem Router schon ein anderes VXLAN` };
+    if (unterlage === 'wireguard' || x.unterlage === 'wireguard') {
+      return { vxlan: x, grund: `Port ${port} ist auf diesem Router schon von einem VXLAN mit WireGuard belegt (WireGuard lauscht auf allen Adressen)` };
+    }
+  }
+  return null;
+}
+
+// Nächster Port ab «port», der auf diesem Router frei ist (Vorschlag bei Konflikt).
+// bestehende: VXLANs desselben Routers [{ quelle, port, unterlage }]
+function naechsterFreierPort(bestehende, { unterlage = VORGABEN.unterlage, port = null, quelle = null } = {}) {
+  let p = Number(port) || vorgabenFuer(unterlage).port;
+  for (let i = 0; i < 2000; i++, p = p >= 65535 ? 1024 : p + 1) {
+    if (unterlage === 'wireguard' && p === TUNNEL_PORT) continue;
+    const besetzt = (bestehende || []).some(x => Number(x.port) === p
+      && ((quelle && ohneMaske(x.quelle) === ohneMaske(quelle)) || unterlage === 'wireguard' || x.unterlage === 'wireguard'));
+    if (!besetzt) return p;
+  }
+  return null;
+}
+
+// VLANs, die der Router-CT aus einem VXLAN nehmen soll: was er (laut /health) oder
+// die Kern-API (herausgefallen) kennt, ohne das Soll und ohne Netze, die gleich
+// wieder als geroutetes Usernetz eingerichtet werden. Sets von VLAN-Nummern.
+function ueberzaehligeVlans(ist, soll, zurueck = new Set()) {
+  return [...new Set([...ist].map(Number))].filter(v => Number.isInteger(v) && v > 0 && !soll.has(v) && !zurueck.has(v)).sort((a, b) => a - b);
+}
+
+// Transfernetz eines neuen VXLANs: kleinstes freies /24 aus 100.127.0.0/16.
+function transfernetzVergeben(belegte) {
+  const b = new Set((belegte || []).filter(Boolean).map(t => String(t).split('.')[2]).map(Number));
+  for (let n = 0; n <= 255; n++) if (!b.has(n)) return `${TRANSFER_PRAEFIX}.${n}.0/24`;
+  throw new VxlanFehler('Alle Transfernetze (100.127.0.0/16) sind vergeben');
+}
+function transferPraefix(netz) {
+  const m = /^100\.127\.(\d{1,3})\.0(?:\/24)?$/.exec(String(netz || ''));
+  if (!m || Number(m[1]) > 255) throw new VxlanFehler(`Transfernetz ${String(netz || '').slice(0, 30)} ungültig`);
+  return `${TRANSFER_PRAEFIX}.${Number(m[1])}`;
+}
+// Adresse des Routers im Transfernetz (.1)
+function transferRouter(netz) { return `${transferPraefix(netz)}.1`; }
+// Gegenstellen bekommen fortlaufend .2, .3 …; wer schon eine Adresse hat, behält sie.
+// alt: [{ adresse, transfer_ip }]
+function transferZuteilen(netz, gegenstellen, alt = []) {
+  const pr = transferPraefix(netz);
+  const vorher = new Map((alt || []).filter(a => a.transfer_ip).map(a => [ohneMaske(a.adresse), ohneMaske(a.transfer_ip)]));
+  const vergeben = new Set();
+  const aus = gegenstellen.map(g => {
+    const t = vorher.get(g.adresse);
+    if (t && t.startsWith(`${pr}.`) && !vergeben.has(t)) { vergeben.add(t); return { ...g, transfer_ip: t }; }
+    return { ...g, transfer_ip: null };
+  });
+  let n = 2;
+  for (const g of aus) {
+    if (g.transfer_ip) continue;
+    while (vergeben.has(`${pr}.${n}`)) n++;
+    if (n > 254) throw new VxlanFehler('Transfernetz voll');
+    g.transfer_ip = `${pr}.${n}`;
+    vergeben.add(g.transfer_ip);
+  }
+  return aus;
+}
+
+// Einheit, in deren Hausblock eine Adresse liegt: 100.64.<Haus*10+9>.<n*10…n*10+9>
+// (lib/adressblock.js). null = ausserhalb aller Wohnungsblöcke (Infrastruktur).
+function blockVonAdresse(ip) {
+  const a = ip4(ohneMaske(ip));
+  if (!a) return null;
+  const [o1, o2, o3, o4] = a.split('.').map(Number);
+  if (o1 !== 100 || o2 !== 64 || o3 < 9 || (o3 - 9) % 10 !== 0) return null;
+  const haus = (o3 - 9) / 10;
+  const n = Math.floor(o4 / 10);
+  if (n < adressblock.EINHEIT_MIN || n > adressblock.EINHEIT_MAX) return null;
+  const b = adressblock.blockBerechnen(haus, n);
+  return b && adressblock.ipImBlock(b, a) ? { haus, einheit_nr: n } : null;
+}
+
+// Wer muss einer Gegenstelle zustimmen (docs «Zustimmung»)? Je Gegenstelle:
+//   freigabe 'frei' | 'wartet' | 'abgelehnt', zustimmung_wohnung_id, zustimmung_technik.
+// ctx:
+//   besitz, besitzerWohnungId    Besitz des VXLANs (nach der Änderung)
+//   wohnungVon(adresse)          -> wohnung_id des Hausblocks oder null (ausserhalb)
+//   handeltFuer                  Wohnungen, für die die handelnde Partei wirklich
+//                                spricht (Bewohner; Technik zählt hier nicht)
+//   technik                      die Technik handelt (bewilligt Adressen ausserhalb)
+//   alt                          bisherige Gegenstellen mit ihrem Stand
+// Liefert { gegenstellen, technikUebernimmt }: bewilligt die Technik eine Adresse
+// ausserhalb aller Blöcke an einem VXLAN einer Wohnung, wird sie Besitzerin.
+function zustimmungenBestimmen(gegenstellen, { besitz = 'wohnung', besitzerWohnungId = null, wohnungVon = () => null, handeltFuer = [], technik = false, alt = [] } = {}) {
+  const fuer = new Set((handeltFuer || []).map(Number));
+  let technikUebernimmt = false;
+  const aus = gegenstellen.map(g => {
+    const a = (alt || []).find(x => ohneMaske(x.adresse) === g.adresse);
+    if (a && a.freigabe && a.freigabe !== 'wartet') {
+      return { ...g, freigabe: a.freigabe, zustimmung_wohnung_id: a.zustimmung_wohnung_id ?? null, zustimmung_technik: !!a.zustimmung_technik };
+    }
+    const w = wohnungVon(g.adresse);
+    if (w !== null && w !== undefined) {
+      if (besitz === 'wohnung' && Number(w) === Number(besitzerWohnungId)) return { ...g, freigabe: 'frei', zustimmung_wohnung_id: null, zustimmung_technik: false };
+      return { ...g, freigabe: fuer.has(Number(w)) ? 'frei' : 'wartet', zustimmung_wohnung_id: Number(w), zustimmung_technik: false };
+    }
+    if (technik) {
+      if (besitz !== 'technik') technikUebernimmt = true;
+      return { ...g, freigabe: 'frei', zustimmung_wohnung_id: null, zustimmung_technik: true };
+    }
+    return { ...g, freigabe: 'wartet', zustimmung_wohnung_id: null, zustimmung_technik: true };
+  });
+  return { gegenstellen: aus, technikUebernimmt };
+}
+
+// Nächste freie VNI auf einem Router ab «ab» (Vorschlag im Formular und bei
+// belegter VNI; wer die belegte hat, verrät die Antwort nicht).
+function naechsteFreieVni(belegte, ab = 1000) {
+  const b = new Set((belegte || []).map(Number));
+  let v = Math.max(GRENZEN.vni[0], Math.min(Number(ab) || 1000, GRENZEN.vni[1]));
+  for (let i = 0; i < 100000; i++, v = v >= GRENZEN.vni[1] ? GRENZEN.vni[0] : v + 1) if (!b.has(v)) return v;
+  return null;
 }
 
 // Adressen, die der Router selbst hat oder die ihm zustehen: nie Gegenstelle.
 // router: { client_vlan_id, mgmt_ip, adresse? }, quellen: Quellen aller VXLANs dieses Routers
 function routerAdressen(router, quellen = []) {
-  const aus = new Set(quellen.map(q => String(q).split('/')[0]).filter(Boolean));
+  const aus = new Set(quellen.map(ohneMaske).filter(Boolean));
   const cv = Number(router && router.client_vlan_id);
   if (Number.isInteger(cv) && cv >= 1 && cv <= 254) {
     for (let n = adressblock.EINHEIT_MIN; n <= adressblock.EINHEIT_MAX; n++) aus.add(`100.64.${cv}.${n * 10}`);   // .n0 aller Einheiten
   }
   for (const k of ['mgmt_ip', 'adresse']) {
-    const a = router && router[k] ? ip4(String(router[k]).split('/')[0]) : null;
+    const a = router && router[k] ? ip4(ohneMaske(router[k])) : null;
     if (a) aus.add(a);
   }
   return [...aus];
@@ -166,14 +377,14 @@ function routerAdressen(router, quellen = []) {
 // Netze eines VXLANs zuordnen. Eine Wohnung setzt die Liste IHRER Netze im VXLAN.
 //   zuordnung: [{ antrag_id, innen }] (gewünscht, nur Netze der Wohnung)
 //   eigeneNetze: Netze der eintragenden Wohnung [{ id, vlan_id, vxlan_id, status }]
-//   andereImVxlan: Netze anderer Wohnungen im selben VXLAN [{ id, vxlan_innen }]
-// Liefert [{ antrag_id, innen }] normalisiert. Prüft: nur eigene Netze, nicht an
+//   andereImVxlan: Netze anderer Wohnungen im selben VXLAN und wartende Anfragen [{ id, vxlan_innen }]
+// Liefert [{ antrag_id, innen }] normalisiert. Prüft: nur Netze der Wohnung, nicht an
 // einem anderen VXLAN, innere IDs eindeutig im ganzen VXLAN, höchstens ein untagged.
 function zuordnungPruefen(zuordnung, { vxlanId, eigeneNetze, andereImVxlan = [] }) {
   if (!Array.isArray(zuordnung)) throw new VxlanFehler('netze muss eine Liste sein');
   const eigen = new Map((eigeneNetze || []).map(n => [Number(n.id), n]));
   const belegt = new Map();
-  for (const n of andereImVxlan) belegt.set(innenText(n.vxlan_innen), `Netz einer anderen Wohnung (#${n.id})`);
+  for (const n of andereImVxlan) belegt.set(innenText(n.vxlan_innen), 'anderes Netz im VXLAN');
   const aus = [];
   for (const z of zuordnung) {
     const id = Number(z && z.antrag_id);
@@ -196,8 +407,7 @@ function zuordnungPruefen(zuordnung, { vxlanId, eigeneNetze, andereImVxlan = [] 
 // Wohnung, die herausfällt (gekündigt, Einladung zurückgezogen), fallen weg.
 // netze: [{ id, vlan_id, status, art, vxlan_id, vxlan_innen, wohnung_id }]
 function aktiveNetze(vxlan, netze, wohnungen = []) {
-  const dabei = new Set([vxlan.besitzer_wohnung_id, ...wohnungen.filter(w => w.angenommen_am).map(w => w.wohnung_id)]
-    .filter(x => x !== null && x !== undefined).map(Number));
+  const dabei = new Set(beteiligteWohnungen({ ...vxlan, wohnungen }));
   return (netze || []).filter(n => n.art === 'vxlan' && Number(n.vxlan_id) === Number(vxlan.id) && n.vlan_id
     && ['approved', 'deployed'].includes(n.status) && dabei.has(Number(n.wohnung_id)))
     .map(n => ({ antrag_id: Number(n.id), vlan: Number(n.vlan_id), innen: innenPruefen(n.vxlan_innen) }))
@@ -220,12 +430,29 @@ function brueckenVids(mitglieder) {
   return m;
 }
 
+// Nur freigegebene Gegenstellen kommen auf den Router (Firewall, Flut-Einträge,
+// Peers). Bei WireGuard nur solche mit Schlüssel und Transferadresse.
+function freigegebeneGegenstellen(vxlan) {
+  const wg = (vxlan.unterlage || 'klar') === 'wireguard';
+  return (vxlan.gegenstellen || [])
+    .map(g => (typeof g === 'object' ? g : { adresse: g }))
+    .filter(g => (g.freigabe === undefined || g.freigabe === 'frei') && (!wg || (g.schluessel && g.transfer_ip)))
+    .map(g => ({ adresse: ohneMaske(g.adresse), schluessel: g.schluessel || null, transfer: g.transfer_ip ? ohneMaske(g.transfer_ip) : null }));
+}
+// Unterlage-Felder für Router: klar -> gegenstellen als Adressen; wireguard ->
+// Transfernetz des Routers und je Gegenstelle Adresse, Schlüssel, Transferadresse.
+function unterlageEingabe(vxlan) {
+  const g = freigegebeneGegenstellen(vxlan);
+  if ((vxlan.unterlage || 'klar') !== 'wireguard') return { unterlage: 'klar', gegenstellen: g.map(x => x.adresse) };
+  return { unterlage: 'wireguard', transfer: `${transferRouter(vxlan.transfernetz)}/24`, gegenstellen: g };
+}
+
 // Soll-Zustand eines VLANs für router-api (POST /vlans, Art vxlan)
 function routerApiEingabe(vxlan, netz) {
   return {
     vlan: Number(netz.vlan), art: 'vxlan', vxlan_id: Number(vxlan.id),
-    vni: Number(vxlan.vni), port: Number(vxlan.port), quelle: String(vxlan.quelle).split('/')[0],
-    gegenstellen: (vxlan.gegenstellen || []).map(g => (typeof g === 'object' ? String(g.adresse).split('/')[0] : String(g))),
+    vni: Number(vxlan.vni), port: Number(vxlan.port), quelle: ohneMaske(vxlan.quelle),
+    ...unterlageEingabe(vxlan),
     mtu: Number(vxlan.mtu), lernen: !!vxlan.lernen, innen: netz.innen,
     ...(OFFENE_FRAGEN.flutGrenzePps ? { flut_pps: OFFENE_FRAGEN.flutGrenzePps } : {}),
   };
@@ -235,8 +462,8 @@ function routerApiEingabe(vxlan, netz) {
 function routerosEingabe(vxlan, netze, router) {
   return {
     vxlan_id: Number(vxlan.id), vni: Number(vxlan.vni), port: Number(vxlan.port),
-    quelle: String(vxlan.quelle).split('/')[0], mtu: Number(vxlan.mtu), lernen: !!vxlan.lernen,
-    gegenstellen: (vxlan.gegenstellen || []).map(g => (typeof g === 'object' ? String(g.adresse).split('/')[0] : String(g))),
+    quelle: ohneMaske(vxlan.quelle), mtu: Number(vxlan.mtu), lernen: !!vxlan.lernen,
+    ...unterlageEingabe(vxlan),
     netze: netze.map(n => ({ vlan: n.vlan, innen: n.innen })),
     client_vlan: Number(router.client_vlan_id),
     ...(OFFENE_FRAGEN.flutGrenzePps ? { flut_pps: OFFENE_FRAGEN.flutGrenzePps } : {}),
@@ -244,8 +471,11 @@ function routerosEingabe(vxlan, netze, router) {
 }
 
 module.exports = {
-  VORGABEN, OFFENE_FRAGEN, GRENZEN, VxlanFehler,
-  innenPruefen, innenText, gegenstellenPruefen, quellePruefen, quellenOptionen, gegenstellenVorschlaege,
-  vxlanPruefen, vniKonflikt, routerAdressen, zuordnungPruefen, aktiveNetze, brueckenVids, routerApiEingabe, routerosEingabe,
+  VORGABEN, OFFENE_FRAGEN, GRENZEN, UNTERLAGEN, TUNNEL_PORT, WG_MTU, TRANSFER_PRAEFIX, VxlanFehler,
+  vorgabenFuer, unterlagePruefen, schluesselPruefen, SCHLUESSEL_RE,
+  innenPruefen, innenText, gegenstellenPruefen, quellePruefen, quelleTechnikPruefen, quellenOptionen, gegenstellenVorschlaege, beteiligteWohnungen,
+  vxlanPruefen, vniKonflikt, portKonflikt, naechsterFreierPort, ueberzaehligeVlans, transfernetzVergeben, transferRouter, transferZuteilen,
+  blockVonAdresse, zustimmungenBestimmen, naechsteFreieVni,
+  routerAdressen, zuordnungPruefen, aktiveNetze, brueckenVids, freigegebeneGegenstellen, routerApiEingabe, routerosEingabe,
   ip4, imHausnetz,
 };
