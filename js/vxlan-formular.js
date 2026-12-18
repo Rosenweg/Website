@@ -45,6 +45,7 @@
     const g = (z.gegenstellen || []).map(e => `<li>VXLAN «${esc(e.vxlan_name || 'VXLAN')}» (VNI ${esc(e.vni)}) von ${esc(e.besitzer_bezeichnung || '—')}:
         Gegenstelle <span class="font-mono">${esc(e.adresse)}</span>${e.bezeichnung ? ' (' + esc(e.bezeichnung) + ')' : ''} im Block von ${esc(e.fuer)}
         <span class="${(FREIGABE[e.freigabe] || [])[1] || ''}">${esc((FREIGABE[e.freigabe] || [e.freigabe])[0])}</span>
+        ${e.durch_technik && e.freigabe === 'frei' ? `<span class="text-amber-700">(von der Technik für die Wohnung freigegeben${e.vermerk && e.vermerk.am ? ' am ' + esc(new Date(e.vermerk.am).toLocaleString('de-CH')) : ''})</span>` : ''}
         ${e.freigabe !== 'frei' ? `<button onclick="RosenwegVxlan.gegenstelleEntscheid(${Number(e.vxlan_id)}, '${esc(e.adresse)}', 'ja')" class="text-green-700 hover:underline">zustimmen</button>` : ''}
         ${e.freigabe === 'wartet' ? `<button onclick="RosenwegVxlan.gegenstelleEntscheid(${Number(e.vxlan_id)}, '${esc(e.adresse)}', 'nein')" class="text-red-600 hover:underline">ablehnen</button>` : ''}
         ${e.freigabe === 'frei' ? `<button onclick="RosenwegVxlan.gegenstelleEntscheid(${Number(e.vxlan_id)}, '${esc(e.adresse)}', 'nein')" class="text-red-600 hover:underline">Zustimmung zurückziehen</button>` : ''}

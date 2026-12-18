@@ -173,12 +173,23 @@ Die Kern-API richtet den Eintrag sofort auf dem Router ein. Für Bewohner bleibt
   VXLAN und WireGuard lauschen auf allen Adressen des Routers (Linux: ein Socket je
   Port, er unterscheidet nur die VNI). Ein Filter auf `quelle` liesse Rahmen an die
   Hauptadresse, eine `.n0` oder die Transferadresse durch. Darum:
-  - CT: `udp dport <port> @vni ip saddr { <gegenstellen> } accept`, sonst
-    `udp dport <port> drop`, beides ohne Zieladresse. Bei `wireguard` zusätzlich
+  - CT: `iifname "eth0" udp dport <port> @vni ip saddr { <gegenstellen> } accept`
+    (nur aus der Unterlage), sonst `udp dport <port> drop` auf jeder Schnittstelle,
+    beides ohne Zieladresse. Der Socket nimmt auch aus den Usernetzen (`eth0.<vlan>`)
+    an, darum verwirft der Drop überall. Bei `wireguard` zusätzlich
     `udp dport 4789 drop` für alles, was nicht aus `wg-vx<vni>` kommt.
   - RouterOS sieht die VNI nicht: Der Port ist dort je Router eindeutig, auch bei
     `klar` und auf verschiedenen Quellen. Ein klares VXLAN auf 4789 und WireGuard auf
-    demselben Router schliessen sich aus (VXLAN im Tunnel läuft auf 4789).
+    demselben Router schliessen sich aus (VXLAN im Tunnel läuft auf 4789). Annehmen
+    nur mit `in-interface` = Hausnetz-Schnittstelle.
+  - **Höchstens ein VXLAN mit WireGuard je RouterOS-Router**, bis die Hardware geprüft
+    ist: Alle VXLANs im Tunnel liefen auf 4789, und RouterOS filtert keine VNI. Ein Peer
+    des einen VXLANs könnte über seinen Tunnel in ein anderes senden.
+  - **Gesperrte Ports:** UDP-Ports, auf denen ein Router selbst Dienste anbietet, sind
+    nie VXLAN- oder WireGuard-Port, sonst verwürfe der Drop den Dienst: 53 (DNS),
+    67/68 (DHCP), 69, 123 (NTP), 161/162, 500/4500, 514, 546/547 (DHCPv6), 1701, 1900,
+    5353, 5678 und 20561 (RouterOS). Es ist eine gezielte Liste, kein pauschales
+    «unter 1024». TCP-Dienste wie SSH oder `router-api` trifft der UDP-Filter nicht.
   - Die Regeln stehen, bevor das VXLAN hochfährt.
 - Bei `unterlage = klar` prüft die Freigabe nur die Absenderadresse. Wer im Hausnetz
   hängt, kann sie fälschen und Rahmen ins VXLAN einspielen. Darum ist `wireguard` die
@@ -223,6 +234,14 @@ die nicht beantragt hat (Entscheid Stefan 18.12.).
   ihr bewilligt (widerrufbar; tritt sie aus, warten sie wieder). Gegenstellen im Block
   der neuen Besitzerin brauchen keine fremde Zustimmung mehr. Bekommt eine Gegenstelle
   mit fremder Zustimmung einen neuen Schlüssel, wartet sie wieder.
+- Wird eine Wohnung gelöscht, warten Gegenstellen in ihrem Block auf die Technik. Die
+  Gegenstellen, denen sie zugestimmt hat, fallen weg. Die betroffenen VXLANs werden
+  sofort abgeglichen. Ändert sich ein Hausblock, bestimmt die Kern-API die
+  Zuständigkeit aller Gegenstellen neu. Liegt die Quelle nicht mehr im Block der
+  Besitzerin, bekommt diese einen Vermerk.
+- Freigaben der Technik für eine Wohnung sieht diese auch dann unter «Zustimmungen»,
+  wenn sie am VXLAN nicht beteiligt ist, und kann sie dort zurückziehen.
+- Je VXLAN und Wohnung sind höchstens 5 Änderungsanträge offen.
 - Vorschläge und Formulare zeigen Reservierungen einer Wohnung erst, wenn sie
   angenommen hat.
 
@@ -299,7 +318,7 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
 /ip firewall filter add chain=input protocol=udp dst-port=<port> action=drop comment="rosenweg: vx-<vni>"
 # wireguard zusätzlich: in-interface=wg-vx<vni> dst-address=<transfer .1> dst-port=4789 accept,
 #   dst-port=4789 drop, in-interface=wg-vx<vni> drop; welche Quelle ein VXLAN braucht,
-#   steht in der Adressliste vx-quellen
+#   steht in der Adressliste vx-<vni>-quelle
 ```
 
 - Vor dem Bau auf der CRS309 prüfen:

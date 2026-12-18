@@ -97,7 +97,7 @@ test('Punkt 4: Löschen oder neuer Hausblock einer Wohnung löst den Abgleich ih
   const del = route('delete', '/api/wohnungen/:stweg/:id');
   assert.ok(del.indexOf('vxlanVonWohnung(') < del.indexOf('DELETE FROM wohnungen'), 'betroffene VXLANs vor dem Löschen sammeln');
   assert.ok(del.indexOf('vxlanAbgleichNachWohnung(vxlans') > del.indexOf('DELETE FROM wohnungen'));
-  assert.match(route('put', '/api/wohnungen/:stweg/:id'), /vxlanVonWohnung\(result\.rows\[0\]\.id\)\.then\(ids => vxlanAbgleichNachWohnung/);
+  assert.match(route('put', '/api/wohnungen/:stweg/:id'), /\.then\(\(\[a, b\]\) => vxlanAbgleichNachWohnung/);
   const v = funktion('vxlanVonWohnung');
   for (const t of ['besitzer_wohnung_id = $1', 'isp_vxlan_wohnungen WHERE wohnung_id = $1', 'zustimmung_wohnung_id = $1', 'isp_vlan_requests WHERE wohnung_id = $1']) assert.ok(v.includes(t), t);
 });
@@ -166,7 +166,7 @@ test('Einladung: Bewohner nur per Bezeichnung, knappe Antwort', () => {
 });
 
 test('Router-CT: Abgleich nimmt überzählige VLANs (laut /health) heraus', () => {
-  const a = funktion('vxlanAbgleichen');
+  const a = funktion('vxlanAbgleichenGesperrt');
   assert.match(a, /routerApiCall\(router\.lxc_id, 'GET', '\/health'\)/);
   assert.match(a, /usernetzVxlan\.ueberzaehligeVlans\(weg, soll, zurueck\)/);
   assert.match(a, /routerVlanEntfernen\(router, vlan, ergebnis\)/);
@@ -198,4 +198,46 @@ test('Formular: geroutete Netze mit Hinweis, Unterlage, Schlüssel je Gegenstell
   assert.match(formular, /\$\{geroutet\(n\) \? `<div class="text-\[11px\] text-amber-700">\$\{GEROUTET_HINWEIS\}<\/div>` : ''\}/);
   assert.match(formular, /id="vx-unterlage"/);
   assert.match(formular, /data-g-schluessel/);
+});
+
+test('N3: Abgleich je VXLAN serialisiert, Stand erst unter der Sperre gelesen', () => {
+  assert.match(server, /function vxlanAbgleichen\(vxlanId, opt = \{\}\) \{\n\s+return usernetzVxlan\.serialisiert\(pool, Number\(vxlanId\), db => vxlanAbgleichenGesperrt\(Number\(vxlanId\), opt, db\)\);/);
+  const g = funktion('vxlanAbgleichenGesperrt');
+  assert.match(g, /const x = await vxlanLaden\(vxlanId, db\)/);
+  assert.match(g, /await vxlanNetze\(vxlanId, db\)/);
+  // auch der Hintergrund-Abgleich nach dem Löschen einer Wohnung läuft über vxlanAbgleichen
+  assert.match(server, /function vxlanAbgleichNachWohnung\(ids, grund\) \{\n\s+for \(const id of ids \|\| \[\]\) \{\n\s+vxlanAbgleichen\(id\)/);
+});
+
+test('N4: Zustimmungen nennen Freigaben der Technik (mit Vermerk); die Wohnung kann zurückziehen', () => {
+  assert.match(server, /ADD COLUMN IF NOT EXISTS durch_technik BOOLEAN NOT NULL DEFAULT false/);
+  const z = route('get', '/api/isp/vxlans/zustimmungen');
+  assert.match(z, /g\.durch_technik,/);
+  assert.match(z, /FROM isp_vxlan_vermerke m/);
+  assert.match(route('post', '/api/isp/vxlans/:id/gegenstellen/entscheid'), /durch_technik = \$5/);
+  assert.match(formular, /von der Technik für die Wohnung freigegeben/);
+  assert.match(formular, /e\.freigabe === 'frei' \? `<button onclick="RosenwegVxlan\.gegenstelleEntscheid\([^`]*'nein'\)[^`]*Zustimmung zurückziehen/);
+});
+
+test('Rest 2: gelöschte Wohnung - Gegenstellen in ihrem Block warten, in derselben Transaktion', () => {
+  const del = route('delete', '/api/wohnungen/:stweg/:id');
+  assert.ok(del.indexOf('vxlanWohnungWeg(client') > 0 && del.indexOf('vxlanWohnungWeg(client') < del.indexOf('DELETE FROM wohnungen'));
+  assert.match(del, /await client\.query\('BEGIN'\)/);
+  assert.match(funktion('vxlanWohnungWeg'), /usernetzVxlan\.wohnungWegGegenstellen\(g, w\.haus, w\.einheit_nr\)/);
+});
+
+test('Hausblock geändert: Zustimmungen wirklich neu bewerten, Quelle prüfen', () => {
+  assert.match(route('put', '/api/wohnungen/:stweg/:id'), /Promise\.all\(\[vxlanVonWohnung\(wid\), vxlanNeuBewerten\(\)\]\)/);
+  const n = funktion('vxlanNeuBewerten');
+  assert.match(n, /usernetzVxlan\.zustimmungenNeuBewerten\(/);
+  assert.match(n, /vxlanSperren\(id,/);
+  assert.match(n, /liegt nicht mehr im Hausblock/);
+});
+
+test('Leck: Netz-Antrag löschen gibt Router-Meldungen nur der Technik', () => {
+  assert.match(route('delete', '/api/isp/vlan-requests/:id'), /vxlan: usernetzVxlan\.abgleichSicht\(vxlanAbbau, ispIsAdmin\(req\)\)/);
+});
+
+test('Offene Änderungsanträge je VXLAN und Wohnung begrenzt', () => {
+  assert.match(route('put', '/api/isp/vxlans/:id'), /offen >= usernetzVxlan\.AENDERUNGEN_MAX\) return res\.status\(409\)/);
 });
