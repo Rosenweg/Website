@@ -52,6 +52,13 @@ Das Usernetz-VLAN, die Portfreigaben und das WLAN-Passwort laufen wie bei
 `art = vlan`. Neu ist nur die Brücke auf dem Router. Änderungen an VXLAN-Feldern
 richtet die Kern-API sofort auf dem Router ein, wie heute den VRF-Wechsel.
 
+## ISP-Admin
+
+Im ISP-Admin (`isp-admin`) legt die Technik VXLAN-Netze als **direkte Einträge** an
+und ändert sie dort, ohne Antrag und ohne Freigabeschritt. Es gelten dieselben Felder.
+Die Kern-API richtet den Eintrag sofort auf dem Router ein. Für Bewohner bleibt der Weg
+über den Netz-Antrag in «Mein Zugang».
+
 ## Gegenstellen
 
 - Die Wohnung trägt sie frei ein, auch ausserhalb ihres Hausblocks.
