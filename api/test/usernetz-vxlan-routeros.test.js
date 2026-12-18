@@ -29,11 +29,15 @@ function attrappe({ arp = [], extra = {} } = {}) {
   const log = [];
   async function anfrage(methode, pfad, body) {
     log.push({ methode, pfad, body });
+    // ?.proplist=a,b: nur diese Felder (wie RouterOS)
+    const [ohneQ, q] = pfad.split('?');
+    const proplist = q && /^\.proplist=/.test(q) ? q.slice(10).split(',') : null;
+    pfad = ohneQ;
     const basis = Object.keys(z).sort((a, b) => b.length - a.length).find(k => pfad === k || pfad.startsWith(k + '/'));
     if (!basis) throw new Error(`no such command ${pfad}`);
     const liste = z[basis];
     const idTeil = pfad.length > basis.length ? decodeURIComponent(pfad.slice(basis.length + 1)) : null;
-    if (methode === 'GET') return liste.map(e => ({ ...e }));
+    if (methode === 'GET') return liste.map(e => proplist ? Object.fromEntries(Object.entries(e).filter(([k]) => proplist.includes(k))) : { ...e });
     if (methode === 'PUT') {
       const { 'place-before': vor, ...rest } = body;
       const e = { '.id': `*${nr++}`, ...Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, String(v)])) };
@@ -110,10 +114,12 @@ test('einrichten: VXLAN, vteps, Brücke im eigenen VRF, Ports, Filter, Quelle', 
   // keine BPDUs, keine Flut-Grenze ohne Entscheid
   assert.deepEqual(a.z['/interface/bridge/filter'].map(e => [e['in-bridge'], e['dst-mac-address'], e.action]), [['br-vx900', '01:80:C2:00:00:00/FF:FF:FF:FF:FF:FF', 'drop']]);
   // Firewall: Adressliste = Freigabe, accept vor drop
-  assert.deepEqual(a.z['/ip/firewall/address-list'].map(e => [e.list, e.address]), JURO.gegenstellen.map(g => ['vx-900-gegenstellen', g]));
+  assert.deepEqual(a.z['/ip/firewall/address-list'].map(e => [e.list, e.address]),
+    [...JURO.gegenstellen.map(g => ['vx-900-gegenstellen', g]), ['vx-quellen', '100.64.99.90']]);
+  // B1: ohne dst-address (VXLAN lauscht auf allen Adressen des Routers)
   const f = a.z['/ip/firewall/filter'].filter(e => e.comment === 'rosenweg: vx-900');
-  assert.deepEqual(f.map(e => [e.action, e['dst-address'], e['dst-port'], e.protocol, e['src-address-list'] || '']),
-    [['accept', '100.64.99.90', '4789', 'udp', 'vx-900-gegenstellen'], ['drop', '100.64.99.90', '4789', 'udp', '']]);
+  assert.deepEqual(f.map(e => [e.action, e['dst-address'] || '', e['dst-port'], e.protocol, e['src-address-list'] || '']),
+    [['accept', '', '4789', 'udp', 'vx-900-gegenstellen'], ['drop', '', '4789', 'udp', '']]);
   // kein Gateway, kein DHCP, kein NAT
   for (const p of ['/ip/pool', '/ip/dhcp-server', '/ip/firewall/nat', '/ip/firewall/mangle']) assert.equal(a.z[p].length, 0, p);
 });
@@ -136,7 +142,7 @@ test('Änderungen: Gegenstellen, Lage innen, ungetaggt, Netz heraus', async () =
   assert.equal(a.z['/interface/vxlan'][0].mtu, '1500');
   assert.equal(a.z['/interface/vxlan'][0].learning, 'yes');
   assert.deepEqual(a.z['/interface/vxlan/vteps'].map(e => e['remote-ip']).sort(), ['100.64.99.92', '100.64.99.94']);
-  assert.deepEqual(a.z['/ip/firewall/address-list'].map(e => e.address).sort(), ['100.64.99.92', '100.64.99.94']);
+  assert.deepEqual(a.z['/ip/firewall/address-list'].filter(e => e.list === 'vx-900-gegenstellen').map(e => e.address).sort(), ['100.64.99.92', '100.64.99.94']);
   // 905 ist heraus: Port, Brücken-VLAN, VLAN-Interface weg
   assert.equal(mit(a.z, 'rosenweg: un-905')['/interface/vlan'], undefined);
   assert.ok(!a.z['/interface/bridge/port'].some(e => e.interface === 'un-905'));
@@ -234,12 +240,31 @@ test('Quellenwechsel: alte Quelle weg, oder an ein anderes VXLAN weitergegeben',
   await u.einrichten({ ...JURO, quelle: '100.64.99.95' });
   assert.deepEqual(a.z['/ip/address'].filter(e => e.comment === 'rosenweg: vx-900').map(e => e.address), ['100.64.99.95/24']);
   assert.ok(!a.z['/ip/address'].some(e => e.address === '100.64.99.90/24'), 'alte Quelle abgebaut');
-  assert.ok(a.z['/ip/firewall/filter'].every(e => e.comment !== 'rosenweg: vx-900' || e['dst-address'] === '100.64.99.95'));
+  assert.deepEqual(a.z['/ip/firewall/address-list'].filter(e => e.list === 'vx-quellen').map(e => e.address), ['100.64.99.95']);
   // braucht ein anderes VXLAN die alte Quelle noch, bleibt sie (mit dessen Kommentar)
   await u.einrichten({ ...JURO, vxlan_id: 6, vni: 901, port: 4790, quelle: '100.64.99.96', gegenstellen: ['100.64.99.94'], netze: [{ vlan: 906, innen: 10 }] });
   await u.einrichten({ ...JURO, quelle: '100.64.99.96' });
   await u.einrichten({ ...JURO, quelle: '100.64.99.97' });
   assert.deepEqual(a.z['/ip/address'].filter(e => e.address === '100.64.99.96/24').map(e => e.comment), ['rosenweg: vx-901']);
+});
+
+test('B1: Port je Router eindeutig, auch bei klar und auf anderer Quelle; 4789 neben WireGuard nur im Tunnel', async () => {
+  const a = attrappe();
+  const u = erstelleVxlanRouteros(a);
+  await u.einrichten(JURO);
+  const ANDERS = { ...JURO, vxlan_id: 6, vni: 901, quelle: '100.64.99.96', gegenstellen: ['100.64.99.94'], netze: [{ vlan: 906, innen: 10 }] };
+  await assert.rejects(u.einrichten(ANDERS), /Port 4789 ist auf diesem Router belegt/);
+  // WireGuard-VXLAN braucht 4789 im Tunnel: neben einem klaren VXLAN auf 4789 nicht
+  await assert.rejects(u.einrichten({ ...JURO_WG, vxlan_id: 6, vni: 901, netze: [{ vlan: 906, innen: 10 }] }), /belegt/);
+  await u.einrichten({ ...ANDERS, port: 4790 });
+  const b = attrappe();
+  const v = erstelleVxlanRouteros(b);
+  await v.einrichten(JURO_WG);
+  await assert.rejects(v.einrichten({ ...ANDERS }), /Port 4789/);
+  await assert.rejects(v.einrichten({ ...JURO_WG, vxlan_id: 6, vni: 901, quelle: '100.64.99.96', netze: [{ vlan: 906, innen: 10 }] }), /Port 51820/);
+  // zwei WireGuard-VXLANs teilen sich 4789 im Tunnel
+  await v.einrichten({ ...JURO_WG, vxlan_id: 6, vni: 901, port: 51821, transfer: '100.127.4.1/24',
+    gegenstellen: [{ adresse: '100.64.99.94', schluessel: S1, transfer: '100.127.4.2' }], netze: [{ vlan: 906, innen: 10 }] });
 });
 
 test('Filter: vor einer allgemeinen Regel in input (Drop-Regel der CRS309)', async () => {
@@ -267,7 +292,10 @@ test('WireGuard: Schnittstelle, Peers, Transferadresse, VXLAN im Tunnel; nur der
   assert.deepEqual([vx['local-address'], vx.port], ['100.127.3.1', '4789']);
   assert.deepEqual(a.z['/interface/vxlan/vteps'].map(e => e['remote-ip']), ['100.127.3.2', '100.127.3.3']);
   const f = a.z['/ip/firewall/filter'].filter(e => e.comment === 'rosenweg: vx-900').map(e => [e.action, e['in-interface'] || '', e['dst-address'] || '', e['dst-port'] || '']);
-  assert.deepEqual(f, [['accept', '', '100.64.99.90', '51820'], ['accept', 'wg-vx900', '100.127.3.1', '4789'], ['drop', '', '', '51820'], ['drop', 'wg-vx900', '', '']]);
+  // B2: Accept ohne dst-address (Antwort von einer anderen Adresse, Roaming); B1: 4789 nur aus dem Tunnel
+  assert.deepEqual(f, [['accept', '', '', '51820'], ['accept', 'wg-vx900', '100.127.3.1', '4789'], ['drop', '', '', '51820'], ['drop', '', '', '4789'], ['drop', 'wg-vx900', '', '']]);
+  assert.ok(!a.log.some(x => x.methode === 'GET' && x.pfad === '/interface/wireguard'), 'WireGuard nur mit .proplist lesen');
+  assert.ok(a.log.filter(x => x.pfad.startsWith('/interface/wireguard?')).every(x => !x.pfad.includes('private-key')));
   // idempotent
   assert.deepEqual((await u.einrichten(JURO_WG)).schritte, []);
   // Peer weg, zurück auf klar: WireGuard-Teile weg
