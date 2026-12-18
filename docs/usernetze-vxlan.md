@@ -1,0 +1,153 @@
+# Usernetze mit VXLAN (Entwurf)
+
+Entwurf 18.12.2026. Entscheid Stefan: Neben dem heutigen Usernetz (ein GBT-VLAN,
+geroutet vom Usernetz-Router) kann eine Wohnung im ISP-Portal ein Usernetz der Art
+**VXLAN** beantragen. Das Netz ist wie heute an Ports und per WLAN-Passwort (PPSK)
+im Rosenweg verfügbar. Der Usernetz-Router legt im VRF der Einheit eine Brücke
+zwischen diesem VLAN und einem VXLAN an, dessen Gegenstellen die Wohnung selbst angibt.
+
+**Fest ist nur die Brücke VXLAN ↔ Rosenweg-VLAN** (Entscheid Stefan 18.12.).
+Alles andere am VXLAN bestimmt die Wohnung: VNI, Port, Quelladresse,
+Gegenstellen, MTU und Lernen. Auch Adressen, Routing und Sicherheit im Netz
+gehören ihr. Der Router macht in diesem Netz kein Gateway, kein DHCP und kein NAT.
+Das gilt für **alle Usernetz-Router**: die LXC-Router mit `router-api`
+(CT 500–518) und die CRS309 `r9-wohnungen` (RouterOS).
+
+Noch nichts davon ist gebaut.
+
+## Anlass
+
+Juro (Wohnungen 56 und 57) hat zwei Shelly Pro 1PM in der UV, die die Leitungen
+in die Keller R92OG und R9EG messen. Früher lagen sie per Kabel in den Juro-VLANs
+913 und 914, die damals durch das GBT liefen. Diese VLANs sind aus dem GBT
+entfernt. Seither sind die Shellys offline. Juro betreibt schon einen VXLAN-Tunnel
+(VNI 900) zwischen MTRR9Core1 (`100.64.99.92`), pve4 (`100.64.99.31`) und dem
+Keller-AP (`100.64.99.93`). Statt die Juro-VLANs wieder ins GBT zu holen, soll ein
+Usernetz die Shellys per VXLAN zu Juro bringen. Das GBT sieht dabei nur das
+Usernetz-VLAN.
+
+## Bild
+
+```
+Port/WLAN im Rosenweg ── GBT-VLAN des Usernetzes ── Brücke auf dem Usernetz-Router ══ VXLAN ══ Gegenstellen
+                         (vlan-only in UniFi)        (im VRF der Einheit, ohne IP)          (vom Bewohner angegeben)
+```
+
+## Antrag
+
+Neue Felder im Netz-Antrag, neben dem heutigen `kind subnet`:
+
+| Feld | Vorgabe | Bemerkung |
+|---|---|---|
+| `art` | `vlan` (heute) \| `vxlan` | |
+| `vni` | frei, 1–16777215 | Die Kern-API prüft nur, dass die VNI auf diesem Router mit dieser Quelladresse nicht schon vergeben ist. |
+| `port` | 4789 | UDP-Zielport |
+| `quelle` | `.n0` der Einheit | jede Adresse aus dem eigenen Hausblock (`100.64.<VLAN>.<n·10>`–`.<n·10+9>`), die nicht anderweitig belegt ist |
+| `gegenstellen` | Liste von IPv4-Adressen | frei; siehe «Gegenstellen» |
+| `mtu` | 1500 | MTU von VXLAN und Brücke |
+| `lernen` | aus | aus: nur Flut-Einträge je Gegenstelle (Kopf-Replikation); an: MAC-Lernen aus der Unterlage |
+| WLAN-Passwort | wie heute | PPSK im WLAN «Rosenweg», zeigt auf das Usernetz-VLAN (`api/lib/wlan-ppsk.js`) |
+
+Das Usernetz-VLAN, die Portfreigaben und das WLAN-Passwort laufen wie bei
+`art = vlan`. Neu ist nur die Brücke auf dem Router. Änderungen an VXLAN-Feldern
+richtet die Kern-API sofort auf dem Router ein, wie heute den VRF-Wechsel.
+
+## Gegenstellen
+
+- Die Wohnung trägt sie frei ein, auch ausserhalb ihres Hausblocks.
+- Die Liste ist zugleich die Freigabe: Die Firewall des Routers lässt auf
+  `quelle`/`port` nur UDP von den eingetragenen Gegenstellen zu. Alles andere
+  verwirft sie. Wer nicht in der Liste steht, kommt nicht ins Netz.
+- Der Router selbst ist keine Gegenstelle.
+- Unterlage ist das Hausnetz (Tabelle `main`). Nur die Brücke liegt im VRF der Einheit.
+- Ohne `lernen` geht Flut-Verkehr (Broadcast, unbekannte Ziele) als Kopie an jede
+  Gegenstelle. Eine Multicast-Unterlage gibt es nicht.
+
+## Router
+
+### LXC (`router-api`)
+
+Je Usernetz der Art `vxlan`:
+
+```
+ip link add vx<vlan> type vxlan id <vni> local <quelle> dstport <port> [nolearning] mtu <mtu>
+bridge fdb append 00:00:00:00:00:00 dev vx<vlan> dst <gegenstelle>   # je Gegenstelle
+ip link add br-un<vlan> type bridge
+ip link set eth0.<vlan> master br-un<vlan>
+ip link set vx<vlan> master br-un<vlan>
+ip link set br-un<vlan> master vrf-e<n>      # keine Adresse, kein dnsmasq, kein NAT
+# quelle ≠ .n0: als Zusatzadresse auf eth0 (noprefixroute), wie die .n0
+# nft: udp dport <port> ip daddr <quelle> ip saddr { <gegenstellen> } accept, sonst drop
+```
+
+- Muster wie die Rolle `pve-vxlan` bei Juro: VXLAN ohne `remote`, Flut-Einträge
+  je Gegenstelle, fremde Flut-Einträge räumt der Abgleich weg.
+- Der Zustand kommt in `/etc/rosenweg-router-api/vlans/<vlan>.json`
+  (`art`, `vni`, `port`, `quelle`, `gegenstellen`, `mtu`, `lernen`). Beim Start stellt `router-api`
+  den Zustand wieder her. `DELETE /vlans/<vlan>` räumt `vx<vlan>` und
+  `br-un<vlan>` mit ab.
+- Neue Endpunkte sind nicht nötig, `POST /vlans` bekommt die zusätzlichen Felder.
+- Beim Ausrollen prüfen:
+  - Das Modul `vxlan` ist auf allen PVE-Hosts geladen.
+  - Der PVE-Filter auf `net0` lässt UDP 4789 zu.
+
+### RouterOS (CRS309 `r9-wohnungen`)
+
+```
+/interface vxlan add name=vx-<vlan> vni=<vni> port=<port> local-address=<quelle> mtu=<mtu> learning=<lernen> comment="rosenweg: un-<vlan>"
+/interface vxlan vteps add interface=vx-<vlan> remote-ip=<gegenstelle> comment="rosenweg: un-<vlan>"
+/interface bridge add name=br-un<vlan> comment="rosenweg: un-<vlan>"
+/interface bridge port add bridge=br-un<vlan> interface=un-<vlan> comment="rosenweg: un-<vlan>"
+/interface bridge port add bridge=br-un<vlan> interface=vx-<vlan> comment="rosenweg: un-<vlan>"
+# br-un<vlan> ins VRF der Einheit, ohne Adresse, Pool und DHCP
+/ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> src-address-list=un-<vlan>-gegenstellen action=accept comment="rosenweg: un-<vlan>"
+/ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> action=drop comment="rosenweg: un-<vlan>"
+```
+
+- Vor dem Bau auf der CRS309 prüfen:
+  - Lässt sich eine VXLAN-Brücke einem VRF zuordnen, während `local-address` in `main` liegt?
+  - Wie viel Durchsatz bleibt? VXLAN und Software-Brücke laufen über die CPU, nicht über den Switch-Chip.
+- Kommentar wie bei den Usernetzen: `rosenweg: un-<vlan>`. So findet die Kern-API die Einträge wieder (`api/lib/usernetz-routeros.js`).
+
+## MTU
+
+Vorgabe ist innen 1500 Byte. Die Unterlage (Hausnetz) hat ebenfalls 1500, darum
+fragmentieren die Endpunkte das äussere UDP-Paket. Wer das nicht will, setzt `mtu`
+tiefer (1450) und sorgt im eigenen Netz für passende MTU bzw. MSS. So läuft es auch bei Juro
+(VNI 900). Über Kabel geht das gut. Über WLAN- und Mesh-Strecken gehen
+Fragmente verloren (Messung Keller-AP, 18.12.2026). Gegenstellen sollten darum per
+Kabel am Hausnetz hängen.
+
+## Schleifen
+
+- Eine Gegenstelle darf das Netz nie zurück auf ein GBT-VLAN legen, das ohnehin
+  schon beim Router ankommt. Sonst entsteht eine Schleife durch das GBT
+  (so wie früher mit VLAN 9 bei Juro).
+- Prüfen kann die Kern-API das nicht. Der Antrag zeigt den Hinweis, und der
+  Bewohner bestätigt ihn.
+- Auf dem Router:
+  - `br-un<vlan>` ohne STP-Weiterleitung von BPDUs ins GBT;
+  - eine Begrenzung für Broadcast und Multicast auf `vx<vlan>`, Wert noch offen.
+
+## Erster Anwendungsfall: Juro-Shellys
+
+| | ShellyR92OGK | ShellyR9EGK |
+|---|---|---|
+| MAC (Ethernet) | `30:c6:f7:81:ce:e7` | `30:c6:f7:89:ec:a3` |
+| Port | USW-Pro-24 R9 Heizungsraum, Port 19 | Port 20 |
+| Netz | Usernetz Wohnung 57, `art vxlan` | zweites Usernetz, `art vxlan` |
+| VNI | von Juro gewählt | von Juro gewählt |
+| Gegenstellen | `.92` MTRR9Core1, `.31` pve4, `.93` Keller-AP | dieselben |
+| Bei Juro | VNI an VLAN 913 | VNI an VLAN 914 |
+
+Bei Juro hängt die Gegenstelle die VNI in ihre Brücke an das jeweilige VLAN.
+Das ist Juro-seitig und gehört ins Juro-Repo.
+
+## Offene Fragen
+
+1. Gegenstellen ausserhalb des Hausnetzes, also über die UDM ins Internet: erlauben?
+   Die Unterlage wäre dann nicht mehr nur das GBT, und die Antworten kämen von
+   aussen. Vorschlag: zuerst nur Hausnetze, später Internet als eigene Option.
+2. Grenzwert für Broadcast und Multicast auf `vx<vlan>`: gar keiner, damit die Wohnung frei bleibt, oder ein grosszügiger Schutz für den Router?
+3. Altbestand ohne Einheit (kein VRF): VXLAN nur mit Einheit?
+4. CRS309: Software-Brücke und Durchsatz, siehe oben.

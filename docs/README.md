@@ -14,6 +14,7 @@ Obsidian Vault mit der technischen Dokumentation der Rosenweg-Kooperation.
 - [Routing](routing.md) — Hostnamen, Pfade, Edge-Routen
 - [SSH-Zugang](ssh-zugang.md) — Schlüssel aus dem Profil, Konten, sudo
 - [UniFi](unifi.md) — UDM-Pro, Switches, APs, VLANs, Protect, Access
+- [Usernetze mit VXLAN](usernetze-vxlan.md) — Entwurf: Usernetz als Brücke VXLAN ↔ Rosenweg-VLAN, auf allen Usernetz-Routern
 - [Netzwerk](netzwerk.md) — IPs, DNS, Firewall, Ports
 - [Active Directory](active-directory.md) — Samba DC, Fileserver, Domain Join, Passwort-Sync
 - [Cloudflare](cloudflare.md) — Zone, API-Token und wo er gebraucht wird (Tunnel/Email Routing veraltet)
