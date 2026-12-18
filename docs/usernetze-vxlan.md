@@ -83,6 +83,23 @@ RouterOS: `/interface bridge` mit `vlan-filtering=yes`, `bridge port`
 `un-<vlan>` mit `pvid=<innen>`, `/interface bridge vlan` mit `tagged=vx-<vni>`
 bzw. `untagged=vx-<vni>`.
 
+## Formular
+
+Keine freie Eingabe von VLAN-Nummern (Stefan 18.12.).
+
+- **Netze:** Tabelle aller Netze der Wohnung (Name, Rosenweg-VLAN, Port/WLAN).
+  - Je Zeile ein Häkchen «im VXLAN».
+  - Netze, die schon an einem anderen VXLAN hängen, sind ausgegraut, mit Hinweis wo.
+- **Lage innen:** je Zeile ein Auswahlknopf «ungetaggt» (nur einmal wählbar) oder
+  das Zahlenfeld «Tag innen», vorbelegt mit der Rosenweg-ID. Doppelte IDs markiert das
+  Formular sofort.
+- **Gegenstellen:** Liste mit Vorschlägen aus den belegten Adressen des eigenen
+  Hausblocks (Reservierungen mit Namen). Freie Eingabe ist zusätzlich möglich, weil
+  Gegenstellen beliebig sein dürfen.
+- **Quelle:** Dropdown mit den freien Adressen des eigenen Hausblocks, vorbelegt
+  mit `.n0`.
+- **VNI, Port, MTU, Lernen:** Felder mit Vorgabe, eingeklappt unter «Erweitert».
+
 ## ISP-Admin
 
 Im ISP-Admin (`isp-admin`) legt die Technik VXLAN-Netze als **direkte Einträge** an
