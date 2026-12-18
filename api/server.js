@@ -27754,11 +27754,26 @@ async function vxlanPlanen({ x = null, b, besitz, besitzerWohnungId, router, req
 // Teilnehmerin. Gegenstellen in ihrem Block gelten danach als von ihr bewilligt
 // (widerrufbar; tritt sie aus, warten sie wieder). gegenstellen: Stand nach der Aenderung.
 async function vxlanTechnikUebernimmt(db, x, wer, gegenstellen = x.gegenstellen) {
-  // Die Quelle eines VXLANs der Technik haengt an keinem Wohnungsblock: ein Anhalten
-  // nach einem Blockwechsel faellt weg (die bisherige Quelle war bis dahin gueltig)
-  await db.query("UPDATE isp_vxlans SET besitz = 'technik', besitzer_wohnung_id = NULL, angehalten = NULL, uebergabe_an = NULL, uebergabe_von = NULL, uebergabe_am = NULL, updated_at = NOW() WHERE id = $1", [x.id]);
+  // Ein Anhalten (Quelle nach einem Blockwechsel nicht mehr gueltig) faellt nur weg,
+  // wenn die bisherige Quelle als Quelle der Technik gueltig ist - sonst koennte die
+  // Uebernahme eine Adresse im Block einer anderen Wohnung wieder einschalten.
+  let aufheben = false, grund = null;
+  if (x.angehalten) {
+    const r = x.router;
+    const belegtImHaus = (await db.query('SELECT HOST(ip) AS ip FROM isp_adress_reservierungen WHERE ip << $1::cidr', [`100.64.${Number(r.client_vlan_id)}.0/24`])).rows.map(e => e.ip);
+    const bestehende = (await db.query('SELECT id, router_id, HOST(quelle) AS quelle, vni, port, unterlage FROM isp_vxlans')).rows;
+    const wv = await vxlanWohnungenDerAdressen([x.quelle]);
+    const e = usernetzVxlan.anhaltenNachUebernahme(x, { clientVlan: r.client_vlan_id, routerEigene: [vxlanRouterAdresse(r)].filter(Boolean), belegtImHaus,
+      wohnungVon: a => (wv.has(a) ? wv.get(a) : null), bestehende, routeros: istRouterosRouter(r) });
+    aufheben = !!e.aufheben; grund = e.grund || null;
+  }
+  await db.query(`UPDATE isp_vxlans SET besitz = 'technik', besitzer_wohnung_id = NULL, angehalten = CASE WHEN $2 THEN NULL ELSE angehalten END,
+      uebergabe_an = NULL, uebergabe_von = NULL, uebergabe_am = NULL, updated_at = NOW() WHERE id = $1`, [x.id, aufheben]);
   const alte = x.besitz === 'wohnung' ? x.besitzer_wohnung_id : null;
-  if (x.angehalten && alte) await vxlanVermerk(db, { vxlanId: x.id, wohnungId: alte, was: 'Anhalten aufgehoben: die Technik hat das VXLAN übernommen', wer });
+  if (x.angehalten && alte) {
+    await vxlanVermerk(db, { vxlanId: x.id, wohnungId: alte, wer,
+      was: aufheben ? 'Anhalten aufgehoben: die Technik hat das VXLAN übernommen' : `Die Technik hat das VXLAN übernommen; es bleibt angehalten (${grund}) — neue Quelle nötig` });
+  }
   await vxlanGegenstellenAktualisieren(db, x.id, usernetzVxlan.besitzwechselGegenstellen(gegenstellen, { alteWohnungId: alte }));
   if (alte) await vxlanVermerk(db, { vxlanId: x.id, wohnungId: alte, was: 'Besitz an die Technik übergegangen (die Wohnung bleibt dabei)', wer });
   if (x.besitzer_wohnung_id) {

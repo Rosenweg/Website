@@ -279,8 +279,9 @@ test('Nachtrag 3b: Anhalten fällt weg bei neuer Besitzerin, Übernahme durch di
   assert.match(an, /quelle = \$2::inet, angehalten = NULL/);
   assert.match(an, /if \(x\.angehalten\) await vxlanVermerk\(c, \{ vxlanId: id, wohnungId: wid, was: `Anhalten aufgehoben/);
   const t = funktion('vxlanTechnikUebernimmt');
-  assert.match(t, /besitzer_wohnung_id = NULL, angehalten = NULL/);
-  assert.match(t, /if \(x\.angehalten && alte\) await vxlanVermerk/);
+  assert.match(t, /usernetzVxlan\.anhaltenNachUebernahme\(x, \{/);
+  assert.match(t, /angehalten = CASE WHEN \$2 THEN NULL ELSE angehalten END/);
+  assert.match(t, /neue Quelle nötig/);
   const n = funktion('vxlanNeuBewerten');
   assert.match(n, /\} else if \(q === null && x\.angehalten\) \{\n\s+\/\/ Quelle liegt wieder im Block der Besitzerin: Anhalten aufheben\n\s+await c\.query\('UPDATE isp_vxlans SET angehalten = NULL/);
 });

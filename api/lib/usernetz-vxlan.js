@@ -505,6 +505,20 @@ function quelleNachBlockwechsel(x, block, { belegung = null, bestehende = [], ro
   return { quelle: n0 };
 }
 
+// Die Technik übernimmt ein angehaltenes VXLAN: das Anhalten fällt nur weg, wenn die
+// bisherige Quelle als Quelle der Technik gültig ist - im Hausnetz, nicht der Router,
+// nicht reserviert, Port frei und nicht im Block einer Wohnung (ausser der bisherigen
+// Besitzerin, die als Teilnehmerin dabei bleibt). Liefert { aufheben: true } oder { grund }.
+function anhaltenNachUebernahme(x, { clientVlan, routerEigene = [], belegtImHaus = [], wohnungVon = () => null, bestehende = [], routeros = false } = {}) {
+  const q = ohneMaske(x.quelle);
+  try { quelleTechnikPruefen(q, clientVlan, routerEigene, belegtImHaus); } catch (e) { return { grund: e.message }; }
+  const w = wohnungVon(q);
+  if (w !== null && w !== undefined && Number(w) !== Number(x.besitzer_wohnung_id)) return { grund: `Quelle ${q} liegt im Hausblock einer anderen Wohnung` };
+  const kp = portKonflikt({ id: x.id, router_id: x.router_id, quelle: q, port: x.port, unterlage: x.unterlage }, bestehende, { routeros });
+  if (kp) return { grund: kp.grund };
+  return { aufheben: true };
+}
+
 // Handelt die Person als Technik? Nur ausdrücklich im ISP-Admin (als_technik im
 // Body oder ?als_technik=1), nie still, wenn ein Admin in «Mein Zugang» als Bewohner handelt.
 function alsTechnik(admin, body, query) {
@@ -657,7 +671,7 @@ module.exports = {
   vxlanPruefen, vniKonflikt, portKonflikt, naechsterFreierPort, ueberzaehligeVlans, transfernetzVergeben, transferRouter, transferZuteilen,
   blockVonAdresse, zustimmungenBestimmen, naechsteFreieVni,
   besitzwechselGegenstellen, austrittGegenstellen, entscheidFehler, abgleichSicht, eindeutigMeldung, alsTechnik, sperren,
-  GESPERRTE_PORTS, portGesperrt, mehrereSperren, quelleNachBlockwechsel, AENDERUNGEN_MAX, gegenstellenImBlock, wohnungWegGegenstellen, zustimmungenNeuBewerten, serialisiert,
+  GESPERRTE_PORTS, portGesperrt, mehrereSperren, quelleNachBlockwechsel, anhaltenNachUebernahme, AENDERUNGEN_MAX, gegenstellenImBlock, wohnungWegGegenstellen, zustimmungenNeuBewerten, serialisiert,
   routerAdressen, zuordnungPruefen, aktiveNetze, brueckenVids, freigegebeneGegenstellen, routerApiEingabe, routerosEingabe,
   ip4, imHausnetz,
 };

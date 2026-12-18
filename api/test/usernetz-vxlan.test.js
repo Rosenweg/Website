@@ -484,3 +484,20 @@ test('Nachtrag 3: Quelle nach Blockwechsel - .n0 wenn frei, sonst angehalten', (
 test('Nachtrag 4: Sperrliste mit Bandbreitentest, RADIUS-CoA und OpenVPN', () => {
   for (const p of [2000, 3799, 1194]) assert.ok(vx.portGesperrt(p), p);
 });
+
+test('Technik übernimmt ein angehaltenes VXLAN: Anhalten fällt nur weg, wenn die Quelle gültig ist', () => {
+  // Besitzerin 57 hatte nach einem Blockwechsel die Quelle .31 (jetzt Block von 56)
+  const x = { id: 5, besitzer_wohnung_id: 57, router_id: 7, quelle: '100.64.99.31', port: 51820, unterlage: 'wireguard', angehalten: 'x' };
+  const wohnungVon = a => ({ '100.64.99.31': 56, '100.64.99.92': 57 }[a] ?? null);
+  const ctx = { clientVlan: 99, routerEigene: ['100.64.99.9'], wohnungVon };
+  assert.match(vx.anhaltenNachUebernahme(x, ctx).grund, /Hausblock einer anderen Wohnung/, 'nie eine Adresse von 56 wieder einschalten');
+  // im Block der bisherigen Besitzerin (sie bleibt Teilnehmerin): gültig
+  assert.deepEqual(vx.anhaltenNachUebernahme({ ...x, quelle: '100.64.99.92' }, ctx), { aufheben: true });
+  // ausserhalb aller Blöcke, frei: gültig; reserviert, Router, Gateway oder Port belegt: nicht
+  assert.deepEqual(vx.anhaltenNachUebernahme({ ...x, quelle: '100.64.99.5' }, ctx), { aufheben: true });
+  assert.match(vx.anhaltenNachUebernahme({ ...x, quelle: '100.64.99.5' }, { ...ctx, belegtImHaus: ['100.64.99.5'] }).grund, /schon belegt/);
+  assert.match(vx.anhaltenNachUebernahme({ ...x, quelle: '100.64.99.9' }, ctx).grund, /Adresse des Routers/);
+  assert.match(vx.anhaltenNachUebernahme({ ...x, quelle: '100.64.99.1' }, ctx).grund, /keine Geräteadresse|nicht/);
+  const best = [{ id: 6, router_id: 7, quelle: '100.64.99.6', port: 51820, unterlage: 'wireguard' }];
+  assert.match(vx.anhaltenNachUebernahme({ ...x, quelle: '100.64.99.5' }, { ...ctx, bestehende: best }).grund, /WireGuard/);
+});
