@@ -43,6 +43,19 @@ const OFFENE_FRAGEN = Object.freeze({
   nurMitEinheit: true,
 });
 
+// UDP-Ports, auf denen ein Router (CT oder RouterOS) selbst Dienste anbietet: nie als
+// VXLAN- oder WireGuard-Port, sonst verwirft die Drop-Regel des VXLANs den Dienst.
+// Gezielte Liste statt pauschal <1024; die Filter sind nur UDP, darum fehlen TCP-Dienste
+// wie SSH (22) oder router-api (8080). 4789/51820 bleiben die Vorgaben.
+const GESPERRTE_PORTS = Object.freeze({
+  53: 'DNS', 67: 'DHCP', 68: 'DHCP', 69: 'TFTP', 123: 'NTP', 161: 'SNMP', 162: 'SNMP', 500: 'IPsec',
+  514: 'Syslog', 546: 'DHCPv6', 547: 'DHCPv6', 1701: 'L2TP', 1900: 'SSDP', 4500: 'IPsec', 5353: 'mDNS',
+  5678: 'MNDP (RouterOS)', 20561: 'MAC-Winbox (RouterOS)',
+});
+function portGesperrt(port) { return GESPERRTE_PORTS[Number(port)] || null; }
+// Offene Änderungsanträge je VXLAN und Wohnung
+const AENDERUNGEN_MAX = 5;
+
 const GRENZEN = Object.freeze({
   vni: [1, 16777215], port: [1, 65535], mtu: [1280, 1500], innen: [1, 4094],
   gegenstellen: 32, name: 32,
@@ -215,6 +228,7 @@ function vxlanPruefen(e, ctx = {}) {
   const vni = ganz(nimm('vni', null), GRENZEN.vni, 'VNI');
   const port = ganz(nimmV('port'), GRENZEN.port, 'Port');
   const mtu = ganz(nimmV('mtu'), GRENZEN.mtu, 'MTU');
+  if (portGesperrt(port)) throw new VxlanFehler(`Port ${port} gehört einem Dienst des Routers (${portGesperrt(port)}) — bitte einen anderen wählen`);
   if (unterlage === 'wireguard' && port === TUNNEL_PORT) throw new VxlanFehler(`Bei WireGuard ist Port ${TUNNEL_PORT} der VXLAN-Port im Tunnel — bitte einen anderen wählen (Vorgabe ${VORGABEN.port_wireguard})`);
   const lernen = wahr(nimm('lernen', VORGABEN.lernen));
   const quelleRoh = e.quelle === undefined && alt ? ohneMaske(alt.quelle) : e.quelle;
@@ -244,6 +258,11 @@ function vniKonflikt({ id = null, router_id, vni }, bestehende) {
 function portKonflikt({ id = null, router_id, quelle, port, unterlage }, bestehende, { routeros = false } = {}) {
   for (const x of bestehende || []) {
     if (Number(x.id) === Number(id) || Number(x.router_id) !== Number(router_id)) continue;
+    // RouterOS filtert keine VNI und alle VXLANs im Tunnel teilen 4789: ein Peer könnte über
+    // seinen Tunnel in ein anderes VXLAN senden. Bis zum Hardware-Test höchstens eines.
+    if (routeros && unterlage === 'wireguard' && x.unterlage === 'wireguard') {
+      return { vxlan: x, grund: 'Auf diesem RouterOS-Router gibt es schon ein VXLAN mit WireGuard — vorerst nur eines je Router (RouterOS trennt VXLANs im Tunnel nicht nach der VNI); bitte «klar» oder einen anderen Router' };
+    }
     if (routeros && ((unterlage === 'wireguard' && x.unterlage === 'klar' && Number(x.port) === TUNNEL_PORT)
       || (unterlage === 'klar' && Number(port) === TUNNEL_PORT && x.unterlage === 'wireguard'))) {
       return { vxlan: x, grund: `Port ${TUNNEL_PORT} trägt auf diesem Router VXLAN im WireGuard-Tunnel — ein klares VXLAN braucht einen anderen Port` };
@@ -264,7 +283,7 @@ function naechsterFreierPort(bestehende, { unterlage = VORGABEN.unterlage, port 
   let p = Number(port) || vorgabenFuer(unterlage).port;
   const l = (bestehende || []).map(x => ({ ...x, id: x.id ?? -1, router_id: 0 }));
   for (let i = 0; i < 2000; i++, p = p >= 65535 ? 1024 : p + 1) {
-    if (unterlage === 'wireguard' && p === TUNNEL_PORT) continue;
+    if ((unterlage === 'wireguard' && p === TUNNEL_PORT) || portGesperrt(p)) continue;
     if (!portKonflikt({ id: -2, router_id: 0, quelle, port: p, unterlage }, l, { routeros })) return p;
   }
   return null;
@@ -346,14 +365,14 @@ function zustimmungenBestimmen(gegenstellen, { besitz = 'wohnung', besitzerWohnu
     const schluesselNeu = a && a.freigabe === 'frei' && (a.zustimmung_wohnung_id || a.zustimmung_technik)
       && (a.schluessel || null) !== (g.schluessel || null);
     if (a && a.freigabe && a.freigabe !== 'wartet' && !schluesselNeu) {
-      return { ...g, freigabe: a.freigabe, zustimmung_wohnung_id: a.zustimmung_wohnung_id ?? null, zustimmung_technik: !!a.zustimmung_technik };
+      return { ...g, freigabe: a.freigabe, zustimmung_wohnung_id: a.zustimmung_wohnung_id ?? null, zustimmung_technik: !!a.zustimmung_technik, durch_technik: !!a.durch_technik };
     }
     const w = wohnungVon(g.adresse);
     if (w !== null && w !== undefined) {
       if (besitz === 'wohnung' && Number(w) === Number(besitzerWohnungId)) return { ...g, freigabe: 'frei', zustimmung_wohnung_id: null, zustimmung_technik: false };
       // Die Technik (nur ausdrücklich im ISP-Admin) darf für eine Wohnung freigeben:
       // mit Vermerk, die Wohnung sieht es und kann widerrufen (Entscheid Stefan 18.12.2026)
-      if (!fuer.has(Number(w)) && technik) return { ...g, freigabe: 'frei', zustimmung_wohnung_id: Number(w), zustimmung_technik: false, durch_technik: true };
+      if (!fuer.has(Number(w)) && technik) return { ...g, freigabe: 'frei', zustimmung_wohnung_id: Number(w), zustimmung_technik: false, durch_technik: true, vermerken: true };
       return { ...g, freigabe: fuer.has(Number(w)) ? 'frei' : 'wartet', zustimmung_wohnung_id: Number(w), zustimmung_technik: false };
     }
     if (technik) {
@@ -406,6 +425,64 @@ function abgleichSicht(abgleich, admin) {
   if (!abgleich || admin) return abgleich;
   return { ok: abgleich.ok, ...(abgleich.ok ? {} : { errors: [{ error: 'Der Router meldet einen Fehler — die Technik sieht die Einzelheiten' }] }) };
 }
+// Gegenstellen im Hausblock einer Wohnung (haus, einheit_nr)
+function gegenstellenImBlock(gegenstellen, haus, einheitNr) {
+  return (gegenstellen || []).filter(g => {
+    const b = blockVonAdresse(g.adresse);
+    return b && Number(b.haus) === Number(haus) && Number(b.einheit_nr) === Number(einheitNr);
+  });
+}
+// Eine Wohnung wird gelöscht: Gegenstellen in ihrem Block ohne fremde Zustimmung
+// (sie war Besitzerin) warten danach auf die Technik (ihr Block gehört niemandem mehr).
+function wohnungWegGegenstellen(gegenstellen, haus, einheitNr) {
+  return gegenstellenImBlock(gegenstellen, haus, einheitNr)
+    .filter(g => !g.zustimmung_wohnung_id && !g.zustimmung_technik && g.freigabe !== 'wartet')
+    .map(g => ({ ...g, freigabe: 'wartet', zustimmung_wohnung_id: null, zustimmung_technik: true, durch_technik: false }));
+}
+// Hausblöcke haben sich geändert: Zuständigkeit je Gegenstelle neu bestimmen. Stimmt
+// sie nicht mehr, wartet die Gegenstelle auf die neue Partei (im Block der Besitzerin: frei).
+function zustimmungenNeuBewerten(gegenstellen, { besitz = 'wohnung', besitzerWohnungId = null, wohnungVon = () => null } = {}) {
+  const aus = [];
+  for (const g of gegenstellen || []) {
+    const w = wohnungVon(g.adresse);
+    const eigen = besitz === 'wohnung' && w !== null && w !== undefined && Number(w) === Number(besitzerWohnungId);
+    const soll = eigen ? { zustimmung_wohnung_id: null, zustimmung_technik: false }
+      : (w !== null && w !== undefined ? { zustimmung_wohnung_id: Number(w), zustimmung_technik: false } : { zustimmung_wohnung_id: null, zustimmung_technik: true });
+    if (Number(g.zustimmung_wohnung_id || 0) === Number(soll.zustimmung_wohnung_id || 0) && !!g.zustimmung_technik === soll.zustimmung_technik) continue;
+    aus.push({ ...g, ...soll, freigabe: eigen ? 'frei' : 'wartet', durch_technik: false });
+  }
+  return aus;
+}
+
+// Abgleich je VXLAN nacheinander: im Prozess eine Kette je Schlüssel (und höchstens
+// «parallel» Abgleiche gleichzeitig, damit wartende Sperren den Pool nicht leeren),
+// über Prozesse hinweg pg_advisory_lock auf einer eigenen Verbindung. fn(client)
+// liest den Stand erst unter der Sperre.
+const ketten = new Map();
+let laufend = 0;
+const wartende = [];
+async function platzNehmen(parallel) {
+  if (laufend < parallel) { laufend++; return; }
+  await new Promise(r => wartende.push(r));
+}
+function platzFrei() { const w = wartende.shift(); if (w) w(); else laufend--; }
+function serialisiert(pool, schluessel, fn, { parallel = 3, namensraum = 4789 } = {}) {
+  const vorher = ketten.get(schluessel) || Promise.resolve();
+  const jetzt = vorher.catch(() => {}).then(async () => {
+    await platzNehmen(parallel);
+    let client = null;
+    try {
+      client = await pool.connect();
+      await client.query('SELECT pg_advisory_lock($1, $2)', [namensraum, Number(schluessel)]);
+      try { return await fn(client); } finally { await client.query('SELECT pg_advisory_unlock($1, $2)', [namensraum, Number(schluessel)]).catch(() => {}); }
+    } finally { if (client) client.release(); platzFrei(); }
+  });
+  const ende = jetzt.catch(() => {});
+  ketten.set(schluessel, ende);
+  ende.then(() => { if (ketten.get(schluessel) === ende) ketten.delete(schluessel); });
+  return jetzt;
+}
+
 // Handelt die Person als Technik? Nur ausdrücklich im ISP-Admin (als_technik im
 // Body oder ?als_technik=1), nie still, wenn ein Admin in «Mein Zugang» als Bewohner handelt.
 function alsTechnik(admin, body, query) {
@@ -556,6 +633,7 @@ module.exports = {
   vxlanPruefen, vniKonflikt, portKonflikt, naechsterFreierPort, ueberzaehligeVlans, transfernetzVergeben, transferRouter, transferZuteilen,
   blockVonAdresse, zustimmungenBestimmen, naechsteFreieVni,
   besitzwechselGegenstellen, austrittGegenstellen, entscheidFehler, abgleichSicht, eindeutigMeldung, alsTechnik, sperren,
+  GESPERRTE_PORTS, portGesperrt, AENDERUNGEN_MAX, gegenstellenImBlock, wohnungWegGegenstellen, zustimmungenNeuBewerten, serialisiert,
   routerAdressen, zuordnungPruefen, aktiveNetze, brueckenVids, freigegebeneGegenstellen, routerApiEingabe, routerosEingabe,
   ip4, imHausnetz,
 };

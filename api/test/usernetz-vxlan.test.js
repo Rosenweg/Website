@@ -132,7 +132,9 @@ test('B1 RouterOS: Port je Router eindeutig auch bei klar, 4789 nicht neben Wire
   assert.match(vx.portKonflikt({ router_id: 7, quelle: '100.64.99.95', port: 51820, unterlage: 'wireguard' }, best, ro).grund, /4789/);
   const wg = [{ id: 2, router_id: 7, quelle: '100.64.99.91', port: 51820, unterlage: 'wireguard' }];
   assert.match(vx.portKonflikt({ router_id: 7, quelle: '100.64.99.95', port: 4789, unterlage: 'klar' }, wg, ro).grund, /4789/);
-  assert.equal(vx.portKonflikt({ router_id: 7, quelle: '100.64.99.95', port: 51821, unterlage: 'wireguard' }, wg, ro), null);
+  // R1: höchstens ein WireGuard-VXLAN je RouterOS-Router (bis zum Hardware-Test)
+  assert.match(vx.portKonflikt({ router_id: 7, quelle: '100.64.99.95', port: 51821, unterlage: 'wireguard' }, wg, ro).grund, /vorerst nur eines je Router/);
+  assert.equal(vx.portKonflikt({ router_id: 7, quelle: '100.64.99.95', port: 51821, unterlage: 'wireguard' }, wg), null, 'im CT trennt die VNI');
   assert.equal(vx.naechsterFreierPort(wg, { unterlage: 'klar', port: 4789, quelle: '100.64.99.95' }, ro), 4790);
   assert.equal(vx.naechsterFreierPort(best, { unterlage: 'klar', port: 4789, quelle: '100.64.99.95' }, ro), 4790);
   assert.equal(vx.naechsterFreierPort(best, { unterlage: 'klar', port: 4789, quelle: '100.64.99.95' }), 4789);
@@ -398,4 +400,56 @@ test('Punkt 3: Technik nur ausdrücklich (als_technik) und nur für Admins', () 
   assert.equal(vx.alsTechnik(true, {}, {}), false, 'Admin in «Mein Zugang» handelt als Bewohner');
   assert.equal(vx.alsTechnik(true, { als_technik: 'true' }, {}), false, 'nur echtes true im Body');
   assert.equal(vx.alsTechnik(false, { als_technik: true }, { als_technik: '1' }), false);
+});
+
+test('N1: Ports von Router-Diensten nie als VXLAN- oder WireGuard-Port', () => {
+  for (const p of [53, 67, 68, 123, 546, 547, 5678]) {
+    assert.ok(vx.portGesperrt(p), p);
+    assert.throws(() => vx.vxlanPruefen({ vni: 900, port: p, unterlage: 'klar', quelle: '100.64.99.5' }, { besitz: 'technik', clientVlan: 99 }), /Dienst des Routers/, String(p));
+  }
+  for (const p of [4789, 51820, 4790, 1024]) assert.equal(vx.portGesperrt(p), null, p);
+  assert.equal(vx.naechsterFreierPort([], { unterlage: 'klar', port: 67 }), 69 + 1, '67, 68, 69 übersprungen');
+});
+
+test('Rest 2: gelöschte Wohnung - Gegenstellen in ihrem Block warten auf die Technik', () => {
+  const g = [{ adresse: '100.64.99.92', freigabe: 'frei', zustimmung_wohnung_id: null, zustimmung_technik: false },
+    { adresse: '100.64.99.31', freigabe: 'frei', zustimmung_wohnung_id: 56, zustimmung_technik: false },
+    { adresse: '100.64.99.2', freigabe: 'frei', zustimmung_wohnung_id: null, zustimmung_technik: true }];
+  assert.deepEqual(vx.gegenstellenImBlock(g, 9, 9).map(x => x.adresse), ['100.64.99.92']);
+  assert.deepEqual(vx.wohnungWegGegenstellen(g, 9, 9).map(x => [x.adresse, x.freigabe, x.zustimmung_technik]), [['100.64.99.92', 'wartet', true]]);
+  assert.deepEqual(vx.wohnungWegGegenstellen(g, 9, 4), []);
+});
+
+test('Hausblock geändert: Zuständigkeit je Gegenstelle neu, falsche Zustimmung wartet', () => {
+  const g = [{ adresse: '100.64.99.92', freigabe: 'frei', zustimmung_wohnung_id: null, zustimmung_technik: false },
+    { adresse: '100.64.99.31', freigabe: 'frei', zustimmung_wohnung_id: 56, zustimmung_technik: false }];
+  // 57 hat jetzt Block .31 (Einheit 3), 56 den Block .92
+  const neu = vx.zustimmungenNeuBewerten(g, { besitz: 'wohnung', besitzerWohnungId: 57, wohnungVon: a => ({ '100.64.99.92': 56, '100.64.99.31': 57 }[a] ?? null) });
+  assert.deepEqual(neu.map(x => [x.adresse, x.freigabe, x.zustimmung_wohnung_id]), [['100.64.99.92', 'wartet', 56], ['100.64.99.31', 'frei', null]]);
+  assert.deepEqual(vx.zustimmungenNeuBewerten(g, { besitz: 'wohnung', besitzerWohnungId: 57, wohnungVon: a => ({ '100.64.99.92': 57, '100.64.99.31': 56 }[a] ?? null) }), [], 'unverändert');
+});
+
+test('N4: Freigabe durch die Technik bleibt gekennzeichnet, Vermerk nur beim ersten Mal', () => {
+  const wohnungVon = a => ({ '100.64.99.31': 56 }[a] ?? null);
+  const t = vx.zustimmungenBestimmen([{ adresse: '100.64.99.31' }], { besitz: 'technik', wohnungVon, technik: true });
+  assert.deepEqual([t.gegenstellen[0].durch_technik, t.gegenstellen[0].vermerken], [true, true]);
+  const n = vx.zustimmungenBestimmen([{ adresse: '100.64.99.31' }], { besitz: 'technik', wohnungVon, technik: true, alt: t.gegenstellen });
+  assert.deepEqual([n.gegenstellen[0].durch_technik, !!n.gegenstellen[0].vermerken], [true, false]);
+});
+
+test('N3: Abgleich je VXLAN nacheinander (Kette im Prozess und pg_advisory_lock), andere VXLANs parallel', async () => {
+  const log = [];
+  let verbindungen = 0;
+  const pool = { async connect() { verbindungen++; return { async query(sql, p) { log.push(`${sql.split('(')[0]} ${p.join(',')}`); return { rows: [] }; }, release() { verbindungen--; } }; } };
+  const reihe = [];
+  const lauf = (id, name, ms) => vx.serialisiert(pool, id, async () => { reihe.push(`${name}+`); await new Promise(r => setTimeout(r, ms)); reihe.push(`${name}-`); return name; });
+  const r = await Promise.all([lauf(5, 'A', 15), lauf(5, 'B', 1), lauf(6, 'C', 1)]);
+  assert.deepEqual(r, ['A', 'B', 'C']);
+  assert.ok(reihe.indexOf('A-') < reihe.indexOf('B+'), reihe.join(' '));
+  assert.ok(reihe.indexOf('C-') < reihe.indexOf('A-'), 'anderes VXLAN wartet nicht');
+  assert.ok(log.includes('SELECT pg_advisory_lock 4789,5') && log.includes('SELECT pg_advisory_unlock 4789,5'));
+  // Fehler gibt Sperre und Verbindung frei
+  await assert.rejects(vx.serialisiert(pool, 5, async () => { throw new Error('Router weg'); }), /Router weg/);
+  assert.equal(await lauf(5, 'D', 1), 'D');
+  assert.equal(verbindungen, 0);
 });
