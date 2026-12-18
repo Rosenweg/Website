@@ -50,6 +50,8 @@ const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
 const usernetzVrf = require('./lib/usernetz-vrf');
 const usernetzRouterosLib = require('./lib/usernetz-routeros');
+const usernetzVxlan = require('./lib/usernetz-vxlan');            // Usernetze mit VXLAN (docs/usernetze-vxlan.md)
+const usernetzVxlanRouterosLib = require('./lib/usernetz-vxlan-routeros');
 const usernetzV6 = require('./lib/usernetz-ipv6');
 const clientRouterV6 = require('./lib/client-router-ipv6');
 const portfreigaben = require('./lib/portfreigaben');
@@ -27063,17 +27065,19 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
       ? await pool.query(`SELECT v.*, w.bezeichnung AS wohnung_bezeichnung, w.stweg,
                                   cr.client_vlan_id AS router_client_vlan_id, cr.bezeichnung AS router_bezeichnung,
                                   cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch,
-                                  f.name AS vrf_name
+                                  f.name AS vrf_name, vx.name AS vxlan_name, vx.vni AS vxlan_vni
                            FROM isp_vlan_requests v
                            LEFT JOIN isp_usernetz_vrfs f ON f.id = v.vrf_id
+                           LEFT JOIN isp_vxlans vx ON vx.id = v.vxlan_id
                            LEFT JOIN wohnungen w ON w.id = v.wohnung_id
                            LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
                            ORDER BY CASE v.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 WHEN 'deployed' THEN 2 ELSE 3 END, v.created_at DESC`)
       : await pool.query(`SELECT v.*, w.bezeichnung AS wohnung_bezeichnung, w.stweg,
                                   cr.client_vlan_id AS router_client_vlan_id, cr.bezeichnung AS router_bezeichnung,
-                                  cr.art AS router_art, f.name AS vrf_name
+                                  cr.art AS router_art, f.name AS vrf_name, vx.name AS vxlan_name, vx.vni AS vxlan_vni
                            FROM isp_vlan_requests v
                            LEFT JOIN isp_usernetz_vrfs f ON f.id = v.vrf_id
+                           LEFT JOIN isp_vxlans vx ON vx.id = v.vxlan_id
                            LEFT JOIN wohnungen w ON w.id = v.wohnung_id
                            LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
                            WHERE LOWER(v.antragsteller_email) = $1
@@ -27090,7 +27094,8 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
       // holt es einzeln (GET …/:id/wlan-passwort), das steht dann im Protokoll (Befund R4).
       const pw = (isOwner || isMitnutzer) ? {} : { wlan_password: null };
       let einstellungen = null;
-      if (['approved', 'deployed'].includes(v.status) && v.subnet_v4) {
+      // Netz im VXLAN: kein Gateway/DHCP vom Router, darum keine fertigen Einstellungen
+      if (['approved', 'deployed'].includes(v.status) && v.subnet_v4 && v.art !== 'vxlan') {
         const un = antragNetz(v, unifiNetzListe);
         const ua = netzAngaben(un, null);
         const pr = parseInt(String(v.subnet_v4).split('/')[1], 10);
@@ -27331,6 +27336,519 @@ app.delete('/api/isp/usernetz-vrfs/:id', authMiddleware, async (req, res) => {
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
+// ---------------- Usernetze mit VXLAN (docs/usernetze-vxlan.md, Entscheide Stefan 18.12.2026) ----------------
+// Das VXLAN ist ein eigenes Objekt (isp_vxlans) mit Besitzer-Wohnung; Netze der
+// Besitzerin und eingeladener Wohnungen haengen per vxlan_id/vxlan_innen daran.
+// Fest ist nur die Bruecke VXLAN <-> Rosenweg-VLAN auf dem Usernetz-Router des
+// Hauses der Besitzerin; Aenderungen richtet die Kern-API sofort ein (wie den
+// VRF-Wechsel). Bewohner verwalten das in «Mein Zugang», die Technik im ISP-Admin
+// direkt (ohne Antrag). Pruefungen: lib/usernetz-vxlan.js; Router: router-api
+// (CT) bzw. lib/usernetz-vxlan-routeros.js (RouterOS).
+const VXLAN_SCHLEIFE_HINWEIS = 'Eine Gegenstelle darf das Netz nie zurück auf ein Rosenweg-VLAN legen, das ohnehin beim Router ankommt — sonst entsteht eine Schleife durch das GBT.';
+
+function vxlanFehlerAntwort(res, e) {
+  if (e instanceof usernetzVxlan.VxlanFehler) return res.status(400).json({ error: e.message });
+  if (e && e.code === '23505') return res.status(409).json({ error: 'VNI ist auf diesem Router mit dieser Quelle schon vergeben, oder die innere ID ist im VXLAN schon belegt' });
+  return res.status(500).json({ error: fehlerFuerClient(e) });
+}
+
+// VXLAN mit Gegenstellen, Wohnungen und Router
+async function vxlanLaden(id, db = pool) {
+  const r = await db.query(`
+    SELECT x.*, HOST(x.quelle) AS quelle, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id, cr.art AS router_art,
+           cr.routeros_switch AS router_routeros_switch, cr.bezeichnung AS router_bezeichnung, cr.mgmt_ip AS router_mgmt_ip,
+           w.bezeichnung AS besitzer_bezeichnung, w.haus AS besitzer_haus, w.einheit_nr AS besitzer_einheit_nr
+      FROM isp_vxlans x
+      JOIN isp_client_vlan_routers cr ON cr.id = x.router_id
+      LEFT JOIN wohnungen w ON w.id = x.besitzer_wohnung_id
+     WHERE x.id = $1`, [id]);
+  if (!r.rows.length) return null;
+  const x = r.rows[0];
+  x.gegenstellen = (await db.query('SELECT HOST(adresse) AS adresse, bezeichnung FROM isp_vxlan_gegenstellen WHERE vxlan_id = $1 ORDER BY adresse', [id])).rows;
+  x.wohnungen = (await db.query(`SELECT vw.wohnung_id, vw.eingeladen_am, vw.angenommen_am, w.bezeichnung
+      FROM isp_vxlan_wohnungen vw JOIN wohnungen w ON w.id = vw.wohnung_id WHERE vw.vxlan_id = $1 ORDER BY w.bezeichnung`, [id])).rows;
+  x.router = { id: x.router_id, client_vlan_id: x.router_client_vlan_id, lxc_id: x.router_lxc_id, art: x.router_art || 'lxc',
+    routeros_switch: x.router_routeros_switch, bezeichnung: x.router_bezeichnung, mgmt_ip: x.router_mgmt_ip };
+  return x;
+}
+async function vxlanNetze(vxlanId, db = pool) {
+  return (await db.query(`SELECT v.id, v.vlan_id, v.status, v.art, v.vxlan_id, v.vxlan_innen, v.wohnung_id, v.kind, v.gewuenschter_name,
+      v.assigned_router_id, v.antragsteller_email, w.bezeichnung AS wohnung_bezeichnung
+      FROM isp_vlan_requests v LEFT JOIN wohnungen w ON w.id = v.wohnung_id
+     WHERE v.vxlan_id = $1 AND v.status IN ('pending','approved','deployed') ORDER BY v.id`, [vxlanId])).rows;
+}
+
+// Hausblock einer Wohnung samt Belegung (UniFi, soweit erreichbar, und die
+// Reservierungen ihrer Anschluesse). Quellen bestehender VXLANs gelten als frei
+// (mehrere VXLANs duerfen eine Quelle teilen).
+async function vxlanBlock(wohnungId, { quellenFrei = [] } = {}) {
+  const w = (await pool.query('SELECT id, bezeichnung, haus, einheit_nr FROM wohnungen WHERE id = $1', [wohnungId])).rows[0] || null;
+  const block = w ? adressblock.blockBerechnen(w.haus, w.einheit_nr) : null;
+  if (!block) return { wohnung: w, block: null, belegung: null };
+  const eigene = (await pool.query(`SELECT r.id, HOST(r.ip) AS ip, r.mac, r.bezeichnung FROM isp_adress_reservierungen r
+      JOIN isp_subscribers s ON s.id = r.subscriber_id WHERE s.wohnung_id = $1`, [wohnungId])).rows;
+  let sicht = null;
+  try { sicht = await unifiSicht(); } catch {}
+  const frei = new Set(quellenFrei.map(q => String(q).split('/')[0]));
+  const belegung = adressblock.belegungBerechnen(block, sicht && sicht.clients, sicht && sicht.users, eigene)
+    .map(a => (frei.has(a.ip) ? { ...a, belegt: false } : a));
+  return { wohnung: w, block, belegung };
+}
+
+// Usernetz-Router des Hauses (Hausnetz-VLAN des Blocks)
+async function vxlanRouterFuerBlock(block) {
+  const r = await pool.query('SELECT * FROM isp_client_vlan_routers WHERE client_vlan_id = $1 AND active = true ORDER BY id LIMIT 1', [block.vlan]);
+  return r.rows[0] || null;
+}
+// Adressen, die der Router selbst hat: nie Gegenstelle (CT: .9 im Hausnetz; RouterOS: Verwaltungsadresse)
+async function vxlanVerbotene(router, ohneId = null) {
+  const quellen = (await pool.query('SELECT HOST(quelle) AS q FROM isp_vxlans WHERE router_id = $1 AND id IS DISTINCT FROM $2', [router.id, ohneId])).rows.map(r => r.q);
+  let adresse = null;
+  if ((router.art || 'lxc') === 'lxc') adresse = `100.64.${Number(router.client_vlan_id)}.9`;
+  else {
+    const sw = routerosLib.konfig().find(s => s.name === router.routeros_switch);
+    adresse = sw ? sw.host : null;
+  }
+  return usernetzVxlan.routerAdressen({ ...router, adresse }, quellen);
+}
+
+// Wohnungen, fuer die der Benutzer handelt (Technik: alle)
+async function vxlanMeineWohnungen(req) {
+  return (await getUserVlanOptions(req.user.email)).map(o => Number(o.wohnung_id));
+}
+// Rolle in einem VXLAN: besitzer (handelt fuer die Besitzer-Wohnung), wohnungen
+// (eigene Wohnungen, die beteiligt oder eingeladen sind)
+async function vxlanRolle(req, x) {
+  if (ispIsAdmin(req)) return { admin: true, besitzer: true, wohnungen: [x.besitzer_wohnung_id, ...x.wohnungen.map(w => w.wohnung_id)].filter(Boolean).map(Number) };
+  const meine = await vxlanMeineWohnungen(req);
+  const beteiligt = [x.besitzer_wohnung_id, ...x.wohnungen.map(w => w.wohnung_id)].filter(Boolean).map(Number);
+  return { admin: false, besitzer: meine.includes(Number(x.besitzer_wohnung_id)), wohnungen: beteiligt.filter(w => meine.includes(w)) };
+}
+function vxlanIstDabei(x, wohnungId) {
+  return Number(x.besitzer_wohnung_id) === Number(wohnungId) || x.wohnungen.some(w => Number(w.wohnung_id) === Number(wohnungId) && w.angenommen_am);
+}
+
+// Ansicht eines VXLANs: Netze anderer Wohnungen nur mit Lage innen und Wohnung
+function vxlanAnsicht(x, netze, rolle) {
+  return {
+    id: x.id, name: x.name, vni: x.vni, port: x.port, quelle: x.quelle, mtu: x.mtu, lernen: x.lernen,
+    besitzer_wohnung_id: x.besitzer_wohnung_id, besitzer_bezeichnung: x.besitzer_bezeichnung,
+    router: { id: x.router.id, bezeichnung: x.router.bezeichnung, art: x.router.art, client_vlan_id: x.router.client_vlan_id },
+    gegenstellen: x.gegenstellen, wohnungen: x.wohnungen, ist_besitzer: !!rolle.besitzer, meine_wohnungen: rolle.wohnungen,
+    netze: netze.map(n => (rolle.admin || rolle.wohnungen.includes(Number(n.wohnung_id))
+      ? { id: n.id, name: n.gewuenschter_name, vlan_id: n.vlan_id, status: n.status, innen: n.vxlan_innen, wohnung_id: n.wohnung_id, wohnung_bezeichnung: n.wohnung_bezeichnung, eigen: true }
+      : { innen: n.vxlan_innen, wohnung_bezeichnung: n.wohnung_bezeichnung, eigen: false })),
+  };
+}
+
+// RouterOS-Zugriff fuer VXLANs, je Geraet nacheinander (dieselbe Kette wie die Usernetze)
+function vxlanRouteros(router) {
+  const name = router && router.routeros_switch;
+  const sw = name && routerosLib.konfig().find(x => x.name === name);
+  if (!sw) throw new Error(`RouterOS-Router "${name || ''}" ist nicht in ROUTEROS_SWITCHES konfiguriert`);
+  const u = usernetzVxlanRouterosLib.erstelleVxlanRouteros({ anfrage: (m, pfad, body) => routerosLib.anfrage(name, m, pfad, body) });
+  return {
+    einrichten: p => usernetzRouterosSeriell(name, () => u.einrichten({ ...p, uplink: sw.uplink })),
+    abbauen: vni => usernetzRouterosSeriell(name, () => u.abbauen(vni)),
+    zustand: () => u.zustand(),
+  };
+}
+
+// Trunk des User-VLANs auf net0 des Router-CT sicherstellen (PVE-API)
+async function pveTrunkSicherstellen(router, userVlan) {
+  const resources = await pveAPI('GET', '/cluster/resources?type=vm');
+  const ct = (resources || []).find(x => x.type === 'lxc' && x.vmid === router.lxc_id);
+  if (!ct) throw new Error(`CT ${router.lxc_id} nicht im Cluster gefunden`);
+  if (ct.status !== 'running') throw new Error(`CT ${router.lxc_id} ist ${ct.status}`);
+  const cfg = await pveAPI('GET', `/nodes/${ct.node}/lxc/${router.lxc_id}/config`);
+  const teile = String(cfg.net0 || '').split(',');
+  const i = teile.findIndex(p => p.startsWith('trunks='));
+  const trunks = i === -1 ? [] : teile[i].slice('trunks='.length).split(';').filter(Boolean).map(Number);
+  if (trunks.includes(Number(userVlan))) return { node: ct.node, skipped: 'already_trunked' };
+  trunks.push(Number(userVlan));
+  if (i === -1) teile.push(`trunks=${trunks.join(';')}`); else teile[i] = `trunks=${trunks.join(';')}`;
+  await pveAPI('PUT', `/nodes/${ct.node}/lxc/${router.lxc_id}/config`, { net0: teile.join(',') });
+  return { node: ct.node, added: Number(userVlan) };
+}
+
+// VXLAN auf dem Router auf den Datenbank-Stand bringen.
+//   neu:     Netze, die gerade dazukommen [{id, vlan_id, kind, status}] (RouterOS:
+//            ein geroutetes Usernetz wird vorher abgebaut; der CT macht das selbst)
+//   entfernt: Netze, die gerade herausfallen [{id, vlan_id, kind, status, loeschen}]
+//            geroutete (subnet) kommen danach wieder als Usernetz auf den Router
+//   vorherVni: VNI vor einer Aenderung (RouterOS baut das alte VXLAN ab)
+async function vxlanAbgleichen(vxlanId, { neu = [], entfernt = [], vorherVni = null } = {}) {
+  const ergebnis = { steps: [], errors: [] };
+  const x = await vxlanLaden(vxlanId);
+  if (!x) { ergebnis.errors.push({ step: 'vxlan', error: 'VXLAN nicht gefunden' }); return ergebnis; }
+  const netze = usernetzVxlan.aktiveNetze(x, await vxlanNetze(vxlanId), x.wohnungen);
+  const router = x.router;
+  const wiederRouten = entfernt.filter(n => !n.loeschen && n.kind === 'subnet' && ['approved', 'deployed'].includes(n.status) && n.vlan_id);
+  if (istRouterosRouter(router)) {
+    try {
+      const ros = vxlanRouteros(router);
+      if (vorherVni && Number(vorherVni) !== Number(x.vni)) ergebnis.steps.push({ step: 'vxlan_routeros_alt', ok: true, detail: await ros.abbauen(vorherVni) });
+      for (const n of neu) {
+        if (n.kind === 'subnet' && n.status === 'deployed' && n.vlan_id) {
+          ergebnis.steps.push({ step: 'usernetz_routeros_ab', ok: true, vlan: n.vlan_id, detail: await usernetzRouteros(router).abbauen(n.vlan_id) });
+        }
+      }
+      const detail = netze.length ? await ros.einrichten(usernetzVxlan.routerosEingabe(x, netze, router)) : await ros.abbauen(x.vni);
+      ergebnis.steps.push({ step: 'vxlan_routeros', ok: true, switch: router.routeros_switch, detail });
+    } catch (e) { ergebnis.errors.push({ step: 'vxlan_routeros', error: e.message }); }
+  } else {
+    // Router-CT: je Netz POST /vlans (art vxlan), herausgefallene ohne Usernetz: DELETE + Trunk weg
+    for (const n of netze) {
+      try {
+        await pveTrunkSicherstellen(router, n.vlan);
+        const r0 = await routerApiCall(router.lxc_id, 'POST', '/vlans', usernetzVxlan.routerApiEingabe(x, n));
+        const r = r0.job_id ? await pollRouterJob(router.lxc_id, r0.job_id) : r0;
+        ergebnis.steps.push({ step: 'vxlan_router_lxc', ok: true, vlan: n.vlan, lxc_id: router.lxc_id, applied: r.applied !== false });
+      } catch (e) { ergebnis.errors.push({ step: 'vxlan_router_lxc', vlan: n.vlan, error: e.message }); }
+    }
+    for (const n of entfernt) {
+      if (!n.vlan_id || wiederRouten.includes(n)) continue;
+      await routerVlanEntfernen(router, n.vlan_id, ergebnis);
+    }
+  }
+  // Geroutete Usernetze, die das VXLAN verlassen: wieder einrichten (CT baut die Bruecke dabei selbst ab)
+  for (const n of wiederRouten) {
+    try {
+      const p = await runProvisioning(n.id);
+      ergebnis.steps.push({ step: 'usernetz_zurueck', ok: p.ok, antrag: n.id });
+      if (!p.ok) ergebnis.errors.push({ step: 'usernetz_zurueck', antrag: n.id, error: (p.errors || []).map(e => e.error).join('; ') });
+    } catch (e) { ergebnis.errors.push({ step: 'usernetz_zurueck', antrag: n.id, error: e.message }); }
+  }
+  ergebnis.ok = ergebnis.errors.length === 0;
+  ergebnis.netze = netze.map(n => n.vlan);
+  return ergebnis;
+}
+
+// Eigene Netze einer Wohnung fuer die Zuordnung (mit Port-Weiterleitungen: nicht ins VXLAN)
+async function vxlanEigeneNetze(wohnungId) {
+  return (await pool.query(`
+    SELECT v.id, v.gewuenschter_name AS name, v.vlan_id, v.kind, v.with_wlan, v.status, v.vxlan_id, v.vxlan_innen, v.art,
+           v.assigned_router_id, x.name AS vxlan_name, x.vni AS vxlan_vni,
+           (SELECT COUNT(*)::int FROM isp_portfreigaben p WHERE p.vlan_request_id = v.id AND p.status <> 'abgelehnt') AS portfreigaben
+      FROM isp_vlan_requests v LEFT JOIN isp_vxlans x ON x.id = v.vxlan_id
+     WHERE v.wohnung_id = $1 AND v.status IN ('pending','approved','deployed') ORDER BY v.vlan_id NULLS LAST, v.id`, [wohnungId])).rows;
+}
+
+// Netze einer Wohnung in einem VXLAN setzen (Liste ersetzt die bisherige der Wohnung).
+// Liefert { neu, entfernt } fuer vxlanAbgleichen. Wirft VxlanFehler.
+async function vxlanZuordnungSetzen(x, wohnungId, zuordnung) {
+  if (!vxlanIstDabei(x, wohnungId)) throw new usernetzVxlan.VxlanFehler('Diese Wohnung ist nicht (oder noch nicht angenommen) im VXLAN');
+  const eigene = await vxlanEigeneNetze(wohnungId);
+  const alle = await vxlanNetze(x.id);
+  const andere = alle.filter(n => Number(n.wohnung_id) !== Number(wohnungId));
+  const soll = usernetzVxlan.zuordnungPruefen(zuordnung, { vxlanId: x.id, eigeneNetze: eigene, andereImVxlan: andere });
+  for (const z of soll) {
+    const n = eigene.find(e => Number(e.id) === z.antrag_id);
+    if (n.portfreigaben > 0) throw new usernetzVxlan.VxlanFehler(`Netz #${n.id} hat Portweiterleitungen — im VXLAN gibt es keine (zuerst löschen)`);
+    if (n.assigned_router_id && Number(n.assigned_router_id) !== Number(x.router_id)) {
+      throw new usernetzVxlan.VxlanFehler(`Netz #${n.id} liegt an einem anderen Usernetz-Router als das VXLAN`);
+    }
+  }
+  const neu = [], entfernt = [];
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    for (const n of eigene.filter(e => Number(e.vxlan_id) === Number(x.id) && !soll.some(z => z.antrag_id === Number(e.id)))) {
+      await client.query("UPDATE isp_vlan_requests SET art = 'vlan', vxlan_id = NULL, vxlan_innen = NULL, updated_at = NOW() WHERE id = $1", [n.id]);
+      entfernt.push(n);
+    }
+    for (const z of soll) {
+      const n = eigene.find(e => Number(e.id) === z.antrag_id);
+      await client.query(`UPDATE isp_vlan_requests SET art = 'vxlan', vxlan_id = $1, vxlan_innen = $2,
+          assigned_router_id = COALESCE(assigned_router_id, CASE WHEN status IN ('approved','deployed') THEN $3::int END), updated_at = NOW() WHERE id = $4`,
+        [x.id, usernetzVxlan.innenText(z.innen), x.router_id, z.antrag_id]);
+      if (!n.vxlan_id) neu.push(n);
+    }
+    await client.query('COMMIT');
+  } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+  return { neu, entfernt };
+}
+
+// Gegenstellen eines VXLANs ersetzen
+async function vxlanGegenstellenSchreiben(db, vxlanId, liste) {
+  await db.query('DELETE FROM isp_vxlan_gegenstellen WHERE vxlan_id = $1', [vxlanId]);
+  for (const g of liste) await db.query('INSERT INTO isp_vxlan_gegenstellen (vxlan_id, adresse, bezeichnung) VALUES ($1, $2::inet, $3)', [vxlanId, g.adresse, g.bezeichnung]);
+}
+
+// Liste: Bewohner sehen VXLANs ihrer Wohnungen (Besitz oder Einladung), die Technik alle
+app.get('/api/isp/vxlans', authMiddleware, async (req, res) => {
+  try {
+    const admin = ispIsAdmin(req) && !ispZugang.nurMeine(req.query);
+    const wid = req.query.wohnung_id ? parseInt(req.query.wohnung_id, 10) : null;
+    const meine = admin ? null : await vxlanMeineWohnungen(req);
+    if (wid && !admin && !meine.includes(wid)) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    const filter = wid ? [wid] : meine;
+    const ids = (await pool.query(`SELECT DISTINCT x.id FROM isp_vxlans x LEFT JOIN isp_vxlan_wohnungen vw ON vw.vxlan_id = x.id
+       ${filter ? 'WHERE x.besitzer_wohnung_id = ANY($1::int[]) OR vw.wohnung_id = ANY($1::int[])' : ''} ORDER BY x.id`, filter ? [filter] : [])).rows;
+    const aus = [];
+    for (const { id } of ids) {
+      const x = await vxlanLaden(id);
+      aus.push(vxlanAnsicht(x, await vxlanNetze(id), await vxlanRolle(req, x)));
+    }
+    res.json({ vxlans: aus, vorgaben: usernetzVxlan.VORGABEN, schleife_hinweis: VXLAN_SCHLEIFE_HINWEIS, is_admin: ispIsAdmin(req) });
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
+});
+
+// Angaben fuers Formular: eigene Netze (Tabelle), freie Quellen, Vorschlaege fuer Gegenstellen
+app.get('/api/isp/vxlans/formular', authMiddleware, async (req, res) => {
+  try {
+    const wid = parseInt(req.query.wohnung_id, 10);
+    if (!Number.isInteger(wid)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
+    if (!(await vrfWohnungErlaubt(req, wid))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    const x = req.query.vxlan_id ? await vxlanLaden(parseInt(req.query.vxlan_id, 10)) : null;
+    if (req.query.vxlan_id && !x) return res.status(404).json({ error: 'VXLAN nicht gefunden' });
+    // Vorschlaege aus fremden Hausbloecken nur fuer Beteiligte (Besitzerin, Eingeladene, Technik)
+    if (x && !ispIsAdmin(req) && !(await vxlanRolle(req, x)).wohnungen.includes(wid)) return res.status(403).json({ error: 'Diese Wohnung ist nicht im VXLAN' });
+    const besitzer = x ? x.besitzer_wohnung_id : wid;
+    const bestehendeQuellen = (await pool.query('SELECT HOST(quelle) AS q FROM isp_vxlans')).rows.map(r => r.q);
+    const b = besitzer ? await vxlanBlock(besitzer, { quellenFrei: bestehendeQuellen }) : { block: null, belegung: null };
+    const beteiligt = x ? [x.besitzer_wohnung_id, ...x.wohnungen.map(w => w.wohnung_id)].filter(Boolean) : [wid];
+    const belegungen = [];
+    for (const w of [...new Set(beteiligt.map(Number))]) belegungen.push(Number(w) === Number(besitzer) ? b.belegung : (await vxlanBlock(w)).belegung);
+    const router = b.block ? await vxlanRouterFuer(b.block) : null;
+    const netze = (await vxlanEigeneNetze(wid)).map(n => ({ ...n, anderes_vxlan: n.vxlan_id && (!x || Number(n.vxlan_id) !== Number(x.id)) ? { id: n.vxlan_id, name: n.vxlan_name, vni: n.vxlan_vni } : null }));
+    const belegteInnen = x ? (await vxlanNetze(x.id)).filter(n => Number(n.wohnung_id) !== wid).map(n => ({ innen: n.vxlan_innen, wohnung_bezeichnung: n.wohnung_bezeichnung })) : [];
+    res.json({
+      wohnung_id: wid, netze, belegte_innen: belegteInnen,
+      quellen: usernetzVxlan.quellenOptionen(b.block, b.belegung),
+      vorschlaege: usernetzVxlan.gegenstellenVorschlaege(belegungen.filter(Boolean)),
+      router: router ? { id: router.id, bezeichnung: router.bezeichnung, art: router.art, client_vlan_id: router.client_vlan_id } : null,
+      hinweis: !b.block ? 'Diese Wohnung hat keinen Hausblock (haus/einheit_nr) — VXLAN nur mit Einheit' : (!router && !x ? 'Für dieses Haus ist kein Usernetz-Router eingetragen' : null),
+      vorgaben: usernetzVxlan.VORGABEN, offene_fragen: usernetzVxlan.OFFENE_FRAGEN, schleife_hinweis: VXLAN_SCHLEIFE_HINWEIS,
+    });
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
+});
+async function vxlanRouterFuer(block) { return vxlanRouterFuerBlock(block); }
+
+// Anlegen: Besitzer-Wohnung (Bewohner: eine eigene; Technik: jede), Felder, eigene Netze
+app.post('/api/isp/vxlans', authMiddleware, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const wid = parseInt(b.wohnung_id, 10);
+    if (!Number.isInteger(wid)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
+    if (!(await vrfWohnungErlaubt(req, wid))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    if (!ispIsAdmin(req) && b.schleife_bestaetigt !== true) return res.status(400).json({ error: 'Bitte den Hinweis zu Schleifen bestätigen', schleife_hinweis: VXLAN_SCHLEIFE_HINWEIS });
+    const anzahl = (await pool.query('SELECT COUNT(*)::int AS n FROM isp_vxlans WHERE besitzer_wohnung_id = $1', [wid])).rows[0].n;
+    if (anzahl >= 8) return res.status(409).json({ error: 'Höchstens 8 VXLANs je Wohnung' });
+    const bestehende = (await pool.query('SELECT id, router_id, HOST(quelle) AS quelle, vni FROM isp_vxlans')).rows;
+    const blk = await vxlanBlock(wid, { quellenFrei: bestehende.map(r => r.quelle) });
+    if (!blk.block) return res.status(400).json({ error: 'Diese Wohnung hat keinen Hausblock (haus/einheit_nr) — VXLAN nur mit Einheit' });
+    const router = await vxlanRouterFuerBlock(blk.block);
+    if (!router) return res.status(400).json({ error: `Für Haus ${blk.block.haus} ist kein Usernetz-Router eingetragen` });
+    const p = usernetzVxlan.vxlanPruefen(b, { block: blk.block, belegung: blk.belegung, verboten: await vxlanVerbotene(router) });
+    const k = usernetzVxlan.vniKonflikt({ router_id: router.id, quelle: p.quelle, vni: p.vni }, bestehende);
+    if (k) return res.status(409).json({ error: `VNI ${p.vni} ist auf diesem Router mit Quelle ${p.quelle} schon vergeben` });
+    const client = await pool.connect();
+    let id;
+    try {
+      await client.query('BEGIN');
+      id = (await client.query(`INSERT INTO isp_vxlans (besitzer_wohnung_id, router_id, name, vni, port, quelle, mtu, lernen, erstellt_von)
+          VALUES ($1,$2,$3,$4,$5,$6::inet,$7,$8,$9) RETURNING id`, [wid, router.id, p.name, p.vni, p.port, p.quelle, p.mtu, p.lernen, req.user.email || null])).rows[0].id;
+      await vxlanGegenstellenSchreiben(client, id, p.gegenstellen);
+      await client.query('COMMIT');
+    } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+    let abgleich = null;
+    if (Array.isArray(b.netze) && b.netze.length) {
+      try {
+        const z = await vxlanZuordnungSetzen(await vxlanLaden(id), wid, b.netze);
+        abgleich = await vxlanAbgleichen(id, z);
+      } catch (e) {
+        // ohne gueltige Netze kein halbes VXLAN zuruecklassen
+        await pool.query('DELETE FROM isp_vxlans WHERE id = $1', [id]);
+        throw e;
+      }
+    }
+    console.log(`[isp] VXLAN ${id} (VNI ${p.vni}) angelegt von ${req.user.email} fuer Wohnung ${wid}`);
+    res.json({ ...vxlanAnsicht(await vxlanLaden(id), await vxlanNetze(id), await vxlanRolle(req, await vxlanLaden(id))), abgleich });
+  } catch (err) { vxlanFehlerAntwort(res, err); }
+});
+
+// Aendern der VXLAN-Felder: nur die Besitzer-Wohnung und die Technik; sofort auf den Router
+app.put('/api/isp/vxlans/:id', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const x = await vxlanLaden(id);
+    if (!x) return res.status(404).json({ error: 'Nicht gefunden' });
+    const rolle = await vxlanRolle(req, x);
+    if (!rolle.besitzer) return res.status(403).json({ error: 'Nur die Besitzer-Wohnung ändert das VXLAN' });
+    const b = req.body || {};
+    if (!rolle.admin && b.gegenstellen !== undefined && b.schleife_bestaetigt !== true) return res.status(400).json({ error: 'Bitte den Hinweis zu Schleifen bestätigen', schleife_hinweis: VXLAN_SCHLEIFE_HINWEIS });
+    if (!x.besitzer_wohnung_id) return res.status(409).json({ error: 'Das VXLAN hat keine Besitzer-Wohnung — zuerst den Besitz übergeben' });
+    const bestehende = (await pool.query('SELECT id, router_id, HOST(quelle) AS quelle, vni FROM isp_vxlans')).rows;
+    const blk = await vxlanBlock(x.besitzer_wohnung_id, { quellenFrei: bestehende.map(r => r.quelle) });
+    const p = usernetzVxlan.vxlanPruefen(b, { block: blk.block, belegung: blk.belegung, verboten: await vxlanVerbotene(x.router, id), alt: x });
+    const k = usernetzVxlan.vniKonflikt({ id, router_id: x.router_id, quelle: p.quelle, vni: p.vni }, bestehende);
+    if (k) return res.status(409).json({ error: `VNI ${p.vni} ist auf diesem Router mit Quelle ${p.quelle} schon vergeben` });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`UPDATE isp_vxlans SET name = $1, vni = $2, port = $3, quelle = $4::inet, mtu = $5, lernen = $6, updated_at = NOW() WHERE id = $7`,
+        [b.name === undefined ? x.name : p.name, p.vni, p.port, p.quelle, p.mtu, p.lernen, id]);
+      await vxlanGegenstellenSchreiben(client, id, p.gegenstellen);
+      await client.query('COMMIT');
+    } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+    const abgleich = await vxlanAbgleichen(id, { vorherVni: x.vni });
+    res.json({ ...vxlanAnsicht(await vxlanLaden(id), await vxlanNetze(id), rolle), abgleich });
+  } catch (err) { vxlanFehlerAntwort(res, err); }
+});
+
+// Netze einer Wohnung im VXLAN setzen (Haekchen + Lage innen); sofort auf den Router
+app.put('/api/isp/vxlans/:id/netze', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const x = await vxlanLaden(id);
+    if (!x) return res.status(404).json({ error: 'Nicht gefunden' });
+    const b = req.body || {};
+    const wid = parseInt(b.wohnung_id, 10);
+    const rolle = await vxlanRolle(req, x);
+    if (!rolle.admin && !rolle.wohnungen.includes(wid)) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    const z = await vxlanZuordnungSetzen(x, wid, b.netze);
+    const abgleich = await vxlanAbgleichen(id, z);
+    res.json({ ...vxlanAnsicht(await vxlanLaden(id), await vxlanNetze(id), rolle), abgleich });
+  } catch (err) { vxlanFehlerAntwort(res, err); }
+});
+
+// Einladen: Besitzer-Wohnung (oder Technik) laedt eine Wohnung ein (ID oder Bezeichnung, z. B. 9.EG.3)
+app.post('/api/isp/vxlans/:id/einladungen', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const x = await vxlanLaden(id);
+    if (!x) return res.status(404).json({ error: 'Nicht gefunden' });
+    if (!(await vxlanRolle(req, x)).besitzer) return res.status(403).json({ error: 'Nur die Besitzer-Wohnung lädt ein' });
+    const roh = String((req.body || {}).wohnung ?? '').trim();
+    if (!roh || roh.length > 40) return res.status(400).json({ error: 'Wohnung fehlt' });
+    const w = /^\d+$/.test(roh)
+      ? (await pool.query('SELECT id, bezeichnung FROM wohnungen WHERE id = $1', [Number(roh)])).rows
+      : (await pool.query('SELECT id, bezeichnung FROM wohnungen WHERE LOWER(bezeichnung) = LOWER($1)', [roh])).rows;
+    if (w.length !== 1) return res.status(404).json({ error: 'Wohnung nicht gefunden (Bezeichnung wie «9.EG.3»)' });
+    if (Number(w[0].id) === Number(x.besitzer_wohnung_id)) return res.status(400).json({ error: 'Das ist die Besitzer-Wohnung' });
+    await pool.query(`INSERT INTO isp_vxlan_wohnungen (vxlan_id, wohnung_id, eingeladen_von) VALUES ($1,$2,$3)
+       ON CONFLICT (vxlan_id, wohnung_id) DO NOTHING`, [id, w[0].id, req.user.email || null]);
+    res.json({ ok: true, wohnung_id: w[0].id, bezeichnung: w[0].bezeichnung });
+  } catch (err) { vxlanFehlerAntwort(res, err); }
+});
+
+// Annehmen: wer fuer die eingeladene Wohnung handelt
+app.post('/api/isp/vxlans/:id/annehmen', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const wid = parseInt((req.body || {}).wohnung_id, 10);
+    if (!(await vrfWohnungErlaubt(req, wid))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    const r = await pool.query(`UPDATE isp_vxlan_wohnungen SET angenommen_von = $3, angenommen_am = NOW()
+       WHERE vxlan_id = $1 AND wohnung_id = $2 AND angenommen_am IS NULL RETURNING wohnung_id`, [id, wid, req.user.email || null]);
+    if (!r.rows.length) return res.status(404).json({ error: 'Keine offene Einladung für diese Wohnung' });
+    res.json({ ok: true });
+  } catch (err) { vxlanFehlerAntwort(res, err); }
+});
+
+// Einladung zurueckziehen (Besitzerin/Technik) oder austreten (eingeladene Wohnung):
+// die Netze dieser Wohnung fallen aus dem VXLAN
+app.delete('/api/isp/vxlans/:id/wohnungen/:wid', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10), wid = parseInt(req.params.wid, 10);
+    const x = await vxlanLaden(id);
+    if (!x) return res.status(404).json({ error: 'Nicht gefunden' });
+    const rolle = await vxlanRolle(req, x);
+    if (!rolle.besitzer && !rolle.wohnungen.includes(wid)) return res.status(403).json({ error: 'Nicht erlaubt' });
+    if (Number(wid) === Number(x.besitzer_wohnung_id)) return res.status(400).json({ error: 'Die Besitzer-Wohnung übergibt zuerst den Besitz' });
+    const netze = (await vxlanNetze(id)).filter(n => Number(n.wohnung_id) === wid);
+    await pool.query("UPDATE isp_vlan_requests SET art = 'vlan', vxlan_id = NULL, vxlan_innen = NULL, updated_at = NOW() WHERE vxlan_id = $1 AND wohnung_id = $2", [id, wid]);
+    await pool.query('DELETE FROM isp_vxlan_wohnungen WHERE vxlan_id = $1 AND wohnung_id = $2', [id, wid]);
+    const abgleich = netze.length ? await vxlanAbgleichen(id, { entfernt: netze }) : null;
+    res.json({ ok: true, entfernt: netze.length, abgleich });
+  } catch (err) { vxlanFehlerAntwort(res, err); }
+});
+
+// Besitz uebergeben an eine angenommene Wohnung; die Quelle muss aus deren Hausblock kommen
+app.put('/api/isp/vxlans/:id/besitz', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const x = await vxlanLaden(id);
+    if (!x) return res.status(404).json({ error: 'Nicht gefunden' });
+    if (!(await vxlanRolle(req, x)).besitzer) return res.status(403).json({ error: 'Nur die Besitzer-Wohnung übergibt den Besitz' });
+    const b = req.body || {};
+    const wid = parseInt(b.wohnung_id, 10);
+    if (!x.wohnungen.some(w => Number(w.wohnung_id) === wid && w.angenommen_am)) return res.status(400).json({ error: 'Nur an eine Wohnung, die die Einladung angenommen hat' });
+    const bestehende = (await pool.query('SELECT id, router_id, HOST(quelle) AS quelle, vni FROM isp_vxlans')).rows;
+    const blk = await vxlanBlock(wid, { quellenFrei: bestehende.map(r => r.quelle) });
+    if (!blk.block) return res.status(400).json({ error: 'Die neue Besitzerin hat keinen Hausblock' });
+    const router = await vxlanRouterFuerBlock(blk.block);
+    if (!router || Number(router.id) !== Number(x.router_id)) return res.status(400).json({ error: 'Die neue Besitzerin liegt an einem anderen Usernetz-Router' });
+    const quelle = usernetzVxlan.quellePruefen(b.quelle, blk.block, blk.belegung);
+    const k = usernetzVxlan.vniKonflikt({ id, router_id: x.router_id, quelle, vni: x.vni }, bestehende);
+    if (k) return res.status(409).json({ error: `VNI ${x.vni} ist auf diesem Router mit Quelle ${quelle} schon vergeben` });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('UPDATE isp_vxlans SET besitzer_wohnung_id = $1, quelle = $2::inet, updated_at = NOW() WHERE id = $3', [wid, quelle, id]);
+      await client.query('DELETE FROM isp_vxlan_wohnungen WHERE vxlan_id = $1 AND wohnung_id = $2', [id, wid]);
+      // die bisherige Besitzerin bleibt als angenommene Wohnung dabei
+      if (x.besitzer_wohnung_id) {
+        await client.query(`INSERT INTO isp_vxlan_wohnungen (vxlan_id, wohnung_id, eingeladen_von, angenommen_von, angenommen_am)
+           VALUES ($1,$2,$3,$3,NOW()) ON CONFLICT (vxlan_id, wohnung_id) DO NOTHING`, [id, x.besitzer_wohnung_id, req.user.email || null]);
+      }
+      await client.query('COMMIT');
+    } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+    const abgleich = await vxlanAbgleichen(id);
+    res.json({ ok: true, abgleich });
+  } catch (err) { vxlanFehlerAntwort(res, err); }
+});
+
+// Loeschen: erst, wenn keine andere Wohnung mehr Netze daran hat; eigene Netze fallen heraus
+app.delete('/api/isp/vxlans/:id', authMiddleware, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const x = await vxlanLaden(id);
+    if (!x) return res.status(404).json({ error: 'Nicht gefunden' });
+    const rolle = await vxlanRolle(req, x);
+    if (!rolle.besitzer) return res.status(403).json({ error: 'Nur die Besitzer-Wohnung löscht das VXLAN' });
+    const netze = await vxlanNetze(id);
+    const fremd = netze.filter(n => Number(n.wohnung_id) !== Number(x.besitzer_wohnung_id));
+    if (fremd.length && !rolle.admin) return res.status(409).json({ error: `Noch ${fremd.length} Netz(e) anderer Wohnungen im VXLAN — zuerst den Besitz übergeben oder die Einladungen zurückziehen` });
+    await pool.query("UPDATE isp_vlan_requests SET art = 'vlan', vxlan_id = NULL, vxlan_innen = NULL, updated_at = NOW() WHERE vxlan_id = $1", [id]);
+    const abgleich = await vxlanAbgleichen(id, { entfernt: netze });
+    if (!abgleich.ok) return res.status(502).json({ error: 'Router konnte nicht aufgeräumt werden — VXLAN bleibt (ohne Netze) bestehen', abgleich });
+    await pool.query('DELETE FROM isp_vxlans WHERE id = $1', [id]);
+    console.log(`[isp] VXLAN ${id} (VNI ${x.vni}) geloescht von ${req.user.email}`);
+    res.json({ ok: true, abgleich });
+  } catch (err) { vxlanFehlerAntwort(res, err); }
+});
+
+// Technik: VXLAN neu auf den Router bringen (z. B. nach Handarbeit am Router)
+app.post('/api/isp/vxlans/:id/abgleich', authMiddleware, async (req, res) => {
+  try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
+    const id = parseInt(req.params.id, 10);
+    if (!(await vxlanLaden(id))) return res.status(404).json({ error: 'Nicht gefunden' });
+    const abgleich = await vxlanAbgleichen(id);
+    res.status(abgleich.ok ? 200 : 502).json(abgleich);
+  } catch (err) { vxlanFehlerAntwort(res, err); }
+});
+
+// Netz-Antrag der Art vxlan: VXLAN gehoert der Wohnung oder sie hat angenommen;
+// Lage innen frei. Liefert null oder den Fehlertext.
+async function vxlanAntragFehler(b, wohnungId) {
+  const leer = v => v === undefined || v === null || v === '';
+  if (leer(b.art) || b.art === 'vlan') return (leer(b.vxlan_id) && leer(b.vxlan_innen)) ? null : "vxlan_id/vxlan_innen nur mit art 'vxlan'";
+  if (b.art !== 'vxlan') return "art muss 'vlan' oder 'vxlan' sein";
+  if (!wohnungId) return 'Ein VXLAN-Netz braucht die Objekt-Zuordnung';
+  const x = await vxlanLaden(parseInt(b.vxlan_id, 10));
+  if (!x) return 'VXLAN nicht gefunden';
+  if (!vxlanIstDabei(x, wohnungId)) return 'Diese Wohnung ist nicht (oder noch nicht angenommen) im VXLAN';
+  try {
+    const innen = usernetzVxlan.innenPruefen(b.vxlan_innen);
+    if ((await vxlanNetze(x.id)).some(n => String(n.vxlan_innen) === usernetzVxlan.innenText(innen))) {
+      return innen === 'untagged' ? 'Ungetaggt ist im VXLAN schon vergeben' : `Innere VLAN-ID ${innen} ist im VXLAN schon vergeben`;
+    }
+  } catch (e) { return e.message; }
+  return null;
+}
+
 app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
   try {
     const b = req.body || {};
@@ -27347,19 +27865,26 @@ app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
     }
     const vrfFehler = await vrfFuerAntragFehler(b.vrf_id, wohnungId, { req });
     if (vrfFehler) return res.status(400).json({ error: vrfFehler });
+    // Art vxlan (docs/usernetze-vxlan.md): Netz ohne Gateway auf der Bruecke zum VXLAN;
+    // der Router routet es nicht (kind 'vlan'), kein VRF
+    const vxlanFehler = await vxlanAntragFehler(b, wohnungId ? Number(wohnungId) : null);
+    if (vxlanFehler) return res.status(400).json({ error: vxlanFehler });
+    const istVx = b.art === 'vxlan';
+    if (istVx && !ispIsAdmin(req) && b.schleife_bestaetigt !== true) return res.status(400).json({ error: 'Bitte den Hinweis zu Schleifen bestätigen', schleife_hinweis: VXLAN_SCHLEIFE_HINWEIS });
     const mitnutzer = normalizeMitnutzerEmails(b.mitnutzer_emails, req.user.email);
     const r = await pool.query(
       `INSERT INTO isp_vlan_requests (antragsteller_email, wohnung_id, zweck, gewuenschter_name,
                                        gewuenschte_groesse, geraete_anzahl, internet_zugriff, andere_vlans_zugriff,
-                                       mitnutzer_emails, kind, with_wlan, vrf_id)
+                                       mitnutzer_emails, kind, with_wlan, vrf_id, art, vxlan_id, vxlan_innen)
        VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,true),COALESCE($8,false),$9,
-               COALESCE($10,'vlan'),COALESCE($11,false),$12) RETURNING *`,
+               COALESCE($10,'vlan'),COALESCE($11,false),$12,$13,$14,$15) RETURNING *`,
       [req.user.email, wohnungId, b.zweck, b.gewuenschter_name || null,
        b.gewuenschte_groesse || null, b.geraete_anzahl || null, b.internet_zugriff, b.andere_vlans_zugriff,
-       mitnutzer, b.kind || null, b.with_wlan, b.vrf_id ? Number(b.vrf_id) : null],
+       mitnutzer, istVx ? 'vlan' : (b.kind || null), b.with_wlan, !istVx && b.vrf_id ? Number(b.vrf_id) : null,
+       istVx ? 'vxlan' : 'vlan', istVx ? Number(b.vxlan_id) : null, istVx ? usernetzVxlan.innenText(usernetzVxlan.innenPruefen(b.vxlan_innen)) : null],
     );
     const created = r.rows[0];
-    const kindLabel = created.kind === 'subnet' ? 'Subnet/eigenes IP-Netz' : 'VLAN';
+    const kindLabel = created.art === 'vxlan' ? 'VXLAN-Netz' : created.kind === 'subnet' ? 'Subnet/eigenes IP-Netz' : 'VLAN';
     // User-controlled Felder vor dem WA-Push clampen + Markdown-Marker
     // (`*`, `_`, ` ``` `) entschaerfen, sonst kann ein Antragsteller die
     // Technik-Group-Nachricht beliebig formatieren / kapern.
@@ -27433,7 +27958,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     // Erst VLAN und Trunk vom Router nehmen, dann die Router-Felder leeren.
     // UniFi-Netz und WLAN (PPSK) bleiben.
     let artWechsel = null;
-    if (admin && v.kind === 'subnet' && b.kind === 'vlan' && v.assigned_router_id
+    if (admin && v.kind === 'subnet' && b.kind === 'vlan' && v.assigned_router_id && v.art !== 'vxlan'
         && ['approved', 'deployed'].includes(v.status)) {
       const rr = await pool.query('SELECT lxc_id, art, routeros_switch, client_vlan_id, bezeichnung FROM isp_client_vlan_routers WHERE id = $1', [v.assigned_router_id]);
       const router = rr.rows[0] || null;
@@ -27484,7 +28009,9 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     const becameApproved = admin && b.status === 'approved' && v.status !== 'approved' && v.status !== 'deployed';
     const isSubnet = (updated.kind || 'vlan') === 'subnet';
     const hasRequiredFields = updated.vlan_id && updated.subnet_v4 && updated.dhcp_gateway && updated.dhcp_range_from && updated.dhcp_range_to && updated.assigned_router_id;
-    if (becameApproved && isSubnet && hasRequiredFields) {
+    // Art vxlan: nur das VLAN noetig, den Router gibt das VXLAN vor
+    const vxlanBereit = updated.art === 'vxlan' && updated.vxlan_id && updated.vlan_id;
+    if (becameApproved && ((isSubnet && updated.art !== 'vxlan' && hasRequiredFields) || vxlanBereit)) {
       try {
         provisioning = await runProvisioning(id);
       } catch (e) { provisioning = { ok: false, errors: [{ step: 'auto_provision', error: e.message }] }; }
@@ -27592,8 +28119,14 @@ app.delete('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     // UniFi-Network. Sonst lassen wir Leaks zurück.
     let deprovisioning = null;
     const wasProvisioned = (v.status === 'approved' || v.status === 'deployed') && (v.unifi_network_id || v.vlan_id);
+    // Netz im VXLAN: zuerst aus dem VXLAN nehmen (Router), dann nur noch PPSK und UniFi-Netz
+    let vxlanAbbau = null;
+    if (v.art === 'vxlan' && v.vxlan_id) {
+      await pool.query("UPDATE isp_vlan_requests SET art = 'vlan', vxlan_id = NULL, vxlan_innen = NULL WHERE id = $1", [id]);
+      if (wasProvisioned) vxlanAbbau = await vxlanAbgleichen(v.vxlan_id, { entfernt: [{ ...v, loeschen: true }] });
+    }
     if (wasProvisioned) {
-      const router = v.assigned_router_id ? {
+      const router = v.assigned_router_id && v.art !== 'vxlan' ? {
         lxc_id: v.router_lxc_id, art: v.router_art || 'lxc', routeros_switch: v.router_routeros_switch, client_vlan_id: v.router_client_vlan_id, bezeichnung: v.router_bezeichnung,
       } : null;
       try {
@@ -27607,7 +28140,7 @@ app.delete('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     // Portfreigaben des Usernetzes sind mit weg (CASCADE; den Router-CT raeumt
     // DELETE /vlans ab): UDM auf die verbliebenen aktiven Freigaben bringen.
     pfUdmNachziehen('Netz-Antrag ' + id);
-    res.json({ ok: true, deprovisioning });
+    res.json({ ok: true, deprovisioning, vxlan: vxlanAbbau });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -28378,7 +28911,7 @@ async function pfZielKontext({ subscriber_id, vlan_request_id }) {
     return { art: 'geraet', subscriber_id: s.id, wohnung_id: s.wohnung_id, haus: s.haus === null ? null : Number(s.haus), reservierungen: res };
   }
   const v = (await pool.query(
-    `SELECT v.id, v.kind, v.status, v.subnet_v4::text AS subnet_v4, HOST(v.dhcp_gateway) AS gateway,
+    `SELECT v.id, v.kind, v.art, v.status, v.subnet_v4::text AS subnet_v4, HOST(v.dhcp_gateway) AS gateway,
             v.subnet_v6::text AS subnet_v6, v.vlan_id, v.wohnung_id, v.antragsteller_email, v.mitnutzer_emails,
             v.gewuenschter_name, w.haus, w.einheit_nr, cr.lxc_id, cr.client_vlan_id
        FROM isp_vlan_requests v
@@ -28394,6 +28927,7 @@ async function pfZielKontext({ subscriber_id, vlan_request_id }) {
 function pfUsernetzGrund(k) {
   const v = k.v;
   if (v.kind !== 'subnet') return 'Nur für Usernetze (eigenes IP-Netz hinter dem Usernetz-Router)';
+  if (v.art === 'vxlan') return 'Das Netz hängt an einem VXLAN — dort gibt es keine Portweiterleitungen';
   if (v.status !== 'deployed') return 'Das Usernetz ist noch nicht eingerichtet';
   if (!v.subnet_v4 || !v.vlan_id || !v.lxc_id) return 'Dem Usernetz fehlen Netz, VLAN oder Router';
   if (!k.ausgang) return 'Das Usernetz läuft noch ohne eigenes VRF der Einheit (Altbestand) — bitte Technik melden';
@@ -28872,15 +29406,30 @@ async function runProvisioning(id) {
   // Ueberschneidung pruefen (auch bei von Hand gesetztem subnet_v4): mit Einheit
   // nur gegen Usernetze derselben Einheit, sonst gegen alle des Routers.
   let kollision = null;
-  if (v.kind === 'subnet' && router && v.subnet_v4) {
+  if (v.art === 'vxlan' && v.vxlan_id) {
+    // Netz im VXLAN (docs/usernetze-vxlan.md): kein Gateway, nur die Bruecke auf
+    // dem Router des VXLANs; dort hin gehoert auch assigned_router_id.
+    if (unifiNetId) {
+      const vx = await pool.query('SELECT router_id FROM isp_vxlans WHERE id = $1', [v.vxlan_id]);
+      if (vx.rows.length && Number(v.assigned_router_id) !== Number(vx.rows[0].router_id)) {
+        if (v.assigned_router_id) result.errors.push({ step: 'vxlan_router', error: 'Netz liegt an einem anderen Usernetz-Router als sein VXLAN' });
+        else await pool.query('UPDATE isp_vlan_requests SET assigned_router_id = $1 WHERE id = $2', [vx.rows[0].router_id, id]);
+      }
+      if (!result.errors.length) {
+        const a = await vxlanAbgleichen(v.vxlan_id);
+        result.steps.push(...a.steps);
+        result.errors.push(...a.errors);
+      }
+    }
+  } else if (v.kind === 'subnet' && router && v.subnet_v4) {
     const eigene = usernetzVrf.usernetzEinheit({ haus: v.wohnung_haus, einheit_nr: v.wohnung_einheit_nr }, router.client_vlan_id);
     kollision = usernetzVrf.subnetzKollision(String(v.subnet_v4), await routerUsernetze(v.assigned_router_id, v.id), eigene, router.client_vlan_id);
     if (kollision) {
       result.errors.push({ step: 'subnetz_kollision', error: `Subnetz ${v.subnet_v4} überschneidet ${kollision.subnet_v4} von Antrag #${kollision.id}${eigene ? ' (gleiche Einheit)' : ' (gleicher Router)'}` });
     }
   }
-  if (kollision) {
-    // nichts auf dem Router anlegen
+  if (kollision || v.art === 'vxlan') {
+    // nichts (weiter) auf dem Router anlegen
   } else if (v.kind === 'subnet' && router && unifiNetId) {
     // IPv6 gleichzeitig mit IPv4 (Entscheid Stefan 14.12.2026): /60 des Routers
     // im Verzeichnis, /64 des Antrags. Scheitert das, bleibt der Router unberuehrt.
@@ -29341,7 +29890,7 @@ app.get('/api/isp/client-vlan-routers', authMiddleware, async (req, res) => {
     // RouterOS-Router: erreichbar? (eigene Usernetze aus den Kommentaren)
     const ros = {};
     await Promise.all(r.rows.filter(istRouterosRouter).map(async row => {
-      try { ros[row.id] = { status: 'running', usernetze: await usernetzRouteros(row).zustand() }; }
+      try { ros[row.id] = { status: 'running', usernetze: await usernetzRouteros(row).zustand(), vxlans: await vxlanRouteros(row).zustand().catch(() => []) }; }
       catch (e) { ros[row.id] = { status: 'unreachable', fehler: e.message }; }
     }));
     const rows = r.rows.map(row => istRouterosRouter(row) ? {
@@ -35529,6 +36078,52 @@ async function initDB() {
       ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS vrf_id INTEGER REFERENCES isp_usernetz_vrfs(id) ON DELETE RESTRICT;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_vlanreq_subnet_v6 ON isp_vlan_requests(subnet_v6)
         WHERE subnet_v6 IS NOT NULL AND status IN ('approved','deployed');
+      -- Usernetze mit VXLAN (docs/usernetze-vxlan.md, Entscheide Stefan 18.12.2026):
+      -- das VXLAN ist ein eigenes Objekt mit Besitzer-Wohnung (Quelle aus deren
+      -- Hausblock); Netze haengen per vxlan_id/vxlan_innen daran (art 'vxlan').
+      -- Weitere Wohnungen werden eingeladen und nehmen an (isp_vxlan_wohnungen).
+      CREATE TABLE IF NOT EXISTS isp_vxlans (
+        id SERIAL PRIMARY KEY,
+        besitzer_wohnung_id INTEGER REFERENCES wohnungen(id) ON DELETE SET NULL,
+        router_id INTEGER NOT NULL REFERENCES isp_client_vlan_routers(id) ON DELETE RESTRICT,
+        name VARCHAR(32),
+        vni INTEGER NOT NULL CHECK (vni BETWEEN 1 AND 16777215),
+        port INTEGER NOT NULL DEFAULT 4789 CHECK (port BETWEEN 1 AND 65535),
+        quelle INET NOT NULL,
+        mtu INTEGER NOT NULL DEFAULT 1500 CHECK (mtu BETWEEN 1280 AND 1500),
+        lernen BOOLEAN NOT NULL DEFAULT false,
+        erstellt_von TEXT,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      -- VNI je Router und Quelle eindeutig
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_vxlans_vni ON isp_vxlans(router_id, quelle, vni);
+      CREATE TABLE IF NOT EXISTS isp_vxlan_gegenstellen (
+        vxlan_id INTEGER NOT NULL REFERENCES isp_vxlans(id) ON DELETE CASCADE,
+        adresse INET NOT NULL,
+        bezeichnung VARCHAR(80),
+        PRIMARY KEY (vxlan_id, adresse)
+      );
+      CREATE TABLE IF NOT EXISTS isp_vxlan_wohnungen (
+        vxlan_id INTEGER NOT NULL REFERENCES isp_vxlans(id) ON DELETE CASCADE,
+        wohnung_id INTEGER NOT NULL REFERENCES wohnungen(id) ON DELETE CASCADE,
+        eingeladen_von TEXT,
+        eingeladen_am TIMESTAMPTZ DEFAULT NOW(),
+        angenommen_von TEXT,
+        angenommen_am TIMESTAMPTZ,
+        PRIMARY KEY (vxlan_id, wohnung_id)
+      );
+      ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS art VARCHAR(10) NOT NULL DEFAULT 'vlan';
+      ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS vxlan_id INTEGER REFERENCES isp_vxlans(id) ON DELETE RESTRICT;
+      ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS vxlan_innen VARCHAR(10);
+      DO $$ BEGIN
+        ALTER TABLE isp_vlan_requests ADD CONSTRAINT isp_vlanreq_art_chk CHECK (
+          (art = 'vlan' AND vxlan_id IS NULL AND vxlan_innen IS NULL)
+          OR (art = 'vxlan' AND vxlan_id IS NOT NULL AND vxlan_innen ~ '^(untagged|[1-9][0-9]{0,3})$'));
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+      -- innere IDs eindeutig im ganzen VXLAN (auch ueber Wohnungen hinweg), untagged hoechstens einmal
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_vlanreq_vxlan_innen ON isp_vlan_requests(vxlan_id, vxlan_innen)
+        WHERE vxlan_id IS NOT NULL AND status IN ('pending','approved','deployed');
       -- Verzeichnis 2a02:16a:1400:f000::/52: f000 RK, f010-f180 Usernetz-Router
       -- je Haus (f<HH>0), f190-f1f0 Reserve, f200-fff0 Client-Router der Einheiten.
       CREATE TABLE IF NOT EXISTS isp_ipv6_praefixe (
