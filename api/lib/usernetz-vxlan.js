@@ -204,6 +204,22 @@ function aktiveNetze(vxlan, netze, wohnungen = []) {
     .sort((a, b) => a.vlan - b.vlan);
 }
 
+// Brücken-VIDs aller Netze eines VXLANs (wie router-api/server.js vxlanVids, Test
+// prüft das). Getaggt: VID = innere ID. Das eine ungetaggte Netz bekommt intern
+// seine Rosenweg-ID, ist die innen schon belegt, die höchste freie ID.
+// mitglieder: [{ vlan, innen }] -> Map vlan -> { vid, untagged }
+function brueckenVids(mitglieder) {
+  const getaggt = new Set(mitglieder.filter(m => m.innen !== 'untagged').map(m => Number(m.innen)));
+  const m = new Map();
+  for (const x of mitglieder) {
+    if (x.innen !== 'untagged') { m.set(Number(x.vlan), { vid: Number(x.innen), untagged: false }); continue; }
+    let vid = Number(x.vlan);
+    if (getaggt.has(vid)) { vid = 4094; while (getaggt.has(vid)) vid--; }
+    m.set(Number(x.vlan), { vid, untagged: true });
+  }
+  return m;
+}
+
 // Soll-Zustand eines VLANs für router-api (POST /vlans, Art vxlan)
 function routerApiEingabe(vxlan, netz) {
   return {
@@ -230,6 +246,6 @@ function routerosEingabe(vxlan, netze, router) {
 module.exports = {
   VORGABEN, OFFENE_FRAGEN, GRENZEN, VxlanFehler,
   innenPruefen, innenText, gegenstellenPruefen, quellePruefen, quellenOptionen, gegenstellenVorschlaege,
-  vxlanPruefen, vniKonflikt, routerAdressen, zuordnungPruefen, aktiveNetze, routerApiEingabe, routerosEingabe,
+  vxlanPruefen, vniKonflikt, routerAdressen, zuordnungPruefen, aktiveNetze, brueckenVids, routerApiEingabe, routerosEingabe,
   ip4, imHausnetz,
 };
