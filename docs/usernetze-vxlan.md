@@ -1,4 +1,4 @@
-# Usernetze mit VXLAN (Entwurf)
+# Usernetze mit VXLAN
 
 Entwurf 18.12.2026. Entscheid Stefan: Neben dem heutigen Usernetz (ein GBT-VLAN,
 geroutet vom Usernetz-Router) kann eine Wohnung im ISP-Portal ein Usernetz der Art
@@ -13,7 +13,44 @@ gehören ihr. Der Router macht in diesem Netz kein Gateway, kein DHCP und kein N
 Das gilt für **alle Usernetz-Router**: die LXC-Router mit `router-api`
 (CT 500–518) und die CRS309 `r9-wohnungen` (RouterOS).
 
-Noch nichts davon ist gebaut.
+## Stand
+
+Gebaut (Code und Tests, noch nicht ausgerollt, nicht auf der CRS309 geprüft):
+
+| Teil | Wo |
+|---|---|
+| Prüfungen der Kern-API, Vorschläge der offenen Fragen | `api/lib/usernetz-vxlan.js` (`OFFENE_FRAGEN`) |
+| Datenmodell, Endpunkte `/api/isp/vxlans…`, Netz-Antrag `art = vxlan` | `api/server.js` |
+| Router-CT | `router-api/server.js`, Abschnitt «VXLAN» |
+| RouterOS (CRS309) | `api/lib/usernetz-vxlan-routeros.js` |
+| Formular (Portal und ISP-Admin) | `js/vxlan-formular.js`, `isp-mein-zugang.html`, `isp-admin.html` |
+| Tests | `api/test/usernetz-vxlan*.test.js`, `router-api/test/vxlan.test.js` |
+
+Abweichungen und Ergänzungen zum Entwurf:
+
+- Ein Netz der Art `vxlan` hat im Antrag `kind = vlan`: der Router routet es
+  nicht. Ein schon geroutetes Usernetz (`kind = subnet`) kann an ein VXLAN
+  gehängt werden; dann baut der Router das Gateway ab und richtet es beim
+  Herausnehmen wieder ein.
+- Ein Netz mit Portweiterleitungen kommt nicht ins VXLAN (es gibt dort keine `.n0`).
+- Ein Netz hängt nur an einem VXLAN desselben Usernetz-Routers. VXLANs über
+  Häuser mit verschiedenen Routern gehen (noch) nicht.
+- `router-api` merkt sich im Zustand zusätzlich `vxlan_id`. Gehört eine VNI auf
+  dem Router schon einem anderen VXLAN, lehnt er ab (Gerätename `vx<vni>`).
+- Die Firewall prüft im CT die VNI im VXLAN-Kopf (`@th,96,24`), damit eine
+  Gegenstelle eines VXLANs nicht in ein anderes VXLAN mit derselben Quelle und
+  demselben Port senden kann. Auf RouterOS geht das nicht (siehe unten).
+- Das ungetaggte Netz bekommt in der Brücke intern seine Rosenweg-ID als VID,
+  ist die innen schon getaggt belegt, die höchste freie.
+- MTU 1280–1500 (mehr geht über das GBT-VLAN nicht).
+- Endpunkte: `GET /api/isp/vxlans`, `GET /api/isp/vxlans/formular`,
+  `POST /api/isp/vxlans`, `PUT /api/isp/vxlans/:id`, `PUT …/:id/netze`,
+  `POST …/:id/einladungen`, `POST …/:id/annehmen`, `DELETE …/:id/wohnungen/:wid`,
+  `PUT …/:id/besitz`, `DELETE …/:id`, `POST …/:id/abgleich` (Technik).
+
+Noch nicht gebaut: Wird eine Wohnung gekündigt, nimmt erst der nächste Abgleich
+des VXLANs ihre Netze heraus (die Kern-API berücksichtigt nur Besitzerin und
+angenommene Wohnungen); ein eigener Auslöser bei der Kündigung fehlt.
 
 ## Anlass
 
@@ -169,7 +206,13 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
 - Neue Endpunkte sind nicht nötig, `POST /vlans` bekommt die zusätzlichen Felder.
 - Beim Ausrollen prüfen:
   - Das Modul `vxlan` ist auf allen PVE-Hosts geladen.
-  - Der PVE-Filter auf `net0` lässt UDP 4789 zu.
+  - Der PVE-Filter auf `net0` lässt UDP 4789 zu (und die Quelle, wenn sie nicht die `.n0` ist).
+  - Die Unterlage bleibt `main`, obwohl `vx<vni>` über die Brücke im VRF hängt.
+  - Mit `br_netfilter` auf dem Host: die Regel `vx-<vni>-bruecke` in `forward` lässt
+    den Brückenverkehr durch.
+- Gebaut: Brücke mit `vlan_default_pvid 0` und `stp_state 0`; nft-Kommentare
+  `vx-<vni>-ein`, `-zu`, `-bruecke` (Tabelle `inet rosenweg`) und `-bpdu`, `-flut`
+  (Tabelle `bridge rosenweg`).
 
 ### RouterOS (CRS309 `r9-wohnungen`)
 
@@ -184,7 +227,11 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
 /ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> action=drop comment="rosenweg: vx-<vni>"
 ```
 
-- Vor dem Bau auf der CRS309 prüfen:
+- Gebaut gegen eine Attrappe der REST-API, **nicht auf der CRS309 geprüft**. Vor dem Ausrollen prüfen:
+  - Ein Filter input nach Quelle und Port trennt VXLANs mit derselben Quelle
+    und demselben Port nicht nach VNI. Bis das geklärt ist: je VXLAN eine
+    eigene Quelle oder einen eigenen Port.
+  - Brückenfilter `limit` (nur mit Grenzwert, Frage 2) in der Schreibweise `n/1s,n`.
   - Lässt sich eine VXLAN-Brücke einem VRF zuordnen, während `local-address` in `main` liegt?
   - Wie viel Durchsatz bleibt? VXLAN und Software-Brücke laufen über die CPU, nicht über den Switch-Chip.
 - Kommentare: `rosenweg: vx-<vni>` für alles, was zum VXLAN gehört, `rosenweg: un-<vlan>` für den Brückenport des Usernetzes. So findet die Kern-API die Einträge wieder (`api/lib/usernetz-routeros.js`).
@@ -227,9 +274,21 @@ Das ist Juro-seitig und gehört ins Juro-Repo.
 
 ## Offene Fragen
 
+Gebaut ist jeweils der Vorschlag, an einer Stelle änderbar (`OFFENE_FRAGEN` in
+`api/lib/usernetz-vxlan.js`); zu bestätigen:
+
 1. Gegenstellen ausserhalb des Hausnetzes, also über die UDM ins Internet: erlauben?
    Die Unterlage wäre dann nicht mehr nur das GBT, und die Antworten kämen von
    aussen. Vorschlag: zuerst nur Hausnetze, später Internet als eigene Option.
 2. Grenzwert für Broadcast und Multicast auf `vx<vni>`: gar keiner, damit die Wohnung frei bleibt, oder ein grosszügiger Schutz für den Router?
 3. Altbestand ohne Einheit (kein VRF): VXLAN nur mit Einheit?
 4. CRS309: Software-Brücke und Durchsatz, siehe oben.
+
+Gebaut:
+
+| Frage | gebaut | Schalter |
+|---|---|---|
+| 1 | nur Gegenstellen in `100.64.0.0/10` | `gegenstellenNurHausnetz: true` |
+| 2 | kein Grenzwert; die Regel ist vorbereitet (CT: nft `limit rate over`, RouterOS: Brückenfilter) | `flutGrenzePps: null` (Zahl = Pakete/s) |
+| 3 | VXLAN nur mit Einheit: ohne Hausblock keine Quelle | `nurMitEinheit: true` |
+| 4 | offen, nur auf der CRS309 zu messen | — |

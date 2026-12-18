@@ -105,9 +105,27 @@ Je Haus ein CT: `eth0` = Hausnetz ungetaggt (z. B. 100.64.99.9/24, Gateway
   - Regeln tragen Kommentare `un-<vlan>-…` (je VLAN) und `e<n>-…` (je Einheit).
     `DELETE /vlans/<vlan>` räumt VRF, `.n0`, `ip rule` und Einheit-Regeln erst ab,
     wenn kein VLAN der Einheit mehr übrig ist.
+- **Art vxlan** ([`usernetze-vxlan.md`](usernetze-vxlan.md), Entscheide Stefan
+  18.12.2026): das VLAN wird nicht geroutet, sondern auf die Brücke `br-vx<vni>`
+  (VLAN-fähig, ohne STP, `vlan_default_pvid 0`) zu einem VXLAN `vx<vni>` gelegt,
+  dessen Gegenstellen die Wohnung angibt. Kein Gateway, kein DHCP, kein NAT.
+  - `vx<vni>` ohne `remote`, `local <quelle>`, Flut-Einträge `00:00:00:00:00:00`
+    je Gegenstelle (Kopf-Replikation), fremde räumt der Abgleich weg.
+  - Eigenes VRF `vrf-vx<vni>` je VXLAN (Tabelle `2000+vni`, nur `unreachable`),
+    Unterlage bleibt `main`. Die Quelle ist Zusatzadresse auf `eth0`
+    (`noprefixroute`) wie die `.n0`; die `.n0` bleibt, solange ein VXLAN sie nutzt.
+  - nft `inet rosenweg input`: UDP an Quelle/Port mit dieser VNI nur von den
+    Gegenstellen (`vx-<vni>-ein`, oben), sonst `drop` (`vx-<vni>-zu`, unten);
+    `bridge rosenweg forward`: keine BPDUs (`vx-<vni>-bpdu`).
+  - `POST /vlans` mit `art: 'vxlan'` (Felder des VXLANs + `innen`), `DELETE
+    /vlans/<vlan>` nimmt das VLAN aus der Brücke; mit dem letzten VLAN gehen
+    VXLAN, Brücke, VRF, Regeln und die unbenutzte Quelle. Die Kern-API schickt
+    bei jeder Änderung des VXLANs alle seine Netze.
+  - RouterOS (CRS309): `api/lib/usernetz-vxlan-routeros.js`, Kommentare
+    `rosenweg: vx-<vni>` und `rosenweg: un-<vlan>`.
 - Zustand je VLAN in `/etc/rosenweg-router-api/vlans/<vlan>.json`; beim Start
   stellt `router-api` alles wieder her.
-- Beim Ausrollen prüfen: Modul `vrf` auf allen PVE-Hosts geladen
+- Beim Ausrollen prüfen: Modul `vrf` (für VXLAN auch `vxlan`) auf allen PVE-Hosts geladen
   (`/etc/modules-load.d`), `.n0` in UniFi frei, PVE-Firewall/IP-Filter auf `net0`
   lässt die `.n0` zu, UDM löst `ad.rosenweg4303.ch` zum DC auf.
 
