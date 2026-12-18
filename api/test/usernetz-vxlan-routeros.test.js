@@ -23,6 +23,7 @@ function attrappe({ arp = [], extra = {} } = {}) {
     // für das geroutete Usernetz (lib/usernetz-routeros.js)
     '/ip/pool': [], '/ip/dhcp-server': [], '/ip/dhcp-server/network': [], '/ip/firewall/mangle': [], '/ip/firewall/nat': [],
     '/ip/route': [], '/ipv6/address': [], '/ipv6/route': [], '/ipv6/firewall/filter': [],
+    '/interface/wireguard': [], '/interface/wireguard/peers': [],
     ...extra,
   };
   const log = [];
@@ -36,7 +37,9 @@ function attrappe({ arp = [], extra = {} } = {}) {
     if (methode === 'PUT') {
       const { 'place-before': vor, ...rest } = body;
       const e = { '.id': `*${nr++}`, ...Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, String(v)])) };
-      if (['/ip/vrf', '/interface/bridge', '/interface/vxlan', '/interface/vlan'].includes(basis) && liste.some(x => x.name === e.name)) throw new Error(`${basis} ${e.name} exists`);
+      if (['/ip/vrf', '/interface/bridge', '/interface/vxlan', '/interface/vlan', '/interface/wireguard'].includes(basis) && liste.some(x => x.name === e.name)) throw new Error(`${basis} ${e.name} exists`);
+      // RouterOS erzeugt den Schlüssel selbst
+      if (basis === '/interface/wireguard') Object.assign(e, { 'private-key': 'GEHEIM-privat-verlaesst-den-Router-nie', 'public-key': `${'R'.repeat(42)}A=` });
       const i = vor ? liste.findIndex(x => x['.id'] === vor) : -1;
       if (i >= 0) liste.splice(i, 0, e); else liste.push(e);
       return e;
@@ -51,7 +54,7 @@ function attrappe({ arp = [], extra = {} } = {}) {
 }
 
 // Juro: VNI 900, Wohnung 57 (VLAN 901, innen 913) und 56 (VLAN 905, innen 914)
-const JURO = { vxlan_id: 5, vni: 900, port: 4789, quelle: '100.64.99.90', mtu: 1450, lernen: false,
+const JURO = { vxlan_id: 5, vni: 900, port: 4789, quelle: '100.64.99.90', mtu: 1450, lernen: false, unterlage: 'klar',
   gegenstellen: ['100.64.99.92', '100.64.99.31', '100.64.99.93'],
   netze: [{ vlan: 901, innen: 913 }, { vlan: 905, innen: 914 }], client_vlan: 99, uplink: UPLINK };
 const mit = (z, c) => Object.fromEntries(Object.entries(z).map(([p, l]) => [p, l.filter(e => e.comment === c).length]).filter(([, n]) => n));
@@ -176,11 +179,11 @@ test('Quelle = .n0 einer Einheit mit Usernetz: bleibt, kein zweiter Eintrag', as
   assert.ok(a.z['/ip/address'].some(e => e.comment === 'rosenweg: e9'), '.n0 der Einheit bleibt');
 });
 
-test('zwei VXLANs auf derselben Quelle: alle accept vor jedem drop, Quelle bleibt beim Abbau', async () => {
+test('zwei VXLANs auf derselben Quelle (anderer Port): alle accept vor jedem drop, Quelle bleibt beim Abbau', async () => {
   const a = attrappe();
   const u = erstelleVxlanRouteros(a);
   await u.einrichten(JURO);
-  await u.einrichten({ ...JURO, vxlan_id: 6, vni: 901, gegenstellen: ['100.64.99.95'], netze: [{ vlan: 906, innen: 10 }] });
+  await u.einrichten({ ...JURO, vxlan_id: 6, vni: 901, port: 4790, gegenstellen: ['100.64.99.95'], netze: [{ vlan: 906, innen: 10 }] });
   const f = a.z['/ip/firewall/filter'].filter(e => /^rosenweg: vx-/.test(e.comment || '')).map(e => `${e.comment.slice(-3)} ${e.action}`);
   const letzterAccept = Math.max(...f.map((x, i) => (x.endsWith('accept') ? i : -1)));
   const ersterDrop = f.findIndex(x => x.endsWith('drop'));
@@ -208,5 +211,83 @@ test('zustand: VXLANs mit Gegenstellen und Netzen', async () => {
   const a = attrappe();
   const u = erstelleVxlanRouteros(a);
   await u.einrichten(JURO);
-  assert.deepEqual(await u.zustand(), [{ vni: 900, interface: 'vx-900', laeuft: false, quelle: '100.64.99.90', gegenstellen: JURO.gegenstellen, netze: ['un-901', 'un-905'] }]);
+  assert.deepEqual(await u.zustand(), [{ vni: 900, interface: 'vx-900', laeuft: false, quelle: '100.64.99.90', unterlage: 'klar', gegenstellen: JURO.gegenstellen, netze: ['un-901', 'un-905'] }]);
+});
+
+const S1 = `${'A'.repeat(42)}E=`, S2 = `${'B'.repeat(42)}I=`;
+const JURO_WG = { ...JURO, unterlage: 'wireguard', port: 51820, transfer: '100.127.3.1/24', mtu: 1370,
+  gegenstellen: [{ adresse: '100.64.99.92', schluessel: S1, transfer: '100.127.3.2' }, { adresse: '100.64.99.93', schluessel: S2, transfer: '100.127.3.3' }] };
+
+test('VNI je Router eindeutig, auch mit anderem Port; Meldung ohne Besitzer', async () => {
+  const a = attrappe();
+  const u = erstelleVxlanRouteros(a);
+  await u.einrichten(JURO);
+  a.z['/interface/vxlan'][0].name = 'vx-900-alt';   // als hätte ein anderes VXLAN die VNI
+  a.z['/interface/vxlan'][0].comment = 'rosenweg: vx-77';
+  await assert.rejects(u.einrichten({ ...JURO, port: 4790 }), /VNI 900 ist auf diesem Router belegt$/);
+});
+
+test('Quellenwechsel: alte Quelle weg, oder an ein anderes VXLAN weitergegeben', async () => {
+  const a = attrappe();
+  const u = erstelleVxlanRouteros(a);
+  await u.einrichten(JURO);
+  await u.einrichten({ ...JURO, quelle: '100.64.99.95' });
+  assert.deepEqual(a.z['/ip/address'].filter(e => e.comment === 'rosenweg: vx-900').map(e => e.address), ['100.64.99.95/24']);
+  assert.ok(!a.z['/ip/address'].some(e => e.address === '100.64.99.90/24'), 'alte Quelle abgebaut');
+  assert.ok(a.z['/ip/firewall/filter'].every(e => e.comment !== 'rosenweg: vx-900' || e['dst-address'] === '100.64.99.95'));
+  // braucht ein anderes VXLAN die alte Quelle noch, bleibt sie (mit dessen Kommentar)
+  await u.einrichten({ ...JURO, vxlan_id: 6, vni: 901, port: 4790, quelle: '100.64.99.96', gegenstellen: ['100.64.99.94'], netze: [{ vlan: 906, innen: 10 }] });
+  await u.einrichten({ ...JURO, quelle: '100.64.99.96' });
+  await u.einrichten({ ...JURO, quelle: '100.64.99.97' });
+  assert.deepEqual(a.z['/ip/address'].filter(e => e.address === '100.64.99.96/24').map(e => e.comment), ['rosenweg: vx-901']);
+});
+
+test('Filter: vor einer allgemeinen Regel in input (Drop-Regel der CRS309)', async () => {
+  const a = attrappe({ extra: { '/ip/firewall/filter': [
+    { '.id': '*f0', chain: 'input', action: 'accept', 'connection-state': 'established,related' },
+    { '.id': '*f1', chain: 'input', action: 'accept', 'in-interface': 'RW9-Clients', comment: 'allgemein' },
+    { '.id': '*f2', chain: 'input', action: 'drop', comment: 'alles andere' }] } });
+  await erstelleVxlanRouteros(a).einrichten(JURO);
+  const f = a.z['/ip/firewall/filter'].map(e => `${e.comment}:${e.action}`);
+  assert.deepEqual(f, ['undefined:accept', 'rosenweg: vx-900:accept', 'rosenweg: vx-900:drop', 'allgemein:accept', 'alles andere:drop']);
+});
+
+test('WireGuard: Schnittstelle, Peers, Transferadresse, VXLAN im Tunnel; nur der öffentliche Schlüssel', async () => {
+  const a = attrappe();
+  const u = erstelleVxlanRouteros(a);
+  const r = await u.einrichten(JURO_WG);
+  assert.equal(r.wg_schluessel, `${'R'.repeat(42)}A=`);
+  assert.ok(!JSON.stringify(r).includes('GEHEIM'), 'privater Schlüssel nie in der Antwort');
+  const wg = a.z['/interface/wireguard'][0];
+  assert.deepEqual([wg.name, wg['listen-port'], wg.mtu, wg.comment], ['wg-vx900', '51820', '1420', 'rosenweg: vx-900']);
+  assert.deepEqual(a.z['/interface/wireguard/peers'].map(e => [e['public-key'], e['endpoint-address'], e['endpoint-port'], e['allowed-address']]),
+    [[S1, '100.64.99.92', '51820', '100.127.3.2/32'], [S2, '100.64.99.93', '51820', '100.127.3.3/32']]);
+  assert.ok(a.z['/ip/address'].some(e => e.address === '100.127.3.1/24' && e.interface === 'wg-vx900'));
+  const vx = a.z['/interface/vxlan'][0];
+  assert.deepEqual([vx['local-address'], vx.port], ['100.127.3.1', '4789']);
+  assert.deepEqual(a.z['/interface/vxlan/vteps'].map(e => e['remote-ip']), ['100.127.3.2', '100.127.3.3']);
+  const f = a.z['/ip/firewall/filter'].filter(e => e.comment === 'rosenweg: vx-900').map(e => [e.action, e['in-interface'] || '', e['dst-address'] || '', e['dst-port'] || '']);
+  assert.deepEqual(f, [['accept', '', '100.64.99.90', '51820'], ['accept', 'wg-vx900', '100.127.3.1', '4789'], ['drop', '', '', '51820'], ['drop', 'wg-vx900', '', '']]);
+  // idempotent
+  assert.deepEqual((await u.einrichten(JURO_WG)).schritte, []);
+  // Peer weg, zurück auf klar: WireGuard-Teile weg
+  await u.einrichten({ ...JURO_WG, gegenstellen: [JURO_WG.gegenstellen[0]] });
+  assert.equal(a.z['/interface/wireguard/peers'].length, 1);
+  await u.einrichten(JURO);
+  assert.equal(a.z['/interface/wireguard'].length, 0);
+  assert.equal(a.z['/interface/wireguard/peers'].length, 0);
+  assert.ok(!a.z['/ip/address'].some(e => e.interface === 'wg-vx900'));
+  // Abbau räumt auch WireGuard ab
+  await u.einrichten(JURO_WG);
+  await u.abbauen(900);
+  assert.deepEqual(Object.keys(mit(a.z, 'rosenweg: vx-900')), []);
+});
+
+test('WireGuard: Eingaben streng (Schlüssel, Transfernetz, Port 4789 im Tunnel)', () => {
+  assert.equal(plan(JURO_WG).local, '100.127.3.1');
+  for (const f of [{ transfer: '100.126.3.1/24' }, { port: 4789 }, { gegenstellen: [{ adresse: '100.64.99.92', schluessel: 'kurz', transfer: '100.127.3.2' }] },
+    { gegenstellen: [{ adresse: '100.64.99.92', schluessel: S1, transfer: '100.127.4.2' }] },
+    { gegenstellen: [{ adresse: '100.64.99.92', schluessel: S1, transfer: '100.127.3.2' }, { adresse: '100.64.99.93', schluessel: S1, transfer: '100.127.3.3' }] }]) {
+    assert.throws(() => plan({ ...JURO_WG, ...f }), VxlanRouterosFehler, JSON.stringify(f));
+  }
 });

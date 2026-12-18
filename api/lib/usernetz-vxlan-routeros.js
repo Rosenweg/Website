@@ -11,17 +11,28 @@
 //                          ohne STP), Brückenport vx-<vni>, VRF vx<vni>, Brückenfilter
 //                          (keine BPDUs, optional Flut-Grenze), Adressliste
 //                          vx-<vni>-gegenstellen, Filter input (UDP nur von den
-//                          Gegenstellen), Quelle im Hausnetz (wenn sie nicht schon da ist)
+//                          Gegenstellen), Quelle im Hausnetz (wenn sie nicht schon da ist);
+//                          bei unterlage wireguard zusätzlich /interface/wireguard wg-vx<vni>,
+//                          Peers je Gegenstelle und die Transferadresse <transfer .1>/24
 //   «rosenweg: un-<vlan>»  je Netz: VLAN-Interface un-<vlan> auf dem Uplink, Brückenport
 //                          (pvid = Brücken-VID) und /interface/bridge/vlan
+//
+// Unterlage wireguard: RouterOS erzeugt den privaten Schlüssel beim Anlegen selbst;
+// heraus geht nur «public-key» (private-key wird nie gelesen weitergegeben). VXLAN
+// läuft dann mit local-address <transfer .1> und Port 4789 im Tunnel, vteps auf die
+// Transferadressen; der Port des VXLANs ist der von WireGuard (lauscht auf allen Adressen).
 //
 // Vor dem Bau auf der CRS309 zu prüfen (Entwurf; hier nur gegen die Attrappe getestet):
 //   - Brücke im VRF, während local-address der VXLAN in main liegt
 //   - Durchsatz: VXLAN und Software-Brücke laufen über die CPU
-//   - Filter input: andere VNIs auf derselben Quelle/Port lassen sich nicht nach VNI trennen
+//   - Filter input: RouterOS sieht die VNI nicht; darum Quelle+Port je VXLAN eindeutig.
+//     Aus dem Tunnel nimmt der Filter nur UDP 4789 an <transfer .1>; ob RouterOS ein
+//     VXLAN-Paket mit fremder VNI über ein anderes local-address annimmt, ist offen.
+//   - WireGuard: Felder endpoint-address/endpoint-port/allowed-address/persistent-keepalive
+//     (RouterOS 7.x), VXLAN mit local-address auf einer WireGuard-Adresse, MTU 1420.
 'use strict';
 
-const { brueckenVids } = require('./usernetz-vxlan');
+const { brueckenVids, TUNNEL_PORT, WG_MTU, SCHLUESSEL_RE } = require('./usernetz-vxlan');
 
 const K = 'rosenweg:';
 const kVx = vni => `${K} vx-${vni}`;
@@ -51,7 +62,25 @@ function plan(p) {
   const quelle = ip4(p.quelle, 'Quelle');
   if (!quelle.startsWith(`100.64.${cv}.`)) throw new VxlanRouterosFehler(`Quelle ${quelle} liegt nicht im Hausnetz 100.64.${cv}.0/24`);
   if (!Array.isArray(p.gegenstellen)) throw new VxlanRouterosFehler('Gegenstellen fehlen');
-  const gegenstellen = [...new Set(p.gegenstellen.map(g => ip4(g, 'Gegenstelle')))];
+  if (p.unterlage !== 'klar' && p.unterlage !== 'wireguard') throw new VxlanRouterosFehler("Unterlage muss 'klar' oder 'wireguard' sein");
+  const wg = p.unterlage === 'wireguard';
+  let transfer = null, peers = [];
+  if (wg) {
+    const m = /^100\.127\.(\d{1,3})\.1\/24$/.exec(String(p.transfer || ''));
+    if (!m || Number(m[1]) > 255) throw new VxlanRouterosFehler('Transfernetz ungültig (100.127.<n>.1/24)');
+    if (port === TUNNEL_PORT) throw new VxlanRouterosFehler(`Port ${TUNNEL_PORT} ist bei WireGuard der VXLAN-Port im Tunnel`);
+    transfer = `100.127.${Number(m[1])}.1`;
+    for (const g of p.gegenstellen) {
+      const adresse = ip4(g && g.adresse, 'Gegenstelle');
+      if (!SCHLUESSEL_RE.test(String(g.schluessel || ''))) throw new VxlanRouterosFehler(`Gegenstelle ${adresse}: Schlüssel ungültig`);
+      const t = ip4(g.transfer, 'Transferadresse');
+      const letzte = Number(t.split('.')[3]);
+      if (!t.startsWith(`100.127.${Number(m[1])}.`) || letzte < 2 || letzte > 254) throw new VxlanRouterosFehler(`Gegenstelle ${adresse}: Transferadresse ${t} nicht im Transfernetz`);
+      if (peers.some(x => x.adresse === adresse || x.transfer === t || x.schluessel === g.schluessel)) throw new VxlanRouterosFehler(`Gegenstelle ${adresse} doppelt`);
+      peers.push({ adresse, schluessel: String(g.schluessel), transfer: t });
+    }
+  }
+  const gegenstellen = wg ? peers.map(x => x.adresse) : [...new Set(p.gegenstellen.map(g => ip4(g, 'Gegenstelle')))];
   if (gegenstellen.includes(quelle)) throw new VxlanRouterosFehler('Der Router ist nie seine eigene Gegenstelle');
   const netze = (p.netze || []).map(n => ({ vlan: ganz(n.vlan, 2, 4094, 'VLAN'), innen: n.innen === 'untagged' ? 'untagged' : ganz(n.innen, 1, 4094, 'innere ID') }));
   if (new Set(netze.map(n => n.vlan)).size !== netze.length) throw new VxlanRouterosFehler('VLAN doppelt');
@@ -61,8 +90,11 @@ function plan(p) {
   const untagged = netze.find(n => n.innen === 'untagged');
   return {
     vni, port, mtu, cv, quelle, gegenstellen, uplink: String(p.uplink), lernen: !!p.lernen,
+    unterlage: p.unterlage, transfer, peers,
+    // wohin das VXLAN sendet: klar direkt, wireguard über das Transfernetz
+    local: wg ? transfer : quelle, vxPort: wg ? TUNNEL_PORT : port, vteps: wg ? peers.map(x => x.transfer) : gegenstellen,
     flut_pps: p.flut_pps ? ganz(p.flut_pps, 1, 1000000, 'Flut-Grenze') : null,
-    vx: `vx-${vni}`, br: `br-vx${vni}`, vrf: `vx${vni}`, liste: `vx-${vni}-gegenstellen`,
+    vx: `vx-${vni}`, br: `br-vx${vni}`, vrf: `vx${vni}`, wg: `wg-vx${vni}`, liste: `vx-${vni}-gegenstellen`,
     netze: netze.map(n => ({ ...n, iface: `un-${n.vlan}`, ...vids.get(n.vlan) })),
     pvidVx: untagged ? vids.get(untagged.vlan).vid : 1,
   };
@@ -89,6 +121,14 @@ function erstelleVxlanRouteros({ anfrage }) {
     if (Object.keys(anders).length) { await patch(pfad, da, anders); Object.assign(da, anders); s.push(`geändert ${pfad} ${comment}`); }
   }
 
+  // Firewall-Einträge eines VXLANs (accept/drop), damit sich die Quelle wiederfinden lässt
+  const istVxKommentar = e => /^rosenweg: vx-\d+$/.test(String(e.comment || ''));
+  // Erste Regel in input, die nicht zu einem VXLAN gehört und nicht «established» annimmt:
+  // davor kommen unsere Regeln, damit weder eine allgemeine Drop-Regel die Gegenstellen
+  // noch eine allgemeine Accept-Regel fremde Absender durchlässt.
+  const anker = filter => filter.find(e => e.chain === 'input' && !istVxKommentar(e)
+    && !(e.action === 'accept' && /established/.test(String(e['connection-state'] || ''))));
+
   function hausIface(adressen, cv) {
     const a = adressen.find(x => String(x.address || '').startsWith(`100.64.${cv}.`) && !istWahr(x.disabled) && !istWahr(x.dynamic)
       && !/^rosenweg: (e\d+|vx-\d+)$/.test(String(x.comment || '')));
@@ -100,18 +140,21 @@ function erstelleVxlanRouteros({ anfrage }) {
     const x = plan(eingabe);
     const s = [];
     const c = kVx(x.vni);
-    const [vlans, vxlans, vteps, bruecken, ports, bvlans, bfilter, vrfs, adr, liste, filter] = await Promise.all([
+    const [vlans, vxlans, vteps, bruecken, ports, bvlans, bfilter, vrfs, adr, liste, filter, wgs, wgPeers] = await Promise.all([
       get('/interface/vlan'), get('/interface/vxlan'), get('/interface/vxlan/vteps'), get('/interface/bridge'),
       get('/interface/bridge/port'), get('/interface/bridge/vlan'), get('/interface/bridge/filter'), get('/ip/vrf'),
       get('/ip/address'), get('/ip/firewall/address-list'), get('/ip/firewall/filter'),
+      x.unterlage === 'wireguard' ? get('/interface/wireguard') : Promise.resolve([]),
+      x.unterlage === 'wireguard' ? get('/interface/wireguard/peers') : Promise.resolve([]),
     ]);
     const haus = hausIface(adr, x.cv);
 
     // Fremde Einträge mit unseren Namen: nie übernehmen (fail-closed)
     const fremd = (l, name, was) => { const f = l.find(e => e.name === name && e.comment !== c); if (f) throw new VxlanRouterosFehler(`${was} ${name} gibt es schon ohne Kommentar ${c}`); };
-    fremd(vxlans, x.vx, 'VXLAN'); fremd(bruecken, x.br, 'Brücke'); fremd(vrfs, x.vrf, 'VRF');
-    const andereVni = vxlans.find(e => Number(e.vni) === x.vni && e.name !== x.vx && Number(e.port || 4789) === x.port);
-    if (andereVni) throw new VxlanRouterosFehler(`VNI ${x.vni} hat schon ${andereVni.name}`);
+    fremd(vxlans, x.vx, 'VXLAN'); fremd(bruecken, x.br, 'Brücke'); fremd(vrfs, x.vrf, 'VRF'); fremd(wgs, x.wg, 'WireGuard');
+    // VNI je Router eindeutig (auch über verschiedene Ports)
+    const andereVni = vxlans.find(e => Number(e.vni) === x.vni && e.name !== x.vx);
+    if (andereVni) throw new VxlanRouterosFehler(`VNI ${x.vni} ist auf diesem Router belegt`);
     for (const n of x.netze) {
       const v = vlans.find(e => e.name === n.iface || (Number(e['vlan-id']) === n.vlan && e.interface === x.uplink));
       if (v && v.comment !== kUn(n.vlan)) throw new VxlanRouterosFehler(`VLAN ${n.vlan}: fremdes Interface ${v.name} auf dem Router`);
@@ -131,24 +174,68 @@ function erstelleVxlanRouteros({ anfrage }) {
       await neu('/ip/address', { address: `${x.quelle}/24`, interface: haus, comment: c });
       s.push(`neu Quelle ${x.quelle}`);
     }
+    // Quellenwechsel: eine alte Quelle dieses VXLANs abbauen (oder an ein anderes
+    // VXLAN weitergeben, das sie noch braucht)
+    for (const a of adr.filter(e => e.comment === c && e.interface !== x.wg)) {
+      const ip = String(a.address).split('/')[0];
+      if (ip !== x.quelle) await quelleLoesen(a, ip, c, filter, s);
+    }
 
     // 2) Filter vor dem VXLAN: UDP an Quelle/Port nur von den Gegenstellen.
     //    accept vor jeden drop eines VXLANs (place-before), drop ans Ende.
     const inListe = liste.filter(e => e.list === x.liste && e.comment === c);
     for (const e of inListe) if (!x.gegenstellen.includes(e.address)) { await weg('/ip/firewall/address-list', e); s.push(`weg Gegenstelle ${e.address}`); }
     for (const g of x.gegenstellen) if (!inListe.some(e => e.address === g)) { await neu('/ip/firewall/address-list', { list: x.liste, address: g, comment: c }); s.push(`neu Gegenstelle ${g}`); }
-    const fKey = ['chain', 'action'];
+    // Soll der Filter: klar wie bisher; wireguard: drop auf jeder Adresse (WireGuard lauscht
+    // auf allen), aus dem Tunnel nur UDP 4789 an <transfer .1>, sonst drop.
     const ziel = { chain: 'input', protocol: 'udp', 'dst-address': x.quelle, 'dst-port': String(x.port) };
-    const ersterDrop = filter.find(e => /^rosenweg: vx-\d+$/.test(String(e.comment || '')) && e.action === 'drop');
-    await sicher('/ip/firewall/filter', filter, c, { ...ziel, action: 'accept', 'src-address-list': x.liste }, fKey, s,
-      ersterDrop ? { 'place-before': ersterDrop['.id'] } : {});
-    await sicher('/ip/firewall/filter', filter, c, { ...ziel, action: 'drop' }, fKey, s);
+    const fSoll = [{ ...ziel, action: 'accept', 'src-address-list': x.liste }];
+    if (x.unterlage === 'wireguard') {
+      fSoll.push({ chain: 'input', 'in-interface': x.wg, protocol: 'udp', 'dst-address': x.transfer, 'dst-port': String(TUNNEL_PORT), action: 'accept' });
+      fSoll.push({ chain: 'input', protocol: 'udp', 'dst-port': String(x.port), action: 'drop' });
+      fSoll.push({ chain: 'input', 'in-interface': x.wg, action: 'drop' });
+    } else fSoll.push({ ...ziel, action: 'drop' });
+    const fKey = ['chain', 'action', 'protocol', 'dst-address', 'dst-port', 'src-address-list', 'in-interface'];
+    const fSchl = r => fKey.map(f => String(r[f] ?? '')).join('|');
+    for (const e of filter.filter(e => e.comment === c)) {
+      if (!fSoll.some(r => fSchl(r) === fSchl(e))) { await weg('/ip/firewall/filter', e); filter.splice(filter.indexOf(e), 1); s.push(`weg Filter ${e.action}`); }
+    }
+    for (const r of fSoll) {
+      if (filter.some(e => e.comment === c && fSchl(e) === fSchl(r))) continue;
+      // accept vor jeden drop eines VXLANs und vor die erste allgemeine Regel; drop vor die allgemeine Regel
+      const vor = r.action === 'accept' ? (filter.find(e => istVxKommentar(e) && e.action === 'drop') || anker(filter)) : anker(filter);
+      const neuE = await neu('/ip/firewall/filter', { ...r, comment: c, ...(vor ? { 'place-before': vor['.id'] } : {}) });
+      const e = { ...r, comment: c, '.id': neuE && neuE['.id'] };
+      const i = vor ? filter.indexOf(vor) : -1;
+      if (i >= 0) filter.splice(i, 0, e); else filter.push(e);
+      s.push(`neu Filter ${r.action}`);
+    }
+
+    // 2b) WireGuard: Schnittstelle (Schlüssel erzeugt RouterOS), Transferadresse, Peers
+    let wgSchluessel = null;
+    if (x.unterlage === 'wireguard') {
+      await sicher('/interface/wireguard', wgs, c, { name: x.wg, 'listen-port': String(x.port), mtu: String(WG_MTU) }, ['name'], s);
+      await sicher('/ip/address', adr, c, { address: `${x.transfer}/24`, interface: x.wg }, ['interface'], s);
+      const eigenePeers = wgPeers.filter(e => e.comment === c);
+      for (const e of eigenePeers) if (e.interface !== x.wg || !x.peers.some(g => g['schluessel'] === e['public-key'])) { await weg('/interface/wireguard/peers', e); s.push('weg Peer'); }
+      for (const g of x.peers) {
+        await sicher('/interface/wireguard/peers', eigenePeers.filter(e => e.interface === x.wg), c, { interface: x.wg, 'public-key': g.schluessel,
+          'endpoint-address': g.adresse, 'endpoint-port': String(x.port), 'allowed-address': `${g.transfer}/32`, 'persistent-keepalive': '25s' }, ['interface', 'public-key'], s);
+      }
+      // nur den öffentlichen Schlüssel lesen und weitergeben
+      const w = (await get('/interface/wireguard')).find(e => e.name === x.wg && e.comment === c);
+      wgSchluessel = w && SCHLUESSEL_RE.test(String(w['public-key'] || '')) ? String(w['public-key']) : null;
+    } else {
+      // zurück auf klar: WireGuard-Teile dieses VXLANs weg
+      for (const pf of ['/interface/wireguard/peers', '/interface/wireguard']) for (const e of await get(pf)) if (e.comment === c) { await weg(pf, e); s.push(`weg ${pf}`); }
+      for (const a of adr.filter(e => e.comment === c && e.interface === x.wg)) { await weg('/ip/address', a); s.push('weg Transferadresse'); }
+    }
 
     // 3) VXLAN und Gegenstellen (vteps)
-    await sicher('/interface/vxlan', vxlans, c, { name: x.vx, vni: String(x.vni), port: String(x.port), 'local-address': x.quelle, mtu: String(x.mtu), learning: x.lernen ? 'yes' : 'no' }, ['name'], s);
+    await sicher('/interface/vxlan', vxlans, c, { name: x.vx, vni: String(x.vni), port: String(x.vxPort), 'local-address': x.local, mtu: String(x.mtu), learning: x.lernen ? 'yes' : 'no' }, ['name'], s);
     const eigeneVteps = vteps.filter(e => e.comment === c);
-    for (const e of eigeneVteps) if (e.interface !== x.vx || !x.gegenstellen.includes(e['remote-ip'])) { await weg('/interface/vxlan/vteps', e); s.push(`weg vtep ${e['remote-ip']}`); }
-    for (const g of x.gegenstellen) {
+    for (const e of eigeneVteps) if (e.interface !== x.vx || !x.vteps.includes(e['remote-ip'])) { await weg('/interface/vxlan/vteps', e); s.push(`weg vtep ${e['remote-ip']}`); }
+    for (const g of x.vteps) {
       if (!eigeneVteps.some(e => e.interface === x.vx && e['remote-ip'] === g)) { await neu('/interface/vxlan/vteps', { interface: x.vx, 'remote-ip': g, comment: c }); s.push(`neu vtep ${g}`); }
     }
 
@@ -188,7 +275,16 @@ function erstelleVxlanRouteros({ anfrage }) {
       await sicher('/interface/bridge/vlan', bvlans, kUn(n.vlan), { bridge: x.br, 'vlan-ids': String(n.vid),
         tagged: n.untagged ? '' : x.vx, untagged: n.untagged ? `${n.iface},${x.vx}` : n.iface }, ['bridge'], s);
     }
-    return { ok: true, vni: x.vni, vxlan: x.vx, bruecke: x.br, vrf: x.vrf, haus_interface: haus, netze: x.netze.map(n => n.vlan), schritte: s };
+    return { ok: true, vni: x.vni, vxlan: x.vx, bruecke: x.br, vrf: x.vrf, haus_interface: haus, netze: x.netze.map(n => n.vlan),
+      unterlage: x.unterlage, ...(x.unterlage === 'wireguard' ? { wireguard: x.wg, wg_schluessel: wgSchluessel } : {}), schritte: s };
+  }
+
+  // Eine Quelle (Adresse mit Kommentar c) freigeben: braucht ein anderes VXLAN sie
+  // noch (Filter mit dieser dst-address), bekommt sie dessen Kommentar, sonst weg.
+  async function quelleLoesen(a, ip, c, filter, s) {
+    const anderes = filter.find(e => istVxKommentar(e) && e.comment !== c && e['dst-address'] === ip);
+    if (anderes) { await patch('/ip/address', a, { comment: anderes.comment }); s.push(`Quelle ${ip} bleibt für ${anderes.comment.replace(`${K} `, '')}`); }
+    else { await weg('/ip/address', a); s.push(`weg Quelle ${ip}`); }
   }
 
   // Ein Netz aus einer Brücke nehmen: Port, Brücken-VLAN und sein VLAN-Interface
@@ -213,17 +309,17 @@ function erstelleVxlanRouteros({ anfrage }) {
       const m = /^rosenweg: un-(\d+)$/.exec(String(e.comment || ''));
       if (m && e.bridge === br) await netzHeraus(Number(m[1]), br, s);
     }
-    for (const p of ['/interface/bridge/port', '/ip/vrf', '/interface/bridge', '/interface/vxlan/vteps', '/interface/vxlan']) {
+    for (const p of ['/interface/bridge/port', '/ip/vrf', '/interface/bridge', '/interface/vxlan/vteps', '/interface/vxlan', '/interface/wireguard/peers']) {
       for (const e of await get(p)) if (e.comment === c) { await weg(p, e); s.push(`weg ${p}`); }
     }
-    const rest = (await get('/interface/vxlan')).filter(e => /^rosenweg: vx-\d+$/.test(String(e.comment || '')));
+    const wgName = `wg-vx${vni}`;
+    const filter = await get('/ip/firewall/filter');
     for (const a of await get('/ip/address')) {
       if (a.comment !== c) continue;
-      const ip = String(a.address).split('/')[0];
-      const anderes = rest.find(e => e['local-address'] === ip);
-      if (anderes) { await patch('/ip/address', a, { comment: anderes.comment }); s.push(`Quelle ${ip} bleibt für ${anderes.name}`); }
-      else { await weg('/ip/address', a); s.push(`weg Quelle ${ip}`); }
+      if (a.interface === wgName) { await weg('/ip/address', a); s.push('weg Transferadresse'); continue; }
+      await quelleLoesen(a, String(a.address).split('/')[0], c, filter, s);
     }
+    for (const e of await get('/interface/wireguard')) if (e.comment === c) { await weg('/interface/wireguard', e); s.push('weg /interface/wireguard'); }
     return { ok: true, vni, schritte: s };
   }
 
@@ -232,6 +328,7 @@ function erstelleVxlanRouteros({ anfrage }) {
     const [vxlans, vteps, ports] = await Promise.all([get('/interface/vxlan'), get('/interface/vxlan/vteps'), get('/interface/bridge/port')]);
     return vxlans.filter(v => /^rosenweg: vx-\d+$/.test(String(v.comment || ''))).map(v => ({
       vni: Number(v.vni), interface: v.name, laeuft: istWahr(v.running), quelle: v['local-address'] || null,
+      unterlage: String(v['local-address'] || '').startsWith('100.127.') ? 'wireguard' : 'klar',
       gegenstellen: vteps.filter(t => t.interface === v.name).map(t => t['remote-ip']),
       netze: ports.filter(p => p.bridge === `br-vx${v.vni}` && /^rosenweg: un-\d+$/.test(String(p.comment || ''))).map(p => p.interface),
     }));
