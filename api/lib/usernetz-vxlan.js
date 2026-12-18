@@ -151,13 +151,15 @@ function quellePruefen(v, block, belegung = null) {
 // Quelle eines VXLANs der Technik: irgendwo im Hausnetz des Routers
 // (100.64.<cv>.2–.254), nie das Haus-Gateway und nie eine eigene Adresse des
 // Routers ausser einer .n0. eigene: routerAdressen(...) ohne die .n0.
-function quelleTechnikPruefen(v, clientVlan, eigene = []) {
+// belegt: Adressen im Hausnetz, die schon ein Gerät oder eine Reservierung hat.
+function quelleTechnikPruefen(v, clientVlan, eigene = [], belegt = []) {
   const a = ip4(v);
   const cv = Number(clientVlan);
   if (!a || !a.startsWith(`100.64.${cv}.`)) throw new VxlanFehler(`Quelle ${String(v ?? '').slice(0, 40)} liegt nicht im Hausnetz 100.64.${cv}.0/24`);
   const letzte = Number(a.split('.')[3]);
   if (letzte < 2 || letzte > 254) throw new VxlanFehler(`Quelle ${a} ist keine Geräteadresse (nicht .0, .1, .255)`);
   if (eigene.includes(a)) throw new VxlanFehler(`Quelle ${a} ist schon eine Adresse des Routers`);
+  if ((belegt || []).map(ohneMaske).includes(a)) throw new VxlanFehler(`Quelle ${a} ist im Hausnetz schon belegt`);
   return a;
 }
 
@@ -219,7 +221,7 @@ function vxlanPruefen(e, ctx = {}) {
   let quelle;
   if (ctx.besitz === 'technik') {
     if (alt && ip4(quelleRoh) === ohneMaske(alt.quelle)) quelle = ohneMaske(alt.quelle);
-    else quelle = quelleTechnikPruefen(quelleRoh, ctx.clientVlan, ctx.routerEigene || []);
+    else quelle = quelleTechnikPruefen(quelleRoh, ctx.clientVlan, ctx.routerEigene || [], ctx.belegtImHaus || []);
   } else quelle = quellePruefen(quelleRoh, ctx.block, ctx.belegung);
   const gRoh = e.gegenstellen === undefined && alt ? (alt.gegenstellen || []) : (e.gegenstellen || []);
   const gegenstellen = gegenstellenPruefen(gRoh, { quelle, verboten: ctx.verboten || [], unterlage });
@@ -233,30 +235,37 @@ function vniKonflikt({ id = null, router_id, vni }, bestehende) {
     && Number(x.vni) === Number(vni)) || null;
 }
 
-// Quelle und Port je Router eindeutig: die Firewall sieht die VNI nicht. WireGuard
-// lauscht auf allen Adressen, darum belegt ein VXLAN mit WireGuard seinen Port auf
-// dem ganzen Router. Liefert null oder { vxlan, grund }.
-// bestehende: [{ id, router_id, quelle, port, unterlage }]
-function portKonflikt({ id = null, router_id, quelle, port, unterlage }, bestehende) {
+// Quelle und Port je Router eindeutig. WireGuard und VXLAN lauschen auf allen
+// Adressen (Linux: ein Socket je Port, er unterscheidet nur die VNI), darum belegt
+// ein VXLAN mit WireGuard seinen Port auf dem ganzen Router. RouterOS kann die VNI
+// nicht filtern: dort ist der Port je Router eindeutig, auch bei klar, und ein
+// klares VXLAN auf 4789 verträgt sich nicht mit WireGuard (VXLAN im Tunnel auf 4789).
+// Liefert null oder { vxlan, grund }. bestehende: [{ id, router_id, quelle, port, unterlage }]
+function portKonflikt({ id = null, router_id, quelle, port, unterlage }, bestehende, { routeros = false } = {}) {
   for (const x of bestehende || []) {
-    if (Number(x.id) === Number(id) || Number(x.router_id) !== Number(router_id) || Number(x.port) !== Number(port)) continue;
+    if (Number(x.id) === Number(id) || Number(x.router_id) !== Number(router_id)) continue;
+    if (routeros && ((unterlage === 'wireguard' && x.unterlage === 'klar' && Number(x.port) === TUNNEL_PORT)
+      || (unterlage === 'klar' && Number(port) === TUNNEL_PORT && x.unterlage === 'wireguard'))) {
+      return { vxlan: x, grund: `Port ${TUNNEL_PORT} trägt auf diesem Router VXLAN im WireGuard-Tunnel — ein klares VXLAN braucht einen anderen Port` };
+    }
+    if (Number(x.port) !== Number(port)) continue;
     if (ohneMaske(x.quelle) === ohneMaske(quelle)) return { vxlan: x, grund: `Quelle ${ohneMaske(quelle)} und Port ${port} hat auf diesem Router schon ein anderes VXLAN` };
     if (unterlage === 'wireguard' || x.unterlage === 'wireguard') {
       return { vxlan: x, grund: `Port ${port} ist auf diesem Router schon von einem VXLAN mit WireGuard belegt (WireGuard lauscht auf allen Adressen)` };
     }
+    if (routeros) return { vxlan: x, grund: `Port ${port} ist auf diesem Router schon belegt (RouterOS trennt VXLANs nur nach dem Port)` };
   }
   return null;
 }
 
 // Nächster Port ab «port», der auf diesem Router frei ist (Vorschlag bei Konflikt).
 // bestehende: VXLANs desselben Routers [{ quelle, port, unterlage }]
-function naechsterFreierPort(bestehende, { unterlage = VORGABEN.unterlage, port = null, quelle = null } = {}) {
+function naechsterFreierPort(bestehende, { unterlage = VORGABEN.unterlage, port = null, quelle = null } = {}, { routeros = false } = {}) {
   let p = Number(port) || vorgabenFuer(unterlage).port;
+  const l = (bestehende || []).map(x => ({ ...x, id: x.id ?? -1, router_id: 0 }));
   for (let i = 0; i < 2000; i++, p = p >= 65535 ? 1024 : p + 1) {
     if (unterlage === 'wireguard' && p === TUNNEL_PORT) continue;
-    const besetzt = (bestehende || []).some(x => Number(x.port) === p
-      && ((quelle && ohneMaske(x.quelle) === ohneMaske(quelle)) || unterlage === 'wireguard' || x.unterlage === 'wireguard'));
-    if (!besetzt) return p;
+    if (!portKonflikt({ id: -2, router_id: 0, quelle, port: p, unterlage }, l, { routeros })) return p;
   }
   return null;
 }
@@ -333,12 +342,18 @@ function zustimmungenBestimmen(gegenstellen, { besitz = 'wohnung', besitzerWohnu
   let technikUebernimmt = false;
   const aus = gegenstellen.map(g => {
     const a = (alt || []).find(x => ohneMaske(x.adresse) === g.adresse);
-    if (a && a.freigabe && a.freigabe !== 'wartet') {
+    // Neuer Schlüssel einer Gegenstelle, der jemand anderes zugestimmt hat: neu fragen
+    const schluesselNeu = a && a.freigabe === 'frei' && (a.zustimmung_wohnung_id || a.zustimmung_technik)
+      && (a.schluessel || null) !== (g.schluessel || null);
+    if (a && a.freigabe && a.freigabe !== 'wartet' && !schluesselNeu) {
       return { ...g, freigabe: a.freigabe, zustimmung_wohnung_id: a.zustimmung_wohnung_id ?? null, zustimmung_technik: !!a.zustimmung_technik };
     }
     const w = wohnungVon(g.adresse);
     if (w !== null && w !== undefined) {
       if (besitz === 'wohnung' && Number(w) === Number(besitzerWohnungId)) return { ...g, freigabe: 'frei', zustimmung_wohnung_id: null, zustimmung_technik: false };
+      // Die Technik (nur ausdrücklich im ISP-Admin) darf für eine Wohnung freigeben:
+      // mit Vermerk, die Wohnung sieht es und kann widerrufen (Entscheid Stefan 18.12.2026)
+      if (!fuer.has(Number(w)) && technik) return { ...g, freigabe: 'frei', zustimmung_wohnung_id: Number(w), zustimmung_technik: false, durch_technik: true };
       return { ...g, freigabe: fuer.has(Number(w)) ? 'frei' : 'wartet', zustimmung_wohnung_id: Number(w), zustimmung_technik: false };
     }
     if (technik) {
@@ -357,6 +372,70 @@ function naechsteFreieVni(belegte, ab = 1000) {
   let v = Math.max(GRENZEN.vni[0], Math.min(Number(ab) || 1000, GRENZEN.vni[1]));
   for (let i = 0; i < 100000; i++, v = v >= GRENZEN.vni[1] ? GRENZEN.vni[0] : v + 1) if (!b.has(v)) return v;
   return null;
+}
+
+// Besitzwechsel: Gegenstellen im Block der bisherigen Besitzer-Wohnung (ohne
+// fremde Zustimmung) gelten danach als von ihr bewilligt (widerrufbar, fällt beim
+// Austritt zurück auf «wartet»); Gegenstellen im Block der neuen Besitzerin
+// brauchen keine fremde Zustimmung mehr. Liefert die geänderten Einträge.
+function besitzwechselGegenstellen(gegenstellen, { alteWohnungId = null, neueWohnungId = null } = {}) {
+  const aus = [];
+  for (const g of gegenstellen || []) {
+    if (!g.zustimmung_wohnung_id && !g.zustimmung_technik && alteWohnungId) aus.push({ ...g, zustimmung_wohnung_id: Number(alteWohnungId) });
+    else if (neueWohnungId && Number(g.zustimmung_wohnung_id) === Number(neueWohnungId)) aus.push({ ...g, zustimmung_wohnung_id: null, freigabe: g.freigabe === 'abgelehnt' ? 'abgelehnt' : 'frei' });
+  }
+  return aus;
+}
+// Austritt einer Wohnung: ihre erteilten Zustimmungen fallen zurück auf «wartet».
+function austrittGegenstellen(gegenstellen, wohnungId) {
+  return (gegenstellen || []).filter(g => Number(g.zustimmung_wohnung_id) === Number(wohnungId) && g.freigabe === 'frei')
+    .map(g => ({ ...g, freigabe: 'wartet' }));
+}
+// Darf diese Person über eine Gegenstelle entscheiden? null oder Fehlertext.
+// meine: Wohnungen, in denen sie wohnt; alsTechnik: ausdrücklich im ISP-Admin (dort
+// darf die Technik auch für eine Wohnung entscheiden, mit Vermerk für die Wohnung).
+function entscheidFehler(g, { meine = [], admin = false, alsTechnik = false } = {}) {
+  if (!g || (!g.zustimmung_wohnung_id && !g.zustimmung_technik)) return 'Keine Gegenstelle mit Zustimmung unter dieser Adresse';
+  if (admin && alsTechnik) return null;
+  if (!g.zustimmung_wohnung_id) return 'Diese Gegenstelle bewilligt die Technik (im ISP-Admin)';
+  return meine.map(Number).includes(Number(g.zustimmung_wohnung_id)) ? null : 'Zustimmen kann nur, wer in der Wohnung dieses Adressblocks wohnt';
+}
+// Ergebnis eines Router-Abgleichs für Bewohner: keine Router-Meldungen (sie nennen
+// fremde VXLANs und VLANs), nur ob es geklappt hat. Die Technik sieht alles.
+function abgleichSicht(abgleich, admin) {
+  if (!abgleich || admin) return abgleich;
+  return { ok: abgleich.ok, ...(abgleich.ok ? {} : { errors: [{ error: 'Der Router meldet einen Fehler — die Technik sieht die Einzelheiten' }] }) };
+}
+// Handelt die Person als Technik? Nur ausdrücklich im ISP-Admin (als_technik im
+// Body oder ?als_technik=1), nie still, wenn ein Admin in «Mein Zugang» als Bewohner handelt.
+function alsTechnik(admin, body, query) {
+  const b = body || {}, q = query || {};
+  return !!admin && (b.als_technik === true || q.als_technik === '1' || q.als_technik === 'true');
+}
+// Änderung an einem VXLAN unter Sperre: BEGIN, SELECT … FOR UPDATE, Stand in der
+// Transaktion neu lesen (laden(id, client)), fn(client, x), COMMIT; bei Fehler ROLLBACK.
+// So schreibt nie ein Weg aus einem alten Stand zurück (zwei gleichzeitige Entscheide).
+async function sperren(pool, id, laden, fn) {
+  if (!Number.isInteger(id)) throw Object.assign(new VxlanFehler('Nicht gefunden'), { status: 404 });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const l = await client.query('SELECT id FROM isp_vxlans WHERE id = $1 FOR UPDATE', [id]);
+    if (!l.rows.length) throw Object.assign(new VxlanFehler('Nicht gefunden'), { status: 404 });
+    const r = await fn(client, await laden(id, client));
+    await client.query('COMMIT');
+    return r;
+  } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+}
+
+// Verletzte Eindeutigkeit (Postgres 23505) als verständliche Meldung
+function eindeutigMeldung(constraint) {
+  const c = String(constraint || '');
+  if (c === 'idx_isp_vxlans_router_vni') return 'VNI auf diesem Router belegt';
+  if (c === 'idx_isp_vxlans_router_quelle_port') return 'Quelle und Port sind auf diesem Router schon vergeben';
+  if (c === 'idx_isp_vlanreq_vxlan_innen') return 'Die innere ID ist im VXLAN schon belegt';
+  if (c === 'idx_isp_vxlans_router_transfer' || c === 'idx_isp_vxlan_gegenstellen_transfer') return 'Transfernetz gleichzeitig vergeben — bitte nochmals speichern';
+  return 'Eintrag gleichzeitig geändert — bitte nochmals versuchen';
 }
 
 // Adressen, die der Router selbst hat oder die ihm zustehen: nie Gegenstelle.
@@ -476,6 +555,7 @@ module.exports = {
   innenPruefen, innenText, gegenstellenPruefen, quellePruefen, quelleTechnikPruefen, quellenOptionen, gegenstellenVorschlaege, beteiligteWohnungen,
   vxlanPruefen, vniKonflikt, portKonflikt, naechsterFreierPort, ueberzaehligeVlans, transfernetzVergeben, transferRouter, transferZuteilen,
   blockVonAdresse, zustimmungenBestimmen, naechsteFreieVni,
+  besitzwechselGegenstellen, austrittGegenstellen, entscheidFehler, abgleichSicht, eindeutigMeldung, alsTechnik, sperren,
   routerAdressen, zuordnungPruefen, aktiveNetze, brueckenVids, freigegebeneGegenstellen, routerApiEingabe, routerosEingabe,
   ip4, imHausnetz,
 };

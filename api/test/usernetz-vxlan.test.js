@@ -124,6 +124,20 @@ test('Quelle und Port je Router eindeutig; WireGuard belegt den Port auf allen A
   assert.equal(vx.naechsterFreierPort(best, { unterlage: 'klar', port: 4789, quelle: '100.64.99.90' }), 4790);
 });
 
+test('B1 RouterOS: Port je Router eindeutig auch bei klar, 4789 nicht neben WireGuard', () => {
+  const best = [{ id: 1, router_id: 7, quelle: '100.64.99.90', port: 4789, unterlage: 'klar' }];
+  const ro = { routeros: true };
+  assert.equal(vx.portKonflikt({ router_id: 7, quelle: '100.64.99.95', port: 4789, unterlage: 'klar' }, best), null, 'Linux trennt nach VNI');
+  assert.match(vx.portKonflikt({ router_id: 7, quelle: '100.64.99.95', port: 4789, unterlage: 'klar' }, best, ro).grund, /nur nach dem Port/);
+  assert.match(vx.portKonflikt({ router_id: 7, quelle: '100.64.99.95', port: 51820, unterlage: 'wireguard' }, best, ro).grund, /4789/);
+  const wg = [{ id: 2, router_id: 7, quelle: '100.64.99.91', port: 51820, unterlage: 'wireguard' }];
+  assert.match(vx.portKonflikt({ router_id: 7, quelle: '100.64.99.95', port: 4789, unterlage: 'klar' }, wg, ro).grund, /4789/);
+  assert.equal(vx.portKonflikt({ router_id: 7, quelle: '100.64.99.95', port: 51821, unterlage: 'wireguard' }, wg, ro), null);
+  assert.equal(vx.naechsterFreierPort(wg, { unterlage: 'klar', port: 4789, quelle: '100.64.99.95' }, ro), 4790);
+  assert.equal(vx.naechsterFreierPort(best, { unterlage: 'klar', port: 4789, quelle: '100.64.99.95' }, ro), 4790);
+  assert.equal(vx.naechsterFreierPort(best, { unterlage: 'klar', port: 4789, quelle: '100.64.99.95' }), 4789);
+});
+
 test('Transfernetz: /24 aus 100.127.0.0/16, Router .1, Gegenstellen fortlaufend und stabil', () => {
   assert.equal(vx.transfernetzVergeben([]), '100.127.0.0/24');
   assert.equal(vx.transfernetzVergeben(['100.127.0.0/24', null, '100.127.2.0/24']), '100.127.1.0/24');
@@ -156,18 +170,73 @@ test('Zustimmung zu Gegenstellen: eigener Block frei, andere Wohnung wartet, aus
   // wer für beide Wohnungen spricht (Bewohner beider), stimmt gleich mit zu
   const beide = vx.zustimmungenBestimmen(g.slice(0, 2), { besitz: 'wohnung', besitzerWohnungId: 57, wohnungVon, handeltFuer: [57, 56] });
   assert.deepEqual(beide.gegenstellen.map(x => x.freigabe), ['frei', 'frei']);
-  // Technik bewilligt die Adresse ausserhalb -> wird Besitzerin; Wohnungsblöcke brauchen trotzdem die Wohnung
+  // Technik (ausdrücklich im ISP-Admin) bewilligt die Adresse ausserhalb -> wird Besitzerin;
+  // im Block einer Wohnung gibt sie für die Wohnung frei, mit Vermerk (widerrufbar)
   const t = vx.zustimmungenBestimmen(g, { besitz: 'wohnung', besitzerWohnungId: 57, wohnungVon, handeltFuer: [], technik: true });
-  assert.deepEqual(t.gegenstellen.map(x => x.freigabe), ['frei', 'wartet', 'frei']);
+  assert.deepEqual(t.gegenstellen.map(x => [x.freigabe, x.zustimmung_wohnung_id, !!x.durch_technik]), [['frei', null, false], ['frei', 56, true], ['frei', null, false]]);
   assert.equal(t.technikUebernimmt, true);
-  // VXLAN der Technik: Block der früheren Besitzerin braucht nun deren Zustimmung, ausser sie war schon frei
+  // ohne Technik-Weg (z. B. Admin in «Mein Zugang») wartet der fremde Block
+  const ohne = vx.zustimmungenBestimmen(g, { besitz: 'wohnung', besitzerWohnungId: 57, wohnungVon, handeltFuer: [57], technik: false });
+  assert.deepEqual(ohne.gegenstellen.map(x => x.freigabe), ['frei', 'wartet', 'wartet']);
+  assert.equal(ohne.technikUebernimmt, false);
+  // VXLAN der Technik: Block der früheren Besitzerin bleibt frei, wenn er es war
   const tt = vx.zustimmungenBestimmen(g, { besitz: 'technik', wohnungVon, technik: true, alt: [{ adresse: '100.64.99.92', freigabe: 'frei' }] });
-  assert.deepEqual(tt.gegenstellen.map(x => x.freigabe), ['frei', 'wartet', 'frei']);
+  assert.deepEqual(tt.gegenstellen.map(x => x.freigabe), ['frei', 'frei', 'frei']);
   assert.equal(tt.technikUebernimmt, false);
   // Entscheide bleiben (abgelehnt bleibt abgelehnt), Wartendes wird neu bewertet
   const alt = [{ adresse: '100.64.99.31', freigabe: 'abgelehnt', zustimmung_wohnung_id: 56 }, { adresse: '100.64.99.2', freigabe: 'wartet', zustimmung_technik: true }];
   const n = vx.zustimmungenBestimmen(g, { besitz: 'wohnung', besitzerWohnungId: 57, wohnungVon, handeltFuer: [57, 56], alt });
   assert.deepEqual(n.gegenstellen.map(x => x.freigabe), ['frei', 'abgelehnt', 'wartet']);
+});
+
+test('Punkt 2: Schlüsselwechsel einer Gegenstelle mit fremder Zustimmung -> wartet', () => {
+  const wohnungVon = a => ({ '100.64.99.92': 57, '100.64.99.31': 56 }[a] ?? null);
+  const alt = [{ adresse: '100.64.99.31', schluessel: S1, freigabe: 'frei', zustimmung_wohnung_id: 56 },
+    { adresse: '100.64.99.92', schluessel: S1, freigabe: 'frei', zustimmung_wohnung_id: null }];
+  const ctx = { besitz: 'wohnung', besitzerWohnungId: 57, wohnungVon, handeltFuer: [57], alt };
+  const gleich = vx.zustimmungenBestimmen([{ adresse: '100.64.99.31', schluessel: S1 }, { adresse: '100.64.99.92', schluessel: S1 }], ctx);
+  assert.deepEqual(gleich.gegenstellen.map(x => x.freigabe), ['frei', 'frei']);
+  const neu = vx.zustimmungenBestimmen([{ adresse: '100.64.99.31', schluessel: S2 }, { adresse: '100.64.99.92', schluessel: S2 }], ctx);
+  assert.deepEqual(neu.gegenstellen.map(x => [x.freigabe, x.zustimmung_wohnung_id]), [['wartet', 56], ['frei', null]], 'eigener Block bleibt frei');
+});
+
+test('Punkt 2: Besitzwechsel - Block der bisherigen Besitzerin braucht danach ihre Zustimmung; Austritt -> wartet', () => {
+  const g = [
+    { adresse: '100.64.99.92', freigabe: 'frei', zustimmung_wohnung_id: null, zustimmung_technik: false },   // Block 57 (bisher Besitzerin)
+    { adresse: '100.64.99.31', freigabe: 'frei', zustimmung_wohnung_id: 56, zustimmung_technik: false },     // Block 56 (neue Besitzerin)
+    { adresse: '100.64.99.2', freigabe: 'frei', zustimmung_wohnung_id: null, zustimmung_technik: true },     // ausserhalb
+  ];
+  const w = vx.besitzwechselGegenstellen(g, { alteWohnungId: 57, neueWohnungId: 56 });
+  assert.deepEqual(w.map(x => [x.adresse, x.freigabe, x.zustimmung_wohnung_id]), [['100.64.99.92', 'frei', 57], ['100.64.99.31', 'frei', null]]);
+  // an die Technik: nur der Block der bisherigen Besitzerin
+  assert.deepEqual(vx.besitzwechselGegenstellen(g, { alteWohnungId: 57 }).map(x => x.adresse), ['100.64.99.92']);
+  // 57 tritt aus (oder zieht zurück): ihre Zustimmungen fallen weg
+  const nach = g.map(x => (w.find(y => y.adresse === x.adresse) || x));
+  assert.deepEqual(vx.austrittGegenstellen(nach, 57).map(x => [x.adresse, x.freigabe]), [['100.64.99.92', 'wartet']]);
+  assert.deepEqual(vx.austrittGegenstellen(nach, 99), []);
+});
+
+test('Entscheid über eine Gegenstelle: nur Bewohner des Blocks; Technik nur ausdrücklich im ISP-Admin', () => {
+  const g56 = { zustimmung_wohnung_id: 56 }, gT = { zustimmung_wohnung_id: null, zustimmung_technik: true };
+  assert.equal(vx.entscheidFehler(g56, { meine: [56] }), null);
+  assert.match(vx.entscheidFehler(g56, { meine: [57] }), /wohnt/);
+  assert.equal(vx.entscheidFehler(g56, { meine: [], admin: true, alsTechnik: true }), null, 'Technik im ISP-Admin darf für die Wohnung (mit Vermerk)');
+  assert.match(vx.entscheidFehler(g56, { meine: [], admin: true, alsTechnik: false }), /wohnt/, 'Admin in «Mein Zugang» ist nicht die Technik');
+  assert.equal(vx.entscheidFehler(gT, { admin: true, alsTechnik: true }), null);
+  assert.match(vx.entscheidFehler(gT, { admin: true, alsTechnik: false, meine: [56] }), /ISP-Admin/, 'Admin in «Mein Zugang» ist Bewohner, nicht Technik');
+  assert.match(vx.entscheidFehler({ zustimmung_wohnung_id: null, zustimmung_technik: false }, { meine: [56] }), /Keine Gegenstelle/);
+});
+
+test('Router-Meldungen für Bewohner gefiltert, 23505 mit passender Meldung', () => {
+  const ab = { ok: false, errors: [{ vlan: 905, error: 'VLAN 905: fremdes Interface …' }], steps: ['vx-77'] };
+  assert.deepEqual(vx.abgleichSicht(ab, false), { ok: false, errors: [{ error: 'Der Router meldet einen Fehler — die Technik sieht die Einzelheiten' }] });
+  assert.ok(!JSON.stringify(vx.abgleichSicht(ab, false)).includes('905'));
+  assert.equal(vx.abgleichSicht(ab, true), ab);
+  assert.deepEqual(vx.abgleichSicht({ ok: true, steps: [1] }, false), { ok: true });
+  assert.equal(vx.eindeutigMeldung('idx_isp_vxlans_router_vni'), 'VNI auf diesem Router belegt');
+  assert.match(vx.eindeutigMeldung('idx_isp_vlanreq_vxlan_innen'), /innere ID/);
+  assert.match(vx.eindeutigMeldung('idx_isp_vxlans_router_transfer'), /Transfernetz/);
+  assert.match(vx.eindeutigMeldung('xyz'), /gleichzeitig/);
 });
 
 test('Nur freigegebene Gegenstellen auf den Router; WireGuard nur mit Schlüssel und Transferadresse', () => {
@@ -199,6 +268,9 @@ test('Quelle eines VXLANs der Technik: im Hausnetz, nicht Gateway, nicht der Rou
   assert.equal(vx.quelleTechnikPruefen('100.64.99.5', 99, ['100.64.99.9']), '100.64.99.5');
   assert.equal(vx.quelleTechnikPruefen('100.64.99.90', 99, ['100.64.99.9']), '100.64.99.90');
   for (const f of ['100.64.99.1', '100.64.99.9', '100.64.98.5', '100.64.99.255', 'x']) assert.throws(() => vx.quelleTechnikPruefen(f, 99, ['100.64.99.9']), vx.VxlanFehler, f);
+  // belegte Adressen im Hausnetz (Gerät, Reservierung) nie als Quelle
+  assert.throws(() => vx.quelleTechnikPruefen('100.64.99.5', 99, [], ['100.64.99.5/32']), /schon belegt/);
+  assert.throws(() => vx.vxlanPruefen({ vni: 900, quelle: '100.64.99.7' }, { besitz: 'technik', clientVlan: 99, belegtImHaus: ['100.64.99.7'] }), /schon belegt/);
   const alt = { vni: 900, port: 51820, mtu: 1370, unterlage: 'wireguard', quelle: '100.64.99.90', gegenstellen: [] };
   assert.equal(vx.vxlanPruefen({ mtu: 1400 }, { besitz: 'technik', clientVlan: 99, alt }).quelle, '100.64.99.90');
   assert.equal(vx.vxlanPruefen({ quelle: '100.64.99.6' }, { besitz: 'technik', clientVlan: 99, alt }).quelle, '100.64.99.6');
@@ -264,4 +336,66 @@ test('Offene Fragen stehen an einer Stelle (Vorschläge des Entwurfs)', () => {
   assert.equal(vx.OFFENE_FRAGEN.flutGrenzePps, null);
   assert.equal(vx.OFFENE_FRAGEN.nurMitEinheit, true);
   assert.ok(Object.isFrozen(vx.OFFENE_FRAGEN));
+});
+
+// Attrappe eines pg-Pools: schreibt die Befehle mit, die Zeile sperrt wirklich
+// (ein zweiter Client wartet, bis der erste COMMIT/ROLLBACK schickt).
+function poolAttrappe(zeilen = { 5: { id: 5, stand: 1 } }) {
+  const log = [];
+  let gesperrt = null, warten = [], clients = 0;
+  const freigeben = () => { gesperrt = null; const w = warten; warten = []; w.forEach(f => f()); };
+  return {
+    log, zeilen,
+    async connect() {
+      const nr = clients++;
+      const client = {
+        async query(sql, p = []) {
+          log.push([nr, sql.split('\n')[0].trim()]);
+          if (/FOR UPDATE/.test(sql)) {
+            while (gesperrt !== null && gesperrt !== client) await new Promise(r => warten.push(r));
+            if (!zeilen[p[0]]) return { rows: [] };
+            gesperrt = client;
+            return { rows: [{ id: p[0] }] };
+          }
+          if (sql === 'COMMIT' || sql === 'ROLLBACK') { if (gesperrt === client) freigeben(); }
+          return { rows: [] };
+        },
+        release() {},
+      };
+      return client;
+    },
+  };
+}
+
+test('Punkt 1: sperren - FOR UPDATE, Stand in der Transaktion, zwei gleichzeitige Wege nacheinander', async () => {
+  const pool = poolAttrappe();
+  const laden = async id => ({ ...pool.zeilen[id] });
+  const reihenfolge = [];
+  // zwei gleichzeitige Entscheide: der zweite sieht den Stand des ersten (nie den alten)
+  const weg = name => vx.sperren(pool, 5, laden, async (c, x) => {
+    reihenfolge.push(`${name} sieht ${x.stand}`);
+    await new Promise(r => setTimeout(r, 5));
+    pool.zeilen[5].stand = x.stand + 1;
+    await c.query('UPDATE isp_vxlans SET …');
+    return name;
+  });
+  assert.deepEqual(await Promise.all([weg('A'), weg('B')]), ['A', 'B']);
+  assert.deepEqual(reihenfolge, ['A sieht 1', 'B sieht 2']);
+  assert.equal(pool.zeilen[5].stand, 3);
+  assert.deepEqual(pool.log.filter(([n]) => n === 0).map(([, q]) => q), ['BEGIN', 'SELECT id FROM isp_vxlans WHERE id = $1 FOR UPDATE', 'UPDATE isp_vxlans SET …', 'COMMIT']);
+  // Fehler im Weg: ROLLBACK, Sperre frei, Fehler weiter
+  await assert.rejects(vx.sperren(pool, 5, laden, async () => { throw Object.assign(new vx.VxlanFehler('Nicht erlaubt'), { status: 403 }); }), /Nicht erlaubt/);
+  assert.equal(pool.log.at(-1)[1], 'ROLLBACK');
+  assert.equal(await vx.sperren(pool, 5, laden, async () => 'danach'), 'danach');
+  // unbekannt oder keine Zahl: 404
+  await assert.rejects(vx.sperren(pool, 9, laden, async () => 1), e => e.status === 404);
+  await assert.rejects(vx.sperren(pool, NaN, laden, async () => 1), e => e.status === 404);
+});
+
+test('Punkt 3: Technik nur ausdrücklich (als_technik) und nur für Admins', () => {
+  assert.equal(vx.alsTechnik(true, { als_technik: true }, {}), true);
+  assert.equal(vx.alsTechnik(true, {}, { als_technik: '1' }), true);
+  assert.equal(vx.alsTechnik(true, {}, {}), false, 'Admin in «Mein Zugang» handelt als Bewohner');
+  assert.equal(vx.alsTechnik(true, { als_technik: 'true' }, {}), false, 'nur echtes true im Body');
+  assert.equal(vx.alsTechnik(false, { als_technik: true }, { als_technik: '1' }), false);
 });
