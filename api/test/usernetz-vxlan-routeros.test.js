@@ -24,6 +24,8 @@ function attrappe({ arp = [], extra = {} } = {}) {
     '/ip/pool': [], '/ip/dhcp-server': [], '/ip/dhcp-server/network': [], '/ip/firewall/mangle': [], '/ip/firewall/nat': [],
     '/ip/route': [], '/ipv6/address': [], '/ipv6/route': [], '/ipv6/firewall/filter': [],
     '/interface/wireguard': [], '/interface/wireguard/peers': [],
+    '/ip/service': [{ '.id': '*s1', name: 'ssh', port: '22', disabled: 'false' }, { '.id': '*s2', name: 'api', port: '8728', disabled: 'false' },
+      { '.id': '*s3', name: 'www', port: '80', disabled: 'true' }, { '.id': '*s4', name: 'winbox', port: '8291', disabled: 'false' }],
     ...extra,
   };
   const log = [];
@@ -343,4 +345,17 @@ test('WireGuard: Eingaben streng (Schlüssel, Transfernetz, Port 4789 im Tunnel)
     { gegenstellen: [{ adresse: '100.64.99.92', schluessel: S1, transfer: '100.127.3.2' }, { adresse: '100.64.99.93', schluessel: S1, transfer: '100.127.3.3' }] }]) {
     assert.throws(() => plan({ ...JURO_WG, ...f }), VxlanRouterosFehler, JSON.stringify(f));
   }
+});
+
+test('Nachtrag 4: Sperrliste (2000, 3799, 1194) und belegte Ports des Routers (fremde WireGuard, /ip/service)', async () => {
+  for (const port of [2000, 3799, 1194]) assert.throws(() => plan({ ...JURO, port }), /Dienst des Routers/, String(port));
+  const a = attrappe({ extra: { '/interface/wireguard': [{ '.id': '*w1', name: 'wg-verwaltung', 'listen-port': '13231', comment: 'Verwaltung', 'private-key': 'GEHEIM' }] } });
+  const u = erstelleVxlanRouteros(a);
+  await assert.rejects(u.einrichten({ ...JURO, port: 13231 }), /WireGuard-Schnittstelle wg-verwaltung/);
+  await assert.rejects(u.einrichten({ ...JURO, port: 8728 }), /Dienst api/);
+  await u.einrichten({ ...JURO, port: 80 });   // www ist ausgeschaltet
+  // ein WireGuard-VXLAN darf seinen Tunnelport 4789 nicht mit einem Dienst teilen
+  const b = attrappe({ extra: { '/ip/service': [{ '.id': '*s9', name: 'x', port: '4789', disabled: 'false' }] } });
+  await assert.rejects(erstelleVxlanRouteros(b).einrichten(JURO_WG), /Port 4789 belegt der Dienst x/);
+  assert.ok(a.log.some(x => x.pfad === '/ip/service?.proplist=name,port,disabled'));
 });

@@ -453,3 +453,34 @@ test('N3: Abgleich je VXLAN nacheinander (Kette im Prozess und pg_advisory_lock)
   assert.equal(await lauf(5, 'D', 1), 'D');
   assert.equal(verbindungen, 0);
 });
+
+test('Nachtrag 2: mehrere VXLANs sperren - aufsteigend, ohne Doppel, eine Abfrage', async () => {
+  const log = [];
+  const client = { async query(sql, p) { log.push([sql, p]); return { rows: p[0].map(id => ({ id })) }; } };
+  assert.deepEqual(await vx.mehrereSperren(client, [7, '3', 7, 12, 'x']), [3, 7, 12]);
+  assert.equal(log.length, 1);
+  assert.match(log[0][0], /WHERE id = ANY\(\$1::int\[\]\) ORDER BY id FOR UPDATE/);
+  assert.deepEqual(log[0][1], [[3, 7, 12]]);
+  assert.deepEqual(await vx.mehrereSperren(client, []), []);
+  assert.equal(log.length, 1, 'ohne IDs keine Abfrage');
+});
+
+test('Nachtrag 3: Quelle nach Blockwechsel - .n0 wenn frei, sonst angehalten', () => {
+  const x = { id: 5, besitz: 'wohnung', besitzer_wohnung_id: 57, router_id: 7, quelle: '100.64.99.95', port: 51820, unterlage: 'wireguard' };
+  assert.equal(vx.quelleNachBlockwechsel(x, BLOCK57), null, 'Quelle liegt im Block');
+  assert.deepEqual(vx.quelleNachBlockwechsel(x, BLOCK56), { quelle: BLOCK56.adressen[0].ip });
+  const belegt = [{ ip: BLOCK56.adressen[0].ip, belegt: true, name: 'Shelly' }];
+  assert.match(vx.quelleNachBlockwechsel(x, BLOCK56, { belegung: belegt }).angehalten, /nicht frei/);
+  const best = [{ id: 6, router_id: 7, quelle: BLOCK56.adressen[0].ip, port: 51820, unterlage: 'wireguard' }];
+  assert.match(vx.quelleNachBlockwechsel(x, BLOCK56, { bestehende: best }).angehalten, /Port 51820/);
+  assert.match(vx.quelleNachBlockwechsel(x, null).angehalten, /keinen Hausblock/);
+  assert.equal(vx.quelleNachBlockwechsel({ ...x, besitz: 'technik', besitzer_wohnung_id: null }, BLOCK56), null);
+  // angehalten: nichts auf den Router
+  const netz = { id: 1, art: 'vxlan', vxlan_id: 5, vlan_id: 901, status: 'deployed', wohnung_id: 57, vxlan_innen: '13' };
+  assert.equal(vx.aktiveNetze({ ...x, wohnungen: [] }, [netz]).length, 1);
+  assert.deepEqual(vx.aktiveNetze({ ...x, angehalten: 'Quelle belegt' }, [netz]), []);
+});
+
+test('Nachtrag 4: Sperrliste mit Bandbreitentest, RADIUS-CoA und OpenVPN', () => {
+  for (const p of [2000, 3799, 1194]) assert.ok(vx.portGesperrt(p), p);
+});

@@ -187,8 +187,10 @@ Die Kern-API richtet den Eintrag sofort auf dem Router ein. Für Bewohner bleibt
     des einen VXLANs könnte über seinen Tunnel in ein anderes senden.
   - **Gesperrte Ports:** UDP-Ports, auf denen ein Router selbst Dienste anbietet, sind
     nie VXLAN- oder WireGuard-Port, sonst verwürfe der Drop den Dienst: 53 (DNS),
-    67/68 (DHCP), 69, 123 (NTP), 161/162, 500/4500, 514, 546/547 (DHCPv6), 1701, 1900,
-    5353, 5678 und 20561 (RouterOS). Es ist eine gezielte Liste, kein pauschales
+    67/68 (DHCP), 69, 123 (NTP), 161/162, 500/4500, 514, 546/547 (DHCPv6), 1194
+    (OpenVPN), 1701, 1900, 2000 (Bandbreitentest), 3799 (RADIUS-CoA), 5353, 5678 und
+    20561 (RouterOS). Auf RouterOS prüft das Einrichten zusätzlich die Ports fremder
+    WireGuard-Schnittstellen und eingeschalteter Dienste (`/ip/service`). Es ist eine gezielte Liste, kein pauschales
     «unter 1024». TCP-Dienste wie SSH oder `router-api` trifft der UDP-Filter nicht.
   - Die Regeln stehen, bevor das VXLAN hochfährt.
 - Bei `unterlage = klar` prüft die Freigabe nur die Absenderadresse. Wer im Hausnetz
@@ -238,7 +240,9 @@ die nicht beantragt hat (Entscheid Stefan 18.12.).
   Gegenstellen, denen sie zugestimmt hat, fallen weg. Die betroffenen VXLANs werden
   sofort abgeglichen. Ändert sich ein Hausblock, bestimmt die Kern-API die
   Zuständigkeit aller Gegenstellen neu. Liegt die Quelle nicht mehr im Block der
-  Besitzerin, bekommt diese einen Vermerk.
+  Besitzerin, kommt deren `.n0` (wenn frei); der Abgleich baut die alte Quelle ab.
+  Sonst wird das VXLAN angehalten (nichts auf dem Router), bis die Besitzerin eine
+  neue Quelle wählt. Beides mit Vermerk.
 - Freigaben der Technik für eine Wohnung sieht diese auch dann unter «Zustimmungen»,
   wenn sie am VXLAN nicht beteiligt ist, und kann sie dort zurückziehen.
 - Je VXLAN und Wohnung sind höchstens 5 Änderungsanträge offen.
