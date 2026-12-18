@@ -108,12 +108,12 @@ Die Kern-API richtet den Eintrag sofort auf dem Router ein. Für Bewohner bleibt
 Je Usernetz der Art `vxlan`:
 
 ```
-ip link add vx<vlan> type vxlan id <vni> local <quelle> dstport <port> [nolearning] mtu <mtu>
-bridge fdb append 00:00:00:00:00:00 dev vx<vlan> dst <gegenstelle>   # je Gegenstelle
-ip link add br-un<vlan> type bridge
-ip link set eth0.<vlan> master br-un<vlan>
-ip link set vx<vlan> master br-un<vlan>
-ip link set br-un<vlan> master vrf-e<n>      # keine Adresse, kein dnsmasq, kein NAT
+ip link add vx<vni> type vxlan id <vni> local <quelle> dstport <port> [nolearning] mtu <mtu>
+bridge fdb append 00:00:00:00:00:00 dev vx<vni> dst <gegenstelle>   # je Gegenstelle
+ip link add br-vx<vni> type bridge vlan_filtering 1   # siehe «Weitere VLANs»
+ip link set eth0.<vlan> master br-vx<vni>
+ip link set vx<vni> master br-vx<vni>
+ip link set br-vx<vni> master vrf-e<n>      # keine Adresse, kein dnsmasq, kein NAT
 # quelle ≠ .n0: als Zusatzadresse auf eth0 (noprefixroute), wie die .n0
 # nft: udp dport <port> ip daddr <quelle> ip saddr { <gegenstellen> } accept, sonst drop
 ```
@@ -122,8 +122,8 @@ ip link set br-un<vlan> master vrf-e<n>      # keine Adresse, kein dnsmasq, kein
   je Gegenstelle, fremde Flut-Einträge räumt der Abgleich weg.
 - Der Zustand kommt in `/etc/rosenweg-router-api/vlans/<vlan>.json`
   (`art`, `vni`, `port`, `quelle`, `gegenstellen`, `mtu`, `lernen`). Beim Start stellt `router-api`
-  den Zustand wieder her. `DELETE /vlans/<vlan>` räumt `vx<vlan>` und
-  `br-un<vlan>` mit ab.
+  den Zustand wieder her. `DELETE /vlans/<vlan>` nimmt das VLAN aus der Brücke; mit dem letzten VLAN räumt es `vx<vni>` und
+  `br-vx<vni>` mit ab.
 - Neue Endpunkte sind nicht nötig, `POST /vlans` bekommt die zusätzlichen Felder.
 - Beim Ausrollen prüfen:
   - Das Modul `vxlan` ist auf allen PVE-Hosts geladen.
@@ -132,20 +132,20 @@ ip link set br-un<vlan> master vrf-e<n>      # keine Adresse, kein dnsmasq, kein
 ### RouterOS (CRS309 `r9-wohnungen`)
 
 ```
-/interface vxlan add name=vx-<vlan> vni=<vni> port=<port> local-address=<quelle> mtu=<mtu> learning=<lernen> comment="rosenweg: un-<vlan>"
-/interface vxlan vteps add interface=vx-<vlan> remote-ip=<gegenstelle> comment="rosenweg: un-<vlan>"
-/interface bridge add name=br-un<vlan> comment="rosenweg: un-<vlan>"
-/interface bridge port add bridge=br-un<vlan> interface=un-<vlan> comment="rosenweg: un-<vlan>"
-/interface bridge port add bridge=br-un<vlan> interface=vx-<vlan> comment="rosenweg: un-<vlan>"
-# br-un<vlan> ins VRF der Einheit, ohne Adresse, Pool und DHCP
-/ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> src-address-list=un-<vlan>-gegenstellen action=accept comment="rosenweg: un-<vlan>"
-/ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> action=drop comment="rosenweg: un-<vlan>"
+/interface vxlan add name=vx-<vni> vni=<vni> port=<port> local-address=<quelle> mtu=<mtu> learning=<lernen> comment="rosenweg: vx-<vni>"
+/interface vxlan vteps add interface=vx-<vni> remote-ip=<gegenstelle> comment="rosenweg: vx-<vni>"
+/interface bridge add name=br-vx<vni> comment="rosenweg: vx-<vni>"
+/interface bridge port add bridge=br-vx<vni> interface=un-<vlan> comment="rosenweg: un-<vlan>"
+/interface bridge port add bridge=br-vx<vni> interface=vx-<vni> comment="rosenweg: vx-<vni>"
+# br-vx<vni> ins VRF der Einheit, ohne Adresse, Pool und DHCP
+/ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> src-address-list=vx-<vni>-gegenstellen action=accept comment="rosenweg: vx-<vni>"
+/ip firewall filter add chain=input protocol=udp dst-address=<quelle> dst-port=<port> action=drop comment="rosenweg: vx-<vni>"
 ```
 
 - Vor dem Bau auf der CRS309 prüfen:
   - Lässt sich eine VXLAN-Brücke einem VRF zuordnen, während `local-address` in `main` liegt?
   - Wie viel Durchsatz bleibt? VXLAN und Software-Brücke laufen über die CPU, nicht über den Switch-Chip.
-- Kommentar wie bei den Usernetzen: `rosenweg: un-<vlan>`. So findet die Kern-API die Einträge wieder (`api/lib/usernetz-routeros.js`).
+- Kommentare: `rosenweg: vx-<vni>` für alles, was zum VXLAN gehört, `rosenweg: un-<vlan>` für den Brückenport des Usernetzes. So findet die Kern-API die Einträge wieder (`api/lib/usernetz-routeros.js`).
 
 ## MTU
 
@@ -164,8 +164,8 @@ Kabel am Hausnetz hängen.
 - Prüfen kann die Kern-API das nicht. Der Antrag zeigt den Hinweis, und der
   Bewohner bestätigt ihn.
 - Auf dem Router:
-  - `br-un<vlan>` ohne STP-Weiterleitung von BPDUs ins GBT;
-  - eine Begrenzung für Broadcast und Multicast auf `vx<vlan>`, Wert noch offen.
+  - `br-vx<vni>` ohne STP-Weiterleitung von BPDUs ins GBT;
+  - eine Begrenzung für Broadcast und Multicast auf `vx<vni>`, Wert noch offen.
 
 ## Erster Anwendungsfall: Juro-Shellys
 
@@ -187,6 +187,6 @@ Das ist Juro-seitig und gehört ins Juro-Repo.
 1. Gegenstellen ausserhalb des Hausnetzes, also über die UDM ins Internet: erlauben?
    Die Unterlage wäre dann nicht mehr nur das GBT, und die Antworten kämen von
    aussen. Vorschlag: zuerst nur Hausnetze, später Internet als eigene Option.
-2. Grenzwert für Broadcast und Multicast auf `vx<vlan>`: gar keiner, damit die Wohnung frei bleibt, oder ein grosszügiger Schutz für den Router?
+2. Grenzwert für Broadcast und Multicast auf `vx<vni>`: gar keiner, damit die Wohnung frei bleibt, oder ein grosszügiger Schutz für den Router?
 3. Altbestand ohne Einheit (kein VRF): VXLAN nur mit Einheit?
 4. CRS309: Software-Brücke und Durchsatz, siehe oben.
