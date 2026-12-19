@@ -169,19 +169,32 @@ Noch offen:
 
 ## Zugänge 9.EG.3 und 9.2OG.3
 
-Beide Einheiten nutzen ihren Hausblock schon, die Kern-API weiss davon nichts
-(Stand 14.12.: `haus`/`einheit_nr` leer, kein `isp_subscribers`-Eintrag, keine
-Reservierungen).
+Stand 19.12.2026: Beide Einheiten haben `haus` = 9 und `einheit_nr`, je einen
+Zugang auf der CRS309 (`sfp6-9.EG.3`, `sfp7-9.2OG.3`) und ihre Geräte als
+Reservierungen in der Kern-API (mit MAC, damit auch in der MAC-Sperre des Ports).
+`.n0` bleibt der Usernetz-Router der Technik. Das Testusernetz 901 gehört zu
+Wohnung 57 (9.2OG.3).
 
-| Einheit | Wohnung | `n` | Block | Belegt |
+| Einheit | Wohnung | `n` | Block | Reserviert |
 |---|---|---|---|---|
-| 9.EG.3 | 56 | 3 | `100.64.99.30`–`.39` | `.31` pve4 (VXLAN-Unterlage zu MTRR9Core1) |
-| 9.2OG.3 | 57 | 9 | `100.64.99.90`–`.99` | `.91` UDM Basel WAN3, `.92` MTRR9Core1 (VXLAN, seit 14.12.; `.98` alt), `.93` Keller-AP Juro (TL-WR902AC, VXLAN-Endpunkt, seit 18.12.), `.94` Ubiquiti 0c:ea:14:ea:09:3a |
+| 9.EG.3 | 56 | 3 | `100.64.99.30`–`.39` | `.31` pve4 `94:c6:91:a3:f9:f1` (VXLAN-Unterlage zu MTRR9Core1) |
+| 9.2OG.3 | 57 | 9 | `100.64.99.90`–`.99` | `.91` UDM Basel WAN3 `e4:38:83:23:25:6f`, `.92` MTRR9Core1 `78:9a:18:09:de:4b` (VXLAN), `.93` Keller-AP Juro `c2:3a:55:2d:3d:32` (TL-WR902AC, VXLAN-Endpunkt), `.99` UNAS Pro `0c:ea:14:ea:09:3a` |
 
-Zu tun: `haus` = 9 und `einheit_nr` setzen, je einen Zugang anlegen und die
-belegten Adressen als Reservierungen (mit MAC) eintragen, über die Kern-API,
-nicht direkt in der Datenbank. `.n0` bleibt der Usernetz-Router der Technik.
-Das Testusernetz 901 gehört zu Wohnung 57 (9.2OG.3).
+Bereinigt am 19.12.2026:
+- **UNAS:** Die Reservierung `.99` stand in der Kern-API, in UniFi war die feste
+  Adresse aber ausgeschaltet (`use_fixedip: false`). Die UNAS bezog deshalb `.245`
+  aus dem Pool. Wieder eingeschaltet, die UNAS ist seither auf `.99`. Die zweite
+  UNAS-MAC `…:3b` (alter Eintrag `.94`, ausgeschaltet) ist der Anschluss im
+  Juro-Netz und gehört nicht in den Block.
+- **MTRR9Core1** sitzt auf `.92`. `.98` ist frei. UniFi zeigt in der Client-Liste
+  bis zum nächsten Neuaufbau der Sitzung noch die Adresse vom Sitzungsbeginn
+  (`.98`, bei der UNAS `.245`). Massgebend sind ARP und die feste Adresse.
+- **rtr-pve2/rtr-pve3** (CT 151/152 im Juro-Cluster) hatten noch je eine
+  Schnittstelle `gbt` in VLAN 99 mit zwei toten WireGuard-Tunneln (seit 14.12.
+  ohne Handshake). Abgebaut samt Gegenstellen, siehe Juro #312.
+
+Reservieren lässt sich auch eine belegte Adresse, wenn das Gerät, das sie gerade
+benutzt, sie festhalten soll (Knopf «reservieren» mit fester MAC, Website #427).
 
 ## Offene Fragen
 
