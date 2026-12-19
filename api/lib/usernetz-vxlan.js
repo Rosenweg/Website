@@ -49,7 +49,8 @@ const OFFENE_FRAGEN = Object.freeze({
 // wie SSH (22) oder router-api (8080). 4789/51820 bleiben die Vorgaben.
 const GESPERRTE_PORTS = Object.freeze({
   53: 'DNS', 67: 'DHCP', 68: 'DHCP', 69: 'TFTP', 123: 'NTP', 161: 'SNMP', 162: 'SNMP', 500: 'IPsec',
-  514: 'Syslog', 546: 'DHCPv6', 547: 'DHCPv6', 1701: 'L2TP', 1900: 'SSDP', 4500: 'IPsec', 5353: 'mDNS',
+  514: 'Syslog', 546: 'DHCPv6', 547: 'DHCPv6', 1194: 'OpenVPN', 1701: 'L2TP', 1900: 'SSDP',
+  2000: 'Bandbreitentest (RouterOS)', 3799: 'RADIUS-CoA (RouterOS)', 4500: 'IPsec', 5353: 'mDNS',
   5678: 'MNDP (RouterOS)', 20561: 'MAC-Winbox (RouterOS)',
 });
 function portGesperrt(port) { return GESPERRTE_PORTS[Number(port)] || null; }
@@ -483,6 +484,41 @@ function serialisiert(pool, schluessel, fn, { parallel = 3, namensraum = 4789 } 
   return jetzt;
 }
 
+// Mehrere VXLANs in einer Transaktion sperren: immer aufsteigend nach id und in
+// einer Abfrage (gleiche Reihenfolge wie jede andere Sperre, keine Verklemmung).
+async function mehrereSperren(client, ids) {
+  const l = [...new Set((ids || []).map(Number).filter(Number.isInteger))].sort((a, b) => a - b);
+  if (!l.length) return [];
+  return (await client.query('SELECT id FROM isp_vxlans WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE', [l])).rows.map(r => Number(r.id));
+}
+// Hausblock der Besitzerin geändert: liegt die Quelle nicht mehr darin, kommt die .n0
+// des neuen Blocks, wenn sie frei ist (Belegung, Port), sonst wird das VXLAN angehalten.
+// Liefert null (bleibt), { quelle } oder { angehalten: Grund }.
+function quelleNachBlockwechsel(x, block, { belegung = null, bestehende = [], routeros = false } = {}) {
+  if (!x || x.besitz !== 'wohnung' || !x.besitzer_wohnung_id) return null;
+  if (block && adressblock.ipImBlock(block, ohneMaske(x.quelle))) return null;
+  if (!block) return { angehalten: 'Die Besitzer-Wohnung hat keinen Hausblock mehr' };
+  const n0 = block.adressen[0].ip;
+  try { quellePruefen(n0, block, belegung); } catch (e) { return { angehalten: `Neue Quelle ${n0} ist nicht frei: ${e.message}` }; }
+  const kp = portKonflikt({ id: x.id, router_id: x.router_id, quelle: n0, port: x.port, unterlage: x.unterlage }, bestehende, { routeros });
+  if (kp) return { angehalten: `Neue Quelle ${n0}: ${kp.grund}` };
+  return { quelle: n0 };
+}
+
+// Die Technik übernimmt ein angehaltenes VXLAN: das Anhalten fällt nur weg, wenn die
+// bisherige Quelle als Quelle der Technik gültig ist - im Hausnetz, nicht der Router,
+// nicht reserviert, Port frei und nicht im Block einer Wohnung (ausser der bisherigen
+// Besitzerin, die als Teilnehmerin dabei bleibt). Liefert { aufheben: true } oder { grund }.
+function anhaltenNachUebernahme(x, { clientVlan, routerEigene = [], belegtImHaus = [], wohnungVon = () => null, bestehende = [], routeros = false } = {}) {
+  const q = ohneMaske(x.quelle);
+  try { quelleTechnikPruefen(q, clientVlan, routerEigene, belegtImHaus); } catch (e) { return { grund: e.message }; }
+  const w = wohnungVon(q);
+  if (w !== null && w !== undefined && Number(w) !== Number(x.besitzer_wohnung_id)) return { grund: `Quelle ${q} liegt im Hausblock einer anderen Wohnung` };
+  const kp = portKonflikt({ id: x.id, router_id: x.router_id, quelle: q, port: x.port, unterlage: x.unterlage }, bestehende, { routeros });
+  if (kp) return { grund: kp.grund };
+  return { aufheben: true };
+}
+
 // Handelt die Person als Technik? Nur ausdrücklich im ISP-Admin (als_technik im
 // Body oder ?als_technik=1), nie still, wenn ein Admin in «Mein Zugang» als Bewohner handelt.
 function alsTechnik(admin, body, query) {
@@ -563,6 +599,8 @@ function zuordnungPruefen(zuordnung, { vxlanId, eigeneNetze, andereImVxlan = [] 
 // Wohnung, die herausfällt (gekündigt, Einladung zurückgezogen), fallen weg.
 // netze: [{ id, vlan_id, status, art, vxlan_id, vxlan_innen, wohnung_id }]
 function aktiveNetze(vxlan, netze, wohnungen = []) {
+  // angehalten (z. B. Quelle nach einem Blockwechsel nicht mehr frei): nichts auf den Router
+  if (vxlan && vxlan.angehalten) return [];
   const dabei = new Set(beteiligteWohnungen({ ...vxlan, wohnungen }));
   return (netze || []).filter(n => n.art === 'vxlan' && Number(n.vxlan_id) === Number(vxlan.id) && n.vlan_id
     && ['approved', 'deployed'].includes(n.status) && dabei.has(Number(n.wohnung_id)))
@@ -633,7 +671,7 @@ module.exports = {
   vxlanPruefen, vniKonflikt, portKonflikt, naechsterFreierPort, ueberzaehligeVlans, transfernetzVergeben, transferRouter, transferZuteilen,
   blockVonAdresse, zustimmungenBestimmen, naechsteFreieVni,
   besitzwechselGegenstellen, austrittGegenstellen, entscheidFehler, abgleichSicht, eindeutigMeldung, alsTechnik, sperren,
-  GESPERRTE_PORTS, portGesperrt, AENDERUNGEN_MAX, gegenstellenImBlock, wohnungWegGegenstellen, zustimmungenNeuBewerten, serialisiert,
+  GESPERRTE_PORTS, portGesperrt, mehrereSperren, quelleNachBlockwechsel, anhaltenNachUebernahme, AENDERUNGEN_MAX, gegenstellenImBlock, wohnungWegGegenstellen, zustimmungenNeuBewerten, serialisiert,
   routerAdressen, zuordnungPruefen, aktiveNetze, brueckenVids, freigegebeneGegenstellen, routerApiEingabe, routerosEingabe,
   ip4, imHausnetz,
 };

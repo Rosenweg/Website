@@ -100,7 +100,7 @@ Container, Adressen und Hostnamen: [docs/infrastruktur.md](docs/infrastruktur.md
 
 | Workflow | Auslöser | Ergebnis |
 |---|---|---|
-| `ci.yml` | Push auf `main`, PRs | Syntax-Prüfung der JS-Dateien, JSON prüfen, API-Tests (`node --test api/test/`), Go-Prüfungen |
+| `ci.yml` | Push auf `main`, PRs | Syntax-Prüfung der JS-Dateien, JSON prüfen, API-Tests (`node --test api/test/*.test.js router-api/test/*.test.js`, ohne `--test-force-exit`), Go-Prüfungen |
 | `deploy.yml` | Push auf `main` | Images auf ghcr.io: `rosenweg-api`, `energy-collector`, `syslog-collector`, `journal-remote`, `rosenweg-whatsapp-bot`, `shelly-emulator` u.a. |
 | `apps-release.yml` | von App-Repos aufgerufen | neue App-Version an `/apps` |
 

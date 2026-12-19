@@ -1127,7 +1127,7 @@ const VXLAN_GEGENSTELLEN_MAX = 32;
 const FLUT_MAC = '00:00:00:00:00:00';
 // UDP-Ports eigener Dienste (dnsmasq DNS/DHCP/DHCPv6, NTP …): nie VXLAN-/WireGuard-Port,
 // sonst verwirft "-zu" den Dienst (Liste wie api/lib/usernetz-vxlan.js GESPERRTE_PORTS)
-const VXLAN_GESPERRTE_PORTS = new Set([53, 67, 68, 69, 123, 161, 162, 500, 514, 546, 547, 1701, 1900, 4500, 5353, 5678, 20561]);
+const VXLAN_GESPERRTE_PORTS = new Set([53, 67, 68, 69, 123, 161, 162, 500, 514, 546, 547, 1194, 1701, 1900, 2000, 3799, 4500, 5353, 5678, 20561]);
 const VXLAN_TUNNEL_PORT = 4789;   // VXLAN im WireGuard-Tunnel (api/lib/usernetz-vxlan.js TUNNEL_PORT)
 const WG_MTU = 1420;
 const WG_DIR = '/etc/rosenweg-router-api/wg';

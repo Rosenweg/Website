@@ -151,11 +151,12 @@ function erstelleVxlanRouteros({ anfrage }) {
     const x = plan(eingabe);
     const s = [];
     const c = kVx(x.vni);
-    const [vlans, vxlans, vteps, bruecken, ports, bvlans, bfilter, vrfs, adr, liste, filter, wgs, wgPeers] = await Promise.all([
+    const [vlans, vxlans, vteps, bruecken, ports, bvlans, bfilter, vrfs, adr, liste, filter, wgs, wgPeers, dienste] = await Promise.all([
       get('/interface/vlan'), get('/interface/vxlan'), get('/interface/vxlan/vteps'), get('/interface/bridge'),
       get('/interface/bridge/port'), get('/interface/bridge/vlan'), get('/interface/bridge/filter'), get('/ip/vrf'),
       get('/ip/address'), get('/ip/firewall/address-list'), get('/ip/firewall/filter'),
       get(WG_FELDER), x.unterlage === 'wireguard' ? get('/interface/wireguard/peers') : Promise.resolve([]),
+      get('/ip/service?.proplist=name,port,disabled'),
     ]);
     const haus = hausIface(adr, x.cv);
 
@@ -165,6 +166,13 @@ function erstelleVxlanRouteros({ anfrage }) {
     // VNI je Router eindeutig (auch über verschiedene Ports)
     const andereVni = vxlans.find(e => Number(e.vni) === x.vni && e.name !== x.vx);
     if (andereVni) throw new VxlanRouterosFehler(`VNI ${x.vni} ist auf diesem Router belegt`);
+    // Port, den der Router schon selbst braucht: fremde WireGuard-Schnittstellen und
+    // eingeschaltete Dienste (/ip/service, auch wenn TCP: lieber nicht doppelt)
+    const eigenePorts = [x.port, ...(x.unterlage === 'wireguard' ? [TUNNEL_PORT] : [])];
+    const fremdWg = wgs.find(e => !/^rosenweg: vx-\d+$/.test(String(e.comment || '')) && eigenePorts.includes(Number(e['listen-port'])));
+    if (fremdWg) throw new VxlanRouterosFehler(`Port ${fremdWg['listen-port']} belegt die WireGuard-Schnittstelle ${fremdWg.name} des Routers`);
+    const dienst = dienste.find(e => !istWahr(e.disabled) && eigenePorts.includes(Number(e.port)));
+    if (dienst) throw new VxlanRouterosFehler(`Port ${dienst.port} belegt der Dienst ${dienst.name} des Routers`);
     // RouterOS trennt VXLANs im Tunnel (alle auf 4789) nicht nach der VNI: bis zum
     // Hardware-Test höchstens ein VXLAN mit WireGuard je Router
     if (x.unterlage === 'wireguard' && vxlans.some(v => /^rosenweg: vx-\d+$/.test(String(v.comment || '')) && v.name !== x.vx && String(v['local-address'] || '').startsWith('100.127.'))) {

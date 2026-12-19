@@ -56,9 +56,12 @@ jobs:
       - name: Abhaengigkeiten der Tests (castv2 fuer den Cast-Waechter, qrcode fuer die Kiosk-Kopplung)
         run: npm install --prefix api --no-save --no-package-lock --omit=dev castv2@0.1.10 qrcode@1.5.4
 
-      - name: API-Tests ohne Datenbank (node --test api/test/ router-api/test/)
-        # --test-force-exit: offene Timer (lib/auth.js u.a.) hielten den Lauf sonst ewig offen
-        run: node --test --test-force-exit api/test/ router-api/test/
+      - name: API-Tests ohne Datenbank (node --test api/test/*.test.js router-api/test/*.test.js)
+        # Ohne --test-force-exit: das beendete den Lauf, bevor alle Testdateien gemeldet
+        # hatten (die Zahl schwankte). Offene Timer (lib/auth.js) sind unref(); haengt eine
+        # Datei doch, beendet sie das Zeitlimit des Jobs. Die Shell faechert das Muster
+        # auf (Node 20 kennt keine Muster, Node 22 keine Verzeichnisse).
+        run: node --test api/test/*.test.js router-api/test/*.test.js
 
       - name: Kontakte-Sync (Verzeichnis ohne echte Nummern)
         run: python3 -m unittest discover -s contacts-sync -v

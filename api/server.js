@@ -11127,10 +11127,7 @@ app.delete('/api/wohnungen/:stweg/:id', authMiddleware, requirePermission('wohnu
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      if (/^\d+$/.test(String(req.params.id))) {
-        vxlans = await vxlanVonWohnung(Number(req.params.id), client);
-        vxlans = [...new Set([...vxlans, ...(await vxlanWohnungWeg(client, Number(req.params.id)))])];
-      }
+      if (/^\d+$/.test(String(req.params.id))) vxlans = await vxlanWohnungWeg(client, Number(req.params.id));
       result = await client.query('DELETE FROM wohnungen WHERE id = $1 AND stweg = $2 RETURNING id', [req.params.id, stweg]);
       await client.query(result.rows.length ? 'COMMIT' : 'ROLLBACK');
     } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
@@ -27515,6 +27512,7 @@ function vxlanAnsicht(x, netze, rolle) {
     gegenstellen: g, wohnungen: x.wohnungen, ist_besitzer: !!rolle.besitzer, meine_wohnungen: rolle.wohnungen,
     uebergabe: x.uebergabe_an ? { wohnung_id: x.uebergabe_an, bezeichnung: x.uebergabe_bezeichnung, am: x.uebergabe_am } : null,
     verwaist: x.besitz === 'wohnung' && !x.besitzer_wohnung_id,
+    angehalten: x.angehalten || null,
     // offene Aenderungsantraege: die Besitzerin bewilligt, die Antragstellerin sieht ihren
     aenderungen: (x.aenderungen || []).filter(a => rolle.besitzer || rolle.wohnungen.includes(Number(a.wohnung_id)))
       .map(a => ({ id: a.id, wohnung_id: a.wohnung_id, bezeichnung: a.bezeichnung, daten: a.daten, am: a.beantragt_am })),
@@ -27756,8 +27754,26 @@ async function vxlanPlanen({ x = null, b, besitz, besitzerWohnungId, router, req
 // Teilnehmerin. Gegenstellen in ihrem Block gelten danach als von ihr bewilligt
 // (widerrufbar; tritt sie aus, warten sie wieder). gegenstellen: Stand nach der Aenderung.
 async function vxlanTechnikUebernimmt(db, x, wer, gegenstellen = x.gegenstellen) {
-  await db.query("UPDATE isp_vxlans SET besitz = 'technik', besitzer_wohnung_id = NULL, uebergabe_an = NULL, uebergabe_von = NULL, uebergabe_am = NULL, updated_at = NOW() WHERE id = $1", [x.id]);
+  // Ein Anhalten (Quelle nach einem Blockwechsel nicht mehr gueltig) faellt nur weg,
+  // wenn die bisherige Quelle als Quelle der Technik gueltig ist - sonst koennte die
+  // Uebernahme eine Adresse im Block einer anderen Wohnung wieder einschalten.
+  let aufheben = false, grund = null;
+  if (x.angehalten) {
+    const r = x.router;
+    const belegtImHaus = (await db.query('SELECT HOST(ip) AS ip FROM isp_adress_reservierungen WHERE ip << $1::cidr', [`100.64.${Number(r.client_vlan_id)}.0/24`])).rows.map(e => e.ip);
+    const bestehende = (await db.query('SELECT id, router_id, HOST(quelle) AS quelle, vni, port, unterlage FROM isp_vxlans')).rows;
+    const wv = await vxlanWohnungenDerAdressen([x.quelle]);
+    const e = usernetzVxlan.anhaltenNachUebernahme(x, { clientVlan: r.client_vlan_id, routerEigene: [vxlanRouterAdresse(r)].filter(Boolean), belegtImHaus,
+      wohnungVon: a => (wv.has(a) ? wv.get(a) : null), bestehende, routeros: istRouterosRouter(r) });
+    aufheben = !!e.aufheben; grund = e.grund || null;
+  }
+  await db.query(`UPDATE isp_vxlans SET besitz = 'technik', besitzer_wohnung_id = NULL, angehalten = CASE WHEN $2 THEN NULL ELSE angehalten END,
+      uebergabe_an = NULL, uebergabe_von = NULL, uebergabe_am = NULL, updated_at = NOW() WHERE id = $1`, [x.id, aufheben]);
   const alte = x.besitz === 'wohnung' ? x.besitzer_wohnung_id : null;
+  if (x.angehalten && alte) {
+    await vxlanVermerk(db, { vxlanId: x.id, wohnungId: alte, wer,
+      was: aufheben ? 'Anhalten aufgehoben: die Technik hat das VXLAN übernommen' : `Die Technik hat das VXLAN übernommen; es bleibt angehalten (${grund}) — neue Quelle nötig` });
+  }
   await vxlanGegenstellenAktualisieren(db, x.id, usernetzVxlan.besitzwechselGegenstellen(gegenstellen, { alteWohnungId: alte }));
   if (alte) await vxlanVermerk(db, { vxlanId: x.id, wohnungId: alte, was: 'Besitz an die Technik übergegangen (die Wohnung bleibt dabei)', wer });
   if (x.besitzer_wohnung_id) {
@@ -27776,8 +27792,9 @@ async function vxlanAendern(id, b, { req, technik = false, mitFuer = [], vorher 
     if (x.besitz === 'wohnung' && !x.besitzer_wohnung_id) throw vxlanAblehnung('Das VXLAN hat keine Besitzer-Wohnung — zuerst übernimmt eine Teilnehmerin den Besitz', 409);
     const plan = await vxlanPlanen({ x, b, besitz: x.besitz, besitzerWohnungId: x.besitzer_wohnung_id, router: x.router, req, technik, mitFuer });
     const { p } = plan;
+    // eine neu gewaehlte (gepruefte) Quelle hebt ein Anhalten nach einem Blockwechsel auf
     await client.query(`UPDATE isp_vxlans SET name = $1, vni = $2, port = $3, quelle = $4::inet, mtu = $5, lernen = $6, unterlage = $7,
-        transfernetz = $8::cidr, updated_at = NOW() WHERE id = $9`,
+        transfernetz = $8::cidr, angehalten = NULL, updated_at = NOW() WHERE id = $9`,
     [b.name === undefined ? x.name : p.name, p.vni, p.port, p.quelle, p.mtu, p.lernen, p.unterlage, plan.transfernetz, x.id]);
     await vxlanGegenstellenSchreiben(client, x.id, plan.gegenstellen, req.user.email);
     await vxlanFreigabeVermerke(client, x.id, plan.gegenstellen, req.user.email);
@@ -27962,13 +27979,16 @@ app.put('/api/isp/vxlans/:id', authMiddleware, async (req, res) => {
       const wid = b.wohnung_id !== undefined ? parseInt(b.wohnung_id, 10) : rolle.wohnungen.find(w => vxlanIstDabei(x, w));
       if (!wid || !rolle.wohnungen.includes(wid) || !vxlanIstDabei(x, wid)) return res.status(403).json({ error: 'Nur Besitzerin und Teilnehmerinnen ändern das VXLAN' });
       if (!Object.keys(felder).length) return res.status(400).json({ error: 'Keine Änderung' });
-      const offen = (await pool.query('SELECT COUNT(*)::int AS n FROM isp_vxlan_aenderungen WHERE vxlan_id = $1 AND wohnung_id = $2', [id, wid])).rows[0].n;
-      if (offen >= usernetzVxlan.AENDERUNGEN_MAX) return res.status(409).json({ error: `Höchstens ${usernetzVxlan.AENDERUNGEN_MAX} offene Änderungsanträge je Wohnung — zuerst einen zurückziehen` });
       // gleich pruefen, damit nur gueltige Antraege warten
       await vxlanPlanen({ x, b: felder, besitz: x.besitz, besitzerWohnungId: x.besitzer_wohnung_id, router: x.router, req, mitFuer: [wid] });
-      const a = await pool.query('INSERT INTO isp_vxlan_aenderungen (vxlan_id, wohnung_id, daten, beantragt_von) VALUES ($1,$2,$3,$4) RETURNING id',
-        [id, wid, JSON.stringify(felder), req.user.email || null]);
-      return res.status(202).json({ ok: true, wartet: true, aenderung_id: a.rows[0].id });
+      // Grenze atomar: unter der Sperre des VXLANs zaehlen und eintragen
+      const aid = await vxlanSperren(id, async c => {
+        const offen = (await c.query('SELECT COUNT(*)::int AS n FROM isp_vxlan_aenderungen WHERE vxlan_id = $1 AND wohnung_id = $2', [id, wid])).rows[0].n;
+        if (offen >= usernetzVxlan.AENDERUNGEN_MAX) throw vxlanAblehnung(`Höchstens ${usernetzVxlan.AENDERUNGEN_MAX} offene Änderungsanträge je Wohnung — zuerst einen zurückziehen`, 409);
+        return (await c.query('INSERT INTO isp_vxlan_aenderungen (vxlan_id, wohnung_id, daten, beantragt_von) VALUES ($1,$2,$3,$4) RETURNING id',
+          [id, wid, JSON.stringify(felder), req.user.email || null])).rows[0].id;
+      });
+      return res.status(202).json({ ok: true, wartet: true, aenderung_id: aid });
     }
     const r = await vxlanAendern(id, felder, { req, technik, vorher: async (c, xs) => {
       if (!(await vxlanRolle(req, xs, technik)).besitzer) throw vxlanAblehnung('Nur die Besitzerin ändert das VXLAN', 403);
@@ -28195,8 +28215,10 @@ app.post('/api/isp/vxlans/:id/besitz/annehmen', authMiddleware, async (req, res)
       const quelle = usernetzVxlan.quellePruefen(b.quelle, blk.block, blk.belegung);
       const kp = usernetzVxlan.portKonflikt({ id, router_id: x.router_id, quelle, port: x.port, unterlage: x.unterlage }, bestehende, { routeros: istRouterosRouter(x.router) });
       if (kp) throw vxlanAblehnung(kp.grund, 409);
-      await c.query(`UPDATE isp_vxlans SET besitz = 'wohnung', besitzer_wohnung_id = $1, quelle = $2::inet,
+      // die Quelle ist geprueft (Block der neuen Besitzerin, frei, Port): ein Anhalten faellt weg
+      await c.query(`UPDATE isp_vxlans SET besitz = 'wohnung', besitzer_wohnung_id = $1, quelle = $2::inet, angehalten = NULL,
           uebergabe_an = NULL, uebergabe_von = NULL, uebergabe_am = NULL, updated_at = NOW() WHERE id = $3`, [wid, quelle, id]);
+      if (x.angehalten) await vxlanVermerk(c, { vxlanId: id, wohnungId: wid, was: `Anhalten aufgehoben: neue Besitzerin mit Quelle ${quelle}`, wer: req.user.email });
       await c.query('DELETE FROM isp_vxlan_wohnungen WHERE vxlan_id = $1 AND wohnung_id = $2', [id, wid]);
       const alte = x.besitz === 'wohnung' ? x.besitzer_wohnung_id : null;
       await vxlanGegenstellenAktualisieren(c, id, usernetzVxlan.besitzwechselGegenstellen(x.gegenstellen, { alteWohnungId: alte, neueWohnungId: wid }));
@@ -28271,18 +28293,27 @@ async function vxlanVonWohnung(wohnungId, db = pool) {
 }
 // Wohnung wird geloescht (in der Transaktion des Loeschens): Gegenstellen in ihrem
 // Block, die sie als Besitzerin ohne Zustimmung hatte, warten danach auf die Technik.
+// Zuerst alle betroffenen VXLANs sperren (aufsteigend, eine Abfrage), dann die
+// Gegenstellen unter der Sperre lesen: sonst schreibt ein gleichzeitiger Weg aus
+// seinem alten Stand eine Freigabe zurueck (Wiederaufleben). Liefert die VXLAN-IDs.
 async function vxlanWohnungWeg(db, wohnungId) {
   const w = (await db.query('SELECT haus, einheit_nr FROM wohnungen WHERE id = $1', [wohnungId])).rows[0];
-  if (!w || w.haus === null || w.einheit_nr === null) return [];
+  const kandidaten = (await db.query(`SELECT DISTINCT vxlan_id FROM isp_vxlan_gegenstellen WHERE zustimmung_wohnung_id IS NULL AND NOT zustimmung_technik`)).rows.map(r => r.vxlan_id);
+  const beteiligt = await vxlanVonWohnung(wohnungId, db);
+  const ids = await usernetzVxlan.mehrereSperren(db, [...beteiligt, ...kandidaten]);
+  if (!w || w.haus === null || w.einheit_nr === null || !ids.length) return beteiligt;
   const g = (await db.query(`SELECT vxlan_id, HOST(adresse) AS adresse, freigabe, zustimmung_wohnung_id, zustimmung_technik
-      FROM isp_vxlan_gegenstellen WHERE zustimmung_wohnung_id IS NULL AND NOT zustimmung_technik`)).rows;
+      FROM isp_vxlan_gegenstellen WHERE vxlan_id = ANY($1::int[]) AND zustimmung_wohnung_id IS NULL AND NOT zustimmung_technik`, [ids])).rows;
   const wartet = usernetzVxlan.wohnungWegGegenstellen(g, w.haus, w.einheit_nr);
   await vxlanGegenstellenAktualisieren(db, null, wartet);
-  return [...new Set(wartet.map(e => Number(e.vxlan_id)))];
+  // abgleichen nur, wo die Wohnung beteiligt war oder sich etwas geaendert hat
+  return [...new Set([...beteiligt, ...wartet.map(e => Number(e.vxlan_id))])].sort((a, b) => a - b);
 }
-// Hausbloecke haben sich geaendert: Zustaendigkeit aller Gegenstellen neu bestimmen
-// (jedes VXLAN unter Sperre); eine Quelle ausserhalb des Blocks der Besitzerin
-// bekommt einen Vermerk (die Wohnung waehlt eine neue). Liefert die geaenderten VXLANs.
+// Hausbloecke haben sich geaendert: Zustaendigkeit aller Gegenstellen neu bestimmen.
+// Jedes VXLAN einzeln unter Sperre, aufsteigend nach id (keine zwei Sperren zugleich,
+// darum keine Verklemmung mit anderen Wegen). Liegt die Quelle nicht mehr im Block der
+// Besitzerin, kommt deren .n0 (wenn frei; der Abgleich baut die alte Quelle ab), sonst
+// wird das VXLAN angehalten (nichts auf dem Router) - jeweils mit Vermerk.
 async function vxlanNeuBewerten() {
   const geaendert = [];
   for (const { id } of (await pool.query('SELECT id FROM isp_vxlans ORDER BY id')).rows) {
@@ -28290,13 +28321,27 @@ async function vxlanNeuBewerten() {
       const wv = await vxlanWohnungenDerAdressen(x.gegenstellen.map(g => g.adresse));
       const neu = usernetzVxlan.zustimmungenNeuBewerten(x.gegenstellen, { besitz: x.besitz, besitzerWohnungId: x.besitzer_wohnung_id, wohnungVon: a => (wv.has(a) ? wv.get(a) : null) });
       await vxlanGegenstellenAktualisieren(c, id, neu);
+      let quelleNeu = 0;
       if (x.besitz === 'wohnung' && x.besitzer_wohnung_id) {
-        const blk = adressblock.blockBerechnen(x.besitzer_haus, x.besitzer_einheit_nr);
-        if (!blk || !adressblock.ipImBlock(blk, x.quelle)) {
-          await vxlanVermerk(c, { vxlanId: id, wohnungId: x.besitzer_wohnung_id, was: `Quelle ${x.quelle} liegt nicht mehr im Hausblock der Wohnung — bitte eine neue Quelle wählen` });
+        const bestehende = (await c.query('SELECT id, router_id, HOST(quelle) AS quelle, vni, port, unterlage FROM isp_vxlans')).rows;
+        const blk = await vxlanBlock(x.besitzer_wohnung_id, { quellenFrei: bestehende.filter(r => Number(r.id) !== Number(id)).map(r => r.quelle) });
+        const q = usernetzVxlan.quelleNachBlockwechsel(x, blk.block, { belegung: blk.belegung, bestehende, routeros: istRouterosRouter(x.router) });
+        if (q && q.quelle) {
+          await c.query('UPDATE isp_vxlans SET quelle = $1::inet, angehalten = NULL, updated_at = NOW() WHERE id = $2', [q.quelle, id]);
+          await vxlanVermerk(c, { vxlanId: id, wohnungId: x.besitzer_wohnung_id, was: `Hausblock geändert: Quelle ${x.quelle} → ${q.quelle} (.n0 der Wohnung)` });
+          quelleNeu = 1;
+        } else if (q === null && x.angehalten) {
+          // Quelle liegt wieder im Block der Besitzerin: Anhalten aufheben
+          await c.query('UPDATE isp_vxlans SET angehalten = NULL, updated_at = NOW() WHERE id = $1', [id]);
+          await vxlanVermerk(c, { vxlanId: id, wohnungId: x.besitzer_wohnung_id, was: `Anhalten aufgehoben: Quelle ${x.quelle} liegt wieder im Hausblock` });
+          quelleNeu = 1;
+        } else if (q && q.angehalten && x.angehalten !== q.angehalten) {
+          await c.query('UPDATE isp_vxlans SET angehalten = $1, updated_at = NOW() WHERE id = $2', [q.angehalten.slice(0, 200), id]);
+          await vxlanVermerk(c, { vxlanId: id, wohnungId: x.besitzer_wohnung_id, was: `VXLAN angehalten: ${q.angehalten} — bitte eine neue Quelle wählen` });
+          quelleNeu = 1;
         }
       }
-      return neu.length;
+      return neu.length + quelleNeu;
     }).catch(e => { console.warn(`[isp] VXLAN ${id} neu bewerten:`, e.message); return 0; });
     if (n) geaendert.push(id);
   }
@@ -36600,6 +36645,9 @@ async function initDB() {
       ALTER TABLE isp_vxlans DROP CONSTRAINT IF EXISTS isp_vxlans_transfernetz_key;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_vxlans_router_transfer ON isp_vxlans(router_id, transfernetz) WHERE transfernetz IS NOT NULL;
       ALTER TABLE isp_vxlans ADD COLUMN IF NOT EXISTS wg_schluessel VARCHAR(44);
+      -- angehalten: Grund, warum das VXLAN nicht auf dem Router ist (Quelle nach einem
+      -- Blockwechsel nicht frei); eine neue Quelle der Besitzerin hebt es auf
+      ALTER TABLE isp_vxlans ADD COLUMN IF NOT EXISTS angehalten VARCHAR(200);
       -- Besitzuebergabe an eine Wohnung wartet auf deren Annahme
       ALTER TABLE isp_vxlans ADD COLUMN IF NOT EXISTS uebergabe_an INTEGER REFERENCES wohnungen(id) ON DELETE SET NULL;
       ALTER TABLE isp_vxlans ADD COLUMN IF NOT EXISTS uebergabe_von TEXT;
