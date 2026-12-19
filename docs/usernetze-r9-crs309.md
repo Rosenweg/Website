@@ -138,9 +138,8 @@ Stand 16.12.2026:
    Antrag 3 neu ausrollen (bleibt `192.168.99.0/29`, neu mit IPv6).
 5. Zugänge 9.EG.3 und 9.2OG.3 richtig in die Kern-API (siehe unten).
 6. CT 509 erst stoppen, wenn alles auf der CRS309 läuft und die Kern-API die
-   Konfiguration dort selbst schreibt (Stefan, 14.12.). Danach eine Woche
-   warten, löschen nur nach Freigabe; Doku `infrastruktur.md`/
-   `systemuebersicht.md` nachführen.
+   Konfiguration dort selbst schreibt (Stefan, 14.12.). Erledigt: gestoppt
+   17.12., gelöscht 19.12.2026 (siehe unten).
 
 ## Umzug 17.12.2026 (einmalig von Hand)
 
@@ -157,7 +156,11 @@ Entscheid Stefan: kein Knopf, einmal von Hand.
    - DHCP `.6`, Weg `192.168.99.1` → `100.64.99.1`, Ping ins Internet.
    - SLAAC aus `f090::/64`, Ping6 ins Internet.
 6. CT 509 gestoppt (HA-Zustand `stopped`, kein Autostart).
-   Löschen erst nach einer Woche und mit Freigabe.
+7. 19.12.2026, Freigabe Stefan: CT 509 gesichert (PBS-Rosenweg,
+   `backup/ct/509/2026-12-19T10:14:06Z`, geschützt), aus HA genommen und
+   gelöscht. Er kommt nicht zurück. Haus 9 läuft nur noch über die CRS309
+   (Router 7 in `isp_client_vlan_routers`); kein Router-Eintrag und kein
+   Rollout (router-api, Pakete) bezieht CT 509 mehr ein.
 
 Noch offen:
 - Trennungstest zweier Einheiten mit gleichem Netz.
@@ -187,6 +190,6 @@ Das Testusernetz 901 gehört zu Wohnung 57 (9.2OG.3).
    Einheit kann mehrere Usernetze enthalten.
 3. **Einheitsnummer `n`:** Sie kommt aus `einheit_nr` der Wohnung, die erst
    teilweise erfasst ist (siehe Adressblock-Funktion).
-4. **Ausfall:** CT 509 läuft HA auf drei Knoten, die CRS309 ist ein einzelnes
+4. **Ausfall:** CT 509 lief HA auf drei Knoten, die CRS309 ist ein einzelnes
    Gerät. Fällt sie aus, sind in R9 auch R9-Clients weg, also hängen die
    Usernetze ohnehin an ihr.
