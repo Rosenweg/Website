@@ -238,6 +238,8 @@
       return `<p class="text-xs text-amber-700 mt-3">${esc(a.adressblock_hinweis || 'Adressblock noch nicht zugeteilt')}</p>`;
     }
     const b = a.adressblock;
+    // MACs, die im Block schon eine Reservierung haben (eine je MAC)
+    const schonReserviert = new Set(b.adressen.filter(x => x.reserviert && x.mac).map(x => String(x.mac).toLowerCase()));
     const zeilen = b.adressen.map(x => {
       let status, aktion = '';
       if (x.technik) status = '<span class="text-gray-600">reserviert</span>';
@@ -247,6 +249,10 @@
         aktion = `<button onclick="reservierungLoesen(${a.id}, ${x.eigene_reservierung_id})" class="text-xs text-rose-600 hover:underline">lösen</button>`;
       } else if (!x.technik && !x.belegt) {
         aktion = `<button onclick="reservierenDialog(${a.id}, '${esc(x.ip)}')" class="text-xs text-blue-600 hover:underline">reservieren</button>`;
+      } else if (!x.technik && x.quelle === 'client' && !x.reserviert && macSauber(x.mac) && !schonReserviert.has(macSauber(x.mac))) {
+        // Ein Geraet benutzt die Adresse ohne Reservierung: dieses Geraet darf sie
+        // festhalten (der Server lehnt jede andere MAC ab, belegtDurchAnderes).
+        aktion = `<button onclick="reservierenDialog(${a.id}, '${esc(x.ip)}', '${macSauber(x.mac)}')" class="text-xs text-blue-600 hover:underline" title="Das Gerät, das die Adresse gerade benutzt, fest reservieren">reservieren</button>`;
       }
       const wer = x.zweck ? esc(x.zweck) + (x.name ? ' · ' + esc(x.name) : '') : esc(x.name || '');
       // Eigene Reservierung: die Angaben fuer eine feste Einrichtung gleich dazu.
@@ -270,7 +276,12 @@
 
   // Dialog im Hausmuster. Die Pruefungen des Servers (Block,
   // frei, MAC nicht schon anderswo) bleiben die Regel; der Dialog zeigt nur ihre Antwort.
-  function reservierenDialog(id, ip) {
+  // Nur eine saubere MAC (aa:bb:cc:dd:ee:ff) geht in onclick und Formular.
+  function macSauber(m) {
+    const s = String(m || '').toLowerCase();
+    return /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(s) ? s : '';
+  }
+  function reservierenDialog(id, ip, mac) {
     const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">Adresse reservieren</h2>
@@ -287,7 +298,11 @@
         </div>
       </div></div>`;
     document.body.insertAdjacentHTML('beforeend', html);
-    document.getElementById('res-mac').focus();
+    const feld = document.getElementById('res-mac');
+    if (macSauber(mac)) {
+      feld.value = macSauber(mac); feld.readOnly = true; feld.classList.add('bg-gray-50');
+      document.getElementById('res-bez').focus();
+    } else feld.focus();
   }
   function resMaske(el) {
     const hex = el.value.replace(/[^0-9a-fA-F]/g, '').toLowerCase().slice(0, 12);

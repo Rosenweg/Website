@@ -565,10 +565,14 @@
       document.getElementById('s-alt').classList.remove('hidden');
       return;
     }
+    const schonReserviert = new Set(blk.adressen.filter(x => x.reserviert && x.mac).map(x => String(x.mac).toLowerCase()));
     const zeilen = blk.adressen.map(x => {
       const knopf = x.eigene_reservierung_id
         ? `<button onclick="adminReservierungLoesen(${id}, ${x.eigene_reservierung_id})" class="text-xs text-red-600 hover:underline">lösen</button>`
-        : (!x.belegt && !x.technik ? `<button onclick="adminReservierenDialog(${id}, '${esc(x.ip)}')" class="text-xs text-blue-600 hover:underline">reservieren</button>` : '');
+        : (!x.belegt && !x.technik ? `<button onclick="adminReservierenDialog(${id}, '${esc(x.ip)}')" class="text-xs text-blue-600 hover:underline">reservieren</button>`
+          // Geraet benutzt die Adresse ohne Reservierung: dieses Geraet festhalten
+          : (!x.technik && x.quelle === 'client' && !x.reserviert && adminMacSauber(x.mac) && !schonReserviert.has(adminMacSauber(x.mac))
+            ? `<button onclick="adminReservierenDialog(${id}, '${esc(x.ip)}', '${adminMacSauber(x.mac)}')" class="text-xs text-blue-600 hover:underline" title="Das Gerät, das die Adresse gerade benutzt, fest reservieren">reservieren</button>` : ''));
       const zustand = x.technik ? 'Technik' : x.reserviert ? 'reserviert' : x.belegt ? 'belegt' : 'frei';
       return `<tr class="border-t"><td class="font-mono pr-2">${esc(x.ip)}</td><td class="pr-2">${esc(zustand)}</td>
         <td class="font-mono pr-2 text-xs">${esc(x.mac || '')}</td><td class="pr-2 text-xs">${esc(x.name || x.zweck || '')}</td><td>${knopf}</td></tr>`;
@@ -577,7 +581,11 @@
       <table class="w-full text-xs"><tbody>${zeilen}</tbody></table>
       <p class="text-xs text-gray-400 mt-1">Sobald es Reservierungen gibt, ist der Port auf die reservierten Geräte gesperrt (alle anderen MACs kommen nicht durch).</p>`;
   }
-  function adminReservierenDialog(id, ip) {
+  function adminMacSauber(m) {
+    const s = String(m || '').toLowerCase();
+    return /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(s) ? s : '';
+  }
+  function adminReservierenDialog(id, ip, mac) {
     document.querySelectorAll('[data-modal="admin-reservieren"]').forEach(el => el.remove());
     document.body.insertAdjacentHTML('beforeend', `<div data-modal="admin-reservieren" class="fixed inset-0 bg-black/40 z-[60] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
       <div class="bg-white rounded-lg shadow-lg w-full max-w-sm p-4 space-y-2">
@@ -592,7 +600,11 @@
           <button onclick="adminReservieren(${id}, '${esc(ip)}')" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm">Reservieren</button>
         </div>
       </div></div>`);
-    document.getElementById('ar-mac').focus();
+    const feld = document.getElementById('ar-mac');
+    if (adminMacSauber(mac)) {
+      feld.value = adminMacSauber(mac); feld.readOnly = true; feld.classList.add('bg-gray-50');
+      document.getElementById('ar-bez').focus();
+    } else feld.focus();
   }
   async function adminReservieren(id, ip) {
     const hinweis = document.getElementById('ar-hinweis');
