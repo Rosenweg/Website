@@ -5,6 +5,14 @@
 
 ---
 
+## 2026-12-20
+
+### Offen
+- [ ] **Rosenweg Browser (Plan `docs/plans/rosenweg-browser.md`, Entscheide Stefan 20.12.):** Welle 1 gebaut (PBX: Teil-APKs je Prozessor-Typ, `min_sdk`, `rechte_fragen`, `telefon_ausblenden_wenn`; Register, Datenschutz). **Nach dem Deploy:** auf /smartphones `ch.rosenweg4303.browser` anlegen (immer, persönlich, Rechte erfragen), erst in Welle 5 `telefon_ausblenden_wenn` setzen.
+- [x] **Nextcloud Bookmarks 16.2.8 installiert (20.12.2026)** auf CT 104, `privacy.enableScraping=false` ([nextcloud/bookmarks.md](nextcloud/bookmarks.md)).
+
+---
+
 ## 2026-11-26
 
 ### Offen

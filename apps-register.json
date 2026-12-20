@@ -380,6 +380,13 @@
       "text": "App der geteilten Rosenweg-Telefone: Sperrbildschirm, Anmeldung mit Karte, Telefonie.",
       "nicht_oeffentlich": true,
       "_notiz": "Rosenweg Geraet: nur Katalog der geteilten Telefone, kein oeffentlicher Download."
+    },
+    "ch.rosenweg4303.browser": {
+      "repo": "Rosenweg/rosenweg-browser",
+      "name": "Rosenweg Browser",
+      "text": "Browser der geteilten Telefone: ohne Einrichtung, Lesezeichen im eigenen Konto, beim Abmelden ist alles Persönliche weg.",
+      "nicht_oeffentlich": true,
+      "_notiz": "GeckoView (Mozilla), ersetzt Chrome auf den geteilten Telefonen. Private Handys vorerst nicht (Stefan 20.12.2026), Plan docs/plans/rosenweg-browser.md."
     }
   },
   "aufgegeben": {

@@ -201,7 +201,7 @@ print(json.dumps({"ok": ok, "kaputt": kaputt, "register": g["APPS_REGISTER"], "r
   assert.equal(e.repos['Rosenweg/rosenweg-karten'], undefined);   // keine Releases mehr
   assert.deepEqual(e.aus, ['ch.rosenweg4303.karten']);
   assert.equal(e.repos['Rosenweg/calendar-rosenweg'], 'ch.rosenweg4303.calendar');
-  assert.deepEqual(e.ohne, ['ch.rosenweg4303.telefon']);
+  assert.deepEqual(e.ohne, ['ch.rosenweg4303.browser', 'ch.rosenweg4303.telefon']);   // Browser: nur geteilte Telefone (20.12.2026)
   assert.equal(e.register.kiosk._notiz, undefined);
 });
 

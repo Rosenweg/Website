@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS telefon_boot (
     ext          TEXT PRIMARY KEY,
     boot         TEXT NOT NULL,
     gesehen      TEXT NOT NULL DEFAULT (datetime('now')),
-    sdk          INTEGER          -- Android-API (Header X-Rosenweg-Android); < 30: adb ueber WLAN nur per USB
+    sdk          INTEGER,         -- Android-API (Header X-Rosenweg-Android); < 30: adb ueber WLAN nur per USB
+    abi          TEXT             -- Prozessor-Typ (Header X-Rosenweg-Abi, z.B. arm64-v8a); waehlt die Teil-APK
 );
 
 -- App-Katalog der geteilten Telefone. art='apk': das Geraet installiert die
@@ -134,6 +135,22 @@ CREATE TABLE IF NOT EXISTS telefon_apps (
     reihenfolge  INTEGER NOT NULL DEFAULT 100,
     aktiv        INTEGER NOT NULL DEFAULT 1,
     updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Teil-APKs je Prozessor-Typ (Rosenweg Browser, GeckoView ~90 MB je Typ; Plan
+-- docs/plans/rosenweg-browser.md 3.7). POST /api/apps/release erkennt sie an den nativen
+-- Bibliotheken (genau ein lib/<abi>/). telefon_apps.apk_datei bleibt die Fassung fuer
+-- arm64-v8a (aeltere Geraete-Apps, Telefone ohne Header X-Rosenweg-Abi).
+CREATE TABLE IF NOT EXISTS telefon_apps_abi (
+    paket        TEXT NOT NULL,
+    abi          TEXT NOT NULL,
+    apk_datei    TEXT NOT NULL,
+    sha256       TEXT NOT NULL,
+    groesse      INTEGER NOT NULL,
+    version_code INTEGER,
+    version_name TEXT,
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (paket, abi)
 );
 
 -- Freigegebene Fassungen fuer die Seite /apps (POST /api/apps/release, CI der App-Repos
@@ -602,6 +619,14 @@ def init_db():
             conn.execute("ALTER TABLE telefon_apps ADD COLUMN version_code INTEGER")
         if "version_name" not in spalten:
             conn.execute("ALTER TABLE telefon_apps ADD COLUMN version_name TEXT")
+        # Rosenweg Browser (20.12.2026): kleinste Android-Version aus dem Manifest (aeltere Telefone
+        # bekommen die App nicht) und gefaehrliche Rechte nicht vorab erteilen, sondern erfragen
+        if "min_sdk" not in spalten:
+            conn.execute("ALTER TABLE telefon_apps ADD COLUMN min_sdk INTEGER")
+        if "rechte_fragen" not in spalten:
+            conn.execute("ALTER TABLE telefon_apps ADD COLUMN rechte_fragen INTEGER NOT NULL DEFAULT 0")
+        if "abi" not in [r[1] for r in conn.execute("PRAGMA table_info(telefon_boot)")]:
+            conn.execute("ALTER TABLE telefon_boot ADD COLUMN abi TEXT")
         # Geraetekennung der eigenen Handys (26.11.2026): im Portal jedes Handy einmal, mit allen Apps
         if "geraet_kennung" not in [r[1] for r in conn.execute("PRAGMA table_info(telefon_sip_privat)")]:
             conn.execute("ALTER TABLE telefon_sip_privat ADD COLUMN geraet_kennung TEXT NOT NULL DEFAULT ''")

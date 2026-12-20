@@ -127,22 +127,22 @@ Warum nicht einfach `clearApplicationUserData` wie bei Chrome: es beendet den Pr
 | Standardbrowser wählbar | `browserFestlegen`: Rangfolge `ch.rosenweg4303.browser` (wenn installiert und auflösbar) > `com.android.chrome`. Vorher `clearPackagePersistentPreferredActivities` für den jeweils anderen | S |
 | Festlegung nach Update | `nachInstallation` ruft `browserFestlegen` nach, wie für Launcher und Telefon (Android verwirft die Festlegung beim Ersetzen des Pakets) | S |
 | Selbst löschen | `LOESCHT_SELBST` um `ch.rosenweg4303.browser` erweitern | S |
-| Chrome ausblenden | **nur serverseitig**: `com.android.chrome` in `telefon_ausblenden` (Liste der Anlage). `Ausblenden.anwenden()` blendet Systempakete aus und schützt Chrome automatisch, solange es der WebView-Anbieter ist (Android 7–9). **Achtung:** ist Chrome kein Systempaket, wird es deinstalliert; ist Rosenweg Browser nicht installiert (Android 7), gar nicht auf die Liste. Darum pro Telefon bedingt: die Anlage schickt Chrome nur in `ausblenden`, wenn `apps-ist` den Browser meldet | S (PBX) |
+| Chrome ausblenden | **nur serverseitig**: `com.android.chrome` in `telefon_ausblenden` (Liste der Anlage). `Ausblenden.anwenden()` blendet Systempakete aus und schützt Chrome automatisch, solange es der WebView-Anbieter ist (Android 7–9). **Achtung:** ist Chrome kein Systempaket, wird es deinstalliert; ist Rosenweg Browser nicht installiert (Android 7), gar nicht auf die Liste. Darum pro Telefon bedingt: Config `telefon_ausblenden_wenn` = `{"ch.rosenweg4303.browser": ["com.android.chrome"]}`, die Anlage schickt Chrome nur in `ausblenden`, wenn `apps-ist` den Browser meldet (gebaut in Welle 1, gesetzt erst in Welle 5) | S (PBX) |
 | Browserdaten fremder Browser | bleibt (`BROWSER_DATEN`), Kommentar anpassen: Entscheid 24.11. gilt für fremde Browser | XS |
-| Gefährliche Rechte | `berechtigungenErteilen` erteilt Katalog-Apps alles. Für den Browser **nicht** Standort/Kamera/Mikrofon vorab erteilen, sondern bei Bedarf über den Systemdialog (neues Katalog-Feld `rechte_fragen: true`) | S |
+| Gefährliche Rechte | `berechtigungenErteilen` erteilt Katalog-Apps alles. Für den Browser **nicht** Standort/Kamera/Mikrofon vorab erteilen, sondern bei Bedarf über den Systemdialog (Katalog-Feld `rechte_fragen`, gebaut in Welle 1, Schalter auf /smartphones) | S |
 | README | Abschnitt Browserdaten (`README.md:70`) nachziehen | XS |
 
 Die Anmeldung in Gerät selbst (WebAppActivity, System-WebView) bleibt unberührt; Rosenweg Browser ist **keine** WebView-Implementierung.
 
 ### 3.6 Telefone mit Android 7 (SDK 24/25)
 
-GeckoView läuft dort nicht. Gerät installiert den Browser nicht (Katalog-Feld `min_sdk: 26`, neu, Gerät überspringt) und behält Chrome samt Datenlöschung. Wie viele Telefone das betrifft, zeigt `apps-ist`/die Geräteliste; zu prüfen vor Welle 3.
+GeckoView läuft dort nicht. Die Anlage liest `minSdkVersion` beim Release aus dem Manifest (`min_sdk`) und lässt die App im Katalog von Telefonen mit älterem Android (Header `X-Rosenweg-Android`) weg (Welle 1); das Telefon behält Chrome samt Datenlöschung, `telefon_ausblenden_wenn` greift dort nicht. Wie viele Telefone das betrifft, zeigt `apps-ist`/die Geräteliste; zu prüfen vor Welle 3.
 
 ### 3.7 Katalog, App-Register, Release
 
 - **Register** (`apps-register.json`): Eintrag unter `katalog` (`ch.rosenweg4303.browser`: `repo`, `name`, `text`, `fuer`), weil er nur auf den geteilten Telefonen läuft. Vorher auf /smartphones anlegen (sonst 409 beim Release), Gruppen: alle.
-- **Katalog** (PBX `telefon_apps`): `immer: true`, `persoenlich: true`, `min_sdk: 26`.
-- **Zwei APKs je Fassung (Empfehlung):** Gerät kennt heute nur einen `download` je App. Neu: `downloads: {"arm64-v8a": …, "armeabi-v7a": …}`, Gerät wählt nach `Build.SUPPORTED_ABIS[0]`; altes Feld bleibt für alle anderen Apps. Spart je Telefon ~90 MB Download und Speicher. Alternative ohne Gerät-Änderung: eine Universal-APK (~180 MB). Release-Workflow `apps-release` muss dafür mehrere Dateien je Version annehmen (PBX `/api/apps/release`, zu prüfen).
+- **Katalog** (PBX `telefon_apps`): `immer: true`, `persoenlich: true`, `rechte_fragen: true`; `min_sdk` kommt aus der APK.
+- **Zwei APKs je Fassung (entschieden, gebaut in Welle 1):** die CI schickt beide Teil-APKs wie bisher an `/api/apps/release`; die Anlage erkennt den Typ an den nativen Bibliotheken (genau ein `lib/<abi>/`) und legt sie in `telefon_apps_abi` ab. Das Telefon nennt seinen Typ im Header `X-Rosenweg-Abi` und bekommt im Katalog `download` …`?abi=<typ>` mit passender Prüfsumme. Ohne Header (ältere Gerät-Fassung) gilt die arm64-Datei. Gerät braucht dafür nur den Header (Welle 4). Spart je Telefon ~90 MB.
 - **Release:** `.github/workflows/apps.yml` ruft `Website/.github/workflows/apps-release.yml` (OIDC), Rosenweg-Signatur, Tag = Version.
 
 ### 3.8 Updates von GeckoView
@@ -168,7 +168,7 @@ Entschieden (Stefan 20.12.2026): **eigene Erweiterung** (nicht floccus), gleicht
 
 ### 4.2 Anmeldung
 
-- Die Erweiterung braucht ein Nextcloud-App-Passwort. Weg: Authentik `rosenweg-apps` per PKCE (`identity.launchWebAuthFlow`, Rücksprung `https://<id>.chromiumapp.org/` bzw. `https://<uuid>.extensions.allizom.org/`, zwei neue Weiterleitungen über `scripts/authentik-apps-ruecksprung.py`), dann holt sie mit diesem Token ein App-Passwort `Lesezeichen auf <Rechner/Browser>` über die Haupt-API (nc-token, wie private Handys mit `/api/telefon/privat/nextcloud`; **zu prüfen**, ob der Endpunkt Authentik-App-Tokens annimmt, sonst neuer Endpunkt `POST /api/me/nextcloud/app-passwort` in der Haupt-API). Das Authentik-Token wird danach verworfen; gespeichert wird nur das App-Passwort (`storage.local`).
+- Die Erweiterung braucht ein Nextcloud-App-Passwort. Weg: Authentik `rosenweg-apps` per PKCE (`identity.launchWebAuthFlow`, Rücksprung `https://<id>.chromiumapp.org/` bzw. `https://<uuid>.extensions.allizom.org/`, zwei neue Weiterleitungen über `scripts/authentik-apps-ruecksprung.py`), dann holt sie mit diesem Token ein App-Passwort `Lesezeichen auf <Rechner/Browser>` über `POST /api/telefon/privat/nextcloud` der PBX (nimmt Authentik-Tokens `rosenweg-apps` an, geprüft in Welle 1; Body `{app, app_name, geraet, geraet_kennung}`, `geraet_kennung` = Zufallswert je Installation). Abmelden: `POST /api/telefon/privat/nextcloud/widerrufen {geraet_kennung}`. CORS stört nicht: Erweiterungen mit `host_permissions` für `pbx.rosenweg4303.ch` und `nextcloud.rosenweg4303.ch` sind davon ausgenommen. Kein neuer Server-Code. Das Authentik-Token wird danach verworfen; gespeichert wird nur das App-Passwort (`storage.local`).
 - Stationen und Domänen-PCs: Authentik meldet über Kerberos still an → **kein Klick**. Privat: einmal „Mit Rosenweg anmelden“ im Browser.
 - Abmelden in der Erweiterung: App-Passwort widerrufen (Haupt-API → nc-token), lokale Lesezeichen bleiben im Browser. Im Portal sieht die Person die Passwörter unter ihren Nextcloud-Geräten und kann einzelne entziehen.
 - Stationen sind mehrbenutzerfähig: jedes Linux-Konto hat sein Browserprofil, die Erweiterung hält nur Daten dieses Kontos.
@@ -199,10 +199,10 @@ Entschieden (Stefan 20.12.2026): **eigene Erweiterung** (nicht floccus), gleicht
 
 | Welle | Inhalt | Repos | Prüfung |
 |---|---|---|---|
-| **1. Server** | Bookmarks auf Nextcloud 33 installieren und einstellen (Scraping aus); Register-Eintrag `katalog`, /smartphones; Datenschutz-Text; Katalog-Felder `min_sdk`, `rechte_fragen`, `downloads` je ABI in der PBX samt `apps-release` für mehrere Dateien; `ausblenden` bedingt; App-Passwort-Endpunkt für die Erweiterung | website (PBX, Haupt-API, Nextcloud-Skripte) | `npm test`, PBX-Tests, Bookmarks-API mit Testkonto |
+| **1. Server** ✔ 20.12. | Bookmarks 16.2.8 auf Nextcloud 33.0.5 installiert, Scraping aus (`nextcloud/bookmarks.md`); Register-Eintrag `katalog` (nicht öffentlich); Datenschutz-Text; PBX: Teil-APKs je Typ, `min_sdk`, `rechte_fragen`, `telefon_ausblenden_wenn`, adb-Updater (`test_teil_apk.py`). App-Passwort der Erweiterung: vorhandener Endpunkt reicht. **Offen nach Deploy:** /smartphones-Eintrag | website | 161 PBX-Tests, `appregister.test.js` |
 | **2. commons** | `GeraetSitzung.kt` (Broadcasts, Personenwechsel) in `cloud` | commons-rosenweg | Unit-Tests, Release cloud 0.19.0 |
 | **3. Browser** | Repo anlegen (GPL-3.0, Logo, CI nur Android), `lesezeichen-kern` mit Tests, Grundbrowser, Abmelden/`gewischt`, ABI-Splits, GeckoView-Update-Workflow | rosenweg-browser | JVM-Tests, Instrumententests im Emulator, lokal auf claude-th1 |
-| **4. Gerät** | Standardbrowser-Rangfolge, `nachInstallation`, `LOESCHT_SELBST`, `min_sdk`, `downloads` je ABI, `rechte_fragen`, README | android-sip-rosenweg | Unit-Tests, dann **ein Test-Telefon** (Stefan) |
+| **4. Gerät** | Standardbrowser-Rangfolge, `nachInstallation`, `LOESCHT_SELBST`, Header `X-Rosenweg-Abi`, `rechte_fragen`, README | android-sip-rosenweg | Unit-Tests, dann **ein Test-Telefon** (Stefan) |
 | **5. Ausrollen** | Browser im Katalog freigeben, Chrome in `ausblenden` (bedingt), Beobachtung 1 Woche | PBX-Config | Stefan auf 2–3 Telefonen |
 | **6. Erweiterung** | `erweiterung/` (Firefox + Chromium), Abgleich gegen dieselben Fixtures, Store-Einträge AMO/Chrome/Edge, Authentik-Weiterleitungen, `os-stationen` und GPO, Anleitung auf /apps | rosenweg-browser, website, os-stationen | Station im Test, Firefox und Chromium lokal (Playwright) |
 

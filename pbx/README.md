@@ -385,6 +385,18 @@ Dateityp, Version = Tag und bei APKs Rosenweg-Signatur und Paketnamen. Katalog-A
 Je App und Plattform bleiben `APPS_BEHALTEN` = 3 Fassungen in `apps_versionen`
 (Dateien unter `/var/lib/pbx-api/apps/dateien/`).
 
+**Teil-APKs je Prozessor-Typ (20.12.2026, Rosenweg Browser):** Hat eine APK native Bibliotheken für
+genau einen Typ (`lib/arm64-v8a/` oder `lib/armeabi-v7a/` …), legt die Anlage sie als Teil-APK in
+`telefon_apps_abi` ab; die CI schickt einfach beide Dateien. Das Telefon nennt seinen Typ im Header
+`X-Rosenweg-Abi` und bekommt im Katalog die passende Datei (`download` …`?abi=<typ>`). Die Fassung
+für `arm64-v8a` ist zugleich die allgemeine (`telefon_apps`, `/apps`, Telefone ohne Header); eine
+ganze APK (kein oder mehrere Typen) ersetzt alle Teil-APKs. Der adb-Updater nimmt dieselbe Wahl.
+Aus dem Manifest kommt `min_sdk`: Telefone mit älterem Android (Header `X-Rosenweg-Android`) sehen
+die App nicht im Katalog. Neu je Katalog-App auf /smartphones: **Rechte erfragen** (`rechte_fragen`,
+Gerät erteilt dann Kamera, Standort usw. nicht vorab). Config `telefon_ausblenden_wenn`
+(`{"ch.rosenweg4303.browser": ["com.android.chrome"]}`): blendet die Pakete nur auf Telefonen aus,
+auf denen das erste installiert ist (`telefon_apps_ist`). Tests: `pbx/api/test_teil_apk.py`.
+
 Release von Hand (lokal signiert): `gh release create v1.2.3 app.apk --notes "…"` – der Workflow
 `apps.yml` des Repos schickt sie weiter. Erneut senden: `gh workflow run apps.yml --ref v1.2.3`.
 Technik ohne GitHub: `POST /api/pbx/apps-versionen/<app|paket>/<plattform>` (multipart `datei`,
