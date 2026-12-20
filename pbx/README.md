@@ -112,7 +112,8 @@ Oberfläche korrigieren. Die AGI-Skripte bereinigen Namen und Nummern zusätzlic
 |---|---|---|
 | `asterisk-config/*.conf` | `/etc/asterisk/` | Trunk (`pjsip.conf`), Dialplan (`extensions.conf`), Konferenz, AMI (`manager.conf`, Platzhalter!) |
 | `agi/*.py` | `/var/lib/asterisk/agi-bin/` | Ring-Group, Geschäftszeiten, Anrufliste, Konferenz-Einladung, CNAM, Voicemail-Upload |
-| `api/app.py`, `db.py`, `ami.py`, `voicemail.py` | `/opt/pbx-api/` | PBX-API |
+| `api/app.py`, `db.py`, `ami.py`, `apk.py`, `adb_updater.py`, `nummernvergabe.py`, `voicemail.py`, `voicemail_aufraeumen.py` | `/opt/pbx-api/` | PBX-API (`app.py` importiert alle ausser `voicemail_aufraeumen.py`, das der Timer startet) |
+| `../apps-register.json` (Repo-Wurzel) | `/opt/pbx-api/` | Rückfall für das App-Register |
 | `api/pbx-api.service` | `/etc/systemd/system/` | Dienst als Benutzer `asterisk` |
 | `api/pbx-api.env.example` | Vorlage für `/etc/default/pbx-api` (0600) | Pfade, Hosts, Voicemail-KI, Provisionierung |
 | `web/pbx-admin.html` | `/opt/pbx-api/web/` | Oberfläche |
@@ -143,8 +144,13 @@ PVE=root@100.64.2.22   # pve3
 tar -C pbx/agi -cf - --exclude=__pycache__ . | ssh $PVE 'pct exec 220 -- tar -C /var/lib/asterisk/agi-bin -xf -'
 ssh $PVE 'pct exec 220 -- sh -c "chmod +x /var/lib/asterisk/agi-bin/*.py && chown -R asterisk:asterisk /var/lib/asterisk/agi-bin"'
 # PBX-API
-tar -C pbx/api -cf - app.py db.py ami.py voicemail.py | ssh $PVE 'pct exec 220 -- tar -C /opt/pbx-api -xf -'
+# alle Module, die app.py importiert (fehlt eins, startet der Dienst nicht), dazu der Voicemail-Timer
+tar -C pbx/api -cf - app.py db.py ami.py apk.py adb_updater.py nummernvergabe.py voicemail.py voicemail_aufraeumen.py \
+  | ssh $PVE 'pct exec 220 -- tar -C /opt/pbx-api -xf -'
+tar -cf - apps-register.json | ssh $PVE 'pct exec 220 -- tar -C /opt/pbx-api -xf -'
 tar -C pbx/web -cf - pbx-admin.html | ssh $PVE 'pct exec 220 -- tar -C /opt/pbx-api/web -xf -'
+# neue Pakete nur, wenn sich api/requirements.txt geändert hat:
+# ssh $PVE 'pct exec 220 -- sh -c "cd /opt/pbx-api && venv/bin/pip install -r requirements.txt"'
 ssh $PVE 'pct exec 220 -- sh -c "chown -R asterisk:asterisk /opt/pbx-api && systemctl restart pbx-api"'
 # AMI-ACL: nur permit/deny von Hand in /etc/asterisk/manager.conf übertragen (Secret bleibt!), dann:
 ssh $PVE 'pct exec 220 -- asterisk -rx "manager reload"'

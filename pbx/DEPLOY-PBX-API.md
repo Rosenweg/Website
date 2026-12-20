@@ -27,7 +27,8 @@ lässt `manager.conf` **nur** diese zwei Adressen zu (`permit 127.0.0.1` und
 
 | Datei | Ziel im LXC | Zweck |
 |---|---|---|
-| `api/app.py`, `db.py`, `ami.py`, `apk.py`, `adb_updater.py` | `/opt/pbx-api/` | Flask-Service (waitress); `adb_updater.py` auch als Timer (3b) |
+| `api/app.py`, `db.py`, `ami.py`, `apk.py`, `adb_updater.py`, `nummernvergabe.py`, `voicemail.py` | `/opt/pbx-api/` | Flask-Service (waitress), alle von `app.py` importiert; `adb_updater.py` auch als Timer (3b) |
+| `api/voicemail_aufraeumen.py` | `/opt/pbx-api/` | Löschfrist Voicemail (Timer `pbx-voicemail-aufraeumen`) |
 | `api/requirements.txt` | (venv) | Flask + requests + waitress |
 | `../apps-register.json` (Repo-Wurzel) | `/opt/pbx-api/apps-register.json` | Rückfall für das App-Register, falls die Haupt-API beim Start nicht erreichbar ist (sonst holt `app.py` es dort, siehe README „Register der Apps“) |
 | `api/pbx-api.service` | `/etc/systemd/system/` | systemd-Unit |
@@ -57,7 +58,7 @@ ssh root@100.64.2.22 'pct exec 220 -- chmod +x /var/lib/asterisk/agi-bin/*.py'
 ### 2. PBX-API installieren
 ```bash
 ssh root@100.64.2.22 'pct exec 220 -- mkdir -p /opt/pbx-api/web /var/lib/pbx-api'
-tar -C pbx/api -cf - app.py db.py ami.py apk.py adb_updater.py voicemail.py nummernvergabe.py migrate_from_postgres.py requirements.txt \
+tar -C pbx/api -cf - app.py db.py ami.py apk.py adb_updater.py voicemail.py voicemail_aufraeumen.py nummernvergabe.py migrate_from_postgres.py requirements.txt \
   | ssh root@100.64.2.22 'pct exec 220 -- tar -C /opt/pbx-api -xf -'
 tar -C pbx/web -cf - pbx-admin.html \
   | ssh root@100.64.2.22 'pct exec 220 -- tar -C /opt/pbx-api/web -xf -'
