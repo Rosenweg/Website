@@ -84,6 +84,8 @@ app.use('/api/pbx/voicemail', ausweisVorBody('audio/wav', (req, res, next) => re
 app.use('/api/briefe/upload', ausweisVorBody('application/json', (req, res, next) => authMiddleware(req, res, next)), express.json({ limit: '21mb' }));
 // Webhook workflow_job (routes/actionswebhook.js): roh, die Signatur geht ueber genau diese Bytes
 app.use('/api/github/actions-webhook', express.raw({ type: '*/*', limit: '2mb' }));
+// Datei-Zugriffe der Sammler (CT 104/106/206): eigenes Token und eigene Grenze, Body erst nach dem Token
+app.use('/api/intern/zugriffe', require('./routes/zugriffe'));
 app.use(express.json({ limit: '10mb' }));
 // Bestätigungslinks aus der Karten-Mail (api/lib/kartenadmin.js) sind Formular-POSTs
 // auf derselben Seite, geschützt durch das einmalige Token im Pfad. Wegen
@@ -35693,6 +35695,8 @@ async function initDB() {
     await require('./routes/email-archive').schemaSicherstellen(client);
     // Brief-Ablage: STWEG je Brief, Loeschantraege, Protokoll, Tageszaehler der Texterkennung
     await require('./routes/briefe').schemaSicherstellen(client);
+    // Datei-Zugriffe Fileserver/Nextcloud (docs/plans/zugriffsprotokolle.md), pg_trgm wenn möglich
+    await require('./routes/zugriffe').schemaSicherstellen(client);
 
     // Connection log for FPÜV compliance (6 months retention)
     await client.query(`
@@ -37855,6 +37859,14 @@ async function cleanupExpiredSessions() {
     }
   } catch (err) {
     console.error('Session cleanup error:', err.message);
+  }
+  // Datei-Zugriffe (Fileserver/Nextcloud) 90 Tage. Eigener try: fehlt die Tabelle noch
+  // (erster Lauf) oder scheitert oben etwas, laufen die anderen Löschungen trotzdem.
+  try {
+    const dz = await pool.query("DELETE FROM datei_zugriffe WHERE zeit < NOW() - INTERVAL '90 days'");
+    if (dz.rowCount > 0) console.log(`Cleanup: ${dz.rowCount} old datei_zugriffe entries removed`);
+  } catch (err) {
+    console.error('Cleanup datei_zugriffe:', err.message);
   }
 }
 
