@@ -1,6 +1,6 @@
 # Plan: Rosenweg Telefon überarbeiten (Menüs, Kontakte, Favoriten, Anmeldung)
 
-Stand 20.12.2026 · nur Plan, nichts geändert · Grundlage: `phone-rosenweg` origin/main (80866e1b, Version 1.13.3 (68)), `commons-rosenweg` origin/main (cloud 0.18.2), `Rosenweg/website` origin/main (ec37c1e) mit `pbx/api/app.py`, Plan [problem-melden.md](https://github.com/Rosenweg/Website/pull/435) (PR #435)
+Stand 20.12.2026 · nur Plan, nichts gebaut · Entscheide Stefan 20.12.2026 in Abschnitt 7 · Grundlage: `phone-rosenweg` origin/main (80866e1b, Version 1.13.3 (68)), `commons-rosenweg` origin/main (cloud 0.18.2), `Rosenweg/website` origin/main (ec37c1e) mit `pbx/api/app.py`, Plan [problem-melden.md](https://github.com/Rosenweg/Website/pull/435) (PR #435)
 
 Auftrag Stefan 20.12.2026: (1) Menüs und Einstellungen aufräumen, Rosenweg-Design und -Texte, Einstellungsseite wie in den anderen Rosenweg-Apps; (2) Kontakte-Tab mit Rosenweg-Nummern/Bewohnern und den eigenen Nextcloud-Kontakten; (3) Favoriten je Person im Konto, auf allen Telefonen gleich; (4) Anmeldefehler von Rolf Müller finden und «Problem melden» einbauen.
 
@@ -125,22 +125,16 @@ Kontakte                                [Suchen]
 
 Ein Favorit ist ein Eintrag mit Reihenfolge: Rosenweg-Nummer **oder** Nextcloud-Kontakt (UID + Nummer). Kurzwahl gehört dazu (gleiche Person, gleiche Liste).
 
-### 4.1 Speicherort
+### 4.1 Speicherort: Nextcloud (Entscheid Stefan 20.12.2026)
 
-| | A: Haupt-API / Anlage (Empfehlung) | B: Nextcloud |
-|---|---|---|
-| Wo | neue Tabelle `telefon_favoriten` (email, pos, art, nummer, kontakt_uid, name, geaendert), `GET/PUT /api/telefon/favoriten` | `Persönlich/.rosenweg/ch.rosenweg4303.phone.json` (Grundregel 7, `cloud/Einstellungen.kt`) + vCard-Stern |
-| Geteilte Telefone | Gerät spricht schon mit der Anlage (Provider, wie `einstellungen_holen`) | braucht das Nextcloud-App-Passwort der Person (gibt es, `nc-token`) |
-| Private Handys | Bearer der App, wie `/privat/anmelden` | eigener Nextcloud-Zugang |
-| Rosenweg-Nummern als Favorit | ja | ja (nur in der JSON-Datei) |
-| Gleichzeitige Änderung auf 2 Telefonen | pro Eintrag zusammenführen | ganze Datei, zuletzt geänderte gewinnt |
-| Sofort auf anderen Telefonen | Push über FCM möglich («Favoriten geändert») | erst beim nächsten Start/Abgleich |
-| Ohne Nextcloud-Konto | geht | geht nicht |
-| Aufwand | Server M + App M | Server – + App M |
+Abgewogen wurden Haupt-API/Anlage (eigene Tabelle, Push) und Nextcloud. Entschieden: **Nextcloud**, nach Grundregel 7 («Die Einstellungen der App gehören der Person und liegen in ihrer Nextcloud»).
 
-Empfehlung **A**, weil die Telefon-App ohnehin an der Anlage hängt (Anrufliste, Voicemail, Sperrliste in phone#27), Rosenweg-Nummern sauber gehen und geteilte Telefone keinen Nextcloud-Umweg brauchen.
-
-Damit Rosenweg Kontakte denselben Stern zeigt: Beim ersten Abgleich werden vorhandene `X-ROSENWEG-FAVORIT`-Sterne übernommen. Danach setzt das Telefon den Stern im vCard mit, wenn ein Nextcloud-Kontakt Favorit wird oder nicht mehr; ein Stern, der in Rosenweg Kontakte gesetzt wird, kommt beim nächsten Abgleich ins Telefon. Die Reihenfolge führt die Anlage.
+- **Nextcloud-Kontakte** als Favorit: der vorhandene vCard-Stern `X-ROSENWEG-FAVORIT:1`. Rosenweg Kontakte zeigt damit denselben Stern ohne Zusatzarbeit.
+- **Rosenweg-Nummern** als Favorit, **Reihenfolge** und **Kurzwahl**: in `Persönlich/.rosenweg/ch.rosenweg4303.phone.json` über `cloud/Einstellungen.kt` (Schlüssel `rosenweg_favoriten`, `rosenweg_kurzwahl`; Liste mit `art` = rosenweg|kontakt, `nummer`, `kontakt_uid`).
+- Abgleich beim Start, nach dem Anmelden und beim Zurückkehren in die App; Änderungen nach 3 s hochladen. Es gilt die zuletzt geänderte Fassung der Datei – für Favoriten reicht das (selten auf zwei Telefonen gleichzeitig).
+- **Geteilte Telefone**: Nextcloud-Zugang der angemeldeten Person über Rosenweg Gerät (`nextcloud_konto`, App-Passwort aus `nc-token`, nur im Speicher). Die heutige Synchronisierung der Kurzwahl über die Anlage (`AnlageEinstellungen`) fällt für diese Schlüssel weg, damit es nur einen Ort gibt.
+- **Private Handys**: eigener Nextcloud-Zugang der App (`/api/telefon/privat/nextcloud` bzw. Begleit-App), derselbe wie für den Kontakte-Abgleich (Abschnitt 3).
+- Ohne Nextcloud-Zugang: Favoriten nur lokal, Hinweis im Favoriten-Tab.
 
 ### 4.2 Verhalten
 
@@ -176,7 +170,7 @@ Reihenfolge: H1 und H2 zuerst (nur Protokolle lesen und Köpfe abfragen, Minuten
 ### 5.3 Nachstellen bei uns
 
 1. **Mobilfunk ohne WLAN** (CH-SIM, IPv6 mit 464XLAT): privates Test-Handy, Rosenweg Telefon in Rolfs Version, Anmeldung mit Chrome, Samsung Internet, Firefox; je einmal mit Datensparmodus und privatem DNS (z. B. AdGuard).
-2. **Weg über Asien**: eigener WireGuard-Ausgang auf einem kleinen Server in Singapur oder Bangkok (Open Source, keine Ausnahme bei Cloudflare). So landet die Anfrage am selben Cloudflare-Standort wie bei Rolf. Damit H2/H3 gezielt.
+2. **Weg über Asien** (vorerst nicht, Entscheid 20.12.): eigener WireGuard-Ausgang auf einem kleinen Server in Singapur oder Bangkok (Open Source, keine Ausnahme bei Cloudflare). So landet die Anfrage am selben Cloudflare-Standort wie bei Rolf. Damit H2/H3 gezielt.
 3. **Mit Rolf**, sobald «Problem melden» drin ist: Bericht mit Standardbrowser (Paket, Version), Zeitpunkt, Netz – damit sind die Traefik-Zeilen sofort gefunden.
 4. Danach den nächtlichen Android-Dauertest um einen Durchlauf «Anmeldung über Mobilfunk» erweitern, falls das Test-Telefon eine SIM hat.
 
@@ -197,17 +191,15 @@ Reihenfolge: H1 und H2 zuerst (nur Protokolle lesen und Köpfe abfragen, Minuten
 | 1 | Problem melden: Server (PR #435 Welle 1) und Kotlin-Teil in `cloud`; Telefon 1.13.4 nur damit | `website`, `commons-rosenweg`, `phone-rosenweg` | M |
 | 2 | Menüs und Einstellungen (Abschnitt 2), Fehler private Sperrliste, phone#27 neu aufsetzen | `phone-rosenweg` | M |
 | 3 | Kontakte: `/api/telefon/kontakte` mit Personen-Token, Rosenweg-Abschnitt, eigener Nextcloud-Abgleich | `website` (pbx-api), `phone-rosenweg` | M–L |
-| 4 | Favoriten und Kurzwahl synchron: Tabelle, Endpunkt, Provider-Aufruf in Rosenweg Gerät, App | `website` (pbx-api), `android-sip-rosenweg`, `phone-rosenweg` | M |
+| 4 | Favoriten und Kurzwahl in der Nextcloud: vCard-Stern setzen, JSON über `cloud/Einstellungen.kt`, Nextcloud-Zugang auf geteilten Telefonen über Rosenweg Gerät | `phone-rosenweg` (ggf. kleine Ergänzung in `commons-rosenweg`) | M |
 
-Wellen 2–4 kommen zusammen als **eine** Version 1.14.0 (jede App nur einmal anfassen); Welle 1 vorab, weil Rolf wartet. Lokal bauen und testen, Commits sammeln, ein schwerer Bau gleichzeitig.
+Wellen 1–4 kommen in der App zusammen als **eine** Version 1.14.0 (jede App nur einmal anfassen); der Server-Teil von Welle 1 darf vorher live gehen. Lokal bauen und testen, Commits sammeln, ein schwerer Bau gleichzeitig.
 
 ---
 
-## 7. Offene Fragen an Stefan
+## 7. Entscheide Stefan 20.12.2026
 
-- F1 Speicherort der Favoriten: Haupt-API/Anlage (Empfehlung) oder Nextcloud?
-- F2 Einstellungen kürzen: Seltenes unter «Weitere Einstellungen» einklappen (Empfehlung), wirklich entfernen, oder nur den Rosenweg-Abschnitt dazu?
-- F3 Nextcloud-Kontakte privat: Telefon gleicht selbst ab (Empfehlung) oder weiter nur über Rosenweg Kontakte?
-- F4 Versionen: Problem melden vorab als 1.13.4, Rest gebündelt (Empfehlung), oder alles in einer Version?
-- F5 Messpunkt Asien für die Fehlersuche: eigener kleiner Server (Empfehlung) oder nur Mobilfunk CH und Rolf?
-- F6 Welle 0 (nur lesen: Traefik-/CrowdSec-Protokolle, Köpfe) schon jetzt starten?
+1. Favoriten und Kurzwahl liegen in der **Nextcloud** (vCard-Stern + JSON der App), nicht in der Haupt-API.
+2. Einstellungen: Rosenweg-Abschnitt oben, Seltenes unter **«Weitere Einstellungen» eingeklappt**, nichts fällt weg.
+3. Private Handys: Das Telefon **gleicht die Nextcloud-Kontakte selbst ab** (`SpeicherKontakteAbgleich`), Rosenweg Kontakte ist nicht mehr Pflicht.
+4. Anmeldefehler: **Welle 0 sofort**, nur lesen (Protokolle, Köpfe). Kein Messpunkt in Asien vorerst; Problem melden nicht als eigene Vorab-Version, sondern mit 1.14.0.
