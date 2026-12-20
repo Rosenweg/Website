@@ -434,6 +434,7 @@ Keine Rechtsberatung; Einschätzung für den Betrieb.
 | VPN-Konto anlegen | 10 / Std., höchstens 10 Konten |
 | Stations-Tunnel | 10 / Std., höchstens 20 je Konto |
 | App-Tunnel zum vm-gateway (`POST /api/apps/tunnel`, Rosenweg-Konto) | 30 / Std. je Gerät, 60 / Std. je Konto; höchstens 5 Geräte gleichzeitig je Person (prüft der Gateway) |
+| «Problem melden» der Apps (`POST /api/apps/problem`, auch ohne Anmeldung, nur Pakete aus dem Apps-Register, höchstens 512 KB) | 5 / Std. je IP, 100 / Std. gesamt; danach CrowdSec `rosenweg/code-drossel-flut` |
 | DNS-Prüfung (ISP) | 30 / 10 Min |
 | Push-Test | 5 / 10 Min |
 | Voicemail-Reklamation | 3 / Tag je Nummer, 20 / Tag gesamt |

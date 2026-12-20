@@ -31,6 +31,8 @@ labels:
 ---
 # 2) Dauerfeuer in die Drossel: 429 auf Code-Anforderung und -Pruefung
 #    (nginx-Zone rw_otp bzw. API-Limits), z. B. Massen-Versand von Codes.
+#    Dazu «Problem melden» der Apps (POST /api/apps/problem, ohne Anmeldung
+#    erlaubt, 5 je IP und Stunde): wer nach der Grenze weiterfeuert, flutet.
 type: leaky
 name: rosenweg/code-drossel-flut
 description: "Wiederholt gedrosselt (429) bei Code-Endpunkten"
@@ -40,7 +42,8 @@ filter: >-
   (evt.Meta.http_path startsWith '/api/otp/' ||
    evt.Meta.http_path startsWith '/api/reklamationen/' ||
    evt.Meta.http_path startsWith '/api/doodle/' ||
-   evt.Meta.http_path startsWith '/api/auth/')
+   evt.Meta.http_path startsWith '/api/auth/' ||
+   evt.Meta.http_path startsWith '/api/apps/problem')
 groupby: evt.Meta.source_ip
 capacity: 30
 leakspeed: 20s
