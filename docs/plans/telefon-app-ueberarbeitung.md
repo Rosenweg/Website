@@ -165,7 +165,25 @@ Die Executor-Abfrage ist JavaScript der Anmeldeseite. Kommt sie nie an, hat sie 
 | H4 | **Sperre vor dem Traefik-Protokoll**: UDM-Bedrohungsschutz/Länderfilter oder eine CrowdSec-Entscheidung gegen eine Cloudflare-Adresse | trifft nur bestimmte Wege | `cscli decisions list` (Cloudflare-Netze, Rolfs IP); UDM-Bedrohungsprotokoll 19.12.; Cloudflare-Netze nie sperren (wie die eigenen Netze) |
 | H5 | **App/Rücksprung**: ältere App-Fassung bei Rolf, Begleit-App-Weg seit cloud 0.18 | eher nicht (Executor kommt gar nicht an) | App-Version bei Rolf erfragen bzw. aus `/privat/stand` |
 
-Reihenfolge: H1 und H2 zuerst (nur Protokolle lesen und Köpfe abfragen, Minuten), dann H4, dann H3 (braucht einen Messpunkt aussen).
+Reihenfolge war: H1 und H2 zuerst, dann H4, dann H3. Ergebnis siehe 5.2a.
+
+### 5.2a Befund Welle 0 (20.12.2026, nur gelesen)
+
+Traefik `access.log.4.gz` (CT 245), 19.12. 08:24–08:36 UTC (09:24–09:36 Schweizer Zeit), Host `authentik.rosenweg4303.ch`:
+
+| Versuch | Weg | Was bei Traefik ankam |
+|---|---|---|
+| 4× | direkt, thailändische IPv4, Cloudflare-Standorte 172.68.x | nur `authorize` (302) und die Seite `/if/flow/…` (200). **Keine** `/static/…`-Abfrage (Browser nahm alles aus dem eigenen Speicher), **keine** `/api/v3/…` |
+| 1× | über den Tunnel (Ausgang IPv6 bei DigitalOcean) | Seite, CSS, `FlowInterface-2026.5.3.js` und rund 60 JS-Teile (304). Die Teile lädt das Skript selbst nach – **das JavaScript lief also**. Trotzdem **keine** `/api/v3/…`-Abfrage |
+
+Damit:
+- **H2 unwahrscheinlich:** Unser Ursprung bekommt die Nachprüfungen (304) – Cloudflare hält `/static/dist` nicht selbst vor.
+- **H4 ausgeschlossen für CrowdSec:** keine Entscheidung und kein Alarm zu Rolfs Adressen oder Cloudflare-Netzen. UDM-Protokoll noch offen.
+- **Der Weg geht für andere:** Am selben Tag kamen Executor-Abfragen anderer Leute über Cloudflare an.
+- **H1 bleibt vorne, enger gefasst:** Das Skript läuft, aber seine erste API-Abfrage verlässt Rolfs Browser nicht oder wird vor uns abgewiesen. Gleich mit und ohne Tunnel → es liegt am Zustand von Rolfs Browser, nicht an Netz oder IP. Verdacht: gespeicherte Website-Daten von `rosenweg4303.ch` (z. B. zu grosse oder kaputte Cookies auf `.rosenweg4303.ch`; Cloudflare weist zu grosse Anfragen selbst mit 400 ab, ohne dass sie zu uns kommen), Inhaltsblocker oder ein Browser-Zusatz.
+- Cloudflare-Sicherheitsereignisse konnten nicht gelesen werden: Der vorhandene API-Token hat kein «Zone Analytics: Read». Stefan kann im Dashboard unter Sicherheit → Ereignisse nachsehen (sofern der Zeitraum noch vorgehalten wird).
+
+Nächster Schritt (ohne Bau, mit Rolf, je mit Uhrzeit): (1) Anmeldung in Chrome **Inkognito** über `rosenweg4303.ch` → Anmelden; (2) in Chrome Website-Daten von `rosenweg4303.ch` löschen und App-Anmeldung wiederholen; (3) Standardbrowser nennen. Danach prüfen wir die Traefik-Zeilen erneut. Geht (1), liegt es am gespeicherten Zustand – dann ermitteln wir, welche Cookies wir auf `.rosenweg4303.ch` setzen und wie gross sie werden (`js/authentik-auth.js`, `nav.js`), und richten das bei uns.
 
 ### 5.3 Nachstellen bei uns
 
