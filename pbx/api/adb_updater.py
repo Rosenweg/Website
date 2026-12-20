@@ -100,11 +100,17 @@ def zeile(conn, ext):
 
 def ausstehend(conn, ext):
     """Katalog-Apps, die auf dem Telefon in aelterer Fassung liegen (Stand der letzten Pruefung)."""
+    # Teil-APKs (telefon_apps_abi, Rosenweg Browser): die Fassung fuer den Prozessor-Typ des Telefons,
+    # sonst die allgemeine Datei des Katalogs
     return [dict(r) for r in conn.execute(
-        "SELECT a.paket, a.name, i.version_code AS ist, a.version_code AS soll, a.version_name "
+        "SELECT a.paket, a.name, i.version_code AS ist, "
+        "COALESCE(t.version_code, a.version_code) AS soll, COALESCE(t.version_name, a.version_name) AS version_name, "
+        "COALESCE(t.apk_datei, a.apk_datei) AS apk_datei, COALESCE(t.sha256, a.sha256) AS sha256 "
         "FROM telefon_apps a JOIN telefon_apps_ist i ON i.paket = a.paket AND i.ext = ? "
+        "LEFT JOIN telefon_boot b ON b.ext = i.ext "
+        "LEFT JOIN telefon_apps_abi t ON t.paket = a.paket AND t.abi = b.abi "
         "WHERE a.art = 'apk' AND a.aktiv = 1 AND a.apk_datei IS NOT NULL AND a.version_code IS NOT NULL "
-        "AND i.version_code IS NOT NULL AND a.version_code > i.version_code "
+        "AND i.version_code IS NOT NULL AND COALESCE(t.version_code, a.version_code) > i.version_code "
         "ORDER BY a.paket = ?, a.reihenfolge, a.name", (ext, GERAET))]
 
 
@@ -354,8 +360,6 @@ def _einspielen(conn, ext, ziel, ist):
     offen = ausstehend(conn, ext)
     if not offen:
         return "aktuell"
-    katalog = {r["paket"]: r for r in conn.execute(
-        "SELECT paket, apk_datei, sha256, version_code FROM telefon_apps WHERE art = 'apk' AND aktiv = 1")}
     frei, fertig, uebrig = False, 0, []
     try:
         for a in offen:   # Geraet steht zuletzt (ausstehend sortiert so)
@@ -371,9 +375,8 @@ def _einspielen(conn, ext, ziel, ist):
             if grund:
                 uebrig.append(f"{paket} (wartet: {grund})")
                 break
-            k = katalog[paket]
-            pfad = os.path.join(APPS_DIR, k["apk_datei"])
-            fehler = apk_pruefen(pfad, paket, k["sha256"], k["version_code"])
+            pfad = os.path.join(APPS_DIR, a["apk_datei"])
+            fehler = apk_pruefen(pfad, paket, a["sha256"], a["soll"])
             if fehler:
                 _log(conn, ext, f"app-update abgelehnt {paket}: {fehler}")
                 uebrig.append(f"{paket} ({fehler})")

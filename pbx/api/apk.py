@@ -68,15 +68,44 @@ def zertifikat_sha256(pfad):
 
 def manifest(pfad):
     """(paket, versionCode, versionName) aus dem binaeren AndroidManifest.xml, sonst (None, None, None)."""
+    m = manifest_werte(pfad)
+    return m.get("paket"), m.get("version_code"), m.get("version_name")
+
+
+def min_sdk(pfad):
+    """minSdkVersion aus <uses-sdk> des Manifests, sonst None (dann gilt jede Android-Version)."""
+    return manifest_werte(pfad).get("min_sdk")
+
+
+# Native Bibliotheken je Prozessor-Typ (lib/<abi>/*.so). Eine APK mit genau einem Typ ist eine
+# Teil-APK (Rosenweg Browser, Plan docs/plans/rosenweg-browser.md 3.7); ohne oder mit mehreren
+# gilt sie fuer alle Telefone.
+ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+
+
+def abis(pfad):
+    """Menge der Prozessor-Typen mit nativen Bibliotheken in der APK (leer: keine oder unlesbar)."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(pfad) as z:
+            namen = z.namelist()
+    except (zipfile.BadZipFile, OSError):
+        return set()
+    return {n.split("/")[1] for n in namen
+            if n.startswith("lib/") and n.endswith(".so") and n.count("/") >= 2 and n.split("/")[1] in ABIS}
+
+
+def manifest_werte(pfad):
+    """paket, version_code, version_name, min_sdk aus dem binaeren AndroidManifest.xml ({} bei Fehler)."""
     import struct
     import zipfile
     try:
         with zipfile.ZipFile(pfad) as z:
             x = z.read("AndroidManifest.xml")
         if struct.unpack_from("<H", x, 0)[0] != 0x0003:
-            return None, None, None
+            return {}
         o = struct.unpack_from("<H", x, 2)[0]
-        texte, resids = [], []
+        texte, resids, werte = [], [], {}
         while o + 8 <= len(x):
             typ, hgr, gr = struct.unpack_from("<HHI", x, o)
             if typ == 0x0001:   # String-Pool
@@ -101,7 +130,18 @@ def manifest(pfad):
                 resids = list(struct.unpack_from(f"<{(gr - hgr) // 4}I", x, o + hgr))
             elif typ == 0x0102:   # Start-Element
                 name = struct.unpack_from("<I", x, o + 20)[0]
-                if texte[name] == "manifest":
+                if texte[name] == "uses-sdk":
+                    a_start, a_gr, a_anz = struct.unpack_from("<HHH", x, o + 24)
+                    for k in range(a_anz):
+                        a = o + 16 + a_start + k * a_gr
+                        _ns, an, roh, _g, _r, dtyp, daten = struct.unpack_from("<IIIHBBI", x, a)
+                        rid = resids[an] if an < len(resids) else 0
+                        aname = texte[an] if an < len(texte) else ""
+                        if rid == 0x0101020C or aname == "minSdkVersion":
+                            wert = texte[roh] if roh != 0xFFFFFFFF else None
+                            werte["min_sdk"] = daten if dtyp in (0x10, 0x11) else (
+                                int(wert) if wert and wert.isdigit() else None)
+                elif texte[name] == "manifest":
                     a_start, a_gr, a_anz = struct.unpack_from("<HHH", x, o + 24)
                     paket = vcode = vname = None
                     for k in range(a_anz):
@@ -116,10 +156,10 @@ def manifest(pfad):
                             vcode = daten if dtyp in (0x10, 0x11) else (int(wert) if wert and wert.isdigit() else None)
                         elif rid == 0x0101021C or aname == "versionName":
                             vname = wert
-                    return paket, vcode, vname
+                    werte.update(paket=paket, version_code=vcode, version_name=vname)
             if gr <= 0:
                 break
             o += gr
     except (KeyError, zipfile.BadZipFile, struct.error, IndexError, ValueError, OSError):
-        pass
-    return None, None, None
+        return {}
+    return werte if werte.get("paket") else {}

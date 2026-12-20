@@ -754,7 +754,7 @@ def config_put():
         return deny
     b = request.get_json(silent=True) or {}
     allowed = {"hours_open_from", "hours_open_to", "ring_timeout", "weekdays", "telefon_gruppen",
-               "telefon_ausblenden", "telefon_unsichtbar", "portal_pfade"}
+               "telefon_ausblenden", "telefon_unsichtbar", "portal_pfade", "telefon_ausblenden_wenn"}
     import re as _re
     hhmm = _re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
     for k, v in b.items():
@@ -777,6 +777,8 @@ def config_put():
                     isinstance(e, list) and all(isinstance(x, str) and "/api/" in x and len(x) < 200 for x in e)
                     for e in r.values()):
                 return jsonify({"error": "portal_pfade: {paket: [\"/api/...\", \"GET /api/...\"]}"}), 400
+        if k == "telefon_ausblenden_wenn" and _ausblenden_wenn(str(v)) is None:
+            return jsonify({"error": "telefon_ausblenden_wenn: {\"<paket>\": [\"<paket>\", ...]}"}), 400
     conn = db.connect()
     try:
         for k, v in b.items():
@@ -1351,18 +1353,22 @@ def _geraet_boot(ext):
         return
     sdk = (request.headers.get("X-Rosenweg-Android") or "").strip()
     sdk = int(sdk) if sdk.isdigit() and len(sdk) < 4 else None
+    abi = (request.headers.get("X-Rosenweg-Abi") or "").strip()
+    abi = abi if abi in apk.ABIS else None   # Prozessor-Typ waehlt die Teil-APK (Rosenweg Browser)
     conn = db.connect()
     try:
-        alt = conn.execute("SELECT boot, sdk FROM telefon_boot WHERE ext = ?", (ext,)).fetchone()
+        alt = conn.execute("SELECT boot, sdk, abi FROM telefon_boot WHERE ext = ?", (ext,)).fetchone()
         if alt and alt["boot"] == boot:
-            if sdk is not None and alt["sdk"] != sdk:
-                conn.execute("UPDATE telefon_boot SET sdk = ? WHERE ext = ?", (sdk, ext))
+            if (sdk is not None and alt["sdk"] != sdk) or (abi is not None and alt["abi"] != abi):
+                conn.execute("UPDATE telefon_boot SET sdk = COALESCE(?, sdk), abi = COALESCE(?, abi) WHERE ext = ?",
+                             (sdk, abi, ext))
                 conn.commit()
             return
         weg = bool(alt) and _telefon_abmelden(conn, ext, "neustart")
-        conn.execute("INSERT INTO telefon_boot (ext, boot, gesehen, sdk) VALUES (?,?,datetime('now'),?) "
+        conn.execute("INSERT INTO telefon_boot (ext, boot, gesehen, sdk, abi) VALUES (?,?,datetime('now'),?,?) "
                      "ON CONFLICT(ext) DO UPDATE SET boot = excluded.boot, gesehen = excluded.gesehen, "
-                     "sdk = COALESCE(excluded.sdk, telefon_boot.sdk)", (ext, boot, sdk))
+                     "sdk = COALESCE(excluded.sdk, telefon_boot.sdk), abi = COALESCE(excluded.abi, telefon_boot.abi)",
+                     (ext, boot, sdk, abi))
         # Neustart aus der Ferne erledigt: das Telefon meldet einen anderen Boot als beim Auftrag
         n = conn.execute("UPDATE telefon_wartung SET neustart_auftrag = 0 WHERE ext = ? AND neustart_auftrag > 0 "
                          "AND COALESCE(neustart_boot, '') != ?", (ext, boot))
@@ -2286,9 +2292,11 @@ def _app_json(r, mit_intern=False):
         d["symbol"] = r["symbol"] or ""
     else:
         d.update({"sha256": r["sha256"], "groesse": r["groesse"],
-                  "download": f"/api/telefon/apk/{r['paket']}" if r["apk_datei"] else None})
+                  "download": f"/api/telefon/apk/{r['paket']}" if r["apk_datei"] else None,
+                  "min_sdk": r["min_sdk"], "rechte_fragen": bool(r["rechte_fragen"])})
     if mit_intern:
         d.update({"gruppen": r["gruppen"], "konfig": r["konfig"], "aktiv": bool(r["aktiv"]),
+                  "rechte_fragen": bool(r["rechte_fragen"]),
                   "apk_datei": r["apk_datei"], "updated_at": r["updated_at"],
                   "version_code": r["version_code"], "version_name": r["version_name"]})
     return d
@@ -2332,6 +2340,42 @@ def _apps_fuer(conn, sitzung):
     return {"apps": out}
 
 
+_PAKETNAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+")
+
+
+def _ausblenden_wenn(roh):
+    """Config telefon_ausblenden_wenn: {"<paket>": ["<paket>", ...]} — auf einem Telefon, auf dem
+    das erste Paket installiert ist (telefon_apps_ist), werden die anderen ausgeblendet. Rosenweg
+    Browser ersetzt Chrome nur dort, wo er laeuft (Plan docs/plans/rosenweg-browser.md 3.5).
+    Gibt das dict zurueck oder None, wenn das Format nicht stimmt."""
+    try:
+        r = json.loads(roh or "{}")
+    except ValueError:
+        return None
+    if not isinstance(r, dict) or len(r) > 50:
+        return None
+    for k, v in r.items():
+        if not _PAKETNAME.fullmatch(k) or not isinstance(v, list) or len(v) > 50 or not all(
+                isinstance(x, str) and _PAKETNAME.fullmatch(x) for x in v):
+            return None
+    return r
+
+
+def _telefon_geraet_info(conn, ext):
+    """(sdk, abi) des Telefons aus den Headern seiner letzten Anfragen, sonst (None, None)."""
+    r = conn.execute("SELECT sdk, abi FROM telefon_boot WHERE ext = ?", (ext,)).fetchone()
+    return (r["sdk"], r["abi"]) if r else (None, None)
+
+
+def _katalog_datei(conn, paket, abi):
+    """Teil-APK fuer den Prozessor-Typ des Telefons (telefon_apps_abi) oder None (dann gilt die
+    Datei in telefon_apps). Nur Typen, die es gibt; ohne Typ (aeltere Geraete-App) nie."""
+    if not abi or abi not in apk.ABIS:
+        return None
+    return conn.execute("SELECT apk_datei, sha256, groesse, version_code, version_name FROM telefon_apps_abi "
+                        "WHERE paket = ? AND abi = ?", (paket, abi)).fetchone()
+
+
 @app.get("/api/telefon/katalog")
 def telefon_katalog():
     """Alle aktiven Apps — das Geraet installiert die APKs vorab und haelt sie versteckt."""
@@ -2346,7 +2390,25 @@ def telefon_katalog():
         cfg = _cfg(conn)
         aus = [p.strip() for p in re.split(r"[,\s]+", cfg.get("telefon_ausblenden", "")) if p.strip()]
         unsichtbar = [p.strip() for p in re.split(r"[,\s]+", cfg.get("telefon_unsichtbar", "")) if p.strip()]
-        antwort = jsonify({"apps": [_app_json(r) for r in rows], "ausblenden": aus, "unsichtbar": unsichtbar})
+        sdk, abi = _telefon_geraet_info(conn, ext)
+        # zu neue Apps (minSdk aus dem Manifest) gar nicht anbieten - z.B. Rosenweg Browser (GeckoView,
+        # ab Android 8) auf einem Telefon mit Android 7; ohne bekannte Version bleibt alles drin
+        rows = [r for r in rows if not (sdk and r["min_sdk"] and r["min_sdk"] > sdk)]
+        apps = []
+        for r in rows:
+            d = _app_json(r)
+            teil = _katalog_datei(conn, r["paket"], abi) if r["art"] == "apk" else None
+            if teil:
+                d.update({"sha256": teil["sha256"], "groesse": teil["groesse"],
+                          "download": f"/api/telefon/apk/{r['paket']}?abi={abi}"})
+            apps.append(d)
+        wenn = _ausblenden_wenn(cfg.get("telefon_ausblenden_wenn", "")) or {}
+        if wenn:
+            da = {z["paket"] for z in conn.execute("SELECT paket FROM telefon_apps_ist WHERE ext = ?", (ext,))}
+            for paket, weg in wenn.items():
+                if paket in da:
+                    aus += [w for w in weg if w not in aus]
+        antwort = jsonify({"apps": apps, "ausblenden": aus, "unsichtbar": unsichtbar})
     finally:
         conn.close()
     # ETag + If-None-Match: das Telefon fragt alle 15 Minuten und bekommt bei unveraendertem
@@ -2366,6 +2428,12 @@ def telefon_apk(paket):
     try:
         r = conn.execute("SELECT apk_datei FROM telefon_apps WHERE paket = ? AND art = 'apk' AND aktiv = 1",
                          (paket,)).fetchone()
+        abi = request.args.get("abi") or ""
+        teil = _katalog_datei(conn, paket, abi) if r and abi else None
+        if abi and r and not teil:
+            r = None   # nach einer Teil-APK gefragt, die es (nicht mehr) gibt: nie eine falsche liefern
+        elif teil:
+            r = teil
     finally:
         conn.close()
     if not r or not r["apk_datei"]:
@@ -2647,6 +2715,8 @@ def _github_oidc(token):
 
 _apk_zertifikat_sha256 = apk.zertifikat_sha256
 _apk_manifest = apk.manifest
+_apk_abis = apk.abis
+_apk_min_sdk = apk.min_sdk
 
 
 def _oeffentlich(res):
@@ -2911,6 +2981,7 @@ def _apps_einspielen(schluessel, plattform, quelle, version_soll=None):
         if (kenn is None and schluss != b"koly") or (kenn is not None and not kopf.startswith(kenn)):
             return jsonify({"error": f"keine gueltige {endung}-Datei"}), 400
         version_code = None
+        teil_abi, min_sdk = None, None
         if plattform == "android":
             if _apk_zertifikat_sha256(tmp) != APPS_SIGNATUR_SHA256:
                 return jsonify({"error": "APK ist nicht mit dem Rosenweg-Schluessel signiert"}), 400
@@ -2920,6 +2991,10 @@ def _apps_einspielen(schluessel, plattform, quelle, version_soll=None):
             if not version_code:
                 return jsonify({"error": "versionCode im APK nicht lesbar"}), 400
             version = version or (vname or "")
+            # Teil-APK (genau ein Prozessor-Typ, Rosenweg Browser) und kleinste Android-Version
+            typen = _apk_abis(tmp)
+            teil_abi = next(iter(typen)) if len(typen) == 1 else None
+            min_sdk = _apk_min_sdk(tmp)
         if not _VERSION.fullmatch(version):
             return jsonify({"error": "version fehlt oder ungueltig (z.B. 1.0.0)"}), 400
         if version_soll is not None and version.split("+")[0] != version_soll:
@@ -2934,7 +3009,7 @@ def _apps_einspielen(schluessel, plattform, quelle, version_soll=None):
                 return jsonify({"error": f"{paket_soll} steht nicht im App-Katalog – zuerst auf "
                                          "/smartphones anlegen"}), 409
         name_teil = re.sub(r"[^a-z0-9]+", "-", schluessel.lower())
-        datei = f"{name_teil}-{plattform}-{sha[:12]}{endung}"
+        datei = f"{name_teil}-{plattform}{'-' + teil_abi if teil_abi else ''}-{sha[:12]}{endung}"
         os.replace(tmp, os.path.join(APPS_DATEIEN_DIR, datei))
         tmp = None
         conn = db.connect()
@@ -2962,16 +3037,44 @@ def _apps_einspielen(schluessel, plattform, quelle, version_soll=None):
                     katalog = {"apk_datei": None}
                 if katalog:
                     # dieselbe Fassung in den Katalog der geteilten Telefone (Freigabe bleibt, wie sie ist)
-                    kdatei = f"{paket_soll}-{sha[:12]}.apk"
+                    kdatei = f"{paket_soll}{'-' + teil_abi if teil_abi else ''}-{sha[:12]}.apk"
                     shutil.copyfile(os.path.join(APPS_DATEIEN_DIR, datei), os.path.join(TELEFON_APPS_DIR, kdatei))
-                    conn.execute("UPDATE telefon_apps SET apk_datei=?, sha256=?, groesse=?, version_code=?, "
-                                 "version_name=?, updated_at=datetime('now') WHERE paket=?",
-                                 (kdatei, sha, n, version_code, version, paket_soll))
-                    if katalog["apk_datei"] and katalog["apk_datei"] != kdatei:
-                        weg.append(os.path.join(TELEFON_APPS_DIR, katalog["apk_datei"]))
-            conn.execute("INSERT INTO apps_versionen (schluessel, plattform, version, version_code, datei, sha256, "
-                         "groesse, notiz, quelle) VALUES (?,?,?,?,?,?,?,?,?)",
-                         (schluessel, plattform, version, version_code, datei, sha, n, notiz, quelle))
+                    if teil_abi:
+                        # Teil-APK: eigene Zeile je Typ; arm64-v8a ist zugleich die Fassung fuer Telefone
+                        # ohne Typ-Angabe (aeltere Geraete-App, adb-Updater ohne Typ)
+                        alt_teil = conn.execute("SELECT apk_datei FROM telefon_apps_abi WHERE paket = ? AND abi = ?",
+                                                (paket_soll, teil_abi)).fetchone()
+                        conn.execute("INSERT INTO telefon_apps_abi (paket, abi, apk_datei, sha256, groesse, version_code, "
+                                     "version_name) VALUES (?,?,?,?,?,?,?) ON CONFLICT(paket, abi) DO UPDATE SET "
+                                     "apk_datei=excluded.apk_datei, sha256=excluded.sha256, groesse=excluded.groesse, "
+                                     "version_code=excluded.version_code, version_name=excluded.version_name, "
+                                     "updated_at=datetime('now')",
+                                     (paket_soll, teil_abi, kdatei, sha, n, version_code, version))
+                        if alt_teil and alt_teil["apk_datei"] not in (kdatei, katalog["apk_datei"]):
+                            weg.append(os.path.join(TELEFON_APPS_DIR, alt_teil["apk_datei"]))
+                    else:
+                        # ganze APK fuer alle Typen: alte Teil-APKs gelten nicht mehr
+                        for z in conn.execute("SELECT apk_datei FROM telefon_apps_abi WHERE paket = ?", (paket_soll,)):
+                            if z["apk_datei"] != katalog["apk_datei"]:
+                                weg.append(os.path.join(TELEFON_APPS_DIR, z["apk_datei"]))
+                        conn.execute("DELETE FROM telefon_apps_abi WHERE paket = ?", (paket_soll,))
+                    if teil_abi in (None, "arm64-v8a"):
+                        conn.execute("UPDATE telefon_apps SET apk_datei=?, sha256=?, groesse=?, version_code=?, "
+                                     "version_name=?, min_sdk=?, updated_at=datetime('now') WHERE paket=?",
+                                     (kdatei, sha, n, version_code, version, min_sdk, paket_soll))
+                        if katalog["apk_datei"] and katalog["apk_datei"] != kdatei and not conn.execute(
+                                "SELECT 1 FROM telefon_apps_abi WHERE apk_datei = ?", (katalog["apk_datei"],)).fetchone():
+                            weg.append(os.path.join(TELEFON_APPS_DIR, katalog["apk_datei"]))
+                    else:
+                        conn.execute("UPDATE telefon_apps SET min_sdk=? WHERE paket=?", (min_sdk, paket_soll))
+            if teil_abi in (None, "arm64-v8a"):
+                # /apps und der Updater privater Handys kennen je Plattform eine Datei: die ganze APK,
+                # bei Teil-APKs die fuer arm64-v8a (fast alle Handys); die anderen nur im Katalog
+                conn.execute("INSERT INTO apps_versionen (schluessel, plattform, version, version_code, datei, sha256, "
+                             "groesse, notiz, quelle) VALUES (?,?,?,?,?,?,?,?,?)",
+                             (schluessel, plattform, version, version_code, datei, sha, n, notiz, quelle))
+            else:
+                weg.append(os.path.join(APPS_DATEIEN_DIR, datei))   # liegt (falls noetig) im Katalog
             # aeltere Fassungen begrenzen (dieselbe Datei kann mehrfach vorkommen: nur loeschen, wenn ungenutzt)
             alte = conn.execute("SELECT id, datei FROM apps_versionen WHERE schluessel = ? AND plattform = ? "
                                 "ORDER BY id DESC LIMIT -1 OFFSET ?", (schluessel, plattform, APPS_BEHALTEN)).fetchall()
@@ -2992,7 +3095,8 @@ def _apps_einspielen(schluessel, plattform, quelle, version_soll=None):
             adb_updater.anstossen()   # geteilte Telefone bekommen die Fassung per adb (adb_updater.py)
         app.logger.info("apps: %s %s %s (%s) von %s", schluessel, plattform, version, sha[:12], quelle)
         return jsonify({"ok": True, "schluessel": schluessel, "plattform": plattform, "version": version,
-                        "version_code": version_code, "sha256": sha, "groesse": n, "katalog": bool(katalog)})
+                        "version_code": version_code, "sha256": sha, "groesse": n, "katalog": bool(katalog),
+                        "abi": teil_abi, "min_sdk": min_sdk})
     finally:
         if tmp:
             try:
@@ -3407,7 +3511,10 @@ def telefon_app_speichern(paket):
     conn = db.connect()
     try:
         # weiterlaufen: fehlt die Angabe (aeltere Seite im Browser), bleibt der gespeicherte Wert
-        alt = conn.execute("SELECT weiterlaufen, symbol FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
+        alt = conn.execute("SELECT weiterlaufen, symbol, rechte_fragen FROM telefon_apps WHERE paket = ?",
+                           (paket,)).fetchone()
+        # rechte_fragen: gefaehrliche Rechte nicht vorab erteilen (Rosenweg Browser); fehlt die Angabe, bleibt sie
+        rechte_fragen = bool(b["rechte_fragen"]) if "rechte_fragen" in b else bool(alt and alt["rechte_fragen"])
         if art == "web" and "symbol" not in b and alt:
             symbol = alt["symbol"] or ""
         weiterlaufen = bool(b["weiterlaufen"]) if "weiterlaufen" in b else bool(alt and alt["weiterlaufen"])
@@ -3415,15 +3522,15 @@ def telefon_app_speichern(paket):
             return jsonify({"error": "weiterlaufen: nur fuer APK-Apps, nicht zusammen mit immer"}), 400
         conn.execute(
             "INSERT INTO telefon_apps (paket, name, art, url, gruppen, persoenlich, konfig, reihenfolge, aktiv, immer, "
-            "weiterlaufen, symbol) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(paket) DO UPDATE SET name=excluded.name, url=excluded.url, "
-            "symbol=excluded.symbol, "
+            "weiterlaufen, symbol, rechte_fragen) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(paket) DO UPDATE SET name=excluded.name, url=excluded.url, "
+            "symbol=excluded.symbol, rechte_fragen=excluded.rechte_fragen, "
             "gruppen=excluded.gruppen, persoenlich=excluded.persoenlich, konfig=excluded.konfig, "
             "reihenfolge=excluded.reihenfolge, aktiv=excluded.aktiv, immer=excluded.immer, "
             "weiterlaufen=excluded.weiterlaufen, updated_at=datetime('now')",
             (paket, name, art, url, gruppen, 1 if b.get("persoenlich", True) else 0,
              json.dumps(konfig, ensure_ascii=False), reihenfolge, 1 if b.get("aktiv", True) else 0,
-             1 if b.get("immer", False) else 0, 1 if weiterlaufen else 0, symbol))
+             1 if b.get("immer", False) else 0, 1 if weiterlaufen else 0, symbol, 1 if rechte_fragen else 0))
         conn.commit()
         r = conn.execute("SELECT * FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
         return jsonify({"app": _app_json(r, True)})
@@ -3462,9 +3569,19 @@ def telefon_app_apk_hochladen(paket):
                 os.remove(os.path.join(TELEFON_APPS_DIR, datei))
             return jsonify({"error": "nicht die APK des Herstellers (Paket oder Signatur passt nicht)"}), 400
         conn.execute("UPDATE telefon_apps SET apk_datei=?, sha256=?, groesse=?, version_code=?, version_name=?, "
-                     "updated_at=datetime('now') WHERE paket=?",
-                     (datei, sha, len(daten), vcode if _p == paket else None, vname if _p == paket else None, paket))
+                     "min_sdk=?, updated_at=datetime('now') WHERE paket=?",
+                     (datei, sha, len(daten), vcode if _p == paket else None, vname if _p == paket else None,
+                      apk.min_sdk(os.path.join(TELEFON_APPS_DIR, datei)) if _p == paket else None, paket))
+        # von Hand hochgeladen = eine Datei fuer alle Telefone; Teil-APKs (Release der CI) gelten nicht mehr
+        teile = [z["apk_datei"] for z in conn.execute("SELECT apk_datei FROM telefon_apps_abi WHERE paket = ?", (paket,))]
+        conn.execute("DELETE FROM telefon_apps_abi WHERE paket = ?", (paket,))
         conn.commit()
+        for t in teile:
+            if t not in (datei, r["apk_datei"]):
+                try:
+                    os.remove(os.path.join(TELEFON_APPS_DIR, t))
+                except OSError:
+                    pass
         alt = r["apk_datei"]
         if alt and alt != datei:
             try:
@@ -3485,11 +3602,16 @@ def telefon_app_loeschen(paket):
     conn = db.connect()
     try:
         r = conn.execute("SELECT apk_datei FROM telefon_apps WHERE paket = ?", (paket,)).fetchone()
-        conn.execute("DELETE FROM telefon_apps WHERE paket = ?", (paket,))
-        conn.commit()
+        dateien = {z["apk_datei"] for z in conn.execute("SELECT apk_datei FROM telefon_apps_abi WHERE paket = ?",
+                                                         (paket,))}
         if r and r["apk_datei"]:
+            dateien.add(r["apk_datei"])
+        conn.execute("DELETE FROM telefon_apps WHERE paket = ?", (paket,))
+        conn.execute("DELETE FROM telefon_apps_abi WHERE paket = ?", (paket,))
+        conn.commit()
+        for datei in dateien:
             try:
-                os.remove(os.path.join(TELEFON_APPS_DIR, r["apk_datei"]))
+                os.remove(os.path.join(TELEFON_APPS_DIR, datei))
             except OSError:
                 pass
         return jsonify({"ok": True})
