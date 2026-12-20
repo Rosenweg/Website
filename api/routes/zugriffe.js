@@ -12,6 +12,7 @@
 //   POST /api/intern/zugriffe    zugriff-sammler auf CT 104/106/206
 //        Authorization: Bearer <Token>  (ZUGRIFF_SAMMLER_TOKENS, je Server eins)
 //        Body {eintraege:[…], verloren?:n}, höchstens 1000 Einträge.
+//        Ungültige Einträge werden einzeln abgewiesen (Antwort abgewiesen:[{index, fehler}]).
 //
 // Der Servername kommt aus dem Token, nie aus dem Body: ein Sammler kann so
 // nicht im Namen eines anderen Servers schreiben. Token und Body-Inhalte
@@ -165,8 +166,11 @@ function eintragPruefen(e) {
   };
 }
 
-// Ganzer Stapel: { eintraege, verloren } oder { status, fehler }.
-// Fehlermeldungen nennen nur Index und Feld, nie den Inhalt.
+// Ganzer Stapel: { eintraege, abgewiesen, verloren } oder { status, fehler }.
+// Fehler im Body selbst weisen den Stapel ab (400/413). Ein fehlerhafter
+// einzelner Eintrag dagegen nicht: die gültigen werden angenommen, die
+// ungültigen mit Index zurückgemeldet. Sonst schickt der Sammler denselben
+// Stapel endlos wieder. Meldungen nennen nur Index und Feld, nie den Inhalt.
 function stapelPruefen(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { status: 400, fehler: 'Body fehlt' };
   for (const k of Object.keys(body)) {
@@ -182,12 +186,13 @@ function stapelPruefen(body) {
   }
 
   const eintraege = [];
+  const abgewiesen = [];
   for (let i = 0; i < body.eintraege.length; i++) {
     const p = eintragPruefen(body.eintraege[i]);
-    if (p.fehler) return { status: 400, fehler: `Eintrag ${i}: ${p.fehler}` };
-    eintraege.push(p.eintrag);
+    if (p.fehler) abgewiesen.push({ index: i, fehler: p.fehler });
+    else eintraege.push(p.eintrag);
   }
-  return { eintraege, verloren };
+  return { eintraege, abgewiesen, verloren };
 }
 
 // ─── Konto → user_id ────────────────────────────────────────────────
@@ -228,9 +233,12 @@ async function annehmen(req, res) {
   const p = stapelPruefen(req.body);
   if (p.fehler) return res.status(p.status).json({ error: p.fehler });
   if (p.verloren > 0) console.warn(`[zugriffe] ${req.zugriffServer}: ${p.verloren} Einträge verloren gemeldet`);
+  if (p.abgewiesen.length) console.warn(`[zugriffe] ${req.zugriffServer}: ${p.abgewiesen.length} Einträge abgewiesen`);
   try {
     const n = await eintragen(pool, req.zugriffServer, p.eintraege);
-    res.json({ ok: true, eingetragen: n });
+    const antwort = { ok: true, eingetragen: n };
+    if (p.abgewiesen.length) antwort.abgewiesen = p.abgewiesen;
+    res.json(antwort);
   } catch (err) {
     console.error('[zugriffe] speichern:', err.message);
     res.status(500).json({ error: 'Speichern fehlgeschlagen' });

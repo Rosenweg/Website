@@ -72,21 +72,41 @@ test('Body über der Grössengrenze → 413 ohne Inhalt in der Antwort', async (
   assert.doesNotMatch(JSON.stringify(r.json), /xxxx/);
 });
 
-test('ungültige Aktion und andere Fehler → 400', async () => {
-  assert.equal((await senden({ eintraege: [eintrag({ aktion: 'gelesen' })] })).status, 400);
-  assert.equal((await senden({ eintraege: [eintrag({ quelle: 'ftp' })] })).status, 400);
-  assert.equal((await senden({ eintraege: [eintrag({ server: 'fs-206' })] })).status, 400, 'server nie aus dem Body');
-  assert.equal((await senden({ eintraege: [eintrag({ ip: 'kein-ip' })] })).status, 400);
-  assert.equal((await senden({ eintraege: [eintrag({ konto: 'k'.repeat(129) })] })).status, 400);
-  assert.equal((await senden({ eintraege: [eintrag({ aktion: 'umbenannt' })] })).status, 400, 'umbenannt ohne pfad_neu');
-  assert.equal((await senden({ eintraege: [eintrag({ pfad_neu: 'b' })] })).status, 400, 'pfad_neu nur bei umbenannt');
-  assert.equal((await senden({ eintraege: [eintrag({ zeit: '2099-01-01T00:00:00Z' })] })).status, 400);
-  assert.equal((await senden({ eintraege: [eintrag({ anzahl: 0 })] })).status, 400);
+test('Fehler im Body → 400', async () => {
   assert.equal((await senden({ eintraege: [eintrag()], verloren: -1 })).status, 400);
   assert.equal((await senden({})).status, 400);
+  assert.equal((await senden({ eintraege: [], fremd: 1 })).status, 400);
   assert.equal((await senden(null, TOKEN_106, '{kaputt')).status, 400);
-  const r = await senden({ eintraege: [eintrag(), eintrag({ aktion: 'gelesen', pfad: 'geheim.txt' })] });
-  assert.equal(r.json.error, 'Eintrag 1: aktion ungültig');
+});
+
+test('fehlerhafte Einträge werden einzeln abgewiesen, gültige angenommen', async () => {
+  const falsch = [
+    ['aktion ungültig', { aktion: 'gelesen' }],
+    ['quelle', { quelle: 'ftp' }],
+    ['server nie aus dem Body', { server: 'fs-206' }],
+    ['ip', { ip: 'kein-ip' }],
+    ['konto zu lang', { konto: 'k'.repeat(129) }],
+    ['umbenannt ohne pfad_neu', { aktion: 'umbenannt' }],
+    ['pfad_neu nur bei umbenannt', { pfad_neu: 'b' }],
+    ['zeit in der Zukunft', { zeit: '2099-01-01T00:00:00Z' }],
+    ['anzahl 0', { anzahl: 0 }],
+  ];
+  for (const [name, f] of falsch) {
+    const r = await senden({ eintraege: [eintrag(f)] });
+    assert.equal(r.status, 200, name);
+    assert.equal(r.json.eingetragen, 0, name);
+    assert.equal(r.json.abgewiesen.length, 1, name);
+    assert.equal(r.json.abgewiesen[0].index, 0, name);
+  }
+  abfragen.length = 0;
+  const r = await senden({ eintraege: [eintrag(), eintrag({ aktion: 'gelesen', pfad: 'geheim.txt' }), eintrag()] });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.eingetragen, 2);
+  assert.deepEqual(r.json.abgewiesen, [{ index: 1, fehler: 'aktion ungültig' }]);
+  assert.doesNotMatch(JSON.stringify(r.json), /geheim/);
+  const inserts = abfragen.filter((x) => /^INSERT/.test(x.sql));
+  assert.equal(inserts.length, 1);
+  assert.equal(inserts[0].p.length, 2 * 12);
 });
 
 test('gültiger Stapel → ein INSERT, Server aus dem Token, Konto zugeordnet', async () => {
