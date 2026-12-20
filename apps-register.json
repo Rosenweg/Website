@@ -277,6 +277,16 @@
       "text": "Haustechnik live: Solaranlage, Heizung und Enthärtung mit Werten und Schema, wie die Seite „Steuerung & Anlagen“.",
       "fuer": "Die Solaranlage sieht jede Person, auch ohne Anmeldung. Heizung und Enthärtung nur mit Anmeldung und Freigabe der Gruppe; Schalten (Warmwasserpumpe, Lüfter) nur die Technik.",
       "_notiz": "Stefan 03.12.2026: eigene App zur Anlagen-Ansicht (anlagen.html bleibt). Flutter, alle Plattformen, nur Kern-API /api/anlagen (Rechte und Datenschutz filtert die API). Schema-Bilder laedt die App von der Website (img/anlagen/*.svg, ?v= wie SCHEMA_V in anlagen.html). Immer rot (Bewohner), kein Farbwechsel. Kind-Token: app_pfade-Standard (alles unter /api/) reicht; eng waere /api/anlagen/ und GET /api/auth/me."
+    },
+    "passwort": {
+      "name": "Rosenweg Passwort",
+      "repo": "Rosenweg/rosenweg-passwort",
+      "paket": "ch.rosenweg4303.passwort",
+      "logo": "/img/apps/rosenweg-passwort.png",
+      "reihenfolge": 100,
+      "text": "Passwortmanager mit persönlichen und gemeinsamen Tresoren (Zero-Knowledge). Auf dem Handy mit Fingerabdruck, Gesicht oder Handy-PIN entsperren.",
+      "fuer": "Für alle Bewohnerinnen und Bewohner.",
+      "_notiz": "Stefan 20.12.2026: Passwortmanager Etappe 3a, nur Android (Web unter passwort.rosenweg4303.ch). Rücksprung ch.rosenweg4303.passwort.oidc:/anmeldung (Schema ch.rosenweg4303.passwort ist von commons belegt)."
     }
   },
   "katalog": {
