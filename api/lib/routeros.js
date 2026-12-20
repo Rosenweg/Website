@@ -1,6 +1,12 @@
-// MikroTik RouterOS (v7) über die REST-API (/rest/...) -- heute für die CRS309
-// «r9-wohnungen» als Anschluss-Switch neben den UniFi-Switches, später auch für
-// die Usernetze pro Einheit (VRF, VLAN, DHCP, NAT; docs/usernetze-r9-crs309.md).
+// MikroTik RouterOS (v7) über die RouterOS-API auf api-ssl (Port 8729,
+// lib/routeros-apissl.js) -- heute für die CRS309 «r9-wohnungen» als
+// Anschluss-Switch neben den UniFi-Switches, später auch für die Usernetze pro
+// Einheit (VRF, VLAN, DHCP, NAT; docs/usernetze-r9-crs309.md).
+// Bis 20.12.2026 lief das über die REST-API (/rest/..., www-ssl). Entscheid
+// Stefan 20.12.2026: auf den Rosenweg-MikroTiks bleiben nur Winbox, api-ssl und
+// SSH offen. Die Aufrufer schreiben weiter REST-artig (GET/PUT/PATCH/DELETE auf
+// /menu/...), anfrage() bildet das auf API-Befehle ab (print/add/set/remove)
+// und liefert dieselbe Form zurück (Objekte mit String-Werten und .id).
 //
 // Aufbau auf dem Gerät: eine Bridge pro Netz (kein vlan-filtering). Jedes Netz
 // kommt als VLAN-Interface auf dem Uplink an und hängt dort in seiner Bridge,
@@ -13,12 +19,18 @@
 //
 // Konfiguration (Env):
 //   ROUTEROS_SWITCHES = JSON-Liste
-//     [{ "name": "r9-wohnungen", "host": "100.64.99.2", "user": "rosenweg-api",
+//     [{ "name": "r9-wohnungen", "host": "100.64.9.126", "user": "rosenweg-api",
+//        "port": 8729,                  // optional, api-ssl (Default 8729)
+//        "fingerabdruck": "5c0f...e1",  // PFLICHT: SHA-256 des Gerätezertifikats,
+//                                       //   Hex mit/ohne Doppelpunkte (/certificate print detail)
 //        "passwort_datei": "/run/secrets/routeros_r9_wohnungen",   // optional
-//        "protokoll": "https",          // optional, https (Default) oder http
-//        "tls_unsicher": true,          // optional: selbstsigniertes Zertifikat
 //        "uplink": "sfp-sfpplus8",      // optional: Interface mit den Netz-VLANs
 //        "vlan_name": "{einheit}-{bridge}" }]  // optional: Namensschema, auch {port} {vlan}
+//   Ohne gültigen fingerabdruck bleibt das Gerät in der Liste, wird aber nicht
+//   angesprochen (jede Anfrage scheitert mit klarer Meldung, kein Fallback auf
+//   ungeprüftes TLS). «protokoll» und «tls_unsicher» gibt es nicht mehr; sie
+//   werden mit Warnung ignoriert. Anleitung für den Switch: docs/ssh-zugang.md,
+//   Abschnitt «Kern-API über api-ssl».
 //   Passwort: aus passwort_datei, sonst /run/secrets/routeros_password, sonst
 //   Env ROUTEROS_PASSWORD (gleich wie router_api_token in server.js).
 //   ROUTEROS_TIMEOUT_MS = Zeitlimit pro Anfrage (Default 8000).
@@ -51,19 +63,19 @@
 // (Stefan/Juro) und Handarbeit ohne Präfix werden nie angefasst.
 
 const fs = require('fs');
-const http = require('http');
-const https = require('https');
+const apissl = require('./routeros-apissl');
 
 const KOMMENTAR_PREFIX = 'rosenweg:';
 const STANDARD_SECRET = '/run/secrets/routeros_password';
 
 class RouterosFehler extends Error {
-  constructor(message, { status, detail, pfad } = {}) {
+  constructor(message, { status, detail, pfad, kategorie } = {}) {
     super(message);
     this.name = 'RouterosFehler';
     this.status = status;
     this.detail = detail;
     this.pfad = pfad;
+    this.kategorie = kategorie; // !trap-Kategorie der RouterOS-API, falls geliefert
   }
 }
 
@@ -72,6 +84,24 @@ function passwortLesen(sw, env = process.env) {
     try { const p = fs.readFileSync(datei, 'utf8').trim(); if (p) return p; } catch { /* nächste Quelle */ }
   }
   return env.ROUTEROS_PASSWORD || '';
+}
+
+// Warnungen zur Konfiguration nur einmal je Text (konfig() läuft bei jedem Aufruf)
+const gewarnt = new Set();
+function warnenEinmal(text) {
+  if (gewarnt.has(text)) return;
+  gewarnt.add(text);
+  console.warn('[routeros]', text);
+}
+
+// «host:port» oder «[v6]:port» zerlegen; ein altes «https://» wird weggelassen.
+function hostUndPort(host, port) {
+  let h = String(host).trim().replace(/^[a-z]+:\/\//i, '').replace(/\/+$/, '');
+  let p = port != null && port !== '' ? Number(port) : null;
+  const m = h.match(/^\[([^\]]+)\](?::(\d+))?$/) || h.match(/^([^:]+):(\d+)$/);
+  if (m) { h = m[1]; if (m[2] && p == null) p = Number(m[2]); }
+  if (!Number.isInteger(p) || p < 1 || p > 65535) p = apissl.STANDARD_PORT;
+  return { host: h, port: p };
 }
 
 // Liest ROUTEROS_SWITCHES. Kaputtes JSON oder Einträge ohne name/host werden
@@ -87,73 +117,43 @@ function konfigurationLesen(env = process.env) {
   if (!Array.isArray(liste)) liste = [liste];
   return liste
     .filter(s => s && typeof s === 'object' && s.name && s.host)
-    .map(s => ({
-      name: String(s.name),
-      host: String(s.host),
-      user: String(s.user || 'rosenweg-api'),
-      passwort_datei: s.passwort_datei ? String(s.passwort_datei) : null,
-      passwort: s.passwort != null ? String(s.passwort) : null, // nur für Tests, im Betrieb Secret-Datei
-      protokoll: String(s.protokoll || 'https').toLowerCase() === 'http' ? 'http' : 'https',
-      uplink: String(s.uplink || 'sfp-sfpplus8'),
-      vlan_name: String(s.vlan_name || '{einheit}-{bridge}'),
-      tls_unsicher: s.tls_unsicher === true || s.tls_unsicher === 'true' || s.tls_unsicher === 1,
-    }));
-}
-
-function basisUrl(host, protokoll = 'https') {
-  return /^https?:\/\//i.test(host) ? host.replace(/\/+$/, '') : `${protokoll}://${host}`;
-}
-
-// Fehlermeldung von RouterOS: {"error":400,"message":"Bad Request","detail":"..."}
-function fehlerText(status, body) {
-  try {
-    const j = JSON.parse(body);
-    const teile = [j.message, j.detail].filter(Boolean);
-    if (teile.length) return { text: teile.join(': '), detail: j.detail || null };
-  } catch { /* kein JSON */ }
-  return { text: String(body || '').slice(0, 200) || `HTTP ${status}`, detail: null };
-}
-
-function anfrage(sw, methode, pfad, body, { timeoutMs, env = process.env } = {}) {
-  const url = new URL(basisUrl(sw.host, sw.protokoll) + '/rest' + pfad);
-  const lib = url.protocol === 'https:' ? https : http;
-  const passwort = sw.passwort != null ? sw.passwort : passwortLesen(sw, env);
-  const daten = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
-  const headers = {
-    Authorization: 'Basic ' + Buffer.from(`${sw.user}:${passwort}`).toString('base64'),
-    Accept: 'application/json',
-    Connection: 'close',
-  };
-  if (daten) { headers['Content-Type'] = 'application/json'; headers['Content-Length'] = daten.length; }
-  const zeit = timeoutMs || parseInt(env.ROUTEROS_TIMEOUT_MS, 10) || 8000;
-  return new Promise((resolve, reject) => {
-    const req = lib.request({
-      method: methode,
-      hostname: url.hostname,
-      port: url.port || (url.protocol === 'https:' ? 443 : 80),
-      path: url.pathname + url.search,
-      headers,
-      ...(url.protocol === 'https:' ? { rejectUnauthorized: !sw.tls_unsicher } : {}),
-    }, res => {
-      const teile = [];
-      res.on('data', c => teile.push(c));
-      res.on('end', () => {
-        const text = Buffer.concat(teile).toString('utf8');
-        if (res.statusCode >= 400) {
-          const f = fehlerText(res.statusCode, text);
-          return reject(new RouterosFehler(`RouterOS ${sw.name} ${methode} ${pfad}: ${f.text}`,
-            { status: res.statusCode, detail: f.detail, pfad }));
-        }
-        if (!text) return resolve(null);
-        try { resolve(JSON.parse(text)); } catch { resolve(text); }
-      });
+    .map(s => {
+      const name = String(s.name);
+      if (s.tls_unsicher !== undefined) warnenEinmal(`${name}: «tls_unsicher» wird nicht mehr unterstützt und ignoriert (TLS wird immer per fingerabdruck geprüft)`);
+      if (s.protokoll !== undefined) warnenEinmal(`${name}: «protokoll» wird nicht mehr unterstützt und ignoriert (immer RouterOS-API über api-ssl)`);
+      const fingerabdruck = apissl.fingerabdruckNorm(s.fingerabdruck);
+      if (!fingerabdruck) {
+        warnenEinmal(`${name}: ${s.fingerabdruck ? 'fingerabdruck ungültig (SHA-256, 64 Hex-Zeichen)' : 'kein fingerabdruck'} -- Gerät wird nicht angesprochen`);
+      }
+      return {
+        name,
+        ...hostUndPort(s.host, s.port),
+        user: String(s.user || 'rosenweg-api'),
+        fingerabdruck,
+        passwort_datei: s.passwort_datei ? String(s.passwort_datei) : null,
+        passwort: s.passwort != null ? String(s.passwort) : null, // nur für Tests, im Betrieb Secret-Datei
+        uplink: String(s.uplink || 'sfp-sfpplus8'),
+        vlan_name: String(s.vlan_name || '{einheit}-{bridge}'),
+      };
     });
-    req.setTimeout(zeit, () => req.destroy(new RouterosFehler(`RouterOS ${sw.name}: Zeitlimit ${zeit} ms überschritten (${methode} ${pfad})`, { pfad })));
-    req.on('error', e => reject(e instanceof RouterosFehler ? e
-      : new RouterosFehler(`RouterOS ${sw.name} ${methode} ${pfad}: ${e.message}`, { pfad })));
-    if (daten) req.write(daten);
-    req.end();
-  });
+}
+
+// REST-artiger Aufruf (GET/PUT/PATCH/DELETE/POST auf /menu/...) über api-ssl.
+// Rückgabe wie früher die REST-API: Liste von Objekten, Objekt, {'.id'} nach
+// PUT, null nach PATCH/DELETE. Fehler (auch !trap) als RouterosFehler.
+async function anfrage(sw, methode, pfad, body, { timeoutMs, env = process.env, pool } = {}) {
+  const zeit = timeoutMs || parseInt(env.ROUTEROS_TIMEOUT_MS, 10) || 8000;
+  if (!sw.fingerabdruck) {
+    throw new RouterosFehler(`RouterOS ${sw.name}: kein gültiger Zertifikats-Fingerabdruck (fingerabdruck) in ROUTEROS_SWITCHES, Gerät wird nicht angesprochen`, { pfad });
+  }
+  const passwort = sw.passwort != null ? sw.passwort : passwortLesen(sw, env);
+  const ziel = { host: sw.host, port: sw.port, fingerabdruck: sw.fingerabdruck, user: sw.user, passwort };
+  try {
+    return await apissl.restAnfrage(ziel, methode, pfad, body, { timeoutMs: zeit, ...(pool ? { pool } : {}) });
+  } catch (e) {
+    throw new RouterosFehler(`RouterOS ${sw.name} ${methode} ${pfad}: ${e.message}`,
+      { detail: e.detail || null, kategorie: e.kategorie, pfad });
+  }
 }
 
 function istWahr(v) { return v === true || v === 'true'; }

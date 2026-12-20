@@ -3,7 +3,7 @@
 //
 // Linux-Hosts fragen ihre Schluessel live (AuthorizedKeysCommand, docs/ssh-zugang.md).
 // RouterOS kann das nicht: Benutzer und Schluessel muessen auf dem Geraet stehen.
-// Darum schreibt dieser Abgleich alle 5 min ueber die REST-API:
+// Darum schreibt dieser Abgleich alle 5 min ueber die RouterOS-API (api-ssl):
 //
 //   - Geraete: ROUTEROS_SWITCHES (heute nur die CRS309 r9-wohnungen). Der Name ist der
 //     Hostname in der Zugriffsmatrix (ssh_hosts), wie bei Linux.
@@ -27,8 +27,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
-const https = require('https');
-const http = require('http');
+const apissl = require('./routeros-apissl');
 
 const KOMMENTAR = 'rw-verwaltet';
 const ROUTEROS_TYPEN = new Set(['ssh-ed25519', 'ssh-rsa', 'sk-ssh-ed25519@openssh.com']);
@@ -62,7 +61,7 @@ function sollAusKonten(konten) {
 const verwaltet = (u) => String(u.comment || '').startsWith(KOMMENTAR);
 const aus = (u) => u.disabled === true || u.disabled === 'true';
 
-// Reiner Plan: was auf dem Geraet zu tun ist. benutzer/keys wie /rest/user bzw. /rest/user/ssh-keys.
+// Reiner Plan: was auf dem Geraet zu tun ist. benutzer/keys wie /user/print bzw. /user/ssh-keys/print.
 function planen(soll, benutzer, keys) {
   const aktionen = [];
   const hinweise = [];
@@ -103,33 +102,22 @@ function passwortLesen(env = process.env) {
   return String(env.ROUTEROS_KONTEN_PASSWORD || '').trim();
 }
 
-// Kleiner REST-Client mit eigenem Konto (nicht rosenweg-api).
-function restClient(sw, { user, passwort, timeoutMs = 8000 }) {
-  return (methode, pfad, body) => new Promise((ok, nein) => {
-    const lib = sw.protokoll === 'http' ? http : https;
-    const daten = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
-    const req = lib.request({
-      host: sw.host, method: methode, path: '/rest' + pfad, timeout: timeoutMs,
-      rejectUnauthorized: !sw.tls_unsicher,
-      headers: {
-        Authorization: 'Basic ' + Buffer.from(`${user}:${passwort}`).toString('base64'),
-        Accept: 'application/json',
-        ...(daten ? { 'Content-Type': 'application/json', 'Content-Length': daten.length } : {}),
-      },
-    }, (res) => {
-      let roh = '';
-      res.on('data', c => { roh += c; });
-      res.on('end', () => {
-        let j = null; try { j = roh ? JSON.parse(roh) : null; } catch { j = { roh }; }
-        if (res.statusCode >= 300) return nein(new Error(`${methode} ${pfad} -> ${res.statusCode} ${(j && (j.detail || j.message)) || ''}`.trim()));
-        ok(j);
-      });
-    });
-    req.on('timeout', () => req.destroy(new Error(`${methode} ${pfad}: Zeitlimit`)));
-    req.on('error', nein);
-    if (daten) req.write(daten);
-    req.end();
-  });
+// Kleiner Client mit eigenem Konto (nicht rosenweg-api). Schreibt REST-artig
+// (GET/PUT/PATCH/DELETE auf /user, /user/ssh-keys), läuft aber seit 20.12.2026
+// über die RouterOS-API auf api-ssl (lib/routeros-apissl.js, Fingerabdruck
+// Pflicht). Ohne fingerabdruck wird das Gerät nicht angesprochen.
+function restClient(sw, { user, passwort, timeoutMs = 8000, pool } = {}) {
+  return async (methode, pfad, body) => {
+    if (!apissl.fingerabdruckNorm(sw.fingerabdruck)) {
+      throw new Error(`${sw.name}: kein gültiger Zertifikats-Fingerabdruck (fingerabdruck) in ROUTEROS_SWITCHES, Gerät wird nicht angesprochen`);
+    }
+    const ziel = { host: sw.host, port: sw.port, fingerabdruck: sw.fingerabdruck, user, passwort };
+    try {
+      return await apissl.restAnfrage(ziel, methode, pfad, body, { timeoutMs, ...(pool ? { pool } : {}) });
+    } catch (e) {
+      throw new Error(`${methode} ${pfad} -> ${e.message}`);
+    }
+  };
 }
 
 async function ausfuehren(rest, aktionen, { zufall = () => crypto.randomBytes(24).toString('base64url') } = {}) {

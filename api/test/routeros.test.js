@@ -1,111 +1,84 @@
 // node --test api/test/routeros.test.js
-// RouterOS-REST-Client (lib/routeros.js) gegen eine Attrappe der CRS309
-// «r9-wohnungen»: lokaler http-Server mit /rest/... im Speicher, Aufbau wie
-// auf dem Gerät (eine Bridge pro Netz, VLAN-Interfaces je Port, Uplink sfp8).
-// Keine echten Geräte.
+// RouterOS-Client (lib/routeros.js) gegen eine Attrappe der CRS309
+// «r9-wohnungen»: lokaler TLS-Server mit RouterOS-API (api-ssl,
+// test/routeros-attrappe.js), Menüs im Speicher, Aufbau wie auf dem Gerät
+// (eine Bridge pro Netz, VLAN-Interfaces je Port, Uplink sfp8). Keine echten Geräte.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { erstelleRouteros, konfigurationLesen, passwortLesen, einheitAusPort, RouterosFehler } = require('../lib/routeros');
+const { starteAttrappe, ohneOpenssl } = require('./routeros-attrappe');
 
 const UPLINK = 'sfp-sfpplus8';
+const FP = 'ab'.repeat(32);
+// Tests gegen die TLS-Attrappe brauchen openssl für das Test-Zertifikat
+const testA = (name, fn) => test(name, { skip: ohneOpenssl() }, fn);
 
-function attrappe() {
-  const z = {
-    resource: { 'board-name': 'CRS309-1G-8S+', version: '7.22 (stable)' },
-    routerboard: { model: 'CRS309-1G-8S+' },
-    ethernet: [
-      { '.id': '*1', name: 'sfp1-9.2OG.3', running: 'false' },
-      { '.id': '*6', name: 'sfp6-9.EG.3', comment: 'Wohnung 9.EG.3', running: 'true', speed: '10G-baseSR-LR' },
-      { '.id': '*7', name: 'sfp-sfpplus7', running: 'false' },
-      { '.id': '*8', name: UPLINK, comment: 'GBT', running: 'true', speed: '10G-baseSR-LR' },
-    ],
-    bridge: [
-      { '.id': '*b1', name: 'RW9-Clients', comment: 'rosenweg: VLAN 99 RW9-Clients' },
-      { '.id': '*b2', name: 'Rosenweg-Guest', comment: 'rosenweg: VLAN 8 Rosenweg-Guest' },
-      { '.id': '*b3', name: 'Juro-9.EG.3-914', comment: 'juro: Juro 9.EG.3' },
-    ],
-    vlan: [
-      { '.id': '*u99', name: 'SFP8-RW9-Clients', interface: UPLINK, 'vlan-id': '99' },
-      { '.id': '*u8', name: 'SFP8-Rosenweg-Guest', interface: UPLINK, 'vlan-id': '8' },
-      { '.id': '*u9', name: 'SFP8-RK-Clients', interface: UPLINK, 'vlan-id': '9' }, // nicht in Bridge
-      { '.id': '*u914', name: 'SFP8-Juro-914', interface: UPLINK, 'vlan-id': '914', comment: 'juro: 914' },
-      { '.id': '*j1', name: '9.EG.3-Juro', interface: 'sfp6-9.EG.3', 'vlan-id': '914', comment: 'juro: Wohnung' },
-    ],
-    port: [
-      { '.id': '*p1', bridge: 'RW9-Clients', interface: 'SFP8-RW9-Clients' },
-      { '.id': '*p2', bridge: 'Rosenweg-Guest', interface: 'SFP8-Rosenweg-Guest' },
-      { '.id': '*p3', bridge: 'Juro-9.EG.3-914', interface: 'SFP8-Juro-914', comment: 'juro: uplink' },
-      { '.id': '*p4', bridge: 'Juro-9.EG.3-914', interface: '9.EG.3-Juro', comment: 'juro: wohnung' },
-    ],
-    filter: [
-      // fremde Regel (Juro), darf weder geändert noch verschoben werden
-      { '.id': '*f1', chain: 'forward', 'in-interface': '9.EG.3-Juro', action: 'drop', comment: 'juro: Test' },
-    ],
-    log: [],
-    naechsteId: 100,
+function geraet() {
+  return {
+    einzel: {
+      '/system/resource': { 'board-name': 'CRS309-1G-8S+', version: '7.22 (stable)' },
+      '/system/routerboard': { model: 'CRS309-1G-8S+' },
+    },
+    menues: {
+      '/interface/ethernet': [
+        { '.id': '*1', name: 'sfp1-9.2OG.3', running: 'false' },
+        { '.id': '*6', name: 'sfp6-9.EG.3', comment: 'Wohnung 9.EG.3', running: 'true', speed: '10G-baseSR-LR' },
+        { '.id': '*7', name: 'sfp-sfpplus7', running: 'false' },
+        { '.id': '*8', name: UPLINK, comment: 'GBT', running: 'true', speed: '10G-baseSR-LR' },
+      ],
+      '/interface/bridge': [
+        { '.id': '*B1', name: 'RW9-Clients', comment: 'rosenweg: VLAN 99 RW9-Clients' },
+        { '.id': '*B2', name: 'Rosenweg-Guest', comment: 'rosenweg: VLAN 8 Rosenweg-Guest' },
+        { '.id': '*B3', name: 'Juro-9.EG.3-914', comment: 'juro: Juro 9.EG.3' },
+      ],
+      '/interface/vlan': [
+        { '.id': '*E99', name: 'SFP8-RW9-Clients', interface: UPLINK, 'vlan-id': '99' },
+        { '.id': '*E8', name: 'SFP8-Rosenweg-Guest', interface: UPLINK, 'vlan-id': '8' },
+        { '.id': '*E9', name: 'SFP8-RK-Clients', interface: UPLINK, 'vlan-id': '9' }, // nicht in Bridge
+        { '.id': '*E914', name: 'SFP8-Juro-914', interface: UPLINK, 'vlan-id': '914', comment: 'juro: 914' },
+        { '.id': '*A1', name: '9.EG.3-Juro', interface: 'sfp6-9.EG.3', 'vlan-id': '914', comment: 'juro: Wohnung' },
+      ],
+      '/interface/bridge/port': [
+        { '.id': '*C1', bridge: 'RW9-Clients', interface: 'SFP8-RW9-Clients' },
+        { '.id': '*C2', bridge: 'Rosenweg-Guest', interface: 'SFP8-Rosenweg-Guest' },
+        { '.id': '*C3', bridge: 'Juro-9.EG.3-914', interface: 'SFP8-Juro-914', comment: 'juro: uplink' },
+        { '.id': '*C4', bridge: 'Juro-9.EG.3-914', interface: '9.EG.3-Juro', comment: 'juro: wohnung' },
+      ],
+      '/interface/bridge/filter': [
+        // fremde Regel (Juro), darf weder geändert noch verschoben werden
+        { '.id': '*F1', chain: 'forward', 'in-interface': '9.EG.3-Juro', action: 'drop', comment: 'juro: Test' },
+      ],
+    },
   };
-  const listen = {
-    '/rest/interface/bridge/filter': 'filter',
-    '/rest/interface/bridge/port': 'port', '/rest/interface/bridge': 'bridge',
-    '/rest/interface/vlan': 'vlan', '/rest/interface/ethernet': 'ethernet',
-  };
-  const server = http.createServer((req, res) => {
-    let roh = '';
-    req.on('data', c => { roh += c; });
-    req.on('end', () => {
-      const antwort = (status, daten) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(daten)); };
-      z.log.push({ methode: req.method, pfad: req.url, body: roh ? JSON.parse(roh) : undefined });
-      if (req.headers.authorization !== 'Basic ' + Buffer.from('rosenweg-api:geheim').toString('base64')) {
-        return antwort(401, { error: 401, message: 'Unauthorized' });
-      }
-      if (req.url === '/rest/system/resource') return antwort(200, z.resource);
-      if (req.url === '/rest/system/routerboard') return antwort(200, z.routerboard);
-      if (req.url === '/rest/langsam') return; // nie antworten -> Zeitlimit
-      // längster passender Pfad zuerst (bridge/port vor bridge)
-      const basis = Object.keys(listen).find(k => req.url === k || req.url.startsWith(k + '/*'));
-      if (!basis) return antwort(400, { error: 400, message: 'Bad Request', detail: 'no such command' });
-      const arr = z[listen[basis]];
-      const id = req.url.length > basis.length ? decodeURIComponent(req.url.slice(basis.length + 1)) : null;
-      if (req.method === 'GET' && !id) return antwort(200, arr);
-      if (req.method === 'PUT' && !id) {
-        const body = JSON.parse(roh);
-        if (body['vlan-id'] === '4000') return antwort(400, { error: 400, message: 'Bad Request', detail: 'failure: vlan already exists' });
-        if (body.chain && String(body['src-mac-address'] || '').startsWith('EE:EE:EE:EE:EE:EE')) return antwort(400, { error: 400, message: 'Bad Request', detail: 'failure: test' });
-        // wie RouterOS 7.22: src-mac-address ohne Maske wird abgelehnt
-        if (body['src-mac-address'] && !String(body['src-mac-address']).includes('/')) return antwort(400, { error: 400, message: 'Bad Request', detail: 'invalid value for argument src-mac-address' });
-        const { 'place-before': vor, ...rest } = body;
-        const neu = { '.id': '*' + (z.naechsteId++).toString(16), ...rest };
-        if (vor != null) {
-          const i = arr.findIndex(x => x['.id'] === vor);
-          if (i < 0) return antwort(400, { error: 400, message: 'Bad Request', detail: 'no such item' });
-          arr.splice(i, 0, neu);
-        } else arr.push(neu);
-        return antwort(201, neu);
-      }
-      const i = arr.findIndex(x => x['.id'] === id);
-      if (i < 0) return antwort(404, { error: 404, message: 'Not Found' });
-      if (req.method === 'PATCH') { Object.assign(arr[i], JSON.parse(roh)); return antwort(200, arr[i]); }
-      if (req.method === 'DELETE') { arr.splice(i, 1); res.writeHead(204); return res.end(); }
-      return antwort(400, { error: 400, message: 'Bad Request' });
-    });
-  });
-  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({ server, z, port: server.address().port })));
 }
 
+// wie RouterOS 7.22 bzw. für die Fehlertests
+function hakenAdd(menue, attr) {
+  if (attr['vlan-id'] === '4000') return 'failure: vlan already exists';
+  if (attr.chain && String(attr['src-mac-address'] || '').startsWith('EE:EE:EE:EE:EE:EE')) return 'failure: test';
+  if (attr['src-mac-address'] && !String(attr['src-mac-address']).includes('/')) return 'invalid value for argument src-mac-address';
+  return null;
+}
+
+// z: Kurzzugriff auf die Menüs wie früher (z.vlan, z.port, z.filter, z.log)
 async function mitAttrappe(fn, { passwort = 'geheim', timeoutMs, extra = {} } = {}) {
-  const a = await attrappe();
+  const g = geraet();
+  const a = await starteAttrappe({ ...g, hakenAdd });
+  const z = {
+    ethernet: g.menues['/interface/ethernet'], bridge: g.menues['/interface/bridge'], vlan: g.menues['/interface/vlan'],
+    port: g.menues['/interface/bridge/port'], filter: g.menues['/interface/bridge/filter'], get log() { return a.z.log; },
+  };
   try {
     const ros = erstelleRouteros({ switches: konfigurationLesen({ ROUTEROS_SWITCHES: JSON.stringify([{
-      name: 'r9-wohnungen', host: `127.0.0.1:${a.port}`, protokoll: 'http', user: 'rosenweg-api', passwort, ...extra }]) }), timeoutMs });
-    await fn(ros, a.z);
-  } finally { a.server.closeAllConnections?.(); a.server.close(); }
+      name: 'r9-wohnungen', host: '127.0.0.1', port: a.port, fingerabdruck: a.fingerabdruck, user: 'rosenweg-api', passwort, ...extra }]) }), timeoutMs });
+    await fn(ros, z, a);
+  } finally { require('../lib/routeros-apissl').poolLeeren(); await a.schliessen(); }
 }
 
-const schreibend = z => z.log.filter(l => l.methode !== 'GET');
+const schreibend = z => z.log.filter(l => !l.befehl.endsWith('/print'));
 const vlanIf = (z, name) => z.vlan.find(v => v.name === name);
 const bport = (z, name) => z.port.find(p => p.interface === name);
 
@@ -119,17 +92,44 @@ test('ohne Konfiguration: leere Liste, nichts bricht', async () => {
   await assert.rejects(ros.portVlanSetzen('r9-wohnungen', 'sfp6-9.EG.3', 99), RouterosFehler);
 });
 
-test('Konfiguration: kaputtes JSON still aus, Defaults', () => {
+test('Konfiguration: kaputtes JSON still aus, Defaults, Fingerabdruck, alte Felder ignoriert', () => {
+  const warn = console.warn; const warnungen = []; console.warn = (...x) => warnungen.push(x.join(' '));
+  try {
+    assert.deepEqual(konfigurationLesen({ ROUTEROS_SWITCHES: '[{' }), []);
+    const k = konfigurationLesen({ ROUTEROS_SWITCHES: JSON.stringify([
+      { name: 'r9-wohnungen', host: '100.64.9.126', protokoll: 'https', tls_unsicher: true, fingerabdruck: 'AB:'.repeat(31) + 'AB' },
+      { name: 'ohne-host' },
+      { name: 'ohne-fp', host: '[2a02:16a:1400:9::2]:9729' },
+      { name: 'kaputter-fp', host: 'https://100.64.9.127/', fingerabdruck: 'abc' },
+    ]) });
+    assert.equal(k.length, 3);
+    assert.equal(k[0].user, 'rosenweg-api');
+    assert.equal(k[0].host, '100.64.9.126');
+    assert.equal(k[0].port, 8729);
+    assert.equal(k[0].fingerabdruck, FP);
+    assert.equal(k[0].uplink, 'sfp-sfpplus8');
+    assert.equal(k[0].vlan_name, '{einheit}-{bridge}');
+    assert.equal('tls_unsicher' in k[0], false);
+    assert.equal('protokoll' in k[0], false);
+    assert.deepEqual([k[1].host, k[1].port, k[1].fingerabdruck], ['2a02:16a:1400:9::2', 9729, null]);
+    assert.deepEqual([k[2].host, k[2].port, k[2].fingerabdruck], ['100.64.9.127', 8729, null]);
+    assert.ok(warnungen.some(w => /tls_unsicher.*ignoriert/.test(w)));
+    assert.ok(warnungen.some(w => /protokoll.*ignoriert/.test(w)));
+    assert.ok(warnungen.some(w => /ohne-fp: kein fingerabdruck -- Gerät wird nicht angesprochen/.test(w)));
+    assert.ok(warnungen.some(w => /kaputter-fp: fingerabdruck ungültig/.test(w)));
+  } finally { console.warn = warn; }
+});
+
+test('ohne Fingerabdruck: Gerät bekannt, aber nicht angesprochen (kein Verbindungsversuch)', async () => {
   const warn = console.warn; console.warn = () => {};
-  try { assert.deepEqual(konfigurationLesen({ ROUTEROS_SWITCHES: '[{' }), []); } finally { console.warn = warn; }
-  const k = konfigurationLesen({ ROUTEROS_SWITCHES: JSON.stringify([{ name: 'r9-wohnungen', host: '100.64.99.2', tls_unsicher: true }, { name: 'ohne-host' }]) });
-  assert.equal(k.length, 1);
-  assert.equal(k[0].user, 'rosenweg-api');
-  assert.equal(k[0].protokoll, 'https');
-  assert.equal(k[0].uplink, 'sfp-sfpplus8');
-  assert.equal(k[0].vlan_name, '{einheit}-{bridge}');
-  assert.equal(k[0].tls_unsicher, true);
-  assert.equal(konfigurationLesen({ ROUTEROS_SWITCHES: '[{"name":"a","host":"b","protokoll":"HTTP"}]' })[0].protokoll, 'http');
+  try {
+    const ros = erstelleRouteros({ switches: konfigurationLesen({ ROUTEROS_SWITCHES: JSON.stringify([{ name: 'r9-wohnungen', host: '127.0.0.1', port: 1, passwort: 'x' }]) }) });
+    assert.equal(ros.istRouterosSwitch('r9-wohnungen'), true);
+    await assert.rejects(ros.anfrage('r9-wohnungen', 'GET', '/system/resource'), /kein gültiger Zertifikats-Fingerabdruck.*nicht angesprochen/);
+    const [sw] = await ros.switchesAuflisten();
+    assert.match(sw.fehler, /Fingerabdruck/);
+    await assert.rejects(ros.portVlanSetzen('r9-wohnungen', 'sfp6-9.EG.3', 99), /Fingerabdruck/);
+  } finally { console.warn = warn; }
 });
 
 test('Passwort aus Secret-Datei, sonst Env', () => {
@@ -145,7 +145,7 @@ test('Einheit aus Portname', () => {
   assert.equal(einheitAusPort('sfp-sfpplus7'), 'sfp-sfpplus7');
 });
 
-test('switchesAuflisten: Modell, Netze aus dem Uplink, Ports mit VLAN-Interfaces', async () => {
+testA('switchesAuflisten: Modell, Netze aus dem Uplink, Ports mit VLAN-Interfaces', async () => {
   await mitAttrappe(async (ros, z) => {
     const [sw] = await ros.switchesAuflisten();
     assert.equal(sw.typ, 'routeros');
@@ -161,7 +161,7 @@ test('switchesAuflisten: Modell, Netze aus dem Uplink, Ports mit VLAN-Interfaces
   });
 });
 
-test('portVlanSetzen: VLAN-Interfaces je Netz in die Bridge, Juro bleibt', async () => {
+testA('portVlanSetzen: VLAN-Interfaces je Netz in die Bridge, Juro bleibt', async () => {
   await mitAttrappe(async (ros, z) => {
     const r = await ros.portVlanSetzen('r9-wohnungen', 'sfp6-9.EG.3', [99, 8]);
     assert.deepEqual(r.vlans, [99, 8]);
@@ -179,7 +179,7 @@ test('portVlanSetzen: VLAN-Interfaces je Netz in die Bridge, Juro bleibt', async
   });
 });
 
-test('portVlanSetzen: idempotent, zweiter Aufruf schreibt nichts', async () => {
+testA('portVlanSetzen: idempotent, zweiter Aufruf schreibt nichts', async () => {
   await mitAttrappe(async (ros, z) => {
     await ros.portVlanSetzen('r9-wohnungen', 'sfp1-9.2OG.3', 99);
     const vorher = schreibend(z).length;
@@ -189,7 +189,7 @@ test('portVlanSetzen: idempotent, zweiter Aufruf schreibt nichts', async () => {
   });
 });
 
-test('portVlanSetzen: Wechsel entfernt nur eigene VLAN-Interfaces, Freigeben macht Port tot', async () => {
+testA('portVlanSetzen: Wechsel entfernt nur eigene VLAN-Interfaces, Freigeben macht Port tot', async () => {
   await mitAttrappe(async (ros, z) => {
     // von Hand angelegt, ohne Präfix: bleibt
     z.vlan.push({ '.id': '*h1', name: 'hand-50', interface: 'sfp1-9.2OG.3', 'vlan-id': '50' });
@@ -209,7 +209,7 @@ test('portVlanSetzen: Wechsel entfernt nur eigene VLAN-Interfaces, Freigeben mac
   });
 });
 
-test('Juro-Port: Freigeben lässt juro:-Einträge stehen', async () => {
+testA('Juro-Port: Freigeben lässt juro:-Einträge stehen', async () => {
   await mitAttrappe(async (ros, z) => {
     await ros.portVlanSetzen('r9-wohnungen', 'sfp6-9.EG.3', 99);
     await ros.portVlanSetzen('r9-wohnungen', 'sfp6-9.EG.3', []);
@@ -218,7 +218,7 @@ test('Juro-Port: Freigeben lässt juro:-Einträge stehen', async () => {
   });
 });
 
-test('fail-closed: VLAN ohne Bridge, Juro-Bridge, fremder Eintrag, Uplink -- nichts wird geschrieben', async () => {
+testA('fail-closed: VLAN ohne Bridge, Juro-Bridge, fremder Eintrag, Uplink -- nichts wird geschrieben', async () => {
   await mitAttrappe(async (ros, z) => {
     await assert.rejects(ros.portVlanSetzen('r9-wohnungen', 'sfp1-9.2OG.3', [99, 98]), /VLAN 98 hat auf r9-wohnungen keine Bridge/);
     await assert.rejects(ros.portVlanSetzen('r9-wohnungen', 'sfp1-9.2OG.3', 9), /VLAN 9 hat .* keine Bridge/);
@@ -235,7 +235,7 @@ test('fail-closed: VLAN ohne Bridge, Juro-Bridge, fremder Eintrag, Uplink -- nic
   });
 });
 
-test('Namensschema konfigurierbar, anderer Uplink', async () => {
+testA('Namensschema konfigurierbar, anderer Uplink', async () => {
   await mitAttrappe(async (ros, z) => {
     await ros.portVlanSetzen('r9-wohnungen', 'sfp-sfpplus7', 99);
     assert.ok(vlanIf(z, 'sfp-sfpplus7-v99'));
@@ -245,31 +245,43 @@ test('Namensschema konfigurierbar, anderer Uplink', async () => {
   }, { extra: { uplink: 'sfp1-9.2OG.3' } });
 });
 
-test('Fehler: RouterOS-Meldung message/detail', async () => {
+testA('Fehler: !trap-Meldung als RouterosFehler', async () => {
   await mitAttrappe(async (ros, z) => {
-    z.vlan.push({ '.id': '*u4000', name: 'SFP8-4000', interface: UPLINK, 'vlan-id': '4000' });
-    z.port.push({ '.id': '*p4000', bridge: 'RW9-Clients', interface: 'SFP8-4000' });
+    z.vlan.push({ '.id': '*E4000', name: 'SFP8-4000', interface: UPLINK, 'vlan-id': '4000' });
+    z.port.push({ '.id': '*C4000', bridge: 'RW9-Clients', interface: 'SFP8-4000' });
     await assert.rejects(ros.portVlanSetzen('r9-wohnungen', 'sfp-sfpplus7', 4000),
-      e => e instanceof RouterosFehler && e.status === 400 && e.detail === 'failure: vlan already exists'
-        && /Bad Request: failure: vlan already exists/.test(e.message));
-    await assert.rejects(ros.anfrage('r9-wohnungen', 'GET', '/gibts/nicht'), /no such command/);
+      e => e instanceof RouterosFehler && e.detail === 'failure: vlan already exists'
+        && /RouterOS r9-wohnungen PUT \/interface\/vlan: failure: vlan already exists/.test(e.message));
+    await assert.rejects(ros.anfrage('r9-wohnungen', 'GET', '/gibts/nicht'),
+      e => /no such command or directory/.test(e.message) && e.kategorie === 0);
   });
 });
 
-test('Fehler: falsches Passwort und nicht erreichbarer Switch in der Liste', async () => {
+testA('Fehler: falsches Passwort und nicht erreichbarer Switch in der Liste', async () => {
   await mitAttrappe(async (ros) => {
-    await assert.rejects(ros.portLesen('r9-wohnungen', 'sfp6-9.EG.3'), e => e.status === 401 && /Unauthorized/.test(e.message));
+    await assert.rejects(ros.portLesen('r9-wohnungen', 'sfp6-9.EG.3'), /Anmeldung abgelehnt: invalid user name or password/);
     const [sw] = await ros.switchesAuflisten();
     assert.equal(sw.typ, 'routeros');
     assert.deepEqual(sw.ports, []);
-    assert.match(sw.fehler, /Unauthorized/);
+    assert.match(sw.fehler, /invalid user name or password/);
   }, { passwort: 'falsch' });
 });
 
-test('Zeitlimit wird gemeldet', async () => {
+testA('Zeitlimit wird gemeldet', async () => {
   await mitAttrappe(async (ros) => {
     await assert.rejects(ros.anfrage('r9-wohnungen', 'GET', '/langsam'), /Zeitlimit 200 ms/);
+    // danach neue Verbindung, Gerät wieder normal ansprechbar
+    assert.equal((await ros.anfrage('r9-wohnungen', 'GET', '/system/resource')).version, '7.22 (stable)');
   }, { timeoutMs: 200 });
+});
+
+testA('eine Verbindung je Gerät, gleichzeitige Lesebefehle über Tags', async () => {
+  await mitAttrappe(async (ros, z, a) => {
+    await ros.switchesAuflisten();
+    assert.equal(a.z.verbindungen, 1);
+    assert.equal(a.z.logins.length, 1);
+    assert.equal(new Set(z.log.map(l => l.tag)).size, z.log.length);
+  });
 });
 
 // --- MAC-Sperre (Bridge-Filter) ---
@@ -278,7 +290,7 @@ const sperre = (z, port) => z.filter.filter(f => f.comment === `rosenweg: MAC-Sp
 const P1 = 'sfp1-9.2OG.3';
 const A = 'AA:BB:CC:00:00:01', B = 'AA:BB:CC:00:00:02';
 
-test('MAC-Sperre: accept je MAC vor drop, je VLAN-Interface und Kette, vor dem Bridge-Port', async () => {
+testA('MAC-Sperre: accept je MAC vor drop, je VLAN-Interface und Kette, vor dem Bridge-Port', async () => {
   await mitAttrappe(async (ros, z) => {
     const r = await ros.portVlanSetzen('r9-wohnungen', P1, [99, 8], { macs: ['aa:bb:cc:00:00:01', 'AA-BB-CC-00-00-02'] });
     assert.deepEqual(r.mac_sperre, { aktiv: true, macs: [A, B], interfaces: ['9.2OG.3-RW9-Clients', '9.2OG.3-Rosenweg-Guest'] });
@@ -289,18 +301,18 @@ test('MAC-Sperre: accept je MAC vor drop, je VLAN-Interface und Kette, vor dem B
       ['input', '9.2OG.3-Rosenweg-Guest', 'accept', A], ['input', '9.2OG.3-Rosenweg-Guest', 'accept', B], ['input', '9.2OG.3-Rosenweg-Guest', 'drop', null],
     ]);
     // Juro-Regel bleibt zuerst und unverändert
-    assert.deepEqual(z.filter[0], { '.id': '*f1', chain: 'forward', 'in-interface': '9.EG.3-Juro', action: 'drop', comment: 'juro: Test' });
+    assert.deepEqual(z.filter[0], { '.id': '*F1', chain: 'forward', 'in-interface': '9.EG.3-Juro', action: 'drop', comment: 'juro: Test' });
     // Reihenfolge der Schreibvorgänge: VLAN-Interface, Filter, dann Bridge-Port
-    const w = schreibend(z).map(l => l.pfad);
-    const ersterFilter = w.indexOf('/rest/interface/bridge/filter');
-    assert.ok(w.indexOf('/rest/interface/vlan') < ersterFilter);
-    assert.ok(ersterFilter < w.indexOf('/rest/interface/bridge/port'));
+    const w = schreibend(z).map(l => l.befehl);
+    const ersterFilter = w.indexOf('/interface/bridge/filter/add');
+    assert.ok(w.indexOf('/interface/vlan/add') < ersterFilter);
+    assert.ok(ersterFilter < w.indexOf('/interface/bridge/port/add'));
     const p = await ros.portLesen('r9-wohnungen', P1);
     assert.deepEqual(p.mac_sperre, [A, B]);
   });
 });
 
-test('MAC-Sperre: idempotent, zweiter Aufruf schreibt nichts', async () => {
+testA('MAC-Sperre: idempotent, zweiter Aufruf schreibt nichts', async () => {
   await mitAttrappe(async (ros, z) => {
     await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] });
     const vorher = schreibend(z).length;
@@ -310,7 +322,7 @@ test('MAC-Sperre: idempotent, zweiter Aufruf schreibt nichts', async () => {
   });
 });
 
-test('MAC-Sperre: MAC-Wechsel fügt neue vor drop ein, dann alte weg; Juro-Regel bleibt an ihrem Platz', async () => {
+testA('MAC-Sperre: MAC-Wechsel fügt neue vor drop ein, dann alte weg; Juro-Regel bleibt an ihrem Platz', async () => {
   await mitAttrappe(async (ros, z) => {
     await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] });
     // fremde Regel zwischen unseren Regeln: wird nicht verschoben
@@ -326,14 +338,14 @@ test('MAC-Sperre: MAC-Wechsel fügt neue vor drop ein, dann alte weg; Juro-Regel
     assert.deepEqual(reihenfolgeFremd(), fremdVorher);
     // neue accept-Regel steht direkt vor dem drop (place-before), alte erst danach entfernt
     const w = schreibend(z).slice(-4);
-    assert.equal(w[0].methode, 'PUT');
-    assert.equal(w[0].body['src-mac-address'], `${B}/FF:FF:FF:FF:FF:FF`);
-    assert.ok(w[0].body['place-before']);
-    assert.ok(w.slice(2).every(l => l.methode === 'DELETE'));
+    assert.equal(w[0].befehl, '/interface/bridge/filter/add');
+    assert.equal(w[0].attr['src-mac-address'], `${B}/FF:FF:FF:FF:FF:FF`);
+    assert.ok(w[0].attr['place-before']);
+    assert.ok(w.slice(2).every(l => l.befehl === '/interface/bridge/filter/remove'));
   });
 });
 
-test('MAC-Sperre: ohne MACs, Netzwechsel und Freigeben entfernen eigene Regeln', async () => {
+testA('MAC-Sperre: ohne MACs, Netzwechsel und Freigeben entfernen eigene Regeln', async () => {
   await mitAttrappe(async (ros, z) => {
     await ros.portVlanSetzen('r9-wohnungen', P1, [99, 8], { macs: [A] });
     // Netz 8 weg: Regeln des alten Interfaces weg, bevor das Interface geht
@@ -345,7 +357,7 @@ test('MAC-Sperre: ohne MACs, Netzwechsel und Freigeben entfernen eigene Regeln',
     const r = await ros.portVlanSetzen('r9-wohnungen', P1, 99, {});
     assert.equal(r.mac_sperre.aktiv, false);
     assert.deepEqual(sperre(z, P1), []);
-    const weg = z.log.slice(n).filter(l => l.methode === 'DELETE');
+    const weg = z.log.slice(n).filter(l => l.befehl.endsWith('/remove'));
     assert.equal(weg.length, 4);
     assert.ok(vlanIf(z, '9.2OG.3-RW9-Clients'));
     assert.equal((await ros.portLesen('r9-wohnungen', P1)).mac_sperre, null);
@@ -357,7 +369,7 @@ test('MAC-Sperre: ohne MACs, Netzwechsel und Freigeben entfernen eigene Regeln',
   });
 });
 
-test('MAC-Sperre: falsch eingereihte, deaktivierte und fremd kommentierte Regeln', async () => {
+testA('MAC-Sperre: falsch eingereihte, deaktivierte und fremd kommentierte Regeln', async () => {
   await mitAttrappe(async (ros, z) => {
     await ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] });
     const k = `rosenweg: MAC-Sperre ${P1}`;
@@ -382,7 +394,7 @@ test('MAC-Sperre: falsch eingereihte, deaktivierte und fremd kommentierte Regeln
   });
 });
 
-test('MAC-Sperre fail-closed: ungültige MAC schreibt nichts, Fehler beim Filter lässt Interface ausserhalb der Bridge', async () => {
+testA('MAC-Sperre fail-closed: ungültige MAC schreibt nichts, Fehler beim Filter lässt Interface ausserhalb der Bridge', async () => {
   await mitAttrappe(async (ros, z) => {
     await assert.rejects(ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: ['kaputt'] }), /MAC "kaputt" ungültig/);
     assert.equal(schreibend(z).length, 0);
@@ -396,7 +408,7 @@ test('MAC-Sperre fail-closed: ungültige MAC schreibt nichts, Fehler beim Filter
   });
 });
 
-test('MAC-Sperre: gleichzeitige Aufrufe laufen nacheinander', async () => {
+testA('MAC-Sperre: gleichzeitige Aufrufe laufen nacheinander', async () => {
   await mitAttrappe(async (ros, z) => {
     await Promise.all([
       ros.portVlanSetzen('r9-wohnungen', P1, 99, { macs: [A] }),

@@ -1,4 +1,4 @@
-// Usernetze auf einem MikroTik-Router (RouterOS 7, REST) statt im Router-CT.
+// Usernetze auf einem MikroTik-Router (RouterOS 7, API über api-ssl, lib/routeros.js) statt im Router-CT.
 // Erster Fall: CRS309 «r9-wohnungen» übernimmt die Usernetze von Haus 9
 // (Entscheid Stefan 14.12.2026, docs/usernetze-r9-crs309.md). Zielbild wie im
 // CT (router-api/server.js): VRFs, Ausgang über .n0 der Einheit, DHCP,

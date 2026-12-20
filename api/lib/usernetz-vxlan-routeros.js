@@ -1,4 +1,4 @@
-// Usernetze mit VXLAN auf einem MikroTik-Router (RouterOS 7, REST), z. B. der
+// Usernetze mit VXLAN auf einem MikroTik-Router (RouterOS 7, API über api-ssl, lib/routeros.js), z. B. der
 // CRS309 «r9-wohnungen» (Entwurf docs/usernetze-vxlan.md, Entscheide Stefan
 // 18.12.2026). Gegenstück zu router-api/server.js «VXLAN» im Router-CT:
 // Brücke zwischen den Rosenweg-VLANs der Netze und einem VXLAN, dessen
