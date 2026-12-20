@@ -64,6 +64,13 @@ on:
         description: Wo die APK landet
         type: string
         default: app/build/outputs/apk/foss/release
+      mehrere_apks:
+        description: >-
+          Mehrere APKs erlaubt (Teil-APKs je Prozessor-Typ, z.B. Rosenweg Browser mit GeckoView):
+          jede wird geprueft und ans Release gehaengt; die Anlage erkennt den Typ selbst
+          (pbx/README.md, Teil-APKs). Standard: genau eine APK.
+        type: boolean
+        default: false
       signatur_sha256:
         description: Erwarteter SHA-256 des Signaturzertifikats (Rosenweg-Schluessel)
         type: string
@@ -224,30 +231,37 @@ jobs:
           fi
           rm -f "$ks"
 
-      - name: APK pruefen (eine Datei, Signatur, Paket, Version)
+      - name: APK pruefen (eine Datei bzw. mehrere Teil-APKs, Signatur, Paket, Version)
         if: steps.v.outputs.los == 'true'
         id: apk
         env:
           ORDNER: ${{ inputs.apk_ordner }}
           PAKET: ${{ inputs.paket }}
           SOLL: ${{ inputs.signatur_sha256 }}
+          MEHRERE: ${{ inputs.mehrere_apks }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           apks=("$ORDNER"/*.apk)
-          [ ${#apks[@]} -eq 1 ] || { echo "::error::Erwartet genau eine APK in $ORDNER, gefunden: ${#apks[@]} (${apks[*]:-})"; exit 1; }
-          apk="${apks[0]}"
-          case "$apk" in *unsigned*) echo "::error::APK ist unsigniert: $apk"; exit 1;; esac
+          if [ "$MEHRERE" = true ]; then
+            [ ${#apks[@]} -ge 1 ] || { echo "::error::Keine APK in $ORDNER"; exit 1; }
+          else
+            [ ${#apks[@]} -eq 1 ] || { echo "::error::Erwartet genau eine APK in $ORDNER, gefunden: ${#apks[@]} (${apks[*]:-})"; exit 1; }
+          fi
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
-          ist=$("$bt/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1 | tr -d ':' | tr 'A-F' 'a-f')
           soll=$(printf '%s' "$SOLL" | tr -d ': ' | tr 'A-F' 'a-f')
-          [ "$ist" = "$soll" ] || { echo "::error::Signatur passt nicht zum Rosenweg-Schluessel (SHA-256 $ist)"; exit 1; }
-          badging=$("$bt/aapt2" dump badging "$apk" | head -n 1)
-          echo "$badging"
-          grep -q "name='$PAKET'" <<<"$badging" || { echo "::error::Paketname ist nicht $PAKET"; exit 1; }
-          grep -q "versionName='${{ steps.v.outputs.name }}'" <<<"$badging" || { echo "::error::versionName der APK passt nicht zu ${{ steps.v.outputs.name }}"; exit 1; }
-          echo "apk=$apk" >> "$GITHUB_OUTPUT"
-          sha256sum "$apk"
+          for apk in "${apks[@]}"; do
+            case "$apk" in *unsigned*) echo "::error::APK ist unsigniert: $apk"; exit 1;; esac
+            ist=$("$bt/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1 | tr -d ':' | tr 'A-F' 'a-f')
+            [ "$ist" = "$soll" ] || { echo "::error::Signatur passt nicht zum Rosenweg-Schluessel (SHA-256 $ist): $apk"; exit 1; }
+            badging=$("$bt/aapt2" dump badging "$apk" | head -n 1)
+            echo "$badging"
+            grep -q "name='$PAKET'" <<<"$badging" || { echo "::error::Paketname ist nicht $PAKET: $apk"; exit 1; }
+            grep -q "versionName='${{ steps.v.outputs.name }}'" <<<"$badging" || { echo "::error::versionName der APK passt nicht zu ${{ steps.v.outputs.name }}: $apk"; exit 1; }
+            sha256sum "$apk"
+          done
+          # Pfade durch Zeilenumbruch getrennt (gh release create bekommt jede Datei einzeln)
+          { echo "apk<<ENDE"; printf '%s\n' "${apks[@]}"; echo "ENDE"; } >> "$GITHUB_OUTPUT"
 
       - name: Play-AAB pruefen (eine Datei, Signatur, Paket, ohne Updater)
         if: steps.v.outputs.los == 'true' && inputs.play
@@ -316,7 +330,8 @@ jobs:
             echo
             git log -1 --format=%B "$SHA" | head -c 3000
           } > "$RUNNER_TEMP/notiz.md"
-          gh release create "$TAG" "$APK" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notiz.md"
+          mapfile -t dateien <<<"$APK"
+          gh release create "$TAG" "${dateien[@]}" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notiz.md"
 
       - name: An /apps schicken
         if: steps.v.outputs.los == 'true' && inputs.apps_workflow != ''
