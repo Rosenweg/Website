@@ -11,10 +11,12 @@ appId: ch.rosenweg4303.browser
     file: erlauben.yaml
     env:
       APP: ch.rosenweg4303.browser
+# Nur der Hinweis der Adressleiste: ein loses ".*rosenweg.*" traf sonst ein Launcher-Symbol, wenn
+# der Browser nicht vorne war (Update durch Rosenweg Geraet mitten im Lauf, 20.12.2026)
 - extendedWaitUntil:
-    visible: "Suchen oder Adresse eingeben|.*rosenweg.*|.*duckduckgo.*"
+    visible: "Suchen oder Adresse eingeben"
     timeout: 30000
-- tapOn: "Suchen oder Adresse eingeben|.*rosenweg.*|.*duckduckgo.*"
+- tapOn: "Suchen oder Adresse eingeben"
 - inputText: "rosenweg4303.ch"
 - pressKey: Enter
 - extendedWaitUntil:
