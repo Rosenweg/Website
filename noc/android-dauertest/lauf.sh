@@ -9,6 +9,7 @@
 #                       Telefon muss genau diese Datei installiert sein (das macht der Katalog von
 #                       Rosenweg Gerät, nicht dieses Skript) und für apptest sichtbar
 #        quelle github  neuestes Release holen, prüfen, für den Lauf installieren, danach entfernen
+#        quelle katalog nur im Katalog der Telefone (nicht oeffentlich, kein Download): installiert + sichtbar
 #        --apk          Test-APK (z. B. aus der CI eines Branches) statt der Quelle, siehe unten
 #      dann Rollen (apps.json "rollen"), Maestro-Ablauf, Schirmbild, und im Log des Pakets:
 #      Absturz (crash), ANR (events am_anr) und jede Zeile der Stufe E (ausser "log_ignorieren")
@@ -354,12 +355,17 @@ pruefe_app() {   # $1 = JSON-Eintrag aus apps.json; schreibt $ERG/<kennung>.json
         else mv "$apk.neu" "$apk"; fi
       fi
     fi
+  elif [ "$quelle" = katalog ]; then
+    # Nur im Katalog der geteilten Telefone, ohne Download auf /apps (Register nicht_oeffentlich,
+    # z. B. Rosenweg Browser): keine Datei zum Vergleichen - geprueft wird unten, dass Rosenweg
+    # Geraet die App installiert hat und sie fuer apptest sichtbar ist.
+    :
   else
     apk="$HOME/$(jq -r .datei <<<"$e")"
     [ -f "$apk" ] || grund="APK fehlt: $apk"
   fi
 
-  if [ -z "$grund" ]; then
+  if [ -z "$grund" ] && [ "$quelle" != katalog ]; then
     ist_sig=$(apksigner verify --print-certs "$apk" 2>/dev/null | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
     if [ "$quelle" = test ]; then
       echo "$k: Test-APK $apk, Signatur ${ist_sig:-ungueltig}$([ "$ist_sig" = "$sig" ] && echo ' (Rosenweg)')"
@@ -368,7 +374,20 @@ pruefe_app() {   # $1 = JSON-Eintrag aus apps.json; schreibt $ERG/<kennung>.json
     [ -z "$version" ] && version=$(aapt2 dump badging "$apk" 2>/dev/null | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
   fi
 
-  if [ -z "$grund" ] && [ "$quelle" = index ]; then
+  if [ -z "$grund" ] && [ "$quelle" = katalog ]; then
+    local tk=$SECONDS inst
+    inst=$(installiert_sha "$paket")
+    if [ -z "$inst" ]; then
+      adb shell am broadcast -a "$GERAET.ADB_ABGLEICH" $FREIGABE >/dev/null 2>&1 </dev/null
+      while [ -z "$inst" ] && [ $((SECONDS - tk)) -lt "$WARTEN_KATALOG_S" ]; do
+        sleep 20; inst=$(installiert_sha "$paket")
+      done
+    fi
+    version=$(adb shell dumpsys package "$paket" 2>/dev/null </dev/null | tr -d '\r' | sed -n 's/^ *versionName=//p' | sed -n 1p)
+    if [ -z "$inst" ]; then grund="auf dem Test-Telefon nicht installiert (Katalog von Rosenweg Gerät)"
+    elif ! sichtbar "$paket"; then grund="für apptest am Telefon nicht freigegeben (Gruppen im Katalog)"
+    fi
+  elif [ -z "$grund" ] && [ "$quelle" = index ]; then
     # Katalog-App: Rosenweg Gerät installiert sie selbst. Auf dem Telefon muss dieselbe Datei
     # liegen wie auf /apps; nach einem frischen Release den Abgleich anstossen und kurz warten.
     local tk=$SECONDS inst
