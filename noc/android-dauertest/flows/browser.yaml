@@ -1,0 +1,37 @@
+# Rosenweg Browser (ch.rosenweg4303.browser) auf dem geteilten Test-Telefon: GeckoView-Browser,
+# Lesezeichen in Nextcloud Bookmarks über das Konto von Rosenweg Gerät.
+# Geprüft: App startet mit Adressleiste, eine Seite lädt (rosenweg4303.ch), die Lesezeichen-Ansicht
+# öffnet ohne Anmeldeschirm (Nextcloud-Konto kommt von Rosenweg Gerät), keine Fehlermeldung.
+appId: ch.rosenweg4303.browser
+---
+- launchApp
+- waitForAnimationToEnd:
+    timeout: 10000
+- runFlow:
+    file: erlauben.yaml
+    env:
+      APP: ch.rosenweg4303.browser
+- extendedWaitUntil:
+    visible: "Suchen oder Adresse eingeben|.*rosenweg.*|.*duckduckgo.*"
+    timeout: 30000
+- tapOn: "Suchen oder Adresse eingeben|.*rosenweg.*|.*duckduckgo.*"
+- inputText: "rosenweg4303.ch"
+- pressKey: Enter
+- extendedWaitUntil:
+    visible: ".*Rosenweg.*"
+    timeout: 45000
+- waitForAnimationToEnd:
+    timeout: 10000
+- tapOn: "Menü"
+- tapOn: "Lesezeichen"
+- extendedWaitUntil:
+    visible: "Lesezeichen|Jetzt abgleichen"
+    timeout: 20000
+- assertNotVisible: "Mit Rosenweg-Konto anmelden"
+# ohne Nextcloud-Konto von Rosenweg Geraet zeigt die Ansicht diesen Satz (0.1.0 auf 2103, 20.12.2026)
+- assertNotVisible: "Lesezeichen gibt es mit der Anmeldung.*"
+- back
+- runFlow:
+    file: keine-fehler.yaml
+    env:
+      APP: ch.rosenweg4303.browser
