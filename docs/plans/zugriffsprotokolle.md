@@ -80,7 +80,24 @@ Ein kleiner Dienst `zugriff-sammler` (Python, systemd, kein Docker) je Quelle:
 | 3 | Samba `full_audit` auf CT 206 (BACKUP) einschalten, einen Tag beobachten (Menge, Last), dann CT 106; Nextcloud `admin_audit` einschalten | CT 104/106/206 | S |
 | 4 | Ansicht «Zugriffsprotokoll» im NOC mit Zeitleiste | `Rosenweg/website` | M |
 
-## 9. Offen
+## 9. Stand 20.12.2026: umgesetzt
+
+| Welle | PR | Stand |
+|---|---|---|
+| 1 API (`datei_zugriffe`, `POST /api/intern/zugriffe`, 90 Tage) | #442 | live auf CT 128; ungültige Einträge werden einzeln abgewiesen |
+| 2 Sammler | #443 | im Repo `fileserver-lxc/zugriff-sammler/`; nimmt nur Journal-Zeilen von smbd als root an |
+| 3 Einschalten | — | CT 206 und CT 106: `full_audit` per `include` am Ende von `smb.conf` (Sicherung `smb.conf.vor-audit-20261220`); CT 104: `admin_audit`, `logfile_audit`, `log.condition` (Sicherung `/root/config.php.vor-audit-20261220`); Sammler auf allen dreien aktiv |
+| 4 NOC-Ansicht | #447 | Reiter «Zugriffsprotokoll» in `isp-admin.html` (fe-isp, CT 119), nur Gruppe `technik`; jeder Aufruf in `zugriffsprotokoll_aufrufe` und damit in `audit_log` |
+
+Abweichungen vom Plan:
+- Prefix `%u|%I|%S|%P` statt `%u|%I|%S`: full_audit schreibt absolute Pfade, `%P` macht sie relativ.
+- Samba kennt kein «angelegt» (O_CREAT steht nicht in der Zeile): auf dem Fileserver immer `geaendert`. Gelöschte Ordner erkennt der Sammler nur, wenn er sie vorher gesehen hat.
+- Samba schreibt auch Lese-`openat` ins Journal (der Sammler verwirft sie). Journal auf den Fileservern ist auf 200 MB begrenzt.
+- Sammler senden direkt an CT 128 (`api_url` IPv6, Port 3000), nicht über Cloudflare.
+- Nextcloud-Konten sind `preferred_username` aus Authentik = AD-Anmeldename, die Zuordnung zur Person klappt.
+- Es gibt keinen SSH-Login-Verlauf (nur offene Sitzungen in `ssh_sitzung`); die Zeitleiste zeigt Schlüsseländerungen aus `audit_log`.
+
+## 10. Offen
 
 - Sollen Bewohnerinnen und Bewohner später ihre **eigenen** Einträge sehen können (Auskunftsrecht)? Vorerst nicht, Auskunft über die Technik.
 - Menge nach Welle 3 messen. Wird es zu viel, `scans` und `api` herausnehmen (dort schreiben fast nur Dienste).

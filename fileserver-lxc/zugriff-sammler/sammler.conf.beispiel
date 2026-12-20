@@ -7,7 +7,9 @@ modus = samba
 
 # Basis-Adresse der Haupt-API; gesendet wird an <api_url>/api/intern/zugriffe.
 # TLS wird normal geprüft. Hostname mit A und AAAA: IPv6 wird bevorzugt.
-api_url = https://www.rosenweg4303.ch
+# Live (20.12.2026): direkt CT 128 über IPv6, nicht über Cloudflare. CT 128 hat
+# keinen DNS-Namen; die Adresse ist die feste SLAAC-Adresse (aus der MAC).
+api_url = http://[2a02:16a:1400:9:be24:11ff:fe91:920d]:3000
 
 # Token-Datei: nur das Token, Besitzer zugriff-sammler, Rechte 600 (sonst sendet der Dienst nicht)
 token_datei = /etc/zugriff-sammler/token
