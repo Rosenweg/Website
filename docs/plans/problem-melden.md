@@ -1,6 +1,6 @@
 # Plan: «Problem melden» in den Rosenweg-Apps (Log-Versand)
 
-Stand 20.12.2026 · nur Plan, nichts geändert · Grundlage: `rosenweg-basis` (`lib/src/protokoll.dart`, Anmeldeschirm), `commons-rosenweg` (Modul `cloud`), API `api/lib/whatsapp.js` (`resolveTechnikWhatsappGroupId`, `queueWhatsappMessage`), `rateLimitGuard` (wie `api/routes/app-tunnel.js`), NOC (`api/routes/android-dauertest.js` als Muster für eine NOC-Liste)
+Stand 20.12.2026 · nur Plan, nichts geändert · Grundlage: `rosenweg-basis` (`lib/src/protokoll.dart`, Anmeldeschirm), `commons-rosenweg` (Modul `cloud`), `rateLimitGuard` (wie `api/routes/app-tunnel.js`), NOC (`api/routes/android-dauertest.js` als Muster für eine NOC-Liste)
 
 Anlass: Rolf Müller konnte sich am 19.12.2026 (09:25–09:36) in der Rosenweg-Telefon-App (`ch.rosenweg4303.phone`, Fossify-Fork `phone-rosenweg`, Android 10, Chrome 159) nicht anmelden, mit und ohne WG-Tunnel. Bekannt wurde es nur über eine WhatsApp-Nachricht an Stefan. Die Fehlersuche ging über Traefik-, Authentik- und Cloudflare-Daten: Die Anmeldeseite wurde 6-mal ausgeliefert, die Abfrage `/api/v3/flows/executor/…` danach kam nie an. Die App selbst hat davon nichts gemerkt und nichts gemeldet.
 
