@@ -26,6 +26,7 @@ der Weg auf der Stationsseite stehen im anderen Repo:
 | `10-auf-adressen-warten.conf` | CT 106 **und** CT 206: `/etc/systemd/system/keepalived.service.d/` |
 | `ordnerrechte/` | Ordnerrechte der Freigabe `dokumente` per POSIX-ACL, siehe [`ordnerrechte/README.md`](ordnerrechte/README.md) |
 | `scans/` | Freigabe `scans`: je Scanner ein AD-Konto und ein eigener Ordner, siehe [`scans/README.md`](scans/README.md) |
+| `zugriff-sammler/` | Zugriffsprotokolle: Samba `full_audit` und Nextcloud `admin_audit` an die Haupt-API, siehe [`zugriff-sammler/README.md`](zugriff-sammler/README.md) (noch nicht eingeschaltet) |
 
 Danach auf beiden Containern:
 

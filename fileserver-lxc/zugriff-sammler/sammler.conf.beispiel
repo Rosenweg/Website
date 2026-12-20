@@ -1,0 +1,32 @@
+# zugriff-sammler — Vorlage für /etc/zugriff-sammler/sammler.conf (root:zugriff-sammler 0640)
+# Der Servername steht NICHT hier: die API leitet ihn aus dem Token ab
+# (ZUGRIFF_SAMMLER_TOKENS in der API-.env auf CT 128, z. B. fs-106:…, fs-206:…, nextcloud-104:…).
+[sammler]
+# samba (CT 106, CT 206) oder nextcloud (CT 104)
+modus = samba
+
+# Basis-Adresse der Haupt-API; gesendet wird an <api_url>/api/intern/zugriffe.
+# TLS wird normal geprüft. Hostname mit A und AAAA: IPv6 wird bevorzugt.
+api_url = https://www.rosenweg4303.ch
+
+# Token-Datei: nur das Token, Besitzer zugriff-sammler, Rechte 600 (sonst sendet der Dienst nicht)
+token_datei = /etc/zugriff-sammler/token
+
+# Ab hier Vorgaben, die normalerweise bleiben
+zustand_dir = /var/lib/zugriff-sammler
+intervall = 30
+zusammenfassen_sekunden = 60
+puffer_max_mb = 50
+
+# Nur modus samba
+journal_facility = 21
+# 4 bei full_audit:prefix = %u|%I|%S|%P (samba-audit.conf), 3 bei %u|%I|%S (dann [freigaben] füllen)
+prefix_felder = 4
+ausgeschlossen = profiles
+
+# Nur modus nextcloud
+audit_log = /var/log/nextcloud/audit.log
+
+# Nur bei prefix_felder = 3: Freigabe = Verzeichnis, damit Pfade relativ werden
+#[freigaben]
+#dokumente = /srv/documents
