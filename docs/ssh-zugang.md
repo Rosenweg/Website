@@ -420,7 +420,8 @@ Erwartete Journalzeilen von `rw-konten-sync`:
 ## MikroTik (RouterOS): CRS309 r9-wohnungen
 
 RouterOS kennt keinen AuthorizedKeysCommand. Darum gleicht die Kern-API alle
-5 Minuten Konten und Schlüssel per REST ab (`api/lib/routeros-konten.js`,
+5 Minuten Konten und Schlüssel über die RouterOS-API (api-ssl) ab
+(`api/lib/routeros-konten.js`,
 Geräte aus `ROUTEROS_SWITCHES`). Nur die CRS309 (Kooperation); MTRR9Core1
 gehört Juro und wird dort getrennt gepflegt.
 
@@ -433,7 +434,8 @@ gehört Juro und wird dort getrennt gepflegt.
   Handgemachte Konten sowie `admin`, `rosenweg-api`, `rosenweg-konten`
   fasst der Abgleich nie an. Würde alles gesperrt, bricht er ab und meldet.
 - **API-Konto:** `rosenweg-konten` (Gruppe gleichen Namens: read, write,
-  policy, api, rest-api), nur von 100.64.2.52. Passwort als Secret
+  policy, api; `rest-api` braucht es seit der Umstellung auf api-ssl nicht
+  mehr), nur von 100.64.2.52. Passwort als Secret
   `/run/secrets/routeros_konten_password` (oder `ROUTEROS_KONTEN_PASSWORD`).
   `rosenweg-api` bleibt ohne policy-Recht.
 - **Schalter:** `ROUTEROS_KONTEN=0` aus, `ROUTEROS_KONTEN_TROCKEN=1` nur
@@ -441,6 +443,76 @@ gehört Juro und wird dort getrennt gepflegt.
 - **Härtung CRS309 (15.12.2026):** `/ip ssh` strong-crypto=yes,
   password-authentication=no, Host-Schlüssel ed25519
   (`SHA256:tMVzGBNcjB4tzyjL6bs3GknP7vynvCEvVo7MvZ3nmwo`).
+
+### Kern-API über api-ssl (Entscheid Stefan 20.12.2026)
+
+Auf den Rosenweg-MikroTiks bleiben nur **Winbox, api-ssl (8729) und SSH**
+offen; www/www-ssl (also auch die REST-API), api (8728), telnet und ftp
+werden abgeschaltet. Die Kern-API spricht die Geräte darum über die
+RouterOS-API auf api-ssl an (`api/lib/routeros-apissl.js`, Aufrufer in
+`api/lib/routeros.js`, `routeros-konten.js`, `usernetz-routeros.js`,
+`usernetz-vxlan-routeros.js` unverändert).
+
+TLS wird immer geprüft, und zwar über den **SHA-256-Fingerabdruck** des
+Gerätezertifikats (selbstsigniert, keine CA). Ohne Fingerabdruck in
+`ROUTEROS_SWITCHES` wird das Gerät nicht angesprochen (Fehler in der
+Switch-Liste und im Konten-Abgleich, kein Rückfall auf ungeprüftes TLS).
+`tls_unsicher` und `protokoll` gibt es nicht mehr.
+
+`ROUTEROS_SWITCHES` auf CT 128 (Beispiel, Fingerabdruck ist ein Platzhalter):
+
+```json
+[{"name":"r9-wohnungen","host":"100.64.9.126","port":8729,
+  "fingerabdruck":"<SHA-256 aus /certificate print detail>",
+  "user":"rosenweg-api","uplink":"sfp8-GBT-Uplink"}]
+```
+
+**Ablauf auf dem Switch** (RouterOS 7, Befehle geprüft gegen
+manual.mikrotik.com 7.26; noch nicht ausgeführt):
+
+1. Zertifikat erzeugen und selbst signieren (RSA 2048, 10 Jahre):
+
+   ```
+   /certificate add name=api-ssl common-name=r9-wohnungen \
+       subject-alt-name=IP:100.64.9.126 key-size=2048 days-valid=3650 \
+       key-usage=digital-signature,key-encipherment,tls-server
+   /certificate sign api-ssl
+   ```
+
+2. Fingerabdruck auslesen: `/certificate print detail where name=api-ssl`,
+   Feld `fingerprint` (64 Hex-Zeichen). In `ROUTEROS_SWITCHES` als
+   `fingerabdruck` eintragen (mit oder ohne Doppelpunkte), Kern-API neu
+   starten.
+3. api-ssl einschalten, nur für die Kern-API (CT 128) und die Technik-Netze:
+
+   ```
+   /ip service set api-ssl certificate=api-ssl tls-version=only-1.2 \
+       address=100.64.2.52/32,2a02:16a:1400:9:be24:11ff:fe91:920d/128,<Technik-Netze> \
+       disabled=no
+   ```
+
+   `address` heisst ab neueren RouterOS-7-Versionen `available-from`; der
+   alte Name wird weiter angenommen. `<Technik-Netze>` ist ein Platzhalter:
+   die IPv4- und IPv6-Präfixe der Technik (z. B. RK-Technik 100.64.3.0/24)
+   vor dem Setzen festlegen, IPv6 immer mit (sonst sind IPv6-Clients
+   ausgesperrt).
+4. Prüfen, dass die Kern-API die Switch-Liste lädt (ISP-Admin, Switches) und
+   der Konten-Abgleich ohne Fehler läuft (Log `[routeros-konten]`).
+5. Erst dann die übrigen Dienste aus und Winbox/SSH beschränken:
+
+   ```
+   /ip service disable www,www-ssl,api,telnet,ftp
+   /ip service set winbox,ssh address=<Technik-Netze>
+   ```
+
+   Für SSH muss die Adresse von claude/den Stationen in `<Technik-Netze>`
+   liegen, sonst sperrt man sich aus (Winbox per MAC bleibt als Notweg).
+6. Danach können die Gruppen `rosenweg-api` und `rosenweg-konten` das Recht
+   `rest-api` abgeben (`api` bleibt nötig).
+
+Wird das Zertifikat erneuert (spätestens nach 10 Jahren oder bei Austausch
+des Geräts), ändert sich der Fingerabdruck: neuen Wert in
+`ROUTEROS_SWITCHES` eintragen, sonst ist die Switch-Verwaltung aus.
 
 ## Endpunkte
 

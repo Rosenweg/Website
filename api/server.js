@@ -14,7 +14,7 @@ const { escapeHtml, createSemaphore, normalizePhone, safeId, geheimnisGleich, fe
 const stwegAppLib = require('./lib/stweg-app'); // Rosenweg STWEG: Rollen, Mitteilungen, Druck
 const pushMelden = require('./lib/push-melden'); // Push an die Rosenweg-Apps (FCM + eigene Verbindung)
 const druckApi = require('./lib/druckapi'); // Druck-API CT 111 und Gotenberg (Druck per Mail, Scanner-Zettel)
-const routerosLib = require('./lib/routeros'); // MikroTik RouterOS-REST (CRS309 r9-wohnungen als Anschluss-Switch)
+const routerosLib = require('./lib/routeros'); // MikroTik RouterOS-API über api-ssl (CRS309 r9-wohnungen als Anschluss-Switch)
 
 // STWEG-Gruppen-Mapping + pure Klassifizierer -> lib/groups.js
 const { STWEG_GROUPS, parseStweg, getUserStwegs, stwegFolderName, folderStwegNr, isTechnik, isPraesident, getAusschussStwegs, isAusschussForAny, canSeeVerwaltungKontakte,

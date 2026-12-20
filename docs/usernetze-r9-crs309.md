@@ -72,7 +72,9 @@ per dnsmasq-Forward im CT.
 
 `isp_client_vlan_routers` bekommt eine Art (`lxc` | `routeros`) und für
 RouterOS Adresse und Konto. Statt PVE-Trunk und `router-api` arbeitet die
-Kern-API dann mit der RouterOS-REST-API (`/rest/...`, HTTPS):
+Kern-API dann mit der RouterOS-API über api-ssl (Port 8729, Zertifikat per
+Fingerabdruck geprüft; bis 20.12.2026 REST über HTTPS, siehe
+`docs/ssh-zugang.md`, «Kern-API über api-ssl»):
 
 | Schritt heute (LXC) | Schritt RouterOS |
 |---|---|
@@ -85,7 +87,8 @@ Alle Einträge tragen den Kommentar `rosenweg: un-<vlan>`. So findet die
 Kern-API sie wieder, und Handarbeit bleibt unterscheidbar.
 
 Konto: eigener RouterOS-Benutzer `rosenweg-api` in einer Gruppe nur mit
-`read,write,api,rest-api`, Zugriff nur aus 100.64.2.0/24 (Kern-API). Das
+`read,write,api` (`rest-api` entfällt mit api-ssl), Zugriff nur aus
+100.64.2.0/24 (Kern-API). Das
 Passwort liegt als Docker-Secret wie heute `router_api_token`.
 
 ## Umstellung
@@ -131,7 +134,7 @@ Stand 16.12.2026:
 1. **Durchsatz messen:** iperf3 von einem Testgerät in einem Testusernetz über
    die CRS309 (NAT, später auch IPv6), Vergleich mit CT 509. Ziel ist mindestens
    die Leistung des Internetanschlusses pro Einheit.
-2. Kern-API: RouterOS-Weg bauen, mit Tests gegen eine Attrappe der REST-API.
+2. Kern-API: RouterOS-Weg bauen, mit Tests gegen eine Attrappe (seit 20.12.2026 der RouterOS-API über TLS).
 3. Testusernetz auf der CRS309 anlegen, prüfen: DHCP, IPv4 über `.n0`,
    IPv6, Trennung zwischen zwei Einheiten, Rückweg.
 4. VLAN 901 (Test-Mueller) umziehen: Router-Eintrag 7 auf RouterOS stellen,
