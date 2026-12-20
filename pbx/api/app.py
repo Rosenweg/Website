@@ -178,8 +178,10 @@ def current_user():
 def is_admin(user):
     if (user or {}).get("im_auftrag"):
         return False  # geteiltes Telefon ueber die Haupt-API: nur fuer sich selbst
-    if (user or {}).get("auth_art") == "abgeleitet":
-        return False  # Kind-Token der Rosenweg Anmeldung (Plan 2.3): nie Admin, auch wenn die Person Technik ist
+    if (user or {}).get("auth_art") == "abgeleitet" and not (user or {}).get("kind_admin"):
+        # Kind-Token der Rosenweg Anmeldung (Plan 2.3): nie Admin, auch wenn die Person Technik ist - ausser
+        # die Haupt-API meldet kind_admin (Paket in APP_ADMIN, Entscheid Stefan 20.12.2026)
+        return False
     groups = [str(g).lower() for g in (user or {}).get("groups", [])]
     return "technik" in groups or "präsident" in groups or "praesident" in groups
 

@@ -1194,9 +1194,12 @@ app.get('/api/auth/me', authMiddleware, async (req, res) => {
   // Die Anlage (pbx) fragt hierher; auth_art/app_paket sagen ihr, dass es ein Kind-Token ist (Nextcloud-Zugang
   // gibt es damit nicht, Admin-Pruefungen der Anlage lehnen es ab). Die Gruppen werden zusaetzlich gekuerzt.
   const kindToken = req.appKarte?.art === 'abgeleitet';
+  // Ausnahme (Entscheid 20.12.2026): Pakete aus APP_ADMIN behalten die Gruppen der Person (lib/apppfade.js);
+  // kind_admin sagt der Anlage, dass ihre Admin-Pruefung das Kind-Token dann zulassen darf.
+  const kindAdmin = kindToken && require('./lib/apppfade').adminErlaubt(req.appKarte.app);
   const groups = (() => { try { return JSON.parse(u.groups_json || '[]'); } catch { return []; } })()
-    .filter(g => !kindToken || !['technik', 'präsident', 'praesident'].includes(String(g).toLowerCase()));
-  if (kindToken) { u.role = 'bewohner'; }
+    .filter(g => !kindToken || kindAdmin || !['technik', 'präsident', 'praesident'].includes(String(g).toLowerCase()));
+  if (kindToken && !kindAdmin) { u.role = 'bewohner'; }
 
   // Fetch user's assigned meters from energy-db (direct + group-based)
   let meters = [];
@@ -1272,7 +1275,7 @@ app.get('/api/auth/me', authMiddleware, async (req, res) => {
       permissions: permissions,
       energie,
       whatsapp_opt_in: whatsappOptIn,
-      ...(kindToken ? { auth_art: 'abgeleitet', app_paket: req.appKarte.app } : {}),
+      ...(kindToken ? { auth_art: 'abgeleitet', app_paket: req.appKarte.app, ...(kindAdmin ? { kind_admin: true } : {}) } : {}),
     },
     // Wie ist diese Anfrage angemeldet (lib/stufen.js)? Nur Auskunft, sperrt nichts.
     // stufe: karte | konto | frisch; art: website | otp | app | authentik | pat | karte | qr | handy | anlage | bestaetigt
