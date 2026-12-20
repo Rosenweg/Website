@@ -51,7 +51,7 @@ Empfohlen war A (`app_daten`). **Entschieden (Stefan 20.12.2026): C, Nextcloud B
 |---|---|
 | App-Passwort auf dem geteilten Telefon | Gerät liefert es schon heute je Sitzung über `nextcloud_konto` (alle Fossify-Apps nutzen das); nach Neustart holt Gerät es neu, der Browser fragt einfach wieder. Beim Abmelden widerruft Gerät es (nc-token) |
 | kein „seit Version“ | Abgleich mit Hash: `GET /apps/bookmarks/public/rest/v2/folder/-1/hash` zeigt, ob sich etwas geändert hat; nur dann den Baum holen (`/folder?root=-1&layers=-1`) und Lesezeichen je Ordner |
-| Konflikte | Client hält den zuletzt abgeglichenen Stand und gleicht dreiseitig ab (lokal / Server / letzter Stand), wie floccus. Während eines Abgleichs Sperre über `POST /public/rest/v2/lock` (gilt 30 min oder bis `DELETE`) |
+| Konflikte | Telefon: hält den zuletzt geholten Stand plus eine **Liste offener Änderungen** (anlegen, ändern, verschieben, löschen) und spielt sie beim Abgleich der Reihe nach ein; was anderswo gelöscht wurde, fällt weg, danach gilt der Server-Stand. Erweiterung: dreiseitig (lokal / Server / letzter Stand), wie floccus, weil der Browser die Änderungen nicht einzeln meldet. Während eines Abgleichs Sperre über `POST /public/rest/v2/lock` (gilt 30 min oder bis `DELETE`) |
 | kein Push | Telefon: beim Öffnen und alle 5 min im Vordergrund; Erweiterung: alle 5 min. Lesezeichen ändern sich selten, das reicht |
 | Server holt Seiteninfos | Bookmarks lädt beim Anlegen Titel/Beschreibung/Vorschaubilder der Seite (Scraping, teils externe Dienste). **Aus**: Admin-Einstellungen `privacy.enableScraping=false`, keine Vorschau-Dienste (Screenly, Webshot, Pageres leer) |
 | App fehlt | Welle 1: `occ app:install bookmarks` auf Nextcloud 33; vorher Verträglichkeit der aktuellen Bookmarks-Fassung mit NC 33 prüfen |
@@ -62,7 +62,7 @@ Empfohlen war A (`app_daten`). **Entschieden (Stefan 20.12.2026): C, Nextcloud B
 - Ein Lesezeichen kann in Bookmarks in mehreren Ordnern liegen; Browser und Erweiterung legen es immer nur in **einen** und zeigen Mehrfache als eigene Einträge.
 - Wurzel: Ordner `-1` der Person. Darin feste Unterordner wie bei Firefox: `Lesezeichenleiste`, `Lesezeichen-Menü`, `Mobil` (die Erweiterung ordnet die Wurzeln des Browsers zu, das Telefon zeigt `Lesezeichenleiste` als Kacheln auf der Startseite und legt Neues in `Mobil` ab).
 - Tags und Notizen von Bookmarks bleiben erhalten (werden mitgeführt, nicht angezeigt).
-- Einstellungen des Browsers (Suchmaschine, Startseite) liegen in `Persönlich/.rosenweg/ch.rosenweg4303.browser.json` über `Einstellungen.kt` aus commons (gleiches App-Passwort).
+- Einstellungen des Browsers (Suchmaschine) liegen über Rosenweg Gerät auf der Anlage (`einstellungen_holen`/`einstellungen_senden`, je App und Person, wie bei den anderen Rosenweg-Apps); keine Datei in Nextcloud.
 - Kein Eintrag in `portal_pfade`/`APP_PFADE` nötig: der Browser spricht die Haupt-API gar nicht an.
 
 ---
@@ -101,10 +101,10 @@ Browser ──Basic-Auth (App-Passwort)──▶ Nextcloud /apps/bookmarks/publi
 - Kein Konto, kein Anmeldeschirm im Browser. Ist niemand angemeldet, liefert Gerät kein Passwort; der Browser zeigt die Startseite ohne Lesezeichen.
 - Das App-Passwort bleibt nur im Speicher des Prozesses (nicht auf Platte), wie bei `Konto.vomGeraet()` in commons. Ein 401 → einmal neu fragen, sonst „nicht angemeldet“.
 - Person erkennen: Wechselt `benutzer` oder kommt `ABGEMELDET`, verwirft der Browser seinen lokalen Stand (Schutz, falls ein Broadcast verloren ging).
-- Broadcasts `ch.rosenweg4303.ANGEMELDET`/`ABGEMELDET` (Berechtigung `ANLAGE`) empfängt der Browser wie `GeraetPerson.kt` der Basis; das Stück kommt als Kotlin-Klasse nach `commons-rosenweg` (`cloud`, `GeraetSitzung.kt`), damit es nicht jede App selbst baut.
+- Broadcasts `ch.rosenweg4303.ANGEMELDET`/`ABGEMELDET` (Berechtigung `ANLAGE`) empfängt der Browser selbst (`Sitzung.kt`, rund 60 Zeilen). Kein Umweg über `commons-rosenweg`: so braucht das öffentliche Repo kein Token für GitHub Packages und holt keine Kamera- oder Anmeldeschirm-Teile mit (Welle 2 entfällt).
 - Manifest: `uses-permission ch.rosenweg4303.permission.ANLAGE`, `<queries><provider android:authorities="ch.rosenweg4303.telefon.anlage"/></queries>`.
-- Code für Bookmarks (REST-Client, Hash, dreiseitiger Abgleich) als eigenes, reines Kotlin-Modul `lesezeichen-kern` im Browser-Repo mit JVM-Tests; die Erweiterung bekommt dieselbe Logik in TypeScript, beide gegen dieselben Testfälle (JSON-Fixtures).
-- Lokal: Room-DB, ausschließlich Kopie.
+- Code für Bookmarks (REST-Client, Hash, Abgleich mit Änderungsliste) als reines Kotlin-Modul `kern` im Browser-Repo mit JVM-Tests gegen eine Bookmarks-Attrappe; die Erweiterung bekommt den REST-Teil in TypeScript.
+- Lokal: eine JSON-Datei (Stand, Prüfsumme, offene Änderungen), ausschließlich Kopie, beim Abmelden gelöscht.
 
 ### 3.4 Verhalten beim Abmelden
 
@@ -114,7 +114,8 @@ Gerät behandelt den Browser wie den Messenger: Katalog-Eintrag `immer: true`, `
    - schließt alle Tabs, beendet die `GeckoSession`s,
    - `GeckoRuntime.storageController.clearData(ClearFlags.ALL)`: Cookies, Verlauf, Cache, Website-Speicher, Website-Rechte, Anmeldungen,
    - lädt offene Änderungen hoch (höchstens 5 s; Gerät gibt das App-Passwort im Nachlauf noch heraus), löscht dann die lokale Lesezeichen-Kopie,
-   - löscht eigene Downloads-Liste (die Dateien selbst leert Gerät mit dem gemeinsamen Speicher).
+   - löscht die Dateien, die er in dieser Sitzung nach `Download/` gespeichert hat (MediaStore-Einträge der App), und seinen Cache,
+   - vergisst die Einstellungen (sie liegen auf der Anlage).
 2. Gerät fragt bis 10 s `call("gewischt")` → `{ok:true, zeit}`. Ohne Antwort löscht Gerät wie heute komplett (`clearApplicationUserData`); der Browser startet dann frisch, ohne Ersteinrichtung (es gibt keine).
 3. Was bleibt: die App selbst, GeckoView-Profil-Grundeinstellungen (Schrift, Erscheinungsbild des Telefons), nichts Personenbezogenes.
 
@@ -148,8 +149,8 @@ GeckoView läuft dort nicht. Die Anlage liest `minSdkVersion` beim Release aus d
 ### 3.8 Updates von GeckoView
 
 - Mozilla veröffentlicht alle 4 Wochen eine Hauptversion und dazwischen Sicherheits-Punktversionen. Ein Browser mit alter Engine ist das größte Risiko des ganzen Vorhabens.
-- **Automatisch:** geplanter Workflow (täglich) liest `maven-metadata.xml` von `maven.mozilla.org`, öffnet bei neuer `release`-Version einen PR (Versionsnummer in `gradle/libs.versions.toml`), baut und testet (Instrumententest mit Emulator: Seite laden, Lesezeichen, Abmelden). Dependabot kann Mozilla-Maven, löst aber das Datumsschema schlecht auf; darum eigenes Skript.
-- **Mergen:** Punktversion derselben Hauptversion und grüne Tests → automatisch mergen, Release, Gerät verteilt innerhalb 15 min. Neue Hauptversion → automatisch PR, Merge von Hand (API-Änderungen, `@DeprecationSchedule`-Warnungen sind Fehler im Bau).
+- **Automatisch:** Dependabot prüft täglich (Registry `maven.mozilla.org`, Gruppe `geckoview`) und öffnet einen PR; die CI baut und testet. Das Versionsschema `162.0.<Build-Zeit>` vergleicht Dependabot richtig (Punktversion = Patch). Instrumententests im Emulator (Seite laden, Lesezeichen, Abmelden) kommen später dazu.
+- **Mergen:** Punktversion derselben Hauptversion und grüne Tests → automatisch mergen (`geckoview-automerge.yml`, braucht „Allow auto-merge“ und Branch-Schutz), Release, Gerät verteilt innerhalb 15 min. Neue Hauptversion → automatisch PR, Merge von Hand (API-Änderungen, `@DeprecationSchedule`-Warnungen sind Fehler im Bau).
 - Kein ESR-Kanal für GeckoView verfügbar (`geckoview-esr` gibt es nicht); wir folgen Release.
 
 ---
@@ -200,9 +201,9 @@ Entschieden (Stefan 20.12.2026): **eigene Erweiterung** (nicht floccus), gleicht
 | Welle | Inhalt | Repos | Prüfung |
 |---|---|---|---|
 | **1. Server** ✔ 20.12. | Bookmarks 16.2.8 auf Nextcloud 33.0.5 installiert, Scraping aus (`nextcloud/bookmarks.md`); Register-Eintrag `katalog` (nicht öffentlich); Datenschutz-Text; PBX: Teil-APKs je Typ, `min_sdk`, `rechte_fragen`, `telefon_ausblenden_wenn`, adb-Updater (`test_teil_apk.py`). App-Passwort der Erweiterung: vorhandener Endpunkt reicht. **Offen nach Deploy:** /smartphones-Eintrag | website | 161 PBX-Tests, `appregister.test.js` |
-| **2. commons** | `GeraetSitzung.kt` (Broadcasts, Personenwechsel) in `cloud` | commons-rosenweg | Unit-Tests, Release cloud 0.19.0 |
-| **3. Browser** | Repo anlegen (GPL-3.0, Logo, CI nur Android), `lesezeichen-kern` mit Tests, Grundbrowser, Abmelden/`gewischt`, ABI-Splits, GeckoView-Update-Workflow | rosenweg-browser | JVM-Tests, Instrumententests im Emulator, lokal auf claude-th1 |
-| **4. Gerät** | Standardbrowser-Rangfolge, `nachInstallation`, `LOESCHT_SELBST`, Header `X-Rosenweg-Abi`, `rechte_fragen`, README | android-sip-rosenweg | Unit-Tests, dann **ein Test-Telefon** (Stefan) |
+| ~~2. commons~~ | entfällt: der Browser liest Broadcasts und Provider selbst (3.3) | – | – |
+| **3. Browser** (lokal fertig 20.12.) | Repo (GPL-3.0, Logo `browser` aus dem Baukasten, CI), Modul `kern` mit 18 JVM-Tests, Grundbrowser (Tabs, Startseite mit Kacheln, Dialoge, Rechte, Downloads, Seite durchsuchen, Desktop-Ansicht), Abmelden/`gewischt`, ABI-Splits, GeckoView täglich per Dependabot | rosenweg-browser | JVM-Tests, Lint, detekt lokal. Kein Emulator auf claude-th1 (kein KVM): erste Prüfung auf dem Test-Telefon |
+| **4. Gerät** (lokal vorbereitet, 1.4-rosenweg.103) | Standardbrowser-Rangfolge (`Sperre.BROWSER_RANG`), `nachInstallation`, `LOESCHT_SELBST`, Header `X-Rosenweg-Abi`, `rechte_fragen`, README | android-sip-rosenweg | Unit-Tests (`BrowserRangTest`), dann **ein Test-Telefon** (Stefan) |
 | **5. Ausrollen** | Browser im Katalog freigeben, Chrome in `ausblenden` (bedingt), Beobachtung 1 Woche | PBX-Config | Stefan auf 2–3 Telefonen |
 | **6. Erweiterung** | `erweiterung/` (Firefox + Chromium), Abgleich gegen dieselben Fixtures, Store-Einträge AMO/Chrome/Edge, Authentik-Weiterleitungen, `os-stationen` und GPO, Anleitung auf /apps | rosenweg-browser, website, os-stationen | Station im Test, Firefox und Chromium lokal (Playwright) |
 
