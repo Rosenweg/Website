@@ -41,6 +41,7 @@
           <button data-tab="maint" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🔔 Wartungen <span id="maint-active-badge" class="hidden text-xs bg-red-100 text-red-800 px-1.5 py-0.5 rounded">0</span></button>
           <button data-tab="pvemsg" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🖥 Host-Meldungen <span id="pvemsg-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
           <button data-tab="appstand" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">📱 App-Versionen <span id="appstand-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
+          <button data-tab="problem" id="problem-tab" class="tab-btn hidden py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🆘 Problemmeldungen <span id="problem-badge" class="hidden text-xs bg-red-100 text-red-800 px-1.5 py-0.5 rounded">0</span></button>
         </nav>
       </div>
 
@@ -205,6 +206,22 @@
         </div>
         <div id="appstand-list" class="space-y-2"></div>
       </div>
+
+      <!-- «Problem melden» aus den Rosenweg-Apps (POST /api/apps/problem, api/routes/app-problem.js,
+           Plan docs/plans/problem-melden.md). Nur Technik; Berichte werden nach 90 Tagen gelöscht. -->
+      <div id="tab-problem" class="tab-view hidden">
+        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
+          <p class="text-sm text-gray-600">Berichte aus «Problem melden» der Apps (auch ohne Anmeldung). Nur für Technik, nach 90 Tagen gelöscht. <span id="problem-info" class="text-gray-400"></span></p>
+          <div class="flex gap-2 items-center">
+            <select id="problem-paket" onchange="loadProblem()" class="text-sm border rounded px-2 py-1"><option value="">alle Apps</option></select>
+            <select id="problem-status" onchange="loadProblem()" class="text-sm border rounded px-2 py-1">
+              <option value="offen">offen</option><option value="erledigt">erledigt</option><option value="alle">alle</option>
+            </select>
+            <button onclick="loadProblem()" class="text-sm bg-gray-100 px-3 py-1.5 rounded">↻ Aktualisieren</button>
+          </div>
+        </div>
+        <div id="problem-list" class="space-y-2"></div>
+      </div>
     </div>
   </main>
 
@@ -243,6 +260,11 @@
     loadSubs(); loadVlans(); loadPortfreigaben(); loadV6Client(); loadIps(); loadRp(); loadVpns(); loadRelays(); loadMailboxRequests(); loadRouters(); loadMaint(); checkMailcow();
     loadPveMessages(); setInterval(loadPveMessages, 60000);
     loadAppStand();
+    // Problemmeldungen sieht nur Technik (die API prüft es auch)
+    if ((user.groups || []).some(g => String(g).toLowerCase() === 'technik')) {
+      document.getElementById('problem-tab').classList.remove('hidden');
+      loadProblem(); setInterval(loadProblem, 120000);
+    }
     setInterval(loadMaint, 60000); // Wartungen aktualisieren (auto-detected updates)
     { const h = location.hash.slice(1); if (h && /^[a-z]+$/.test(h) && document.getElementById('tab-' + h)) switchTab(h); }
     NocCockpit.starten(document.getElementById('noc-cockpit'), { modus: 'eingebettet', intervallMs: 30000 });
@@ -315,6 +337,77 @@
         </table></div>
       </details>`;
     }).join('');
+  }
+
+  // === Problemmeldungen der Apps (/api/isp/noc/problemmeldungen) ===
+  let problemPaketeGeladen = '';
+  async function loadProblem() {
+    const wrap = document.getElementById('problem-list');
+    const paket = document.getElementById('problem-paket').value;
+    const status = document.getElementById('problem-status').value;
+    try {
+      const q = new URLSearchParams({ status }); if (paket) q.set('paket', paket);
+      const r = await AuthentikAuth.apiFetch('/api/isp/noc/problemmeldungen?' + q);
+      if (!r.ok) { wrap.innerHTML = `<p class="text-red-600 text-sm">Fehler ${r.status}</p>`; return; }
+      const d = await r.json();
+      const offen = (d.pakete || []).reduce((n, p) => n + p.offen, 0);
+      const badge = document.getElementById('problem-badge');
+      if (offen > 0) { badge.textContent = offen; badge.classList.remove('hidden'); } else badge.classList.add('hidden');
+      document.getElementById('problem-info').textContent = `· ${offen} offen`;
+      const sel = document.getElementById('problem-paket');
+      const sig = JSON.stringify((d.pakete || []).map(p => [p.paket, p.offen]));
+      if (sig !== problemPaketeGeladen) {
+        problemPaketeGeladen = sig;
+        sel.innerHTML = '<option value="">alle Apps</option>' + (d.pakete || []).map(p =>
+          `<option value="${esc(p.paket)}">${esc(p.paket)} (${p.offen} offen / ${p.anzahl})</option>`).join('');
+        sel.value = paket;
+      }
+      renderProblem(d.meldungen || []);
+    } catch (e) {
+      wrap.innerHTML = '<p class="text-red-600 text-sm">Problemmeldungen nicht lesbar.</p>';
+    }
+  }
+  function renderProblem(liste) {
+    const wrap = document.getElementById('problem-list');
+    if (!liste.length) { wrap.innerHTML = '<p class="text-gray-400 italic text-sm p-4 text-center">Keine Meldungen.</p>'; return; }
+    wrap.innerHTML = liste.map(m => `
+      <details class="border rounded p-3 ${m.erledigt_at ? 'bg-white' : 'bg-amber-50 border-amber-200'}" ontoggle="if (this.open) problemBericht(${Number(m.id)}, this)">
+        <summary class="cursor-pointer flex items-center gap-2 flex-wrap">
+          <span class="text-xs font-mono bg-slate-100 px-2 py-0.5 rounded">#${Number(m.id)}</span>
+          <span class="font-medium text-sm">${esc(m.paket)}</span>
+          <span class="text-xs text-gray-500">${esc(m.version || '?')} · ${esc(m.plattform || '')} · ${esc(m.geraet || '')}</span>
+          <span class="text-xs ${m.person_email ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-600'} px-2 py-0.5 rounded">${m.person_email ? esc(m.person_name || m.person_email) : 'ohne Anmeldung'}</span>
+          <span class="text-xs text-gray-400 ml-auto">${fmtDt(m.created_at)}</span>
+          ${m.erledigt_at ? `<span class="text-xs text-emerald-700">erledigt ${fmtDt(m.erledigt_at)}</span>` : ''}
+        </summary>
+        ${m.beschreibung ? `<p class="text-sm mt-2 whitespace-pre-wrap">${esc(m.beschreibung)}</p>` : ''}
+        <div class="problem-bericht mt-2 text-xs text-gray-500">lade…</div>
+        <div class="mt-2 flex gap-3 text-xs">
+          <button onclick="problemErledigt(${Number(m.id)}, ${m.erledigt_at ? 'false' : 'true'})" class="text-blue-600 hover:underline">${m.erledigt_at ? 'wieder offen' : 'erledigt'}</button>
+        </div>
+      </details>`).join('');
+  }
+  async function problemBericht(id, el) {
+    const ziel = el.querySelector('.problem-bericht');
+    if (ziel.dataset.geladen) return;
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/noc/problemmeldungen/' + id);
+      if (!r.ok) { ziel.textContent = 'Fehler ' + r.status; return; }
+      const m = (await r.json()).meldung;
+      ziel.dataset.geladen = '1';
+      ziel.innerHTML = `
+        <p>IP ${esc(m.ip || '—')}${m.person_email ? ' · ' + esc(m.person_email) : ''}${m.erledigt_von ? ' · erledigt von ' + esc(m.erledigt_von) : ''}</p>
+        <pre class="bg-gray-50 border rounded p-2 mt-1 overflow-auto whitespace-pre-wrap">${esc(JSON.stringify(m.kopf_json || {}, null, 2))}</pre>
+        ${m.beschreibung ? `<p class="mt-1 text-gray-700">Beschreibung:</p><pre class="bg-gray-50 border rounded p-2 overflow-auto whitespace-pre-wrap">${esc(m.beschreibung)}</pre>` : ''}
+        <p class="mt-1 text-gray-700">Log${m.log_text ? ` (${m.log_text.length} Zeichen)` : ': keines'}</p>
+        ${m.log_text ? `<pre class="bg-slate-900 text-slate-100 rounded p-2 overflow-auto max-h-96 whitespace-pre-wrap">${esc(m.log_text)}</pre>` : ''}`;
+    } catch (e) { ziel.textContent = 'Bericht nicht lesbar.'; }
+  }
+  async function problemErledigt(id, erledigt) {
+    const r = await AuthentikAuth.apiFetch('/api/isp/noc/problemmeldungen/' + id + '/erledigt', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ erledigt }) });
+    if (!r.ok) { alert('Speichern fehlgeschlagen (' + r.status + ')'); return; }
+    await loadProblem();
   }
 
   // === PVE-Host-Meldungen ===

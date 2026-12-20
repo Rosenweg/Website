@@ -86,6 +86,8 @@ app.use('/api/briefe/upload', ausweisVorBody('application/json', (req, res, next
 app.use('/api/github/actions-webhook', express.raw({ type: '*/*', limit: '2mb' }));
 // Datei-Zugriffe der Sammler (CT 104/106/206): eigenes Token und eigene Grenze, Body erst nach dem Token
 app.use('/api/intern/zugriffe', require('./routes/zugriffe'));
+// Problemmeldungen der Apps (routes/app-problem.js): höchstens 512 KB, auch ohne Anmeldung
+app.use('/api/apps/problem', express.json({ limit: require('./lib/problemmeldung').MAX_BODY }));
 app.use(express.json({ limit: '10mb' }));
 // Bestätigungslinks aus der Karten-Mail (api/lib/kartenadmin.js) sind Formular-POSTs
 // auf derselben Seite, geschützt durch das einmalige Token im Pfad. Wegen
@@ -26644,6 +26646,16 @@ app.delete('/api/stations/:id/tunnel', stationsRouter.stationAuth, async (req, r
 // nicht wg-control), angemeldet mit dem Rosenweg-Konto (Authentik
 // rosenweg-apps). Begruendung und Grenzen in routes/app-tunnel.js.
 require('./routes/app-tunnel').appTunnelRoutes(app, { pool, rateLimitGuard });
+
+// «Problem melden» aus den Apps (Plan docs/plans/problem-melden.md): POST /api/apps/problem
+// mit oder ohne Anmeldung, NOC-Liste nur für Technik, Löschung nach 90 Tagen.
+require('./routes/app-problem').appProblemRoutes(app, {
+  pool, rateLimitGuard, authMiddleware, isTechnik, taeglichUm,
+  absenderIp: require('./middleware/auth').absenderIp,
+  validateAppToken: require('./lib/auth').validateAppToken,
+  istAppToken: require('./lib/auth').istAppToken,
+  karteZugangPruefen: require('./routes/app-karte').karteZugangPruefen,
+});
 
 // Persoenliche App-Daten (z.B. Wecker der Rosenweg Uhr) auf allen Geraeten einer Person gleich:
 // GET/PUT /api/me/app-daten/:app -> routes/app-daten.js (Modell und Konfliktregel: lib/app-daten.js)

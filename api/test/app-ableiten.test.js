@@ -351,7 +351,7 @@ test('Befund 1: karteZugangPruefen ist die eine Stelle fuer app_pfade; ohne Anfr
 test('Befund 1: authMiddleware und app-tunnel reichen die Anfrage durch, keine Stelle prueft rw_app_ ohne sie', () => {
   const fs = require('node:fs'), path = require('node:path');
   const lies = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
-  for (const f of ['middleware/auth.js', 'routes/app-tunnel.js']) {
+  for (const f of ['middleware/auth.js', 'routes/app-tunnel.js', 'routes/app-problem.js']) {
     const src = lies(f);
     const aufrufe = src.match(/karteZugangPruefen\(/g) || [];
     const mit = src.match(/karteZugangPruefen\(pool, token, absenderIp\(req\),\s*\{ methode/g) || [];
@@ -366,7 +366,7 @@ test('Befund 1: authMiddleware und app-tunnel reichen die Anfrage durch, keine S
     if (n.isDirectory()) gehe(p); else if (n.name.endsWith('.js') && /karteZugangPruefen\(/.test(fs.readFileSync(p, 'utf8'))) alle.push(n.name);
   } };
   gehe(path.join(__dirname, '..'));
-  assert.deepEqual(alle.sort(), ['app-karte.js', 'app-tunnel.js', 'auth.js'], 'neue Nutzer bitte hier aufnehmen und app_pfade pruefen');
+  assert.deepEqual(alle.sort(), ['app-karte.js', 'app-problem.js', 'app-tunnel.js', 'auth.js'], 'neue Nutzer bitte hier aufnehmen und app_pfade pruefen');
 });
 
 test('Befund 2: Kind-Token ist nie Admin (Rolle, Gruppen), /auth/me nennt Art und Paket', async () => {
