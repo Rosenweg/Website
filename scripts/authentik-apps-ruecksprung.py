@@ -38,6 +38,12 @@ APP = "rosenweg-apps"
 # Haupt-API intern (wie MAIN_API_BASE der PBX); liefert apps-register.json
 REGISTER_URL = "http://100.64.2.52:3000/api/apps/register"
 LOCALHOST = r"^http://localhost:[0-9]+/anmeldung$"
+# Browser-Erweiterung "Rosenweg Lesezeichen" (rosenweg-browser erweiterung/, identity.launchWebAuthFlow):
+# Firefox = SHA-1 der festen Gecko-Id lesezeichen@rosenweg4303.ch. Chrome/Edge (<id>.chromiumapp.org)
+# kommen dazu, sobald die Store-Eintraege ihre Kennungen haben.
+ERWEITERUNGEN = [
+    ("strict", "https://82c2c245558048646ebe1932b613821578dc6b61.extensions.allizom.org/"),
+]
 PAKET = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9_]+){1,6}")
 
 # Laeuft in Authentik (ak shell). Bekommt PARAM als JSON, schreibt nur bei
@@ -124,6 +130,8 @@ def main():
     a.add_argument("--register", default=REGISTER_URL, help="Adresse von GET /api/apps/register")
     a.add_argument("--nur", default="", help="nur diese Paketnamen (Komma), z. B. ch.rosenweg4303.profil")
     a.add_argument("--ohne-localhost", action="store_true", help="den Desktop-Eintrag (localhost, regex) nicht pruefen")
+    a.add_argument("--nur-erweiterungen", action="store_true",
+                   help="nur die Ruecksprung-Adressen der Browser-Erweiterung (ERWEITERUNGEN)")
     o = a.parse_args()
 
     with urllib.request.urlopen(o.register, timeout=10) as r:
@@ -135,9 +143,11 @@ def main():
         if unbekannt:
             raise SystemExit(f"Nicht im Register: {unbekannt}")
         pakete = nur
-    soll = [("strict", f"{p}:/anmeldung") for p in pakete]
-    if not o.ohne_localhost:
+    soll = [] if o.nur_erweiterungen else [("strict", f"{p}:/anmeldung") for p in pakete]
+    if not o.ohne_localhost and not o.nur_erweiterungen:
         soll.append(("regex", LOCALHOST))
+    if not o.nur:
+        soll += ERWEITERUNGEN
 
     param = json.dumps({"app": APP, "soll": soll, "ausfuehren": o.ausfuehren})
     code = f"PARAM = {param!r}\n" + INNEN
