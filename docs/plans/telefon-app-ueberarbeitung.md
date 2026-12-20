@@ -34,7 +34,7 @@ Befunde:
 | Geteilt | Android-Adressbuch (`ContactsHelper`, READ_CONTACTS); Rosenweg Gerät schreibt das Verzeichnis aus `GET /api/telefon/kontakte` als Konto «Rosenweg» hinein | ja, als normale Kontakte gemischt |
 | Privat | nur der Provider von Rosenweg Kontakte (`ch.rosenweg4303.commons.contactsprovider`, Signatur-Berechtigung); fehlt die App, nur ein Hinweis | **nein** – `/api/telefon/kontakte` ist nur für Geräte (`_geraet()`) |
 
-- Das Telefon benutzt aus `cloud` nur Anmeldung und Anmeldeschirm, **nicht** `SpeicherKontakteAbgleich` (cloud 0.16.0, commons#39). Privat setzt es damit Rosenweg Kontakte voraus – gegen Grundregel 5 «Keine App setzt eine andere voraus» (`pbx/GETEILTE-TELEFONE.md`).
+- Das Telefon benutzt aus `cloud` nur Anmeldung und Anmeldeschirm, **nicht** `SpeicherKontakteAbgleich` (cloud 0.16.0, commons#39). Privat setzt es damit Rosenweg Kontakte voraus. Das bleibt so (Entscheid Stefan 20.12.2026, bewusste Ausnahme von Grundregel 5 «Keine App setzt eine andere voraus»).
 - Namen bei Anrufen kommen nur aus Kontakten; die Anlage kennt Namen zusätzlich (`/api/pbx/cnam`).
 
 ### 1.3 Favoriten und Kurzwahl
@@ -115,8 +115,10 @@ Kontakte                                [Suchen]
 - Geteilt: bleibt im Android-Adressbuch (Rosenweg Gerät), die App zeigt die Kontakte des Kontos «Rosenweg» nur als eigenen Abschnitt.
 
 **Eigene Kontakte aus der Nextcloud (privat)**
-- Empfehlung: Das Telefon gleicht selbst mit `SpeicherKontakteAbgleich` (cloud ≥ 0.16) ab – nur lesen, in die eigene DB, nie ins Android-Adressbuch. Rosenweg Kontakte ist dann nicht mehr Pflicht (Grundregel 5). Bearbeiten: Knopf «In Rosenweg Kontakte öffnen», falls installiert; sonst einfacher Bearbeiten-Dialog später (Frage F3).
-- Nextcloud-Zugang: privat über die vorhandene Anmeldung (`/api/telefon/privat/nextcloud`, bzw. Begleit-App).
+- Entscheid Stefan 20.12.2026: Die eigenen Kontakte kommen **aus der App Rosenweg Kontakte** (Provider mit Rosenweg-Signatur, wie heute). Das Telefon gleicht nicht selbst ab.
+- Fehlt Rosenweg Kontakte, **fordert das Telefon zur Installation auf**: Karte oben im Kontakte-Tab «Für deine Kontakte brauchst du Rosenweg Kontakte» mit Knopf «Installieren» (über den Rosenweg Updater bzw. die Apps-Seite; Play-Fassung: Play-Eintrag). Dasselbe bei «Neuer Kontakt» und beim Stern auf einem Nextcloud-Kontakt. Nach der Installation lädt der Tab von selbst neu.
+- Der Abschnitt «Rosenweg» (Verzeichnis aus der Anlage) geht auch ohne Rosenweg Kontakte.
+- Bearbeiten: immer in Rosenweg Kontakte («In Rosenweg Kontakte öffnen»).
 - Geteilt: unverändert (Rosenweg Kontakte schreibt ins Adressbuch, beim Abmelden weg).
 
 ---
@@ -133,7 +135,7 @@ Abgewogen wurden Haupt-API/Anlage (eigene Tabelle, Push) und Nextcloud. Entschie
 - **Rosenweg-Nummern** als Favorit, **Reihenfolge** und **Kurzwahl**: in `Persönlich/.rosenweg/ch.rosenweg4303.phone.json` über `cloud/Einstellungen.kt` (Schlüssel `rosenweg_favoriten`, `rosenweg_kurzwahl`; Liste mit `art` = rosenweg|kontakt, `nummer`, `kontakt_uid`).
 - Abgleich beim Start, nach dem Anmelden und beim Zurückkehren in die App; Änderungen nach 3 s hochladen. Es gilt die zuletzt geänderte Fassung der Datei – für Favoriten reicht das (selten auf zwei Telefonen gleichzeitig).
 - **Geteilte Telefone**: Nextcloud-Zugang der angemeldeten Person über Rosenweg Gerät (`nextcloud_konto`, App-Passwort aus `nc-token`, nur im Speicher). Die heutige Synchronisierung der Kurzwahl über die Anlage (`AnlageEinstellungen`) fällt für diese Schlüssel weg, damit es nur einen Ort gibt.
-- **Private Handys**: eigener Nextcloud-Zugang der App (`/api/telefon/privat/nextcloud` bzw. Begleit-App), derselbe wie für den Kontakte-Abgleich (Abschnitt 3).
+- **Private Handys**: Der Stern eines Nextcloud-Kontakts wird über den Provider von Rosenweg Kontakte gesetzt (der Provider braucht dafür einen Schreibaufruf `favorit_setzen`, nur für Rosenweg-signierte Apps). Für die JSON-Datei (Rosenweg-Nummern, Reihenfolge, Kurzwahl) braucht das Telefon einen eigenen Nextcloud-Zugang (`/api/telefon/privat/nextcloud` bzw. Begleit-App).
 - Ohne Nextcloud-Zugang: Favoriten nur lokal, Hinweis im Favoriten-Tab.
 
 ### 4.2 Verhalten
@@ -208,8 +210,8 @@ Nächster Schritt (ohne Bau, mit Rolf, je mit Uhrzeit): (1) Anmeldung in Chrome 
 | 0 | Anmeldefehler: H1, H2, H4 aus Protokollen und Köpfen; Nachstellen über Mobilfunk; danach Messpunkt Asien (H3). Ergebnis und Abhilfe ins JOURNAL | `website` (nur Doku/Edge-Konfig) | S–M |
 | 1 | Problem melden: Server (PR #435 Welle 1) und Kotlin-Teil in `cloud`; Telefon 1.13.4 nur damit | `website`, `commons-rosenweg`, `phone-rosenweg` | M |
 | 2 | Menüs und Einstellungen (Abschnitt 2), Fehler private Sperrliste, phone#27 neu aufsetzen | `phone-rosenweg` | M |
-| 3 | Kontakte: `/api/telefon/kontakte` mit Personen-Token, Rosenweg-Abschnitt, eigener Nextcloud-Abgleich | `website` (pbx-api), `phone-rosenweg` | M–L |
-| 4 | Favoriten und Kurzwahl in der Nextcloud: vCard-Stern setzen, JSON über `cloud/Einstellungen.kt`, Nextcloud-Zugang auf geteilten Telefonen über Rosenweg Gerät | `phone-rosenweg` (ggf. kleine Ergänzung in `commons-rosenweg`) | M |
+| 3 | Kontakte: `/api/telefon/kontakte` mit Personen-Token, Rosenweg-Abschnitt, Aufforderung zu Rosenweg Kontakte | `website` (pbx-api), `phone-rosenweg` | M |
+| 4 | Favoriten und Kurzwahl in der Nextcloud: vCard-Stern setzen, JSON über `cloud/Einstellungen.kt`, Nextcloud-Zugang auf geteilten Telefonen über Rosenweg Gerät | `phone-rosenweg`, `contacts-rosenweg` (Provider: `favorit_setzen`), ggf. `commons-rosenweg` | M |
 
 Wellen 1–4 kommen in der App zusammen als **eine** Version 1.14.0 (jede App nur einmal anfassen); der Server-Teil von Welle 1 darf vorher live gehen. Lokal bauen und testen, Commits sammeln, ein schwerer Bau gleichzeitig.
 
@@ -219,5 +221,5 @@ Wellen 1–4 kommen in der App zusammen als **eine** Version 1.14.0 (jede App nu
 
 1. Favoriten und Kurzwahl liegen in der **Nextcloud** (vCard-Stern + JSON der App), nicht in der Haupt-API.
 2. Einstellungen: Rosenweg-Abschnitt oben, Seltenes unter **«Weitere Einstellungen» eingeklappt**, nichts fällt weg.
-3. Private Handys: Das Telefon **gleicht die Nextcloud-Kontakte selbst ab** (`SpeicherKontakteAbgleich`), Rosenweg Kontakte ist nicht mehr Pflicht.
+3. Private Handys: Die eigenen Kontakte kommen aus **Rosenweg Kontakte**; fehlt die App, fordert das Telefon zur Installation auf (zuerst «selbst abgleichen» gewählt, am selben Tag geändert).
 4. Anmeldefehler: **Welle 0 sofort**, nur lesen (Protokolle, Köpfe). Kein Messpunkt in Asien vorerst; Problem melden nicht als eigene Vorab-Version, sondern mit 1.14.0.
