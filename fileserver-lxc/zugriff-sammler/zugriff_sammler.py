@@ -8,7 +8,7 @@ API: api/routes/zugriffe.js (POST /api/intern/zugriffe, Welle 1).
 Nur Python-Standardbibliothek (Debian 12/13 im LXC, kein pip).
 
 Zwei Modi (Konfig `modus`):
-  samba      folgt `journalctl -f -o json SYSLOG_FACILITY=21` (LOCAL5),
+  samba      folgt `journalctl -f -o json SYSLOG_FACILITY=21 _UID=0` (LOCAL5, nur smbd als root),
              Stelle per Journal-Cursor gemerkt.
   nextcloud  folgt /var/log/nextcloud/audit.log (JSON-Zeilen), Stelle per
              Inode + Versatz gemerkt, übersteht logrotate (copytruncate und create).
@@ -307,6 +307,13 @@ class SambaLeser:
             self.zaehler["journal_unlesbar"] += 1
             return None, None
         cursor = j.get("__CURSOR")
+        # Nur Zeilen, die smbd selbst als root geschrieben hat. Die Felder mit
+        # Unterstrich setzt journald, ein Programm kann sie nicht fälschen.
+        # Sonst könnte jeder lokale Benutzer mit `logger -p local5.notice`
+        # falsche Einträge einschleusen.
+        if not echtes_smbd(j):
+            self.zaehler["journal_fremd"] += 1
+            return None, cursor
         msg = j.get("MESSAGE")
         if isinstance(msg, list):  # journalctl gibt nicht-UTF-8 als Bytefeld aus
             try:
@@ -838,11 +845,19 @@ class DateiFolger:
             self.f = None
 
 
+def echtes_smbd(j):
+    """True, wenn der Journal-Eintrag von smbd mit UID 0 stammt (_UID, _EXE von journald)."""
+    if str(j.get("_UID")) != "0":
+        return False
+    exe = j.get("_EXE")
+    return isinstance(exe, str) and os.path.basename(exe) == "smbd"
+
+
 class JournalQuelle:
     """`journalctl -f -o json` mit Cursor; nicht blockierend gelesen."""
 
     def __init__(self, facility, cursor=None):
-        args = ["journalctl", "-f", "-o", "json", "--no-pager", f"SYSLOG_FACILITY={facility}"]
+        args = ["journalctl", "-f", "-o", "json", "--no-pager", f"SYSLOG_FACILITY={facility}", "_UID=0"]
         args += ["--after-cursor", cursor] if cursor else ["-n", "0"]
         self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         os.set_blocking(self.proc.stdout.fileno(), False)

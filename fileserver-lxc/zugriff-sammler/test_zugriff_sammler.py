@@ -28,6 +28,9 @@ def fa(user, op, rest, share="dokumente", pfad=DOK, ip="2a02:16a:1400:9::1234", 
     return f"{user}|{ip}|{share}|{pfad}|{op}|{ergebnis}|{rest}\n"
 
 
+
+SMBD = {"_UID": "0", "_EXE": "/usr/sbin/smbd", "_COMM": "smbd"}
+
 class Uhr:
     def __init__(self, t=1000.0):
         self.t = t
@@ -116,15 +119,26 @@ class SambaTest(unittest.TestCase):
 
     def test_journal_zeile(self):
         roh = json.dumps({"__CURSOR": "s=abc;i=1", "__REALTIME_TIMESTAMP": str(int(TS * 1e6)),
-                          "SYSLOG_FACILITY": "21", "SYSLOG_IDENTIFIER": "smbd_audit",
+                          "SYSLOG_FACILITY": "21", "SYSLOG_IDENTIFIER": "smbd_audit", **SMBD,
                           "MESSAGE": fa("anna", "openat", f"w|{DOK}/a.txt")})
         e, cursor = self.l.journal_zeile(roh)
         self.assertEqual(cursor, "s=abc;i=1")
         self.assertEqual(e["pfad"], "a.txt")
 
+    def test_journal_fremde_quelle_verworfen(self):
+        msg = fa("anna", "unlinkat", f"{DOK}/Vertrag.pdf")
+        for fremd in ({"_UID": "1000", "_EXE": "/usr/bin/logger"},
+                      {"_UID": "0", "_EXE": "/usr/bin/logger"},
+                      {"_UID": "1000", "_EXE": "/usr/sbin/smbd"},
+                      {}):
+            e, cursor = self.l.journal_zeile(json.dumps({"__CURSOR": "x", **fremd, "MESSAGE": msg}))
+            self.assertIsNone(e, fremd)
+            self.assertEqual(cursor, "x")
+        self.assertEqual(self.l.zaehler["journal_fremd"], 4)
+
     def test_journal_zeile_bytefeld(self):
         msg = fa("anna", "mkdirat", f"{DOK}/Ä\udcff".encode("utf-8", "surrogateescape").decode("latin-1"))
-        roh = json.dumps({"__CURSOR": "c", "MESSAGE": list(msg.encode("latin-1"))})
+        roh = json.dumps({"__CURSOR": "c", **SMBD, "MESSAGE": list(msg.encode("latin-1"))})
         e, _ = self.l.journal_zeile(roh)
         self.assertEqual(e["aktion"], "ordner_angelegt")
 
@@ -135,7 +149,7 @@ class JournalQuelleTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d)
         args = os.path.join(d, "args")
         fake = os.path.join(d, "journalctl")
-        zeile = json.dumps({"__CURSOR": "c2", "MESSAGE": fa("anna", "mkdirat", f"{DOK}/X")})
+        zeile = json.dumps({"__CURSOR": "c2", **SMBD, "MESSAGE": fa("anna", "mkdirat", f"{DOK}/X")})
         with open(fake, "w") as f:
             f.write(f"#!/bin/sh\necho \"$@\" > {args}\nprintf '%s\\n' '{zeile}'\nexec sleep 30\n")
         os.chmod(fake, 0o755)
@@ -152,7 +166,7 @@ class JournalQuelleTest(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(zs.SambaLeser().journal_zeile(zeilen[0])[1], "c2")
         with open(args) as f:
-            self.assertEqual(f.read().split(), ["-f", "-o", "json", "--no-pager", "SYSLOG_FACILITY=21", "--after-cursor", "c1"])
+            self.assertEqual(f.read().split(), ["-f", "-o", "json", "--no-pager", "SYSLOG_FACILITY=21", "_UID=0", "--after-cursor", "c1"])
 
 
 # ─── Zusammenfassen ────────────────────────────────────────────────────
