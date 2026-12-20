@@ -43,6 +43,8 @@ LOCALHOST = r"^http://localhost:[0-9]+/anmeldung$"
 # kommen dazu, sobald die Store-Eintraege ihre Kennungen haben.
 ERWEITERUNGEN = [
     ("strict", "https://82c2c245558048646ebe1932b613821578dc6b61.extensions.allizom.org/"),
+    # eigene CRX fuer Stationen/Domaene (feste Kennung, Schluessel ERWEITERUNG_CRX_SCHLUESSEL)
+    ("strict", "https://ceamikadobonmcbmnaooobmbabghnkkc.chromiumapp.org/"),
 ]
 PAKET = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9_]+){1,6}")
 
