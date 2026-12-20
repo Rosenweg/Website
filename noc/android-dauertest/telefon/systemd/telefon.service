@@ -12,7 +12,9 @@ ExecStart=/home/android/telefon/telefon.sh start
 ExecStop=/home/android/telefon/telefon.sh stopp
 TimeoutStartSec=12min
 TimeoutStopSec=2min
-Restart=on-failure
+# always: am 20.12.2026 endete der Emulator nach knapp 3 Wochen mit Status 0 (Speicher von CT 149
+# fast voll), on-failure startete ihn nicht neu - das Test-Telefon war weg, bis es jemand merkte.
+Restart=always
 RestartSec=30
 KillMode=control-group
 
