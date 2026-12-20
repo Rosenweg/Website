@@ -69,6 +69,9 @@ jobs:
       - name: Nextcloud-Token-Dienst (Konto-Loeschung, Widerruf nach Praefix; occ ist eine Attrappe)
         run: python3 -m unittest nextcloud/nc-token/test_nc_token.py -v
 
+      - name: Zugriff-Sammler (full_audit- und admin_audit-Zeilen, Versand an eine Attrappe der API)
+        run: python3 -m unittest fileserver-lxc/zugriff-sammler/test_zugriff_sammler.py -v
+
       - name: PBX-API (Kartenverwaltung ohne Geraet, Fernwartung ohne Zentrale)
         run: |
           python3 -m venv "$RUNNER_TEMP/pbx"

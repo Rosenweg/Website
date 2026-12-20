@@ -1,0 +1,15 @@
+# Ziel: /etc/logrotate.d/nextcloud-audit auf CT 104
+# 7 Tage lokal genügen, die API hält 90 Tage (Plan Abschnitt 5).
+# «create»: der zugriff-sammler erkennt die neue Datei am Inode und liest die
+# alte (audit.log.1) vorher zu Ende; deshalb delaycompress (audit.log.1 bleibt
+# einen Tag unkomprimiert, auch für einen Neustart des Sammlers kurz danach).
+/var/log/nextcloud/audit.log {
+	daily
+	rotate 7
+	missingok
+	notifempty
+	compress
+	delaycompress
+	create 0640 www-data nextcloud-audit
+	su www-data nextcloud-audit
+}

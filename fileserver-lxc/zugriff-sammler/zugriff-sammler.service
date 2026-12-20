@@ -1,0 +1,47 @@
+# zugriff-sammler: Datei-Zugriffe (Samba full_audit / Nextcloud admin_audit) an die Haupt-API
+# Ziel: /etc/systemd/system/zugriff-sammler.service auf CT 106, CT 206 (modus samba)
+#       und CT 104 (modus nextcloud). install.sh legt zusätzlich die Drop-in-Datei
+#       zugriff-sammler.service.d/gruppe.conf mit der Lesegruppe der Quelle an:
+#         samba     → SupplementaryGroups=systemd-journal
+#         nextcloud → SupplementaryGroups=nextcloud-audit
+# Plan: docs/plans/zugriffsprotokolle.md, Abschnitt 6
+[Unit]
+Description=zugriff-sammler: Datei-Zugriffe an die Haupt-API
+Documentation=https://github.com/Rosenweg/website/tree/main/fileserver-lxc/zugriff-sammler
+Wants=network-online.target
+After=network-online.target systemd-journald.service
+
+[Service]
+Type=simple
+User=zugriff-sammler
+Group=zugriff-sammler
+ExecStart=/usr/bin/python3 /opt/zugriff-sammler/zugriff_sammler.py -c /etc/zugriff-sammler/sammler.conf
+Restart=always
+RestartSec=10
+# Beim Beenden wird noch gesendet oder gepuffert (Zeitlimit je Anfrage 20 s)
+TimeoutStopSec=60
+
+# Zustand (Lesestelle, Puffer) in /var/lib/zugriff-sammler, nur für den Dienst
+StateDirectory=zugriff-sammler
+StateDirectoryMode=0700
+UMask=0077
+
+# Härtung
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/etc/zugriff-sammler
+ReadOnlyPaths=-/var/log/nextcloud
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+# IPv4 und IPv6 (nie nur eines), AF_UNIX für journalctl
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
