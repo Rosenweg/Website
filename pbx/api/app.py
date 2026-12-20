@@ -3679,9 +3679,39 @@ def _vcards_lesen(text):
     return karten
 
 
+def _kontakte_zugang():
+    """Wer das Rosenweg-Verzeichnis lesen darf (Plan telefon-app-ueberarbeitung.md, Abschnitt 3):
+    geteiltes Telefon (HTTP-Basic ext:secret, wie bisher), eigenes Handy mit seinem privaten
+    SIP-Zugang (HTTP-Basic <nummer>-p<id>:passwort, wie /api/telefon/anrufliste) oder eine Person
+    mit dem Bearer der App (Authentik rosenweg-apps oder Karten-/QR-Sitzung rw_app_, gleiche Pruefung
+    wie /api/telefon/privat/anmelden). Alle sehen dieselben Nummern (Bewohner nur 3HHWWP).
+    -> ("geraet" | "privat" | "person", None) oder (None, response)"""
+    nein = (jsonify({"error": "Nicht berechtigt"}), 401)
+    if _bearer():
+        return ("person", None) if _rosenweg_konto() else (None, nein)
+    a = request.authorization
+    if a and a.username and SIP_PRIVAT_RE.fullmatch(a.username):
+        return ("privat", None) if _privat_zugang() else (None, nein)
+    ext, deny = _geraet()
+    return ("geraet", None) if not deny else (None, deny)
+
+
+def _kontakte_etag_passt(version):
+    """If-None-Match gegen das ETag "<version>" (auch schwach W/"..." und Listen)."""
+    kopf = request.headers.get("If-None-Match") or ""
+    if not version or not kopf:
+        return False
+    werte = {w.strip().removeprefix("W/").strip('"') for w in kopf.split(",")}
+    return version in werte or "*" in werte
+
+
 @app.get("/api/telefon/kontakte")
 def telefon_kontakte():
-    ext, deny = _geraet()
+    """Rosenweg-Verzeichnis. Antwort {version, kontakte}, Kopf ETag "<version>".
+    Unveraendert: If-None-Match mit dem ETag -> 304 (alle Zugaenge). ?version=<version> -> 304 fuer
+    eigene Handys und Personen-Token; geteilte Telefone bekommen dabei wie bisher
+    200 {version, unveraendert: true} (Rosenweg Geraet erwartet das)."""
+    art, deny = _kontakte_zugang()
     if deny:
         return deny
     if not PROV_CARDDAV_URL:
@@ -3702,9 +3732,16 @@ def telefon_kontakte():
             _KONTAKTE_CACHE.update(zeit=jetzt, daten={
                 "version": hashlib.sha256(roh.encode()).hexdigest()[:16], "kontakte": karten})
     d = _mit_internen_nummern(_KONTAKTE_CACHE["daten"])
-    if request.args.get("version") == d["version"]:
-        return jsonify({"version": d["version"], "unveraendert": True})
-    return jsonify(d)
+    etag = f'"{d["version"]}"'
+    if _kontakte_etag_passt(d["version"]) or (art != "geraet" and request.args.get("version") == d["version"]):
+        res = app.response_class(status=304)
+    elif request.args.get("version") == d["version"]:
+        res = jsonify({"version": d["version"], "unveraendert": True})
+    else:
+        res = jsonify(d)
+    res.headers["ETag"] = etag
+    res.headers["Cache-Control"] = "private, no-cache"
+    return res
 
 
 def _name_teile(n):
