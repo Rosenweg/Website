@@ -1104,9 +1104,11 @@ async function karteZugangPruefen(pool, token, ip, anfrage = null) {
     if (!anfrage || !apppfade.erlaubt(z.app, anfrage.methode, anfrage.pfad)) {
       return anfrage ? { gesperrt: 'app-pfade' } : null;
     }
-    groups = groups.filter(g => !['technik', 'präsident', 'praesident'].includes(g.toLowerCase()));
+    // Admin-Gruppen nur fuer Pakete aus APP_ADMIN (lib/apppfade.js, Entscheid 20.12.2026)
+    if (!apppfade.adminErlaubt(z.app)) groups = groups.filter(g => !['technik', 'präsident', 'praesident'].includes(g.toLowerCase()));
   }
-  const role = !kind && ak.istTechnikOderPraesident(groups) ? 'admin' : 'bewohner';
+  const kindAdmin = kind && apppfade.adminErlaubt(z.app);
+  const role = (!kind || kindAdmin) && ak.istTechnikOderPraesident(groups) ? 'admin' : 'bewohner';
   pool.query('UPDATE app_karten_sitzungen SET last_used_at = NOW(), last_used_ip = $2 WHERE id = $1', [z.id, ip]).catch(() => {});
   return {
     user: {

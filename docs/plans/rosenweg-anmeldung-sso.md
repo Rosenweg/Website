@@ -297,6 +297,8 @@ Aufwand: S bis 1 Tag, M bis 1 Woche, L länger. Reihenfolge so, dass jede Welle 
 - App-Register-Feld `nur_privat` (`apps` und `katalog`): die Anlage nimmt die App beim Android-Release nicht in den Katalog der Telefone auf und liefert sie Rosenweg Gerät nicht aus. **Der Register-Eintrag `anmeldung` selbst fehlt noch** (kommt mit dem Repo der Begleit-App, Welle 3).
 - Nextcloud: App-Passwörter privater Handys heißen jetzt `g<Gerätekennung, 10 Zeichen> <App> auf <Gerät> - <Zufall>` (Body-Feld `geraet_kennung`), `POST /api/telefon/privat/nextcloud/widerrufen {geraet_kennung}` widerruft alle eines Handys über den neuen Dienstaufruf `POST /widerrufen-praefix` von nc-token (CT 104, muss dort aktualisiert werden).
 
+**Welle 4 (20.12.2026), Entscheid Stefan:** Admin-Apps bekommen über die Begleit-App Admin, aber nie mehr als die Person: Pakete aus `APP_ADMIN` (JSON-Liste, Standard Karten, Salz, Sicherungen, Zutritt, Mein Telefon; `api/lib/apppfade.js`) behalten im Kind-Token die Gruppen Technik/Präsident, `/api/auth/me` meldet dann `kind_admin: true`, und `is_admin` der Anlage lässt es zu. Alle anderen Kind-Token bleiben ohne Admin (Befund 2).
+
 **Welle 0** bleibt offen, soweit sie Geräte oder Authentik braucht (Fingerabdrücke der installierten APKs, doppelt deklarierte Berechtigung auf Android 8 bis 15, `PACKAGE_ADDED` im Manifest, Authentik-Stand Kerberos).
 
 ### 5.1 Reihenfolge-Empfehlung

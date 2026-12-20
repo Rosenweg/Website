@@ -262,6 +262,11 @@ class KindTokenTest(unittest.TestCase):
         self.assertFalse(pbx.is_admin(self.KIND))
         self.assertTrue(pbx.is_admin({"email": "t@example.org", "groups": ["Technik"]}), "gewoehnliche Anmeldung bleibt Admin")
 
+    def test_admin_app_mit_kind_admin(self):
+        # Paket in APP_ADMIN: die Haupt-API meldet kind_admin, dann zaehlen die Gruppen der Person
+        self.assertTrue(pbx.is_admin({**self.KIND, "kind_admin": True}))
+        self.assertFalse(pbx.is_admin({**self.KIND, "kind_admin": True, "groups": []}), "nie mehr als die Person")
+
     def test_kein_nextcloud_passwort_und_kein_konto(self):
         with pbx.app.test_request_context("/", headers={"Authorization": "Bearer rw_app_" + "x" * 43}), \
                 mock.patch.object(pbx, "current_user", return_value=self.KIND):

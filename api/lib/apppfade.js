@@ -93,4 +93,33 @@ function erlaubt(paket, methode, vollerPfad, r, register) {
   return false;
 }
 
-module.exports = { STANDARD, IMMER_GESPERRT, regeln, eintraegeFuer, hatApiZugang, erlaubt };
+// ─── Kind-Token mit Admin-Rechten (Welle 4, Entscheid Stefan 20.12.2026) ─────────────────────────
+//
+// Kind-Token sind sonst nie Admin (Gruppen Technik/Praesident werden gestrichen, Befund 2 der Pruefung
+// von PR 276). Apps, die ohne Admin nichts koennen, wuerden ueber die Begleit-App sonst nur Bewohner-
+// Rechte bekommen. Fuer diese Pakete behaelt das Kind-Token die Gruppen der Person (Admin nur, wenn die
+// Person Technik/Praesident IST - das Token gibt nie mehr als die Person hat). Umgebungsvariable
+// APP_ADMIN (JSON-Liste von Paketen) ersetzt die Standardliste; [] = keine.
+const ADMIN_STANDARD = [
+  'ch.rosenweg4303.karten',
+  'ch.rosenweg4303.salz',
+  'ch.rosenweg4303.sicherungen',
+  'ch.rosenweg4303.zutritt',
+  'ch.rosenweg4303.meintelefon',
+];
+
+/** Config (JSON-Text oder Liste) -> Pakete; ungueltig oder leer -> ADMIN_STANDARD. */
+function adminApps(roh = process.env.APP_ADMIN) {
+  if (roh === undefined || roh === null || roh === '') return ADMIN_STANDARD;
+  let r = roh;
+  if (typeof roh === 'string') { try { r = JSON.parse(roh); } catch { return ADMIN_STANDARD; } }
+  return Array.isArray(r) ? r.map(String) : ADMIN_STANDARD;
+}
+
+/** Darf das Kind-Token dieses Pakets die Admin-Gruppen der Person behalten? */
+function adminErlaubt(paket, roh) {
+  const p = String(paket || '');
+  return p !== '' && adminApps(roh).includes(p);
+}
+
+module.exports = { STANDARD, IMMER_GESPERRT, ADMIN_STANDARD, regeln, eintraegeFuer, hatApiZugang, erlaubt, adminApps, adminErlaubt };

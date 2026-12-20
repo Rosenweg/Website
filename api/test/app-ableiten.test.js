@@ -370,7 +370,8 @@ test('Befund 1: authMiddleware und app-tunnel reichen die Anfrage durch, keine S
 });
 
 test('Befund 2: Kind-Token ist nie Admin (Rolle, Gruppen), /auth/me nennt Art und Paket', async () => {
-  const k = await karteZugangPruefen(poolMit(kindZeile()), TOKEN, '198.51.100.7', { methode: 'GET', pfad: 'auth/me' });
+  // Paket ausserhalb von APP_ADMIN (Salz steht in der Standardliste, siehe naechsten Test)
+  const k = await karteZugangPruefen(poolMit(kindZeile({ app: 'ch.rosenweg4303.energie' })), TOKEN, '198.51.100.7', { methode: 'GET', pfad: 'auth/me' });
   assert.equal(k.user.role, 'bewohner');
   assert.equal(k.user.isAdmin, false);
   assert.deepEqual(k.user.groups, ['bewohner']);
@@ -378,6 +379,23 @@ test('Befund 2: Kind-Token ist nie Admin (Rolle, Gruppen), /auth/me nennt Art un
   const srv = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(srv, /auth_art: 'abgeleitet', app_paket: req\.appKarte\.app/);
   assert.match(srv, /const kindToken = req\.appKarte\?\.art === 'abgeleitet';/);
+});
+
+test('APP_ADMIN (Entscheid 20.12.2026): Admin-Apps behalten die Gruppen der Person, nie mehr', async () => {
+  assert.equal(ap.adminErlaubt('ch.rosenweg4303.salz'), true);
+  assert.equal(ap.adminErlaubt('ch.rosenweg4303.energie'), false);
+  assert.equal(ap.adminErlaubt('ch.rosenweg4303.energie', '["ch.rosenweg4303.energie"]'), true);
+  assert.equal(ap.adminErlaubt('ch.rosenweg4303.salz', '[]'), false, 'leere Liste: keine');
+  assert.equal(ap.adminErlaubt('ch.rosenweg4303.salz', 'kaputt'), true, 'kaputte Config: Standard');
+  assert.equal(ap.adminErlaubt('', '[""]'), false);
+  const admin = await karteZugangPruefen(poolMit(kindZeile()), TOKEN, '198.51.100.7', { methode: 'GET', pfad: 'auth/me' });
+  assert.equal(admin.user.role, 'admin');
+  assert.deepEqual(admin.user.groups, ['bewohner', 'Technik', 'praesident']);
+  const bewohner = await karteZugangPruefen(poolMit(kindZeile({ groups_json: '["bewohner"]' })), TOKEN, '198.51.100.7', { methode: 'GET', pfad: 'auth/me' });
+  assert.equal(bewohner.user.role, 'bewohner', 'Bewohner bleibt Bewohner, auch in einer Admin-App');
+  const fs = require('node:fs'), path = require('node:path');
+  const srv = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(srv, /kind_admin: true/);
 });
 
 test('Befund 3: Zugang entziehen sperrt, /ableiten gibt 403 bis zum ausdruecklichen Wiederzulassen', async () => {
