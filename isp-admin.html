@@ -42,6 +42,7 @@
           <button data-tab="pvemsg" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🖥 Host-Meldungen <span id="pvemsg-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
           <button data-tab="appstand" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">📱 App-Versionen <span id="appstand-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
           <button data-tab="problem" id="problem-tab" class="tab-btn hidden py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🆘 Problemmeldungen <span id="problem-badge" class="hidden text-xs bg-red-100 text-red-800 px-1.5 py-0.5 rounded">0</span></button>
+          <button data-tab="zugriffe" id="zugriffe-tab-btn" class="tab-btn hidden py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🗂 Zugriffsprotokoll</button>
         </nav>
       </div>
 
@@ -222,6 +223,27 @@
         </div>
         <div id="problem-list" class="space-y-2"></div>
       </div>
+      <!-- Zugriffsprotokoll (docs/plans/zugriffsprotokolle.md, Welle 4): Datei-Zugriffe auf den
+           Fileservern und in Nextcloud, Zeitleiste je Person. Nur Technik (API prüft selbst);
+           jede Suche wird mit Filtern festgehalten. Lädt erst beim Öffnen des Reiters. -->
+      <div id="tab-zugriffe" class="tab-view hidden">
+        <p class="text-sm text-gray-600 mb-3">Wer hat auf den Fileservern und in Nextcloud Dateien angelegt, geändert, umbenannt oder gelöscht (Samba: nur Änderungen, kein Lesen). Jede Suche hier wird selbst festgehalten. <span class="text-gray-400">Einträge werden 90 Tage aufbewahrt.</span></p>
+        <form id="zg-filter" class="bg-white rounded-lg shadow p-3 mb-3 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 items-end text-sm" onsubmit="zgSuchen(event)">
+          <label class="block"><span class="block text-xs text-gray-600">Von</span><input id="zg-von" type="date" class="w-full border rounded px-2 py-1"></label>
+          <label class="block"><span class="block text-xs text-gray-600">Bis</span><input id="zg-bis" type="date" class="w-full border rounded px-2 py-1"></label>
+          <label class="block"><span class="block text-xs text-gray-600">Quelle</span>
+            <select id="zg-quelle" class="w-full border rounded px-2 py-1"><option value="">alle</option><option value="samba">Fileserver (Samba)</option><option value="nextcloud">Nextcloud</option></select></label>
+          <label class="block"><span class="block text-xs text-gray-600">Aktion</span><select id="zg-aktion" class="w-full border rounded px-2 py-1"></select></label>
+          <label class="block"><span class="block text-xs text-gray-600">Person</span><input id="zg-person" maxlength="128" placeholder="Name, Konto, E-Mail" class="w-full border rounded px-2 py-1"></label>
+          <label class="block"><span class="block text-xs text-gray-600">Pfad (Teilwort)</span><input id="zg-pfad" maxlength="200" placeholder="z. B. Protokoll" class="w-full border rounded px-2 py-1"></label>
+          <label class="block"><span class="block text-xs text-gray-600">Server</span><input id="zg-server" maxlength="64" placeholder="z. B. fs-106" class="w-full border rounded px-2 py-1"></label>
+          <div class="flex gap-2"><button type="submit" class="bg-blue-600 text-white px-3 py-1.5 rounded">Suchen</button><button type="button" onclick="zgZuruecksetzen()" class="bg-gray-100 px-3 py-1.5 rounded">Leeren</button></div>
+        </form>
+        <p id="zg-info" class="text-xs text-gray-500 mb-2"></p>
+        <div id="zg-liste" class="bg-white rounded-lg shadow overflow-x-auto"></div>
+        <div class="text-center mt-2"><button id="zg-mehr" onclick="zgMehr()" class="hidden text-sm bg-gray-100 px-3 py-1.5 rounded">Weitere laden</button></div>
+        <div id="zg-zeitleiste" class="hidden mt-6"></div>
+      </div>
     </div>
   </main>
 
@@ -257,6 +279,8 @@
     document.getElementById('auth-gate').classList.add('hidden');
     document.getElementById('content').classList.remove('hidden');
     document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+    // Zugriffsprotokoll nur für die Technik (Präsident sieht den Reiter nicht, die API prüft selbst)
+    if ((user.groups || []).some(g => String(g).toLowerCase() === 'technik')) document.getElementById('zugriffe-tab-btn').classList.remove('hidden');
     loadSubs(); loadVlans(); loadPortfreigaben(); loadV6Client(); loadIps(); loadRp(); loadVpns(); loadRelays(); loadMailboxRequests(); loadRouters(); loadMaint(); checkMailcow();
     loadPveMessages(); setInterval(loadPveMessages, 60000);
     loadAppStand();
@@ -293,6 +317,143 @@
     });
     document.querySelectorAll('.tab-view').forEach(v => v.classList.add('hidden'));
     document.getElementById('tab-' + t).classList.remove('hidden');
+    if (t === 'zugriffe' && !zgGeladen) zgStart();
+  }
+
+  // === Zugriffsprotokoll (GET /api/isp/noc/zugriffe, routes/zugriffe-lesen.js) ===
+  // Nur Technik. Jeder Abruf wird von der API festgehalten, darum lädt der Reiter
+  // erst beim Öffnen und danach nur auf «Suchen» bzw. Klick auf eine Person.
+  const ZG_AKTIONEN = {
+    angelegt: 'angelegt', geaendert: 'geändert', umbenannt: 'umbenannt', geloescht: 'gelöscht',
+    ordner_angelegt: 'Ordner angelegt', ordner_geloescht: 'Ordner gelöscht', wiederhergestellt: 'wiederhergestellt',
+    anmeldung: 'Anmeldung', anmeldung_fehlgeschlagen: 'Anmeldung fehlgeschlagen', freigabe_angelegt: 'Freigabe angelegt',
+    freigabe_geaendert: 'Freigabe geändert', freigabe_entfernt: 'Freigabe entfernt', konto_geaendert: 'Konto geändert', app_geaendert: 'App geändert',
+    // Zeitleiste: audit_log, E-Mail-Archiv, SSH
+    insert: 'angelegt (DB)', update: 'geändert (DB)', delete: 'gelöscht (DB)', sitzung_offen: 'SSH-Sitzung offen',
+    angesehen: 'angesehen', heruntergeladen: 'heruntergeladen',
+  };
+  const ZG_QUELLEN = { samba: 'Fileserver', nextcloud: 'Nextcloud', audit: 'Änderung (API)', 'email-archiv': 'E-Mail-Archiv', ssh: 'SSH' };
+  const ZG_FARBE = { geloescht: 'bg-red-100 text-red-800', ordner_geloescht: 'bg-red-100 text-red-800', anmeldung_fehlgeschlagen: 'bg-red-100 text-red-800',
+    umbenannt: 'bg-amber-100 text-amber-800', angelegt: 'bg-emerald-100 text-emerald-800', ordner_angelegt: 'bg-emerald-100 text-emerald-800' };
+  const zgAktion = a => `<span class="text-xs px-1.5 py-0.5 rounded ${ZG_FARBE[a] || 'bg-gray-100 text-gray-700'}">${esc(ZG_AKTIONEN[a] || a)}</span>`;
+  const zgZeit = t => t ? new Date(t).toLocaleString('de-CH', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+  let zgGeladen = false, zgWeiter = null, zgZeilen = [], zgFilter = null;
+
+  function zgStart() {
+    zgGeladen = true;
+    const sel = document.getElementById('zg-aktion');
+    sel.innerHTML = '<option value="">alle</option>' + Object.entries(ZG_AKTIONEN).slice(0, 14).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+    zgZuruecksetzen();
+  }
+  function zgDatum(d) { return d.toISOString().slice(0, 10); }
+  function zgZuruecksetzen() {
+    const heute = new Date();
+    document.getElementById('zg-bis').value = zgDatum(heute);
+    document.getElementById('zg-von').value = zgDatum(new Date(heute - 7 * 864e5));
+    document.getElementById('zg-von').min = document.getElementById('zg-bis').min = zgDatum(new Date(heute - 90 * 864e5));
+    document.getElementById('zg-von').max = document.getElementById('zg-bis').max = zgDatum(heute);
+    for (const id of ['zg-quelle', 'zg-aktion', 'zg-person', 'zg-pfad', 'zg-server']) document.getElementById(id).value = '';
+    zgSuchen();
+  }
+  // Datum aus dem Feld als lokale Tagesgrenze (von 00:00, bis 23:59:59).
+  function zgTag(id, ende) {
+    const v = document.getElementById(id).value;
+    if (!v) return '';
+    const d = new Date(v + (ende ? 'T23:59:59' : 'T00:00:00'));
+    return isNaN(d) ? '' : d.toISOString();
+  }
+  function zgSuchen(ev) {
+    ev?.preventDefault();
+    const f = { von: zgTag('zg-von', false), bis: zgTag('zg-bis', true) };
+    for (const k of ['quelle', 'aktion', 'person', 'pfad', 'server']) { const v = document.getElementById('zg-' + k).value.trim(); if (v) f[k] = v; }
+    zgFilter = f; zgWeiter = null; zgZeilen = [];
+    zgLaden();
+  }
+  function zgMehr() { if (zgWeiter) zgLaden(); }
+  async function zgLaden() {
+    const wrap = document.getElementById('zg-liste');
+    const q = new URLSearchParams({ ...zgFilter, limit: '200' });
+    for (const [k, v] of [...q.entries()]) if (!v) q.delete(k);
+    if (zgWeiter) q.set('weiter', zgWeiter);
+    if (!zgZeilen.length) wrap.innerHTML = '<p class="text-gray-400 text-sm p-4 text-center">Lade…</p>';
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/noc/zugriffe?' + q);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { wrap.innerHTML = `<p class="text-red-600 text-sm p-4">${esc(d.error || 'Fehler ' + r.status)}</p>`; document.getElementById('zg-mehr').classList.add('hidden'); return; }
+      zgZeilen = zgZeilen.concat(d.eintraege || []);
+      zgWeiter = d.weiter || null;
+      document.getElementById('zg-info').textContent = `${zgZeilen.length} Einträge${zgWeiter ? ' (weitere vorhanden)' : ''} · ${zgZeit(d.zeitraum?.von)} bis ${zgZeit(d.zeitraum?.bis)} · Aufbewahrung ${d.aufbewahrung_tage || 90} Tage`;
+      document.getElementById('zg-mehr').classList.toggle('hidden', !zgWeiter);
+      zgListeZeigen();
+    } catch {
+      wrap.innerHTML = '<p class="text-red-600 text-sm p-4">API nicht erreichbar.</p>';
+    }
+  }
+  function zgPersonZelle(z) {
+    const name = z.person_name || z.konto || '—';
+    const titel = [z.konto, z.person_email].filter(Boolean).join(' · ');
+    const ziel = z.user_id ? `data-uid="${esc(z.user_id)}"` : (z.konto ? `data-person="${esc(z.konto)}"` : '');
+    return ziel ? `<button type="button" class="zg-person text-blue-700 hover:underline text-left" ${ziel} title="${esc(titel)}">${esc(name)}</button>` : esc(name);
+  }
+  function zgListeZeigen() {
+    const wrap = document.getElementById('zg-liste');
+    if (!zgZeilen.length) {
+      wrap.innerHTML = '<p class="text-gray-400 italic text-sm p-6 text-center">Keine Einträge für diese Filter. Einträge werden 90 Tage aufbewahrt.</p>';
+      return;
+    }
+    wrap.innerHTML = `<table class="text-xs w-full">
+      <thead class="bg-gray-50"><tr class="text-left text-gray-500">
+        <th class="px-2 py-1.5">Zeit</th><th class="px-2 py-1.5">Quelle</th><th class="px-2 py-1.5">Server</th><th class="px-2 py-1.5">Person</th>
+        <th class="px-2 py-1.5">Aktion</th><th class="px-2 py-1.5">Freigabe</th><th class="px-2 py-1.5">Pfad</th><th class="px-2 py-1.5 text-right">Anzahl</th></tr></thead>
+      <tbody>${zgZeilen.map(z => `<tr class="border-t ${z.ergebnis === 'fehler' ? 'bg-red-50' : ''}">
+        <td class="px-2 py-1 whitespace-nowrap">${zgZeit(z.zeit)}</td>
+        <td class="px-2 py-1">${esc(ZG_QUELLEN[z.quelle] || z.quelle)}</td>
+        <td class="px-2 py-1 font-mono">${esc(z.server)}</td>
+        <td class="px-2 py-1">${zgPersonZelle(z)}</td>
+        <td class="px-2 py-1 whitespace-nowrap">${zgAktion(z.aktion)}${z.ergebnis === 'fehler' ? ' <span class="text-red-700">fehlgeschlagen</span>' : ''}</td>
+        <td class="px-2 py-1">${esc(z.freigabe || '')}</td>
+        <td class="px-2 py-1 font-mono break-all">${esc(z.pfad || '')}${z.aktion === 'umbenannt' && z.pfad_neu ? ` <span class="text-gray-400">→</span> ${esc(z.pfad_neu)}` : ''}</td>
+        <td class="px-2 py-1 text-right">${z.anzahl > 1 ? esc(z.anzahl) : ''}</td></tr>`).join('')}</tbody></table>`;
+    wrap.querySelectorAll('.zg-person').forEach(b => b.addEventListener('click', () => zgZeitleiste(b.dataset.uid ? { user_id: b.dataset.uid } : { person: b.dataset.person })));
+  }
+  async function zgZeitleiste(wer) {
+    const box = document.getElementById('zg-zeitleiste');
+    box.classList.remove('hidden');
+    box.innerHTML = '<p class="text-gray-400 text-sm p-4 text-center">Lade Zeitleiste…</p>';
+    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const q = new URLSearchParams({ ...wer });
+    if (zgFilter?.von) q.set('von', zgFilter.von);
+    if (zgFilter?.bis) q.set('bis', zgFilter.bis);
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/noc/zugriffe/zeitleiste?' + q);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { box.innerHTML = `<p class="text-red-600 text-sm p-4">${esc(d.error || 'Fehler ' + r.status)}</p>`; return; }
+      if (d.mehrdeutig) {
+        box.innerHTML = `<div class="bg-white rounded-lg shadow p-3"><p class="text-sm mb-2">Mehrere Personen passen, bitte wählen:</p>
+          <div class="flex flex-wrap gap-2">${d.personen.map(p => `<button type="button" class="zg-wahl text-xs bg-gray-100 px-2 py-1 rounded" data-uid="${esc(p.id)}">${esc(p.name)} <span class="text-gray-400">${esc(p.username || p.email || '')}</span></button>`).join('')}</div></div>`;
+        box.querySelectorAll('.zg-wahl').forEach(b => b.addEventListener('click', () => zgZeitleiste({ user_id: b.dataset.uid })));
+        return;
+      }
+      const p = d.person || {};
+      const zaehler = Object.entries(d.anzahl || {}).map(([k, n]) => `${esc(k)}: ${n}`).join(' · ');
+      const zeilen = d.eintraege || [];
+      box.innerHTML = `<div class="bg-white rounded-lg shadow p-3">
+        <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
+          <h3 class="font-semibold text-sm">Zeitleiste: ${esc(p.name || p.konto || '')} <span class="text-gray-400 font-normal">${esc([p.username, p.email].filter(Boolean).join(' · '))}</span></h3>
+          <button type="button" onclick="document.getElementById('zg-zeitleiste').classList.add('hidden')" class="text-xs bg-gray-100 px-2 py-1 rounded">Schliessen</button>
+        </div>
+        <p class="text-xs text-gray-500 mb-2">${zgZeit(d.zeitraum?.von)} bis ${zgZeit(d.zeitraum?.bis)} · ${zaehler}${d.gekuerzt ? ' · gekürzt auf die neusten 500' : ''}${(d.hinweise || []).length ? ` · <span class="text-amber-700">${esc(d.hinweise.join(', '))}</span>` : ''}</p>
+        ${zeilen.length ? `<ol class="border-l-2 border-gray-200 ml-2">${zeilen.map(e => `<li class="pl-3 py-1 text-xs relative">
+          <span class="absolute -left-[5px] top-2 w-2 h-2 rounded-full bg-blue-400"></span>
+          <span class="text-gray-500 whitespace-nowrap">${zgZeit(e.zeit)}</span>
+          <span class="font-mono bg-slate-100 px-1.5 rounded ml-1">${esc(ZG_QUELLEN[e.quelle] || e.quelle)}</span>
+          ${zgAktion(e.aktion)} <span class="font-mono break-all">${esc(e.ziel || '')}</span>
+          ${e.detail ? `<span class="text-gray-400"> · ${esc(e.detail)}</span>` : ''}</li>`).join('')}</ol>`
+          : '<p class="text-gray-400 italic text-sm p-4 text-center">Keine Einträge in diesem Zeitraum. Einträge werden 90 Tage aufbewahrt.</p>'}
+      </div>`;
+    } catch {
+      box.innerHTML = '<p class="text-red-600 text-sm p-4">API nicht erreichbar.</p>';
+    }
   }
 
   // === App-Versionen (Telefonanlage /api/pbx/apps-stand) ===

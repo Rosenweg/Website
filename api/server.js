@@ -24335,6 +24335,13 @@ app.get('/api/isp/noc/public/android-dauertest/:kennung/schirmbild', (req, res) 
 });
 app.get('/api/isp/noc/android-dauertest/:kennung/schirmbild', authMiddleware, requireTechnikOrPraesident, androidDauertest.schirmbild);
 
+// Zugriffsprotokoll (docs/plans/zugriffsprotokolle.md, Welle 4): Datei-Zugriffe und Zeitleiste
+// je Person, nur Technik, kein /public/-Weg mit NOC-Token. Jeder Aufruf wird festgehalten
+// (zugriffsprotokoll_aufrufe → audit_log), routes/zugriffe-lesen.js.
+const zugriffeLesen = require('./routes/zugriffe-lesen');
+app.get('/api/isp/noc/zugriffe', authMiddleware, zugriffeLesen.nurTechnik, zugriffeLesen.liste);
+app.get('/api/isp/noc/zugriffe/zeitleiste', authMiddleware, zugriffeLesen.nurTechnik, zugriffeLesen.zeitleiste);
+
 // Fernwartung der geteilten Telefone im NOC (Prüfmodul telefone.fernwartung, lib/nocfernwartung.js):
 // die pbx-api auf CT 220 kennt Tunnel, Not-Aus und fremde adb-Rückfragen und holt den Handshake
 // bei der adb-zentrale. Gefragt mit dem PBX-Geheimnis, 20 s gemerkt.
@@ -35709,6 +35716,8 @@ async function initDB() {
     await require('./routes/briefe').schemaSicherstellen(client);
     // Datei-Zugriffe Fileserver/Nextcloud (docs/plans/zugriffsprotokolle.md), pg_trgm wenn möglich
     await require('./routes/zugriffe').schemaSicherstellen(client);
+    // Aufrufe der NOC-Ansicht Zugriffsprotokoll (mit Audit-Trigger)
+    await require('./routes/zugriffe-lesen').schemaSicherstellen(client);
 
     // Connection log for FPÜV compliance (6 months retention)
     await client.query(`

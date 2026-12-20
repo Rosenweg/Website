@@ -375,6 +375,7 @@ Kurzfassung (Details [`energie-api.md`](energie-api.md)):
 | ISP: Protokoll | `GET /api/isp/protokoll?limit=` | T/P |
 | ISP: „nur meine“ | `?nur=meine` an `GET /api/isp/vpn-accounts`, `/vlan-requests`, `/mailbox-requests` | auch T/P bekommen nur die eigenen; Antwort `nur_meine: true` |
 | NOC | `/api/isp/noc/dashboard`, `/noc/unifi` | T/P (Token-Wandbild siehe `NOC_PUBLIC_TOKEN`) |
+| NOC: Zugriffsprotokoll | `GET /api/isp/noc/zugriffe?von&bis&quelle&aktion&server&person&pfad&limit&weiter` (Datei-Zugriffe Samba/Nextcloud, Standard 7 Tage, höchstens 90 Tage, `limit` ≤ 500, Cursor `weiter`), `GET /api/isp/noc/zugriffe/zeitleiste?person=…` bzw. `?user_id=` (eine Person über `datei_zugriffe`, `email_archive_zugriffe`, `audit_log`, laufende `ssh_sitzung`) | **nur Technik**, kein Token-Weg. Jeder Aufruf mit Filtern in `zugriffsprotokoll_aufrufe` (Audit-Trigger → `audit_log`), `api/routes/zugriffe-lesen.js` |
 | Proxmox, PVE | `/api/proxmox/*`, `GET/POST/DELETE /api/pve-messages…` | T/P |
 | PBX | `/api/pbx/ring-members`, `config`, `calls`, `trunk-status`, `test-call` | T/P |
 | WhatsApp | `/api/whatsapp/admin/*`, `qr.png`, `qr-status` | T/P |

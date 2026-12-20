@@ -6,7 +6,7 @@
 //  - Samba: nur Änderungen (anlegen, ändern, umbenennen, löschen, Ordner),
 //    kein Öffnen/Lesen. Nextcloud: admin_audit (Anmeldungen, Freigaben, …).
 //  - Ablage hier in der API-Datenbank, 90 Tage (Aufräumjob in server.js),
-//    lesen dürfen nur NOC und Technik (Ansicht folgt in Welle 4).
+//    lesen darf nur die Technik (Ansicht im NOC: routes/zugriffe-lesen.js).
 //  - Keine Inhalte, keine Passwörter, keine Tokens, keine Link-Geheimnisse.
 //
 //   POST /api/intern/zugriffe    zugriff-sammler auf CT 104/106/206
@@ -66,6 +66,8 @@ async function schemaSicherstellen(db = pool) {
   try {
     await db.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
     await db.query('CREATE INDEX IF NOT EXISTS idx_datei_zugriffe_pfad_trgm ON datei_zugriffe USING gin (pfad gin_trgm_ops)');
+    // Pfadsuche im NOC sucht auch im neuen Namen (umbenannt), Welle 4
+    await db.query('CREATE INDEX IF NOT EXISTS idx_datei_zugriffe_pfad_neu_trgm ON datei_zugriffe USING gin (pfad_neu gin_trgm_ops)');
   } catch (err) {
     console.warn('[zugriffe] pg_trgm nicht verfügbar, Pfadsuche ohne Index:', err.message);
   }
@@ -263,3 +265,5 @@ module.exports.serverZuToken = serverZuToken;
 module.exports.stapelPruefen = stapelPruefen;
 module.exports.eintragen = eintragen;
 module.exports.MAX_EINTRAEGE = MAX_EINTRAEGE;
+module.exports.QUELLEN = QUELLEN;
+module.exports.AKTIONEN = AKTIONEN;
