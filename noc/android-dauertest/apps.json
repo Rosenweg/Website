@@ -93,9 +93,9 @@
       "flow": "flows/browser.yaml",
       "vorne": true,
       "anmeldung": true,
-      "log_ignorieren": "GeckoLibLoad|DrmHalHidl|CryptoHalHidl",
+      "log_ignorieren": "GeckoLibLoad|DrmHalHidl|CryptoHalHidl|BLASTBufferQueue.*rejecting buffer",
       "aktiv": true,
-      "_log_ignorieren": "GeckoLibLoad meldet Ladezeiten der Bibliotheken auf Stufe E (normal); Drm/Crypto-HAL fehlt im Emulator"
+      "_log_ignorieren": "GeckoLibLoad meldet Ladezeiten der Bibliotheken auf Stufe E (normal); Drm/Crypto-HAL fehlt im Emulator; BLASTBufferQueue verwirft beim Einblenden der Tastatur einen Puffer der alten Groesse (SurfaceView von GeckoView, harmlos)"
     },
     {
       "kennung": "tastatur",

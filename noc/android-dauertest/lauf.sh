@@ -375,14 +375,14 @@ pruefe_app() {   # $1 = JSON-Eintrag aus apps.json; schreibt $ERG/<kennung>.json
   fi
 
   if [ -z "$grund" ] && [ "$quelle" = katalog ]; then
-    local tk=$SECONDS inst
-    inst=$(installiert_sha "$paket")
-    if [ -z "$inst" ]; then
-      adb shell am broadcast -a "$GERAET.ADB_ABGLEICH" $FREIGABE >/dev/null 2>&1 </dev/null
-      while [ -z "$inst" ] && [ $((SECONDS - tk)) -lt "$WARTEN_KATALOG_S" ]; do
-        sleep 20; inst=$(installiert_sha "$paket")
-      done
-    fi
+    # Ohne Index keine Soll-Fassung: Abgleich immer anstossen und warten, bis die installierte
+    # Datei eine Minute lang gleich bleibt (frisches Release: Gerät laedt und installiert erst).
+    local tk=$SECONDS inst alt=""
+    adb shell am broadcast -a "$GERAET.ADB_ABGLEICH" $FREIGABE >/dev/null 2>&1 </dev/null
+    sleep 30; inst=$(installiert_sha "$paket")
+    while { [ -z "$inst" ] || [ "$inst" != "$alt" ]; } && [ $((SECONDS - tk)) -lt "$WARTEN_KATALOG_S" ]; do
+      alt=$inst; sleep 60; inst=$(installiert_sha "$paket")
+    done
     version=$(adb shell dumpsys package "$paket" 2>/dev/null </dev/null | tr -d '\r' | sed -n 's/^ *versionName=//p' | sed -n 1p)
     if [ -z "$inst" ]; then grund="auf dem Test-Telefon nicht installiert (Katalog von Rosenweg Gerät)"
     elif ! sichtbar "$paket"; then grund="für apptest am Telefon nicht freigegeben (Gruppen im Katalog)"
