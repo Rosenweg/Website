@@ -10,13 +10,35 @@ Datenbank (`app_daten`); über FCM gehen nur Datennachrichten ohne persönliche 
 
 | Anlass | Ziel | Daten |
 |---|---|---|
-| Ein Gerät ändert App-Daten (`PUT /api/me/app-daten/<app>`) | alle anderen Geräte der Person für diese App | `{art: "app-daten", app, version}` |
+| Ein Gerät ändert App-Daten (`PUT /api/me/app-daten/<app>`) | alle anderen Geräte der Person für diese App | `{art: "app-daten", app, version, vorher, person, eintraege}` (siehe «App-Daten: Einträge in der Meldung») |
 | Neue Version im Katalog der Anlage (`/api/apps/index.json`, alle 2 min geprüft) | FCM-Thema `apps-katalog` in jedem Projekt | `{art: "katalog", stand, apps}` (`apps` = JSON Paket → version_code) |
 | Neues in einem Fachbereich (Sende-Haken, Tabelle unten) | alle Geräte der betroffenen Personen für diese App, FCM **und** eigene Verbindung | `{art, app, version}` (`version` = Zeitstempel in ms) |
 
 Die App holt danach selbst (Abgleich, HintergrundAbfrage bzw. Rosenweg Updater). Code: `api/lib/fcm.js`
 (HTTP v1, ohne Firebase-SDK), `api/routes/push-geraete.js`, `api/lib/apps-katalog-melden.js`,
 `api/lib/push-melden.js`.
+
+## App-Daten: Einträge in der Meldung
+
+Seit dem 21.12.2026 (Entscheid Stefan, «Ganze Wecker») trägt die Meldung `art: app-daten` die
+geänderten Einträge selbst (`lib/app-daten-push.js`). Grund: ein schlafendes Gerät (Doze) kann nach
+einem Push nicht selbst holen – der Push weckt nur die App, ihr Ausweis kommt aber von der
+Begleit-App (Kind-Token, 5 Minuten), die dann kein Netz hat. Wecker, Schlummern und Ausschalten
+kamen so nicht an. Die Sende-Haken der übrigen Apps bleiben ohne Inhalt (siehe unten).
+
+| Feld | Bedeutung |
+|---|---|
+| `eintraege` | JSON-Liste als Text, Form wie `GET /api/me/app-daten/<app>`: alles mit Version > `vorher` |
+| `vorher` | ab dieser Version ist die Liste vollständig. Kennt das Gerät mindestens diesen Stand, gilt danach `version`; sonst übernimmt es die Einträge und holt den Rest, sobald es Netz hat |
+| `person` | `users.id`; ein geteiltes Telefon übernimmt nur, was der angemeldeten Person gehört |
+
+- **FCM:** je Gerät ab seinem bestätigten Stand (`push_geraete.stand` = Version der Antwort auf sein
+  letztes `PUT` mit `push_token`). Passt die Liste nicht in 3600 Bytes, geht die Meldung ohne
+  Einträge (das Gerät holt wie früher).
+- **Broker:** nur die Einträge dieser Änderung (`vorher` = Version davor), retained.
+- **Nachfassen:** alle 10 Minuten bekommt jedes Gerät, dessen Stand hinter dem des Kontos liegt, die
+  Meldung nochmals: dreimal im Abstand von 10 Minuten, danach stündlich, höchstens 12 mal je
+  Änderung. Das Gerät bestätigt mit seinem nächsten Abgleich. Wiederholungen ändern nichts.
 
 ## Sende-Haken für alle Rosenweg-Apps
 

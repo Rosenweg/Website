@@ -26675,15 +26675,20 @@ zustellungLib.zustellungRoutes(app, { authMiddleware, zustellung });
 // Neues fuer alle Rosenweg-Apps (rosenweg-basis RosenwegPush): FCM und eigene Verbindung
 // zusammen, Haken in den Routen (lib/push-melden.js, docs/push-fcm.md "Sende-Haken").
 pushMelden.einrichten({ pool, fcm, benachrichtigen: pushGeraete.benachrichtigen, zustellung });
-require('./routes/app-daten').appDatenRoutes(app, {
-  pool, authMiddleware,
-  melden: async ({ userId, app: paket, version, ausser }) => {
-    zustellung.melden({ userId, app: paket, version });
-    return pushGeraete.benachrichtigen({
-      pool, fcm, userId, app: paket, ausser, daten: { art: 'app-daten', app: paket, version },
-    });
-  },
+// Die Meldung traegt die Eintraege selbst und wird wiederholt, bis das Geraet bestaetigt
+// (lib/app-daten-push.js): ein schlafendes Geraet kann nicht selbst holen.
+const appDatenRouten = require('./routes/app-daten');
+const appDatenPush = require('./lib/app-daten-push').erstelle({
+  pool, fcm, zustellung,
+  lesen: (userId, paket, seit) => appDatenRouten.seitLesen(pool, userId, paket, seit),
+  schema: async () => { await appDatenRouten.ensureSchema(pool); await pushGeraete.ensureSchema(pool); },
 });
+appDatenRouten.appDatenRoutes(app, {
+  pool, authMiddleware, melden: appDatenPush.melden, standMerken: appDatenPush.standMerken,
+});
+setInterval(() => {
+  appDatenPush.nachfassen().catch(e => console.warn('[app-daten-push] nachfassen:', e.message));
+}, 10 * 60 * 1000).unref();
 // Neue App-Versionen sofort an alle Apps (FCM-Thema apps-katalog je Projekt)
 require('./lib/apps-katalog-melden').erstelle({
   url: process.env.APPS_KATALOG_URL || 'https://pbx.rosenweg4303.ch/api/apps/index.json',

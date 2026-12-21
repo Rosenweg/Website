@@ -32,6 +32,10 @@ function ensureSchema(pool) {
         PRIMARY KEY (token, user_id, app)
       );
       CREATE INDEX IF NOT EXISTS push_geraete_person ON push_geraete (user_id, app);
+      -- Nachfassen (lib/app-daten-push.js): bestaetigter Stand des Geraets, letzte Meldung
+      ALTER TABLE push_geraete ADD COLUMN IF NOT EXISTS stand BIGINT;
+      ALTER TABLE push_geraete ADD COLUMN IF NOT EXISTS gemeldet_um TIMESTAMPTZ;
+      ALTER TABLE push_geraete ADD COLUMN IF NOT EXISTS versuche INTEGER NOT NULL DEFAULT 0;
     `).catch((e) => { schemaVersprechen.delete(pool); throw e; }));
   }
   return schemaVersprechen.get(pool);
