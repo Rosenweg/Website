@@ -21,6 +21,8 @@ const REGISTER = {
     'ch.rosenweg4303.gallery': { repo: 'Rosenweg/gallery-rosenweg' },
     'ch.rosenweg4303.telefon': { repo: 'Rosenweg/android-sip-rosenweg' },
     'ch.rosenweg4303.debug': { repo: 'Rosenweg/rosenweg-debug' },
+    'ch.rosenweg4303.clock': { repo: 'Rosenweg/clock-rosenweg' },
+    'ch.rosenweg4303.phone': { repo: 'Rosenweg/phone-rosenweg' },
   },
 };
 const KENNUNG = 'a'.repeat(64);
@@ -66,6 +68,27 @@ test('app_pfade: Rosenweg Debug (Katalog) bekommt fest nur GET /api/auth/me, Con
   }
   assert.equal(ap.hatApiZugang(d, ap.regeln({ [d]: [] }), REGISTER), false, 'leerer Config-Eintrag sperrt');
   assert.equal(ap.hatApiZugang('ch.rosenweg4303.gallery', ap.regeln(undefined), REGISTER), false, 'andere Katalog-Apps unveraendert');
+});
+
+test('app_pfade: Rosenweg Uhr (Katalog) darf nur ihre App-Daten, Push und Zustellung', () => {
+  const u = 'ch.rosenweg4303.clock';
+  for (const r of [ap.regeln(undefined), ap.regeln({ '*': ['/api/'] })]) {
+    assert.equal(ap.hatApiZugang(u, r, REGISTER), true);
+    assert.equal(ap.erlaubt(u, 'GET', 'me/app-daten/ch.rosenweg4303.clock', r, REGISTER), true);
+    assert.equal(ap.erlaubt(u, 'PUT', 'me/app-daten/ch.rosenweg4303.clock', r, REGISTER), true);
+    assert.equal(ap.erlaubt(u, 'DELETE', 'me/app-daten/ch.rosenweg4303.clock', r, REGISTER), false);
+    assert.equal(ap.erlaubt(u, 'GET', 'me/app-daten/ch.rosenweg4303.salz', r, REGISTER), false, 'fremde App-Daten nicht');
+    assert.equal(ap.erlaubt(u, 'POST', 'me/push-geraete', r, REGISTER), true);
+    assert.equal(ap.erlaubt(u, 'POST', 'me/zustellung', r, REGISTER), true);
+    assert.equal(ap.erlaubt(u, 'GET', 'auth/me', r, REGISTER), false);
+  }
+});
+
+test('app_pfade: Rosenweg Telefon (Katalog) bekommt nur GET /api/auth/me fuer die Telefonanlage', () => {
+  const t = 'ch.rosenweg4303.phone';
+  const r = ap.regeln(undefined);
+  assert.equal(ap.erlaubt(t, 'GET', 'auth/me', r, REGISTER), true);
+  assert.equal(ap.erlaubt(t, 'GET', 'me/app-daten/ch.rosenweg4303.phone', r, REGISTER), false);
 });
 
 test('app_pfade: leere Liste = kein Zugang; kaputte Config = Standard', () => {

@@ -28,10 +28,22 @@ const STANDARD = { '*': ['/api/'] };
  * Feste Eintraege fuer Katalog-Apps, die trotzdem ein Kind-Token brauchen (gelten, solange APP_PFADE
  * fuer das Paket nichts anderes sagt; [] dort sperrt). Rosenweg Debug: der Debug-Server prueft das
  * Token der App mit GET /api/auth/me (Rosenweg/rosenweg-debug server/src/anmeldung/geraeteToken.ts),
- * sonst bleibt die App "nicht angemeldet" (Xoro-Tablet, 21.12.2026). Entscheid Stefan 21.12.2026.
+ * sonst bleibt die App "nicht angemeldet" (Xoro-Tablet, 21.12.2026). Entscheid Stefan 21.12.2026, Uhr und
+ * Telefon ebenso (21.12.2026).
  */
 const FEST = {
   'ch.rosenweg4303.debug': ['GET /api/auth/me'],
+  // Rosenweg Uhr: Wecker/Timer/Schlummern abgleichen (clock-rosenweg rosenweg/UhrAbgleich.kt, UhrPush.kt,
+  // UhrZustellung.kt). Ohne Eintrag gleicht sie seit der zentralen Anmeldung nicht mehr ab (Xoro + A37,
+  // 21.12.2026). Nur die eigenen App-Daten.
+  'ch.rosenweg4303.clock': [
+    'GET,PUT /api/me/app-daten/ch.rosenweg4303.clock',
+    'POST /api/me/push-geraete',
+    'POST /api/me/zustellung',
+  ],
+  // Rosenweg Telefon: eigene Nummer einrichten; die Telefonanlage prueft rw_app_-Tokens mit
+  // GET /api/auth/me (pbx/api/app.py). Verlauf und Kontakte laufen ueber den SIP-Zugang.
+  'ch.rosenweg4303.phone': ['GET /api/auth/me'],
 };
 
 /** Pakete (relativ zu /api/, Segmentgrenze), die ein Kind-Token nie erreicht; methoden = nur diese gesperrt. */
