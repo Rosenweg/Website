@@ -115,9 +115,25 @@ http:
         certResolver: cf
         domains:
           - main: passwort.rosenweg4303.ch
+    # Rosenweg Debug debug.rosenweg4303.ch -> CT 154 (100.64.2.72:8080), Repo
+    # Rosenweg/rosenweg-debug. Tunnel der Geraete (WebSocket /tunnel, Anmeldung per
+    # authentik-/Karten-Token) und Web-Uebersicht (OIDC im Server, nur Gruppe technik).
+    # Oeffentlich (CF-CNAME debug -> kooperation, proxied); intern UDM-DNS -> .40.
+    # Keine Header-Middleware: Sicherheits-Header setzt der Server. Der Server glaubt
+    # X-Real-Ip nur von hier (RW_DEBUG_PROXYS=100.64.2.40). ADB-Ports laufen NICHT
+    # ueber die Edge, sondern direkt im GBT auf 100.64.2.72:41000-41999.
+    debug-rw4303:
+      entryPoints: [websecure]
+      rule: Host(`debug.rosenweg4303.ch`)
+      service: debug-lxc-svc
+      middlewares: [debug-ratelimit]
+      tls:
+        certResolver: cf
+        domains:
+          - main: debug.rosenweg4303.ch
     # speedtest.rosenweg4303.ch -> LibreSpeed (CT 146, 100.64.2.64) fuer die Rosenweg-Internet-App.
-    # Oeffentlich (Stefan 16.12.2026): DNS in Cloudflare ohne Proxy (A + AAAA direkt auf die Edge),
-    # damit die echte Leitung gemessen wird. Nur Seite + LibreSpeed-Backend (sonst 404), Grenzen je IP.
+    # Oeffentlich (Stefan 16.12.2026): Cloudflare-DNS ohne Proxy (A + AAAA direkt auf die Edge), damit
+    # die echte Leitung gemessen wird. Nur Seite + LibreSpeed-Backend, Grenzen je IP.
     speedtest-rw4303:
       entryPoints: [websecure]
       rule: Host(`speedtest.rosenweg4303.ch`) && (Path(`/`) || PathRegexp(`^/(index\.html|speedtest\.js|speedtest_worker\.js|logo-rosenweg-isp\.png)$`) || PathRegexp(`^/backend/(empty|garbage|getIP)\.php$`))
@@ -127,6 +143,18 @@ http:
         certResolver: cf
         domains:
           - main: speedtest.rosenweg4303.ch
+    # pakete.rosenweg4303.ch -> Paket-Proxy (CT 151, 100.64.2.71) fuer die eigenen GitHub-Runner
+    # (Reposilite + pub-Cache, Website paket-proxy/README.md). NUR intern: Name nur im internen
+    # DNS (UDM: A .40, AAAA ::40), ipAllowList eigene Netze IPv4 und IPv6.
+    pakete-rw4303:
+      entryPoints: [websecure]
+      rule: Host(`pakete.rosenweg4303.ch`)
+      service: pakete-lxc-svc
+      middlewares: [pakete-nur-intern]
+      tls:
+        certResolver: cf
+        domains:
+          - main: pakete.rosenweg4303.ch
     # access.rosenweg4303.ch -> www-Frontend (Zutrittsverwaltung + PWA). "/" -> /access.html.
     access-root-rw4303:
       entryPoints: [websecure]
@@ -306,7 +334,7 @@ http:
       tls: { certResolver: cf }
     # testtelefon.rosenweg4303.ch -> noVNC des geteilten Test-Telefons (Emulator, CT 149, 100.64.2.69:6080).
     # NUR intern (Name nur im internen DNS + ipAllowList) UND hinter der Rosenweg-Anmeldung
-    # (Authentik-Provider "testtelefon-forward", Policy "testtelefon-access": technik, Präsident).
+    # (Authentik-Provider "testtelefon-forward", Policy "testtelefon-access": bewohner, technik, Präsident).
     testtelefon-outpost:
       entryPoints: [websecure]
       rule: Host(`testtelefon.rosenweg4303.ch`) && PathPrefix(`/outpost.goauthentik.io/`)
@@ -335,6 +363,13 @@ http:
         period: 1s
         sourceCriterion:
           requestHeaderName: X-Real-Ip
+    debug-ratelimit:
+      rateLimit:
+        average: 20
+        burst: 80
+        period: 1s
+        sourceCriterion:
+          requestHeaderName: X-Real-Ip
     testtelefon-nur-intern:
       ipAllowList:
         sourceRange:
@@ -342,8 +377,7 @@ http:
           - 10.0.0.0/8
           - 172.16.0.0/12
           - 192.168.0.0/16
-    # Speedtest oeffentlich: eine Messung (LibreSpeed) braucht ~100 Anfragen in ~20 s mit
-    # hoechstens 6 parallelen Stroemen. Mehr je IP ist kein Speedtest mehr.
+    # Speedtest oeffentlich: eine Messung braucht ~100 Anfragen in ~20 s, hoechstens 6 parallel.
     speedtest-grenzen:
       rateLimit:
         average: 10
@@ -356,6 +390,11 @@ http:
         amount: 8
         sourceCriterion:
           requestHeaderName: X-Real-Ip
+    pakete-nur-intern:
+      ipAllowList:
+        sourceRange:
+          - 100.64.0.0/10
+          - 2a02:16a:1400::/48
     cast-empfaenger-rewrite:
       replacePath:
         path: /cast-empfaenger.html
@@ -415,11 +454,21 @@ http:
         passHostHeader: true
         servers:
           - url: http://100.64.2.64
+    pakete-lxc-svc:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: http://100.64.2.71
     passwort-lxc-svc:
       loadBalancer:
         passHostHeader: true
         servers:
           - url: http://100.64.2.65:3000
+    debug-lxc-svc:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: http://100.64.2.72:8080
     pwa-lxc-svc:
       loadBalancer:
         passHostHeader: true
