@@ -17,6 +17,23 @@ const gut = (x = {}) => ({
 });
 
 // ─── Reine Logik ───────────────────────────────────────────────────────────
+test('Eingang: Kopf verschachtelt wie commons-rosenweg cloud 0.19.0 (Rosenweg Telefon 1.14.0)', () => {
+  const { beschreibung, log, ...kopf } = gut();
+  const e = pm.eingabePruefen({ kopf: { ...kopf, name: 'Rosenweg Telefon', api: 29, quelle: 'keine' }, beschreibung, log },
+    { registerSuchen: register });
+  assert.equal(e.fehler, undefined);
+  assert.equal(e.meldung.paket, 'ch.rosenweg4303.phone');
+  assert.equal(e.meldung.version_code, 140);
+  assert.equal(e.meldung.beschreibung, 'Anmeldung kommt nicht zurück');
+  assert.equal(e.meldung.log, 'Zeile 1\nZeile 2');
+  assert.deepEqual(e.meldung.netz, { tunnel: true, ipv4: true, ipv6: false });
+  // paket oben hat Vorrang, kopf wird dann nicht gelesen
+  assert.equal(pm.eingabePruefen({ ...gut(), kopf: { paket: 'ch.rosenweg4303.salz' } }, { registerSuchen: register }).meldung.paket,
+    'ch.rosenweg4303.phone');
+  assert.equal(pm.eingabePruefen({ kopf: [] }, { registerSuchen: register }).fehler, 'paket fehlt');
+  assert.equal(pm.eingabePruefen({ kopf: { paket: 'com.fremd.app' } }, { registerSuchen: register }).fehler, 'paket: keine Rosenweg-App');
+});
+
 test('Eingang: gültiger Bericht, unbekannte Felder weg', () => {
   const e = pm.eingabePruefen(gut(), { registerSuchen: register });
   assert.equal(e.fehler, undefined);
