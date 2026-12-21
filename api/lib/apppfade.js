@@ -24,6 +24,16 @@ const appregister = require('./appregister');
 
 const STANDARD = { '*': ['/api/'] };
 
+/**
+ * Feste Eintraege fuer Katalog-Apps, die trotzdem ein Kind-Token brauchen (gelten, solange APP_PFADE
+ * fuer das Paket nichts anderes sagt; [] dort sperrt). Rosenweg Debug: der Debug-Server prueft das
+ * Token der App mit GET /api/auth/me (Rosenweg/rosenweg-debug server/src/anmeldung/geraeteToken.ts),
+ * sonst bleibt die App "nicht angemeldet" (Xoro-Tablet, 21.12.2026). Entscheid Stefan 21.12.2026.
+ */
+const FEST = {
+  'ch.rosenweg4303.debug': ['GET /api/auth/me'],
+};
+
 /** Pakete (relativ zu /api/, Segmentgrenze), die ein Kind-Token nie erreicht; methoden = nur diese gesperrt. */
 const IMMER_GESPERRT = [
   { pfad: 'apps/sitzung/ableiten' },                       // kein Kind vom Kind
@@ -54,7 +64,8 @@ function regeln(roh) {
  */
 function eintraegeFuer(paket, r = regeln(process.env.APP_PFADE), register = appregister.register()) {
   const p = String(paket || '');
-  const eigen = Object.prototype.hasOwnProperty.call(r, p) ? r[p] : null;
+  const eigen = Object.prototype.hasOwnProperty.call(r, p) ? r[p]
+    : (Object.prototype.hasOwnProperty.call(FEST, p) ? FEST[p] : null);
   const imKatalog = !!register?.katalog && Object.prototype.hasOwnProperty.call(register.katalog, p);
   const alle = !imKatalog && Array.isArray(r['*']) ? r['*'] : [];
   if (eigen === null && imKatalog) return null;   // Fossify-Forks, Rosenweg Geraet: nur Nextcloud
@@ -122,4 +133,4 @@ function adminErlaubt(paket, roh) {
   return p !== '' && adminApps(roh).includes(p);
 }
 
-module.exports = { STANDARD, IMMER_GESPERRT, ADMIN_STANDARD, regeln, eintraegeFuer, hatApiZugang, erlaubt, adminApps, adminErlaubt };
+module.exports = { STANDARD, FEST, IMMER_GESPERRT, ADMIN_STANDARD, regeln, eintraegeFuer, hatApiZugang, erlaubt, adminApps, adminErlaubt };
