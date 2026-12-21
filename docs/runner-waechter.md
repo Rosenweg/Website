@@ -185,7 +185,7 @@ Ziel: Nie mehr 14 Releases gleichzeitig. Ein Merge auf `main` startet in einer F
   `veroeffentlichen` durch. Umbau je Repo mit `scripts/rw-aufrufer-warteschlange.py`, gestaffelt mit
   `rw-massen-pr.sh`.
 - **Wächter** (`RELEASE_QUEUE=1` in `/etc/rosenweg-runner-waechter.conf`): Alle `RELEASE_PRUEF_S`
-  (300) Sekunden vergleicht er je App-Repo die Version in `pubspec.yaml` auf `main` mit den Tags. Fehlt
+  (300) Sekunden vergleicht er je App-Repo die Version in `pubspec.yaml` auf `main` mit den Tags (liegt die App in einem Unterordner, `with: ordner: app` im Aufruf von `app.yml`, dann `app/pubspec.yaml`, z. B. rosenweg-passwort). Fehlt
   `v<version>`, ist das Release fällig; sortiert wird nach der Zeit des Commits, der die Version
   gesetzt hat (Merge-Zeit). Er startet es per `workflow_dispatch` (`veroeffentlichen=true`, Zweig `main`)
   und wartet, bis der Lauf zu Ende ist. höchstens **2** Releases gleichzeitig (`RELEASE_PARALLEL_MAX`), weil GitHub Free nur 5 gleichzeitige
