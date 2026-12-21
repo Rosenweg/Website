@@ -865,16 +865,20 @@ function appKarteRoutes(app, deps) {
       const bis = new Date(Date.now() + ak.ABGELEITET_MIN * 60 * 1000);
       const laeuftBis = eltern ? new Date(eltern.expires_at) : bis;
       const gruppen = JSON.stringify((req.user.groups || []).map(String));
-      // Die Zeile dieser App unter dieser Haupt-Sitzung neu ausstellen (sonst anlegen)
+      // Die Zeile dieser App unter dieser Haupt-Sitzung neu ausstellen (sonst anlegen).
+      // Ohne Haupt-Sitzung (Anmeldung mit dem Rosenweg-Konto, eltern = null) je Geraet eine Zeile:
+      // sonst teilten sich alle Geraete der Person eine, und jedes Ableiten auf einem Geraet machte
+      // das Token des anderen ungueltig (401 mitten im Abgleich; gefunden 21.12.2026, Uhr A37/Xoro).
       const alt = (await pool.query(
         `UPDATE app_karten_sitzungen SET zugang_hash = $1, zugang_bis = $2, expires_at = $3, groups_json = $4,
                 last_used_at = NOW(), last_used_ip = $5
           WHERE id = (SELECT id FROM app_karten_sitzungen
                        WHERE art = 'abgeleitet' AND revoked_at IS NULL AND app = $6 AND LOWER(email) = $7
                          AND eltern_id IS NOT DISTINCT FROM $8
+                         AND ($8::text IS NOT NULL OR geraet_kennung = $9)
                        ORDER BY created_at DESC LIMIT 1)
           RETURNING id`,
-        [ak.hash(zugang), bis, laeuftBis, gruppen, ip, p.paket, email, von.eltern])).rows[0];
+        [ak.hash(zugang), bis, laeuftBis, gruppen, ip, p.paket, email, von.eltern, kennung])).rows[0];
       let id = alt?.id;
       if (!id) {
         id = ak.neueSitzungsId();

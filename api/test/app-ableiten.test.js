@@ -254,6 +254,21 @@ test('ableiten: bestehende Zeile dieser App wird neu ausgestellt statt eine weit
   assert.equal(up.params[7], elternZeile.id);
 });
 
+test('ableiten: mit dem Rosenweg-Konto (ohne Haupt-Sitzung) je Geraet eine Zeile', async () => {
+  // Zwei Geraete derselben Person: die Zeile des anderen darf nicht neu ausgestellt werden,
+  // sonst wird dessen Token mitten im Abgleich ungueltig (401).
+  const x = dienst(() => null);
+  const res = await ableiten(x, { auth: { art: 'app' }, rosenwegApp: { paket: ak.BEGLEIT_PAKET }, user: person,
+    body: { app: 'ch.rosenweg4303.profil', geraet_kennung: KENNUNG } });
+  assert.equal(res.code, 200);
+  const up = x.anfragen.find(a => /^UPDATE app_karten_sitzungen SET zugang_hash/.test(a.sql));
+  assert.match(up.sql.replace(/\s+/g, ' '), /\$8::text IS NOT NULL OR geraet_kennung = \$9/);
+  assert.equal(up.params[7], null);
+  assert.equal(up.params[8], KENNUNG);
+  // keine Zeile fuer dieses Geraet gefunden: eine eigene anlegen
+  assert.equal(x.anfragen.some(a => /^INSERT INTO app_karten_sitzungen/.test(a.sql)), true);
+});
+
 test('ableiten: Fossify-Fork, fremdes Paket, Kind-Token, Haupt-Sitzung abgelaufen, zu viele Anfragen', async () => {
   const x = dienst(() => null);
   const mit = (body, extra = {}) => ({ ...begleit(), user: person, body, ...extra });
