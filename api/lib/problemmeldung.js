@@ -60,12 +60,25 @@ function logSaeubern(s) {
 }
 
 /**
+ * Rosenweg Telefon 1.14.0 und alle Apps mit commons-rosenweg cloud 0.19.0 schicken den Kopf
+ * verschachtelt: { kopf: { paket, version, … }, beschreibung, log }. Ohne das wurde jeder
+ * Bericht mit «paket fehlt» abgewiesen (gefunden 21.12.2026). Beide Formen gelten; steht
+ * paket oben, bleibt alles wie es ist.
+ */
+function flach(b) {
+  const k = b.kopf;
+  if (b.paket != null || k == null || typeof k !== 'object' || Array.isArray(k)) return b;
+  return { ...k, beschreibung: b.beschreibung, log: b.log };
+}
+
+/**
  * Body der App -> { meldung } oder { fehler }. registerSuchen(paket) -> Eintrag oder null
  * (Standard: lib/appregister.js nachPaket).
  */
 function eingabePruefen(body, { registerSuchen = nachPaket } = {}) {
   try {
-    const b = objekt(body, 'Anfrage') || nein('Anfrage: JSON-Objekt erwartet');
+    const roh = objekt(body, 'Anfrage') || nein('Anfrage: JSON-Objekt erwartet');
+    const b = flach(roh);
     const paket = text(b.paket, 'paket', 120);
     if (!paket) nein('paket fehlt');
     if (!PAKET_RE.test(paket)) nein('paket: ungültiger Paketname');
