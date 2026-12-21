@@ -20,6 +20,7 @@ const REGISTER = {
   katalog: {
     'ch.rosenweg4303.gallery': { repo: 'Rosenweg/gallery-rosenweg' },
     'ch.rosenweg4303.telefon': { repo: 'Rosenweg/android-sip-rosenweg' },
+    'ch.rosenweg4303.debug': { repo: 'Rosenweg/rosenweg-debug' },
   },
 };
 const KENNUNG = 'a'.repeat(64);
@@ -53,6 +54,18 @@ test('app_pfade: Config je Paket, Methoden, "*" und Pfadgrenzen', () => {
   // Katalog-App nur mit eigenem Eintrag; "*" gilt dort nicht
   assert.equal(ap.erlaubt('ch.rosenweg4303.gallery', 'GET', 'documents/x', r, REGISTER), true);
   assert.equal(ap.erlaubt('ch.rosenweg4303.gallery', 'GET', 'auth/me', r, REGISTER), false);
+});
+
+test('app_pfade: Rosenweg Debug (Katalog) bekommt fest nur GET /api/auth/me, Config kann sperren', () => {
+  const d = 'ch.rosenweg4303.debug';
+  for (const r of [ap.regeln(undefined), ap.regeln({ '*': ['/api/'] })]) {
+    assert.equal(ap.hatApiZugang(d, r, REGISTER), true);
+    assert.equal(ap.erlaubt(d, 'GET', 'auth/me', r, REGISTER), true);
+    assert.equal(ap.erlaubt(d, 'POST', 'auth/me', r, REGISTER), false, 'nur GET');
+    assert.equal(ap.erlaubt(d, 'GET', 'salz/lager', r, REGISTER), false, '"*" gilt fuer Katalog-Apps nicht');
+  }
+  assert.equal(ap.hatApiZugang(d, ap.regeln({ [d]: [] }), REGISTER), false, 'leerer Config-Eintrag sperrt');
+  assert.equal(ap.hatApiZugang('ch.rosenweg4303.gallery', ap.regeln(undefined), REGISTER), false, 'andere Katalog-Apps unveraendert');
 });
 
 test('app_pfade: leere Liste = kein Zugang; kaputte Config = Standard', () => {
