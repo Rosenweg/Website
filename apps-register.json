@@ -397,6 +397,14 @@
       "text": "Browser der geteilten Telefone: ohne Einrichtung, Lesezeichen im eigenen Konto, beim Abmelden ist alles Persönliche weg.",
       "nicht_oeffentlich": true,
       "_notiz": "GeckoView (Mozilla), ersetzt Chrome auf den geteilten Telefonen. Private Handys vorerst nicht (Stefan 20.12.2026), Plan docs/plans/rosenweg-browser.md."
+    },
+    "ch.rosenweg4303.debug": {
+      "repo": "Rosenweg/rosenweg-debug",
+      "name": "Rosenweg Debug",
+      "logo": "/img/apps/rosenweg-debug.png?v=20261221",
+      "text": "Gibt das eigene Handy für die Fehlersuche frei: ADB und Bildschirm über einen festen Port, jede Verbindung wird am Handy bewilligt.",
+      "fuer": "Für die Technik.",
+      "_notiz": "Server CT 154 (debug.rosenweg4303.ch), Stefan 20./21.12.2026. Release v0.1.0 per release.yml."
     }
   },
   "aufgegeben": {
