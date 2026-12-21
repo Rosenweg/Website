@@ -807,16 +807,22 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
     # nennt den Aufruf nur im Kommentar und hat kein workflow_dispatch mit veroeffentlichen
     # (07.12.2026: stand faelschlich in der Reihe, Start 422, alle Releases seit 06.12. blockiert).
     aufrufer = re.compile(r"^[ \t-]*uses:[ \t]*Rosenweg/rosenweg-basis/\.github/workflows/app\.yml@", re.M)
-    if now - rel["repos_zeit"] > 3600 or not rel["repos"] or rel.get("repos_regel") != 2:
-        liste = []
+    if now - rel["repos_zeit"] > 3600 or not rel["repos"] or rel.get("repos_regel") != 3:
+        liste, ordner = [], {}
         for repo in repos:
             if repo == "rosenweg-basis": continue
             try:
                 d = api("/repos/%s/%s/contents/.github/workflows/%s" % (ORG, repo, E["RELEASE_WORKFLOW"]), tok, etag=True)
-                if aufrufer.search(b64dec(d.get("content", ""))): liste.append(repo)
+                inhalt = b64dec(d.get("content", ""))
+                if aufrufer.search(inhalt):
+                    liste.append(repo)
+                    # App in einem Unterordner (with: ordner: app, z. B. rosenweg-passwort):
+                    # dort liegt die pubspec.yaml mit der Version (21.12.2026)
+                    m = re.search(r"^[ \t]*ordner:[ \t]*['\"]?([A-Za-z0-9_./-]+?)['\"]?[ \t]*(?:#.*)?$", inhalt, re.M)
+                    if m and m.group(1).strip("/") not in ("", "."): ordner[repo] = m.group(1).strip("/")
             except RuntimeError:
                 pass   # 404: kein solcher Workflow
-        rel["repos"], rel["repos_zeit"], rel["repos_regel"] = liste, now, 2
+        rel["repos"], rel["ordner"], rel["repos_zeit"], rel["repos_regel"] = liste, ordner, now, 3
         # Was nicht (mehr) in der Reihe steht, wartet auch nicht mehr
         for r in [r for r in rel["apps"] if r not in liste]:
             del rel["apps"][r]
@@ -825,13 +831,14 @@ def release_schritt(tok, zustand, frei_eigene, laeuft_runner_voll):
         rel["pruef_zeit"] = now
         for repo in rel["repos"]:
             try:
-                f = api("/repos/%s/%s/contents/pubspec.yaml?ref=%s" % (ORG, repo, E["RELEASE_BRANCH"]), tok, etag=True)
+                pfad = (rel.get("ordner", {}).get(repo, "") + "/pubspec.yaml").lstrip("/")
+                f = api("/repos/%s/%s/contents/%s?ref=%s" % (ORG, repo, pfad, E["RELEASE_BRANCH"]), tok, etag=True)
                 m = re.search(r"^version:\s*([0-9]+\.[0-9]+\.[0-9]+)", b64dec(f["content"]), re.M)
                 if not m: continue
                 tag = "v" + m.group(1)
                 if tag_da(tok, repo, tag):
                     rel["apps"].pop(repo, None); continue
-                c = api("/repos/%s/%s/commits?path=pubspec.yaml&sha=%s&per_page=1" % (ORG, repo, E["RELEASE_BRANCH"]), tok, etag=True)
+                c = api("/repos/%s/%s/commits?path=%s&sha=%s&per_page=1" % (ORG, repo, pfad, E["RELEASE_BRANCH"]), tok, etag=True)
                 seit = c[0]["commit"]["committer"]["date"] if c else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
                 rel["apps"][repo] = {"tag": tag, "seit": seit}
             except RuntimeError as e:
