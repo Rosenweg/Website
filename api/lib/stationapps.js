@@ -76,6 +76,9 @@ const FESTE_SEITEN = [
   // Projekte (App Rosenweg Projekte, SEITE=rosenweg-projekte): nur mit dem
   // Seitenrecht „projekte“ wie im Menue (nav.js, perm: 'projekte'); Mieter nicht.
   { id: 'rosenweg-projekte', name: 'Projekte', url: `${SITE_URL}/projekte.html`, gruppe: 'Bewohner', rechte: 'projekte', rechte_art: 'seite' },
+  // Passwortmanager (App Rosenweg Passwort, SEITE=rosenweg-passwort, 21.12.2026):
+  // fuer alle Angemeldeten; die App ersetzt die Seite auf den Stationen.
+  { id: 'rosenweg-passwort', name: 'Passwort', url: 'https://passwort.rosenweg4303.ch/', gruppe: 'Rosenweg' },
 ];
 
 // Seiten, die es nur im eigenen Haus gibt. Die Station kennt ihr Haus
