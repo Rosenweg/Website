@@ -27,8 +27,9 @@
 // gleicher Weg wie die übrigen Portal-Daten der Apps.
 //
 // Aktiv abgleichen (Entscheid 08.12.2026): nach jedem PUT, der etwas geändert
-// hat, bekommen die anderen Geräte der Person eine FCM-Datennachricht
-// { art: "app-daten", app, version } und holen sofort (routes/push-geraete.js).
+// hat, bekommen die anderen Geräte der Person eine FCM-Datennachricht. Seit dem
+// 21.12.2026 trägt sie die Einträge selbst und wird wiederholt, bis das Gerät
+// bestätigt (lib/app-daten-push.js) – ein schlafendes Gerät kann nicht holen.
 // Das auslösende Gerät nennt sein FCM-Token in push_token und wird ausgelassen.
 // Ohne FCM (Entscheid 09.12.2026): dieselbe Meldung geht zusätzlich retained an den
 // Broker, Thema zustellung/<user_id>/<app> (lib/zustellung.js, docs/push-fcm.md).
@@ -153,7 +154,7 @@ async function abgleichen({ pool, userId, app, body, name = null, jetzt = Date.n
   }
 }
 
-function appDatenRoutes(app, { pool, authMiddleware, melden = null }) {
+function appDatenRoutes(app, { pool, authMiddleware, melden = null, standMerken = null }) {
   const pruefen = (req, res) => {
     res.set('Cache-Control', 'no-store');
     const name = String(req.params.app || '').toLowerCase();
@@ -197,6 +198,12 @@ function appDatenRoutes(app, { pool, authMiddleware, melden = null }) {
           .then(() => melden({ userId, app: name, version: r.json.version, ausser }))
           .catch(e => console.warn('[app-daten] melden:', e.message));
       }
+      // Dieses Geraet hat mit der Antwort alles bis zu dieser Version (fuers Nachfassen)
+      if (r.status === 200 && standMerken && typeof req.body?.push_token === 'string') {
+        Promise.resolve()
+          .then(() => standMerken({ userId, app: name, token: req.body.push_token, version: r.json.version }))
+          .catch(e => console.warn('[app-daten] stand:', e.message));
+      }
       res.status(r.status).json(r.json);
     } catch (e) {
       console.error('[app-daten] abgleichen:', e.message);
@@ -205,4 +212,4 @@ function appDatenRoutes(app, { pool, authMiddleware, melden = null }) {
   });
 }
 
-module.exports = { appDatenRoutes, holen, abgleichen, ensureSchema };
+module.exports = { appDatenRoutes, holen, abgleichen, ensureSchema, seitLesen };

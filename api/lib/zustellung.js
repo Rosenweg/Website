@@ -66,10 +66,11 @@ function erstelle({ pool, publish = null, log = console }) {
    * Nach einem PUT, der etwas geändert hat (art app-daten), oder aus lib/push-melden.js
    * (andere art, version = Zeitstempel): an den Broker (Fehler nur ins Log).
    */
-  function melden({ userId, app, version, art = 'app-daten' }) {
+  function melden({ userId, app, version, art = 'app-daten', daten = null }) {
     if (!publish) return false;
     try {
-      publish(thema(userId, app), JSON.stringify({ art: String(art), app, version: Number(version) }),
+      // daten: ganze Meldung mit Eintraegen (lib/app-daten-push.js), sonst nur der Anstoss
+      publish(thema(userId, app), JSON.stringify(daten || { art: String(art), app, version: Number(version) }),
         { qos: 1, retain: true });
       return true;
     } catch (e) {
