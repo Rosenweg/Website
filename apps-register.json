@@ -393,6 +393,7 @@
     },
     "ch.rosenweg4303.browser": {
       "repo": "Rosenweg/rosenweg-browser",
+      "logo": "/img/apps/rosenweg-browser.png?v=20261221",
       "name": "Rosenweg Browser",
       "text": "Browser der geteilten Telefone: ohne Einrichtung, Lesezeichen im eigenen Konto, beim Abmelden ist alles Persönliche weg.",
       "nicht_oeffentlich": true,
