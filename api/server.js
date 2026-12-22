@@ -7556,6 +7556,7 @@ async function trackRemovedKontakte(wohnungId, stweg, oldKontakte, newKontakte) 
       [email, k.name || '', stweg, manuell, kontoLoeschung.FRIST_TAGE]
     );
     console.log(`[Authentik] ${manuell ? 'Manuell zu pruefen' : 'Scheduled deletion in 30 days'}: ${email}`);
+    loeschungMelden(stweg);
   }
 }
 
@@ -7600,6 +7601,16 @@ app.get('/api/admin/mail-chain', authMiddleware, requireTechnikOrPraesident, asy
 // seiner Sicht (Ausschuss/Verwaltung, lib/stweg-sicht.js). Jede Aktion steht im
 // admin_protokoll (Bereich 'loeschungen'), mit der Karte auch im Kartenprotokoll.
 const loeschungenLesen = [requirePermission('loeschungen', 'read')];
+
+// Push an Rosenweg Personen (lib/push-melden.js), ohne Inhalt: ein Konto ist neu zur Löschung
+// vorgemerkt oder steht neu unter „manuell zu prüfen“ (Entscheid Stefan 22.12.2026). An alle,
+// deren STWEG-Sicht die Vormerkung zeigt (Technik/Präsident, Ausschuss und Verwaltung der
+// STWEG: lib/stweg-sicht.js wie die Liste). Ob jemand die Liste lesen darf (Recht
+// `loeschungen`), prüft weiterhin GET /api/admin/pending-deletions – der Push verrät nichts.
+function loeschungMelden(stweg) {
+  pushMelden.melden({ app: pushMelden.APPS.personen, art: 'loeschung',
+    wer: (p) => stwegSichtLib.sichtErlaubt(stwegSichtLib.stwegSicht(p.groups), stweg) });
+}
 const loeschungenSchreiben = [requirePermission('loeschungen', 'write'), kartenAdmin.mitKarteProtokollieren];
 
 /** Vormerkung laden und gegen die STWEG-Sicht pruefen. -> Zeile | null (Antwort gesendet) */
@@ -7997,6 +8008,7 @@ async function processAuthentiKDeletions() {
         if (user && !kontoAutoLoeschbar(user, row.stweg)) {
           console.warn(`[Authentik] Loeschung ${row.email} abgebrochen: Konto nicht nur Bewohner/Eigentuemer STWEG ${row.stweg}`);
           await pool.query(`UPDATE authentik_pending_deletions SET manuell_pruefen = true, grund = 'Konto hat weitere Gruppen' WHERE id = $1`, [row.id]);
+          loeschungMelden(row.stweg);
           continue;
         }
         if (user) {

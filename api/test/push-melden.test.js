@@ -223,12 +223,13 @@ test('server.js: Haken je Bereich mit der richtigen App', () => {
     unterlagen: /function unterlagenMelden[\s\S]{0,300}APPS\.unterlagen/,
     mailfreigabe: /async function mailfreigabeMelden[\s\S]{0,400}APPS\.mailfreigabe/,
     internet: /function internetMelden[\s\S]{0,400}APPS\.internet/,
+    personen: /function loeschungMelden[\s\S]{0,200}APPS\.personen/,
   };
   for (const [name, re] of Object.entries(erwartet)) assert.match(src, re, name);
   // gerufen, wo es Neues gibt (nicht nur definiert)
   const rufe = {
     termineMelden: 3, zevRechnungMelden: 2, reklamationMelden: 6, waschMelden: 4,
-    projektMelden: 4, unterlagenMelden: 3, mailfreigabeMelden: 2, internetMelden: 5,
+    projektMelden: 4, unterlagenMelden: 3, mailfreigabeMelden: 2, internetMelden: 5, loeschungMelden: 2,
   };
   for (const [f, n] of Object.entries(rufe)) {
     const gerufen = (src.match(new RegExp(`\\b${f}\\(`, 'g')) || []).length - 1;   // ohne Definition
