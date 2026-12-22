@@ -56,6 +56,7 @@ const usernetzV6 = require('./lib/usernetz-ipv6');
 const clientRouterV6 = require('./lib/client-router-ipv6');
 const portfreigaben = require('./lib/portfreigaben');
 const ispStoerung = require('./lib/isp-stoerung');
+const tuerAlarm = require('./lib/tuer-alarm').erstelle();
 const { taeglichUm } = require('./lib/tageszeit');
 const papierkorb = require('./lib/papierkorb');
 const unterlagen = require('./lib/unterlagen');
@@ -4217,6 +4218,34 @@ app.get('/api/access/doors', authMiddleware, adminOnly, async (req, res) => {
     online: d.is_bind_hub ?? null,
   }));
   res.json({ doors, raw_status: r.status });
+});
+
+// ── Tür-Alarm (lib/tuer-alarm.js, Entscheid Stefan 22.12.2026) ──
+// Jede Minute GET /doors: Tür länger als 5 Minuten offen bzw. Hub länger als 10 Minuten nicht
+// erreichbar -> Push ohne Inhalt an Rosenweg Zutritt (Technik, Präsident – wer die Seite
+// benutzen darf), ebenso bei der Entwarnung. Die App liest danach /api/access/alarme.
+// Ohne eingerichtetes Access (Host/Token fehlen) geschieht nichts.
+let tuerAlarmLaeuft = false;
+async function tuerAlarmLauf() {
+  if (tuerAlarmLaeuft) return;
+  tuerAlarmLaeuft = true;
+  try {
+    const r = await unifiAccessRaw('GET', '/doors');
+    if (r.error === 'not_configured') return;
+    const { neu, entwarnt } = tuerAlarm.auswerten(accessOk(r) && Array.isArray(r.body?.data) ? r.body.data : null);
+    for (const a of neu) console.warn(`[tuer-alarm] ${a.art === 'hub' ? 'Hub nicht erreichbar' : 'Tür offen'}: ${a.name} seit ${a.seit}`);
+    for (const a of entwarnt) console.log(`[tuer-alarm] Entwarnung (${a.art}): ${a.name}`);
+    if (neu.length || entwarnt.length) {
+      pushMelden.melden({ app: pushMelden.APPS.zutritt, art: 'tuer-alarm', wer: (p) => isTechnik(p.groups) || isPraesident(p.groups) });
+    }
+  } catch (e) {
+    console.warn('[tuer-alarm]', e.message);
+  } finally {
+    tuerAlarmLaeuft = false;
+  }
+}
+app.get('/api/access/alarme', authMiddleware, adminOnly, (req, res) => {
+  res.json({ alarme: tuerAlarm.aktiv(), offen_minuten: tuerAlarm.offenMs / 60000, hub_minuten: tuerAlarm.hubMs / 60000 });
 });
 
 // ── Remote-Öffnen (temporär) ──
@@ -38180,6 +38209,7 @@ initDB()
       setTimeout(maintPollUnifiAccess,  40 * 1000);
       setTimeout(maintPollControllers,  45 * 1000);
       activeIntervals.push(setInterval(maintPollUnifiDevices, 60 * 1000));
+      activeIntervals.push(setInterval(tuerAlarmLauf, 60 * 1000));
       activeIntervals.push(setInterval(maintPollUnifiProtect, 60 * 1000));
       activeIntervals.push(setInterval(maintPollUnifiAccess,  60 * 1000));
       activeIntervals.push(setInterval(maintPollControllers,  60 * 1000));
