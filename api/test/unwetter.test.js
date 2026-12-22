@@ -18,7 +18,7 @@ function eintrag(id, polygon, uuid) {
     <cap:areaDesc>Gebiet</cap:areaDesc>
     <cap:message_type>Alert</cap:message_type>
     <cap:identifier>${id}</cap:identifier>
-    <link type="application/cap+xml" href="https://feeds.example/cap/${uuid}"/>
+    <link type="application/cap+xml" href="https://feeds.meteoalarm.org/cap/${uuid}"/>
   </entry>`;
 }
 const atom = (...e) => `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:cap="urn:oasis:names:tc:emergency:cap:1.2">${e.join('')}</feed>`;
@@ -48,11 +48,12 @@ function speicherAttrappe(personen = []) {
       return null;
     },
     async offene() { return [...warn.values()].filter(w => !w.entwarnt_um).map(w => ({ ...w })); },
-    async speichern(w) {
+    async speichern(w, j) {
       const alt = warn.get(w.kette);
       let r = 'gleich';
       if (!alt) r = 'neu';
-      else if (alt.entwarnt_um) { zu.delete(w.kette); r = 'neu'; }
+      else if (alt.entwarnt_um && j - alt.entwarnt_um > 60 * MIN) { zu.delete(w.kette); r = 'neu'; }
+      else if (alt.entwarnt_um) { for (const z of (zu.get(w.kette) || new Map()).values()) z.entwarnt = false; r = w.stufe > alt.stufe ? 'hoeher' : 'wieder'; }
       else if (w.stufe > alt.stufe) r = 'hoeher';
       warn.set(w.kette, { ...w, meldungen: [...new Set([...(alt?.meldungen || []), ...(w.meldungen || [])])], entwarnt_um: null });
       return r;
@@ -145,7 +146,7 @@ test('Atom lesen: je CAP-Kennung zusammengefasst, Link auf die CAP-Meldung', () 
   assert.equal(a.length, 2);
   assert.equal(a[0].id, 'A');
   assert.equal(a[0].polygone.length, 2);
-  assert.equal(a[0].capUrl, 'https://feeds.example/cap/u1');
+  assert.equal(a[0].capUrl, 'https://feeds.meteoalarm.org/cap/u1');
 });
 
 test('CAP lesen: Texte je Sprache unverändert (Entities aufgelöst), Art, Stufe, Bezüge, Aufhebung', () => {
@@ -236,7 +237,7 @@ test('Schalter: Vorgabe aus (UNWETTER fehlt), aktiv() liefert dann nichts', asyn
 test('MeteoAlarm: neu -> einmal melden; gleich -> nicht; Stufe höher -> nochmals; Entwarnung leise an Empfänger', async () => {
   const { u, n, gemeldet, cfg, speicher } = aufbau();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'), eintrag('W1', WEG, 'w1'));
-  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
   await u.lauf();
   assert.equal(gemeldet.length, 1);
   assert.deepEqual(gemeldet[0].uids, [1, 2]);
@@ -250,7 +251,7 @@ test('MeteoAlarm: neu -> einmal melden; gleich -> nicht; Stufe höher -> nochmal
 
   // Update: neue Kennung, verweist auf X1, Stufe 4
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X2', HIER, 'u2'));
-  n.antworten['https://feeds.example/cap/u2'] = cap({ id: 'X2', level: '4; red; Extreme', ref: 'meteoalarm.cap@meteoswiss.ch,X1,2026-12-22T09:00:00+01:00' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u2'] = cap({ id: 'X2', level: '4; red; Extreme', ref: 'meteoalarm.cap@meteoswiss.ch,X1,2026-12-22T09:00:00+01:00' });
   await u.lauf();
   assert.equal(gemeldet.length, 2);
   assert.equal(gemeldet[1].zusatz.warnung, 'meteoalarm:X1', 'dieselbe Kette');
@@ -259,13 +260,15 @@ test('MeteoAlarm: neu -> einmal melden; gleich -> nicht; Stufe höher -> nochmal
 
   // Stufe tiefer: kein Push
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X3', HIER, 'u3'));
-  n.antworten['https://feeds.example/cap/u3'] = cap({ id: 'X3', level: '2; yellow; Moderate', ref: 'meteoalarm.cap@meteoswiss.ch,X2,2026-12-22T09:30:00+01:00', sent: '2026-12-22T11:00:00+01:00' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u3'] = cap({ id: 'X3', level: '2; yellow; Moderate', ref: 'meteoalarm.cap@meteoswiss.ch,X2,2026-12-22T09:30:00+01:00', sent: '2026-12-22T11:00:00+01:00' });
   await u.lauf();
   assert.equal(gemeldet.length, 2);
   assert.equal((await u.aktiv())[0].stufe, 2, 'Anzeige zeigt die neue Stufe');
 
-  // weg aus dem Feed -> Entwarnung
+  // weg aus dem Feed -> Entwarnung erst im zweiten Lauf in Folge
   n.antworten[cfg.meteoalarmUrl] = atom();
+  await u.lauf();
+  assert.equal(gemeldet.length, 2, 'ein Lauf ohne die Warnung ist noch keine Entwarnung');
   await u.lauf();
   assert.equal(gemeldet.length, 3);
   assert.equal(gemeldet[2].art, 'unwetter-ende');
@@ -280,7 +283,7 @@ test('Wahl je Person: Stufe, Art; ohne Wahl gilt ab Stufe 3', async () => {
   speicher.wahl.set(2, { ab_stufe: 4, arten: null, ruhe: false, ruhe_von: '22:00', ruhe_bis: '07:00' });
   speicher.wahl.set(3, { ab_stufe: 1, arten: ['gewitter'], ruhe: false, ruhe_von: '22:00', ruhe_bis: '07:00' });
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
-  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
   await u.lauf();
   assert.deepEqual(gemeldet.map(g => g.uids), [[1]]);
 });
@@ -289,7 +292,7 @@ test('Nachtruhe: Stufe 3 wartet bis zum Morgen, gilt die Warnung noch, kommt sie
   const { u, n, gemeldet, cfg, speicher, uhr } = aufbau({ jetzt: Date.parse('2026-12-22T23:30:00Z') });
   speicher.wahl.set(1, { ab_stufe: 3, arten: null, ruhe: true, ruhe_von: '22:00', ruhe_bis: '07:00' });
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
-  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
   await u.lauf();
   assert.deepEqual(gemeldet.map(g => g.uids), [[2]]);
   uhr.t = Date.parse('2026-12-23T06:05:00Z');   // 07:05 in Zürich
@@ -300,7 +303,7 @@ test('Nachtruhe: Stufe 3 wartet bis zum Morgen, gilt die Warnung noch, kommt sie
 test('Quelle nicht erreichbar: keine Entwarnung, Stand im NOC, danach weiter wie vorher', async () => {
   const { u, n, gemeldet, cfg } = aufbau();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
-  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
   await u.lauf();
   n.antworten[cfg.meteoalarmUrl] = { status: 503, text: '' };
   await u.lauf();
@@ -318,17 +321,17 @@ test('Quelle nicht erreichbar: keine Entwarnung, Stand im NOC, danach weiter wie
 test('Aufhebung (CAP Cancel) und Ablauf: Entwarnung; Warnung kommt danach wieder -> neu', async () => {
   const { u, n, gemeldet, cfg, uhr } = aufbau();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
-  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1', ende: '2026-12-22T12:00:00+00:00' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1', ende: '2026-12-22T12:00:00+00:00' });
   await u.lauf();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'), eintrag('C1', HIER, 'c1'));
-  n.antworten['https://feeds.example/cap/c1'] = cap({ id: 'C1', typ: 'Cancel', ref: 'meteoalarm.cap@meteoswiss.ch,X1,2026-12-22T09:00:00+01:00' });
+  n.antworten['https://feeds.meteoalarm.org/cap/c1'] = cap({ id: 'C1', typ: 'Cancel', ref: 'meteoalarm.cap@meteoswiss.ch,X1,2026-12-22T09:00:00+01:00' });
   await u.lauf();
   assert.deepEqual(gemeldet.map(g => g.art), ['unwetter', 'unwetter-ende']);
 
   // Abgelaufen (expires vorbei), obwohl noch im Feed
   const b = aufbau();
   b.n.antworten[b.cfg.meteoalarmUrl] = atom(eintrag('Y1', HIER, 'y1'));
-  b.n.antworten['https://feeds.example/cap/y1'] = cap({ id: 'Y1', ende: '2026-12-22T12:00:00+00:00' });
+  b.n.antworten['https://feeds.meteoalarm.org/cap/y1'] = cap({ id: 'Y1', ende: '2026-12-22T12:00:00+00:00' });
   await b.u.lauf();
   b.uhr.t = Date.parse('2026-12-22T12:01:00Z');
   await b.u.lauf();
@@ -359,7 +362,7 @@ test('BAFU-Quelle: höchstens alle 10 Minuten, Stufe 1 ist keine Warnung', async
 test('Abgeschnittener Feed oder kaputtes GeoJSON: keine falsche Entwarnung', async () => {
   const { u, n, gemeldet, cfg } = aufbau();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
-  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
   await u.lauf();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1')).slice(0, 200);
   await u.lauf();
@@ -384,11 +387,11 @@ test('Unlesbare CAP-Meldung: Quelle bleibt beim letzten Stand (keine stille Entw
   assert.throws(() => uw.capLesen(cap({ id: 'K1' }).replace('<status>Actual</status>', '')), /Status fehlt/);
   const { u, n, gemeldet, cfg } = aufbau();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
-  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
   await u.lauf();
   // Update mit neuer Kennung, deren CAP kaputt ankommt
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X2', HIER, 'u2'));
-  n.antworten['https://feeds.example/cap/u2'] = '<html>502</html>';
+  n.antworten['https://feeds.meteoalarm.org/cap/u2'] = '<html>502</html>';
   await u.lauf();
   assert.deepEqual(gemeldet.map(g => g.art), ['unwetter']);
   assert.equal((await u.aktiv()).length, 1);
@@ -403,7 +406,7 @@ test('Kein Weg hat angenommen: nicht merken, nächster Lauf sendet nochmals', as
   const u = uw.erstelle({ speicher: speicherAttrappe([{ id: 1 }, { id: 2 }]), abruf: n.abruf, cfg, uhr: () => Date.parse('2026-12-22T11:00:00Z'),
     melden: async (a) => { gemeldet.push(a); return antworten.shift() || { personen: 2, fcm: 1, mqtt: 1 }; }, log: { log() {}, warn() {} } });
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
-  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
   await u.lauf();
   await u.lauf();
   await u.lauf();
@@ -413,12 +416,12 @@ test('Kein Weg hat angenommen: nicht merken, nächster Lauf sendet nochmals', as
 });
 
 test('Kettenschlüssel bleibt kurz (passt in den Zusatz der Meldung)', async () => {
-  const lang = 'X'.repeat(300);
+  const lang = 'X'.repeat(150);
   assert.ok(uw.ketteAus('meteoalarm', lang).length <= 80);
   assert.equal(uw.ketteAus('meteoalarm', 'abc'), 'meteoalarm:abc');
   const { u, n, gemeldet, cfg } = aufbau();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag(lang, HIER, 'l1'));
-  n.antworten['https://feeds.example/cap/l1'] = cap({ id: lang });
+  n.antworten['https://feeds.meteoalarm.org/cap/l1'] = cap({ id: lang });
   await u.lauf();
   assert.equal(gemeldet.length, 1);
   assert.doesNotThrow(() => pm.zusatzPruefen(gemeldet[0].zusatz));
@@ -433,6 +436,155 @@ test('Lauf läuft nie doppelt', async () => {
   await new Promise(r => setImmediate(r));
   loslassen();
   await a;
+});
+
+// ─── Durchsicht Website#472 (H1–H3, M1–M4, N2–N4) ───────────────────────
+
+test('H1: CAP-Adresse nur https und Host des Feeds; Eintrag am Ort mit fremder Adresse hält den Stand', async () => {
+  assert.equal(uw.capAdresse('https://feeds.meteoalarm.org/api/v1/x', 'feeds.meteoalarm.org'), 'https://feeds.meteoalarm.org/api/v1/x');
+  assert.equal(uw.capAdresse('http://feeds.meteoalarm.org/x', 'feeds.meteoalarm.org'), null);
+  assert.equal(uw.capAdresse('https://127.0.0.1:9200/_x', 'feeds.meteoalarm.org'), null);
+  assert.equal(uw.capAdresse('https://user:pw@feeds.meteoalarm.org/x', 'feeds.meteoalarm.org'), null);
+  assert.equal(uw.capAdresse('kaputt', 'feeds.meteoalarm.org'), null);
+  const boese = eintrag('B1', HIER, 'b1').replace('https://feeds.meteoalarm.org/cap/b1', 'http://127.0.0.1:9200/_x');
+  assert.equal(uw.atomLesen(atom(boese), { erlaubterHost: 'feeds.meteoalarm.org' })[0].capUrl, null);
+  const { u, n, gemeldet, cfg } = aufbau();
+  n.antworten[cfg.meteoalarmUrl] = atom(boese);
+  await u.lauf();
+  assert.equal(gemeldet.length, 0);
+  assert.ok(!n.aufrufe.some(x => x.url.includes('127.0.0.1')), 'nie abgerufen');
+  assert.match(u.quellenStand()[0].fehler, /gültige CAP-Adresse/);
+});
+
+test('H1: Abruf folgt keiner Weiterleitung und bricht über 5 MB ab', async () => {
+  const http = require('node:http');
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/weiter') { res.writeHead(302, { Location: 'http://127.0.0.1:1/' }); return res.end(); }
+    if (req.url === '/gross') { res.writeHead(200); const b = Buffer.alloc(1024 * 1024, 120); for (let i = 0; i < 6; i++) res.write(b); return res.end(); }
+    if (req.url === '/laenge') { res.writeHead(200, { 'Content-Length': String(6 * 1024 * 1024) }); return res.end(); }
+    res.writeHead(200); res.end('<feed></feed>');
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const basis = `http://127.0.0.1:${srv.address().port}`;
+  const holen = uw.abrufErstellen(5000);
+  try {
+    assert.equal((await holen(`${basis}/ok`)).text, '<feed></feed>');
+    await assert.rejects(holen(`${basis}/weiter`));
+    await assert.rejects(holen(`${basis}/gross`), /zu gross/);
+    await assert.rejects(holen(`${basis}/laenge`), /zu gross/);
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise(r => srv.close(r));
+  }
+});
+
+test('H2: ungeschlossene Tags und viele «<» blockieren nicht (linear)', () => {
+  const t0 = Date.now();
+  const offen = `<feed>${'<entry>'.repeat(200000)}</feed>`;
+  assert.deepEqual(uw.bloecke(offen, 'entry'), []);
+  assert.equal(uw.atomLesen(offen).length, 0);
+  const viele = `<feed>${'<entry><cap:identifier>A</cap:identifier></entry>'.repeat(2000)}</feed>`;
+  assert.equal(uw.bloecke(viele, 'entry', uw.GRENZE.eintraege).length, uw.GRENZE.eintraege);
+  const hw = { features: [{ properties: { ID: 1, description: '<b>Rhein von Mündung Aare bis Mündung Ergolz</b>', text: '<'.repeat(30000), 'w-type': 'River', 'ws-class': 'River.3' }, geometry: null }] };
+  assert.equal(uw.hochwasserLesen(hw, uw.konfig({})).length, 1);
+  assert.ok(Date.now() - t0 < 1500, `zu langsam: ${Date.now() - t0} ms`);
+  assert.deepEqual(uw.bloecke('<a>1</a><ab>x</ab><a x="1">2</a><a/>', 'a'), ['1', '2', '']);
+});
+
+test('H3: nach Entwarnung innert 60 Minuten wieder da -> kein neuer Push; später -> neu', async () => {
+  const { u, n, gemeldet, cfg, uhr } = aufbau();
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
+  await u.lauf();
+  n.antworten[cfg.meteoalarmUrl] = atom();
+  await u.lauf(); await u.lauf();
+  assert.deepEqual(gemeldet.map(g => g.art), ['unwetter', 'unwetter-ende']);
+  uhr.t += 10 * MIN;
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  await u.lauf();
+  assert.deepEqual(gemeldet.map(g => g.art), ['unwetter', 'unwetter-ende'], 'kurz weg: kein zweiter Push');
+  n.antworten[cfg.meteoalarmUrl] = atom();
+  await u.lauf(); await u.lauf();
+  assert.equal(gemeldet.at(-1).art, 'unwetter-ende', 'spätere Entwarnung kommt wieder');
+  uhr.t += 2 * 60 * MIN;
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  await u.lauf();
+  assert.equal(gemeldet.at(-1).art, 'unwetter', 'lange vorbei: wieder neu');
+});
+
+test('M1: höchstens 20 Treffer je Quelle; höchstens 6 Warn-Push je Person und Stunde unter Stufe 4', async () => {
+  const { u, n, gemeldet, cfg, uhr } = aufbau({ personen: [{ id: 1 }] });
+  const viele = Array.from({ length: 21 }, (_, i) => eintrag(`V${i}`, HIER, `v${i}`));
+  n.antworten[cfg.meteoalarmUrl] = atom(...viele);
+  await u.lauf();
+  assert.equal(gemeldet.length, 0);
+  assert.match(u.quellenStand()[0].fehler, /mehr als 20/);
+
+  const acht = Array.from({ length: 8 }, (_, i) => eintrag(`W${i}`, HIER, `w${i}`));
+  for (let i = 0; i < 8; i++) n.antworten[`https://feeds.meteoalarm.org/cap/w${i}`] = cap({ id: `W${i}` });
+  n.antworten['https://feeds.meteoalarm.org/cap/w7'] = cap({ id: 'W7', level: '4; red; Extreme' });
+  n.antworten[cfg.meteoalarmUrl] = atom(...acht);
+  const r = await u.lauf();
+  assert.equal(gemeldet.length, 7, 'Stufe 4 plus 6 unter Stufe 4');
+  assert.equal(gemeldet[0].zusatz.stufe, 4, 'höchste Stufe zuerst');
+  assert.equal(r.gedrosselt, 1);
+  assert.equal(u.nocStand().gedrosselt, 1);
+  uhr.t += 61 * MIN;
+  await u.lauf();
+  assert.equal(gemeldet.length, 8, 'die wartende kommt nach einer Stunde');
+});
+
+test('M3: kaputte Werte legen eine Quelle nicht still', () => {
+  assert.doesNotThrow(() => uw.capLesen(cap({ id: 'E1' }).replace('Wälder meiden.', 'Wälder &#x110000; &#99999999999; meiden.')));
+  assert.match(uw.capLesen(cap({ id: 'E2' }).replace('Wälder meiden.', 'A &#x110000; B')).texte.de.empfehlung, /&#x110000;/);
+  assert.equal(uw.imRing([0.5, 0.5], [[0, 0], null, [1, 0], 'x', [1, 1], [0, 1]]), true);
+  const cfg = uw.konfig({});
+  const [e, nn] = uw.lv95(47.535, 7.726);
+  const um = [[e - 10, nn - 10], [e + 10, nn - 10], [e + 10, nn + 10], [e - 10, nn + 10], [e - 10, nn - 10]];
+  const w = uw.waldbrandLesen({ features: [null, { properties: null, geometry: { type: 'Polygon', coordinates: [[null]] } }, { properties: { region_id: 11, level: 2, name_de: 'Kanton Aargau' }, geometry: { type: 'Polygon', coordinates: [um] } }] }, cfg);
+  assert.equal(w.length, 1);
+  assert.equal(uw.hochwasserLesen({ features: [null, 5, { properties: { 'w-type': 'Region', 'ws-class': 'Region.2' }, geometry: { type: 'Polygon', coordinates: 'x' } }] }, cfg).length, 0);
+  assert.equal(uw.atomLesen(atom(eintrag('A', HIER, 'a'), '<entry><cap:identifier>B</cap:identifier><cap:polygon>x,y z</cap:polygon></entry>')).length, 2);
+});
+
+test('M4: Texte, Region, Sprachen und Kennungen begrenzt', () => {
+  const lang = 'x'.repeat(10000);
+  let c = cap({ id: 'L1' }).replace('<headline>Sturmböen</headline>', `<headline>${lang}</headline>`).replace('<description>Böen bis 100 km/h &amp; mehr</description>', `<description>${lang}</description>`);
+  c = c.replace('<areaDesc>Basel-Landschaft</areaDesc>', `<areaDesc>${lang}</areaDesc>`);
+  const w = uw.capLesen(c);
+  assert.ok(w.texte.de.titel.length <= uw.GRENZE.titel);
+  assert.ok(w.texte.de.beschreibung.length <= uw.GRENZE.text);
+  assert.ok(w.region.length <= uw.GRENZE.region);
+  const zehn = ['de', 'fr', 'it', 'en', 'rm', 'es', 'pt', 'nl', 'pl', 'cs'].map(l => `<info><language>${l}</language><headline>H</headline></info>`).join('');
+  const v = uw.capLesen(`<alert><identifier>S1</identifier><status>Actual</status><sent>2026-12-22T10:00:00Z</sent>${zehn}</alert>`);
+  assert.equal(Object.keys(v.texte).length, uw.GRENZE.sprachen);
+  assert.throws(() => uw.capLesen(`<alert><identifier>${'i'.repeat(300)}</identifier><status>Actual</status></alert>`), /zu lang/);
+  assert.equal(uw.atomLesen(atom(eintrag('i'.repeat(300), HIER, 'x'))).length, 0);
+});
+
+test('N2: öffentlicher NOC-Stand ohne Fehlertexte', async () => {
+  const { u, n, cfg } = aufbau();
+  n.antworten[cfg.meteoalarmUrl] = { status: 503, text: '' };
+  await u.lauf();
+  assert.match(u.nocStand().quellen[0].fehler, /503/);
+  assert.equal(u.nocStand({ oeffentlich: true }).quellen[0].fehler, undefined);
+  assert.equal(u.nocStand({ oeffentlich: true }).quellen[0].ok, false);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /unwetter\.nocStand\(\{ oeffentlich: req\.path\.includes\('\/public\/'\) \}\)/);
+});
+
+test('N3: Quelle aus UNWETTER_QUELLEN genommen -> ihre offenen Warnungen enden', async () => {
+  const { u, speicher } = aufbau({ quellen: ['bafu-waldbrand'] });
+  speicher.warn.set('meteoalarm:ALT', { kette: 'meteoalarm:ALT', quelle: 'meteoalarm', art: 'sturm', stufe: 3, meldungen: [], entwarnt_um: null, ende: null });
+  u.cfg.waldbrandUrl = 'https://x.invalid/';   // Abruf scheitert, egal
+  await u.lauf();
+  assert.ok(speicher.warn.get('meteoalarm:ALT').entwarnt_um);
+});
+
+test('N4: Konfiguration: nur bekannte Quellen (kein «constructor»), Intervall mindestens 1 Minute', () => {
+  assert.deepEqual(uw.konfig({ UNWETTER_QUELLEN: 'constructor,meteoalarm,__proto__,toString' }).quellen, ['meteoalarm']);
+  assert.equal(uw.konfig({ UNWETTER_INTERVALL_MIN: '0.01' }).intervallMin, 1);
+  assert.equal(uw.konfig({ UNWETTER_INTERVALL_MIN: '9' }).intervallMin, 5);
 });
 
 // ─── push-melden: Zusatz ───────────────────────────────────────────────
@@ -471,7 +623,7 @@ async function rufen(h, req) {
 test('Routen: öffentliche Liste mit Hinweis, Wahl lesen/schreiben, Test nur Technik', async () => {
   const { u, n, cfg, speicher } = aufbau();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
-  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
   await u.lauf();
   const app = appAttrappe();
   const gemeldet = [];

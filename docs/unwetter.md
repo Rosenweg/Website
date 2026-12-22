@@ -53,8 +53,10 @@ Die Schnittstelle der MeteoSchweiz-App ist nicht dokumentiert und nicht freigege
    - neu → Push.
    - Stufe höher → Push.
    - Stufe tiefer oder nur geänderter Text oder Zeitraum → kein Push, nur die Anzeige ändert sich.
-   - Aufgehoben (`Cancel`), abgelaufen (`expires`) oder nicht mehr im Feed → Entwarnung, leise, nur an Personen, die die Warnung bekommen hatten.
-   - Kommt eine Warnung danach wieder, gilt sie als neu.
+   - Aufgehoben (`Cancel`) oder abgelaufen (`expires`) → sofort Entwarnung, leise, nur an Personen, die die Warnung bekommen hatten.
+   - Nicht mehr im Feed → Entwarnung erst, wenn sie **zwei Läufe in Folge** fehlt (ein lückenhafter Abruf entwarnt nicht).
+   - Kommt eine Warnung **innert 60 Minuten** nach der Entwarnung wieder, gibt es keinen neuen Push (nur wenn die Stufe höher ist); die spätere Entwarnung kommt wieder. Später gilt sie als neu.
+   - Eine aus `UNWETTER_QUELLEN` genommene Quelle: ihre offenen Warnungen enden beim nächsten Lauf.
 5. **Quelle nicht erreichbar oder Antwort unvollständig** (Feed ohne `</feed>`, CAP-Meldung ohne `</alert>`, Kennung oder Status, GeoJSON ohne `features`): Der letzte Stand bleibt stehen, es gibt weder eine neue Meldung noch eine Entwarnung. Das NOC zeigt es unter `GET /api/isp/noc/wetter` → `unwetter.quellen[]` (`lange_weg` nach 30 Minuten).
 6. **Wer bekommt was:**
    - Empfänger sind alle aktiven Personen mit Rosenweg Wetter: mit einem angemeldeten Push-Gerät (`push_geraete`) oder einer gespeicherten Wahl (`wetter_warn_wahl`). Die App speichert ihre Wahl beim ersten Start, damit auch Geräte ohne FCM (eigene Verbindung) dazugehören.
@@ -67,11 +69,34 @@ Die Schnittstelle der MeteoSchweiz-App ist nicht dokumentiert und nicht freigege
    - Das ist die erlaubte Ausnahme vom «nur art/app/version»: öffentlich, ohne Personenbezug.
 8. Entwarnte Warnungen werden nach 30 Tagen gelöscht.
 
+## Grenzen (Durchsicht Website#472)
+
+| Was | Grenze | Folge |
+|---|---|---|
+| Abruf | nur die eingestellten Adressen; CAP-Meldungen nur **https** und nur vom **Host des Feeds** (`feeds.meteoalarm.org`); **keine Weiterleitungen**; höchstens **5 MB** je Antwort, Zeitlimit 15 s | sonst Fehler der Quelle, letzter Stand bleibt; eine Meldung am Ort mit fremder Adresse wird nie abgerufen |
+| Lesen | linear (kein Regex über das ganze Dokument), höchstens 500 Einträge je Feed, ein Eintrag höchstens 200'000 Zeichen; kaputte Einträge/Features werden übersprungen, ungültige Zeichen (`&#x110000;`) bleiben stehen | – |
+| Treffer | höchstens 20 Warnungen am Ort je Quelle und Lauf | mehr: Fehler der Quelle (NOC), nichts übernommen |
+| Texte | Titel/Ereignis 300, Beschreibung/Empfehlung/Auswirkungen je 4000 Zeichen, Gebiet 200, höchstens 6 Sprachen, Kennung 200, `meldungen` die letzten 50 | länger: gekürzt mit «…» (das Original bleibt über den Link erreichbar) |
+| Push | höchstens **6 Warn-Push je Person und Stunde unter Stufe 4** (Stufe 4/5 immer); höchste Stufe zuerst | Wartende kommen im nächsten Lauf dran; Anzahl im NOC (`unwetter.gedrosselt`) |
+
+Die Texte sind roh (wie vom Herausgeber): die App zeigt sie nur als reinen Text und öffnet Adressen nur mit https.
+
+## Geteilte Telefone, Stationen, Browser: nur Anzeige
+
+Der Server meldet **Personen**, nicht Geräte (wie alle Sende-Haken). «Nur Anzeige» stellt die App sicher:
+
+- **Geteiltes Telefon:** Die Basis meldet das FCM-Gerät je Person an (`RosenwegPush`). Eine Meldung weckt die App, die Abfrage zeigt dort aber **keine Benachrichtigung** (`warnAbfrage` bricht bei `geteiltesTelefon` ab). Die App speichert dort auch keine Wahl und zeigt statt der Einstellungen einen Hinweis. Das Warnband auf «Jetzt» zeigt die Warnungen.
+- **Station (Linux, PXE):** kein FCM, keine eigene Verbindung, `DesktopMeldungen` sind an Stationen aus; die Abfrage bricht bei `RosenwegStation.erkannt` ab. Nur das Warnband, solange die App offen ist.
+- **Browser:** kein Push (Basis `PushWeg.abfrage`); nur das Warnband.
+
+Wer nur ein geteiltes Telefon nutzt und nie eine Wahl gespeichert hat, steht trotzdem in `push_geraete` und bekommt die (stille) Datennachricht; sichtbar wird nichts. Mehrere API-Instanzen gibt es heute nicht (ein Container auf CT 128); bei mehreren müsste ein `pg_try_advisory_lock` um den Lauf.
+
 ## Routen
 
 | Route | Zugang | Antwort |
 |---|---|---|
 | `GET /api/wetter/r9/warnungen` | öffentlich (Cache 60 s) | `{aktiv, stand, warnungen: [{id, quelle, quelle_name, herausgeber, art, stufe, beginn, ende, ausgegeben, region, texte: {de: {ereignis, titel, beschreibung, empfehlung, auswirkungen}, …}, url, link}], quellen, hinweis}` |
+| `GET /api/isp/noc/wetter` (Technik) bzw. `/api/isp/noc/public/wetter` (NOC-Token) | – | Feld `unwetter: {an, quellen: [{name, ok, um, fehler, seit, lange_weg}], gedrosselt}`; öffentlich **ohne** `fehler` |
 | `GET /api/me/wetter-warnungen` | angemeldet | `{wahl: {ab_stufe, arten (null = alle), ruhe, ruhe_von, ruhe_bis}, gespeichert, arten: [{key, name}], aktiv, test: [warnung]}` |
 | `PUT /api/me/wetter-warnungen` | angemeldet | `{ab_stufe 1–5, arten?, ruhe?, ruhe_von?, ruhe_bis?}` |
 | `POST /api/me/wetter-warnungen/test` | Technik, Präsident | `{stufe?, art?}` → Probewarnung «TEST» nur an sich selbst, 15 Minuten in `test` sichtbar |
