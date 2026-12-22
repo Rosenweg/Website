@@ -79,7 +79,7 @@ pushMelden.melden({ app: pushMelden.APPS.stweg, art: 'mitteilung', wer: (p) => �
 | Projekte | `ch.rosenweg4303.projekte` | `projekt` | Projekt angelegt, bearbeitet (Status), Budget, Kommentar | wer das Projekt lesen darf (`projektLesen`) |
 | Mailfreigabe | `ch.rosenweg4303.mailfreigabe` | `mail` | Mail eingestellt (`enqueueVerwaltungMail`), bearbeitet, freigegeben, abgelehnt (Middleware, nur 2xx) | wer sie in der Liste sieht (`mailQueueZugang`) |
 | Internet | `ch.rosenweg4303.internet` | `stoerung` | Wartung/Störung (`isp_maintenance`) angelegt, geändert, gelöscht (`/api/isp/maintenance`), begonnen/beendet (Minuten-Lauf). Nur von Hand angelegte; automatische Geräte-Meldungen (UniFi) stehen in der Liste (`automatisch: true`), ohne Push | wem `GET /api/isp/stoerungen/meine` sie zeigt: alle bzw. Bewohner der betroffenen Häuser (`lib/isp-stoerung.js` `pushEmpfaenger`) |
-| Sicherungen | `ch.rosenweg4303.sicherungen` | `sicherung` | Sicherung beendet (Erfolg, nicht in Ordnung, Fehler), Verbindung verloren, automatischer Start gescheitert (`routes/sicherungen.js` `ereignis`, `MELDE_ARTEN`); Liste: `GET /api/sicherungen/meldungen` | Technik, Präsident (`nurTechnik`) |
+| Sicherungen | `ch.rosenweg4303.sicherungen` | `sicherung` | Sicherung beendet (Erfolg, nicht in Ordnung, Fehler), Verbindung verloren, automatischer Start gescheitert, Ablauf «Sicherung starten» fertig (`routes/sicherungen.js` `ereignis`, `MELDE_ARTEN`); Liste: `GET /api/sicherungen/meldungen` | Technik, Präsident (`nurTechnik`) |
 
 Nicht angehängt: Zutritt, Personen (diese Apps haben keine HintergrundAbfrage und
 melden nichts), Energie-Rechnungen (gibt es nicht, Rechnungen laufen über ZEV). Was ohne die API

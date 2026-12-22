@@ -606,10 +606,11 @@ function ereignis(stationId, art, wer, text) {
 }
 
 // Was die App Rosenweg Sicherungen als Benachrichtigung zeigt (GET /meldungen): das Ende
-// einer Sicherung (gut oder nicht), eine verlorene Verbindung und ein gescheiterter
-// automatischer Start. Nicht jedes "vorgemerkt"/"gestartet" – das hat jemand selbst getan.
+// einer Sicherung (gut oder nicht), eine verlorene Verbindung, ein gescheiterter
+// automatischer Start und der fertige Ablauf "Sicherung starten" (Entscheid Stefan
+// 22.12.2026). Nicht jedes "vorgemerkt"/"gestartet" – das hat jemand selbst getan.
 const MELDE_ARTEN = ['sicherung-erfolg', 'sicherung-nicht_in_ordnung', 'sicherung-fehler',
-  'sicherung-verloren', 'sicherung-auto-fehlgeschlagen'];
+  'sicherung-verloren', 'sicherung-auto-fehlgeschlagen', 'sicherung-ablauf-fertig'];
 
 // Push an Rosenweg Sicherungen (lib/push-melden.js), ohne Inhalt, an alle, die die Seite
 // sehen duerfen (nurTechnik: Technik, Praesident). Die App fragt danach /meldungen ab.

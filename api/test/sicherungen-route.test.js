@@ -411,13 +411,13 @@ test('Meldungen: Ende der Sicherung und gescheiterter Auto-Start, mit Push an Te
   assert.equal(r.code, 200);
   const arten = new Set(r.d.meldungen.map((m) => m.art));
   assert.ok(arten.has('auto-fehlgeschlagen'), [...arten].join());
-  for (const a of arten) assert.ok(['erfolg', 'nicht_in_ordnung', 'fehler', 'verloren', 'auto-fehlgeschlagen'].includes(a), a);
+  for (const a of arten) assert.ok(['erfolg', 'nicht_in_ordnung', 'fehler', 'verloren', 'auto-fehlgeschlagen', 'ablauf-fertig'].includes(a), a);
   const m = r.d.meldungen[0];
   assert.deepEqual(Object.keys(m).sort(), ['art', 'id', 'name', 'pc', 'text', 'zeit']);
   // Push je Meldung (auch die Sicherung mit ERFOLG weiter oben), nie fuer "gestartet"/"vorgemerkt":
   // die Datei hat viel mehr Ereignisse geschrieben als gemeldet
   assert.ok(gemeldet.length >= 2, String(gemeldet.length));
-  assert.ok(gemeldet.length <= 6, String(gemeldet.length));
+  assert.ok(gemeldet.length <= 8, String(gemeldet.length));
   const g = gemeldet[0];
   assert.equal(g.app, 'ch.rosenweg4303.sicherungen');
   assert.equal(g.art, 'sicherung');
