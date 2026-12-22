@@ -464,6 +464,15 @@ Kein Token verlässt CT 220. Antwort an die App: `{status, json, sitzung}`;
 
 - Einrichten: `PORTAL_ANLAGE_SECRET` mit demselben Wert in `/etc/default/pbx-api`
   und `/opt/rosenweg-core/.env`.
+- **Rosenweg Passwort** (Etappe 3e, 22.12.2026) geht nicht über das Portal: der Passwortmanager
+  (passwort.rosenweg4303.ch) ist ein eigener Server, braucht den Strom der Signale und grosse
+  Antworten. Darum `POST /api/telefon/passwort-token` (Gerätezugang, `{paket}`, nur
+  `ch.rosenweg4303.passwort`) → `{token, bis, sitzung}`: HS256 mit **eigenem** Schlüssel
+  `PASSWORT_ANLAGE_SECRET` (nicht `PORTAL_ANLAGE_SECRET`), `aud` `rosenweg-passwort`, `email`, `name`,
+  `ext`, `sitzung`, 300 s. Rosenweg Gerät gibt es nur dieser App (`call("passwort_token")`), die App
+  schickt es selbst an den Passwortmanager. Allein öffnet es keinen Tresor (dafür PIN der Person und
+  Keystore des Telefons, rosenweg-passwort `docs/sicherheit.md`). Einrichten:
+  `PASSWORT_ANLAGE_SECRET` mit demselben Wert in `/etc/default/pbx-api` und beim Passwort-Server (CT 152).
 - Freigaben (Entscheid Stefan 28.11.2026: Karte, QR und Handy sind wie ein Schlüssel): jede
   Rosenweg-App erreicht alles unter `/api/` wie am eigenen Gerät; die Haupt-API prüft die Rechte der
   Person. Nie (`PORTAL_GESPERRT` in `app.py`, wie `PAT_GESPERRT`): Passwort, `me/tokens`, `me/passkeys`,
