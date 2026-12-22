@@ -31105,20 +31105,47 @@ app.get('/api/isp/maintenance/public', async (req, res) => {
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
+// Haeuser (Wohnung/Hobbyraum) einer Person, wie /api/wifi.
+async function ispHaeuserVon(email) {
+  const haeuser = new Set();
+  for (const o of await getUserVlanOptions((email || '').toLowerCase())) {
+    if (o.kind !== 'wohnung' && o.kind !== 'hobbyraum') continue;
+    const h = ispZugang.hausAusVlan(o.vlan);
+    if (h) haeuser.add(h);
+  }
+  return haeuser;
+}
+
+// Push an Rosenweg Internet (lib/push-melden.js), ohne Inhalt: "bei Stoerungen/Wartungen gibt es
+// Neues" – angelegt, geaendert, begonnen, beendet, geloescht. Empfaenger: wem
+// GET /api/isp/stoerungen/meine den Eintrag zeigt (alle bzw. Bewohner der betroffenen Haeuser;
+// bei einer Aenderung des Bereichs alte und neue). Die App fragt danach selbst ab.
+// Nur von Hand angelegte Eintraege (Entscheid Stefan 22.12.2026): automatische Geraete-Meldungen
+// (UniFi offline/Firmware) stehen in der Liste der App, loesen aber keinen Push aus.
+function internetMelden(...zeilen) {
+  try {
+    const scopes = zeilen.filter(z => z && ispStoerung.vonHand(z)).map(z => z.scope);
+    if (!scopes.length) return;
+    const vlanZuHaus = Object.fromEntries(Object.entries(VPN_RW_TO_VLAN).map(([h, v]) => [v, parseInt(h, 10)]));
+    const an = ispStoerung.pushEmpfaenger(scopes, vlanZuHaus);
+    if (!an) return;
+    const app = pushMelden.APPS.internet;
+    if (an.alle) { pushMelden.melden({ app, art: 'stoerung', alle: true }); return; }
+    pushMelden.melden({ app, art: 'stoerung', wer: async (p) => {
+      for (const h of await ispHaeuserVon(p.email)) if (an.haeuser.includes(h)) return true;
+      return false;
+    } });
+  } catch (e) { console.warn('[isp] Push Internet:', e.message); }
+}
+
 // Wartungen und Stoerungen, die MEIN Haus betreffen (App Rosenweg Internet, "Stoerung melden":
 // erst nachsehen, ob es schon bekannt ist). Haus = Wohnung/Hobbyraum der Person (wie /api/wifi);
 // Wartungen fuer alle oder fuer eines dieser Haeuser. Ohne Wohnung nur die fuer alle.
 app.get('/api/isp/stoerungen/meine', authMiddleware, async (req, res) => {
   try {
-    const email = (req.user.email || '').toLowerCase();
-    const haeuser = new Set();
-    for (const o of await getUserVlanOptions(email)) {
-      if (o.kind !== 'wohnung' && o.kind !== 'hobbyraum') continue;
-      const h = ispZugang.hausAusVlan(o.vlan);
-      if (h) haeuser.add(h);
-    }
+    const haeuser = await ispHaeuserVon(req.user.email);
     const r = await pool.query(
-      `SELECT id, title, description, severity, scope, status, start_at, end_at
+      `SELECT id, title, description, severity, scope, status, start_at, end_at, auto_source
          FROM isp_maintenance
         WHERE status IN ('planned','active')
           AND (start_at IS NULL OR start_at < NOW() + interval '7 days')
@@ -31148,6 +31175,7 @@ app.post('/api/isp/maintenance', authMiddleware, async (req, res) => {
        b.notify_email, b.notify_whatsapp, b.notify_lead_time_minutes,
        b.auto_source || null, req.user.email || null],
     );
+    internetMelden(r.rows[0]);
     res.json(r.rows[0]);
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
@@ -31158,7 +31186,7 @@ app.put('/api/isp/maintenance/:id', authMiddleware, async (req, res) => {
     const id = parseInt(req.params.id, 10);
     const b = req.body || {};
     // Vorher-Status fuer Transition-Detection (start/end-Notifications)
-    const prev = await pool.query('SELECT status, notify_start_at, notify_end_at FROM isp_maintenance WHERE id = $1', [id]);
+    const prev = await pool.query('SELECT status, scope, auto_source, notify_start_at, notify_end_at FROM isp_maintenance WHERE id = $1', [id]);
     if (prev.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const prevStatus = prev.rows[0].status;
     const updates = []; const params = [];
@@ -31180,6 +31208,7 @@ app.put('/api/isp/maintenance/:id', authMiddleware, async (req, res) => {
     params.push(id);
     const r = await pool.query(`UPDATE isp_maintenance SET ${updates.join(', ')} WHERE id = $${params.length} RETURNING *`, params);
     const updated = r.rows[0];
+    internetMelden(prev.rows[0], updated);
     // Status-Uebergaenge ausloesen: planned -> active -> 'start', * -> completed -> 'end'.
     // Notifications gehen durch deliverMaintNotify und damit automatisch durch
     // den 30-Min-Throttle (sodass Empfaenger trotz Start+End hintereinander
@@ -31202,7 +31231,8 @@ app.put('/api/isp/maintenance/:id', authMiddleware, async (req, res) => {
 app.delete('/api/isp/maintenance/:id', authMiddleware, async (req, res) => {
   try {
     if (!ispMaintCanWrite(req, res)) return res.status(403).json({ error: 'Nur Technik oder Präsident' });
-    await pool.query('DELETE FROM isp_maintenance WHERE id = $1', [parseInt(req.params.id, 10)]);
+    const weg = await pool.query('DELETE FROM isp_maintenance WHERE id = $1 RETURNING scope, auto_source', [parseInt(req.params.id, 10)]);
+    internetMelden(weg.rows[0]);
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
@@ -31252,10 +31282,12 @@ async function maintProcessScheduledNotifications() {
       }
       if (m.start_at && m.status === 'planned' && now >= new Date(m.start_at)) {
         await pool.query("UPDATE isp_maintenance SET status='active', notify_start_at=NOW() WHERE id=$1", [m.id]);
+        internetMelden(m);
         await fire('start');
       }
       if (m.end_at && (m.status === 'active' || m.status === 'planned') && now >= new Date(m.end_at)) {
         await pool.query("UPDATE isp_maintenance SET status='completed', notify_end_at=NOW() WHERE id=$1", [m.id]);
+        internetMelden(m);
         await fire('end');
       }
     }

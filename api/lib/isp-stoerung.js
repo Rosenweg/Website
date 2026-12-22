@@ -21,6 +21,11 @@ function scopeHaeuser(scope, vlanZuHaus = {}) {
   return hatAngaben ? haeuser : null;
 }
 
+/** Von Hand angelegt (auto_source leer oder 'manual'), nicht automatisch erkannt. */
+function vonHand(w) {
+  return !w || !w.auto_source || w.auto_source === 'manual';
+}
+
 /** 'alle' | 'haus' | null: betrifft die Wartung eines der Haeuser der Person? */
 function betrifftHaeuser(scope, meineHaeuser, vlanZuHaus = {}) {
   const h = scopeHaeuser(scope, vlanZuHaus);
@@ -36,9 +41,29 @@ function wartungenFuerHaeuser(zeilen, meineHaeuser, vlanZuHaus = {}) {
     if (betrifft) raus.push({
       id: w.id, title: w.title, description: w.description || null, severity: w.severity || 'info',
       status: w.status, start_at: w.start_at || null, end_at: w.end_at || null, betrifft,
+      // automatisch erkannt (UniFi-Geraet offline/Firmware): die App zeigt es, benachrichtigt aber nicht
+      automatisch: !vonHand(w),
     });
   }
   return raus;
 }
 
-module.exports = { scopeHaeuser, betrifftHaeuser, wartungenFuerHaeuser };
+/**
+ * Wer bekommt den Push "Neues bei Stoerungen/Wartungen" (App Rosenweg Internet)? Dieselben,
+ * denen GET /api/isp/stoerungen/meine den Eintrag zeigt:
+ *   { alle: true }        alle Personen (scope alle/leer)
+ *   { haeuser: [9, 13] }  Bewohner dieser Haeuser
+ *   null                  niemand (nur VLANs ohne Haus)
+ * Mehrere scopes (vorher/nachher bei einer Aenderung) werden vereinigt.
+ */
+function pushEmpfaenger(scopes, vlanZuHaus = {}) {
+  const haeuser = new Set();
+  for (const scope of Array.isArray(scopes) ? scopes : [scopes]) {
+    const h = scopeHaeuser(scope, vlanZuHaus);
+    if (h === null) return { alle: true };
+    for (const x of h) haeuser.add(x);
+  }
+  return haeuser.size ? { haeuser: [...haeuser].sort((a, b) => a - b) } : null;
+}
+
+module.exports = { scopeHaeuser, betrifftHaeuser, wartungenFuerHaeuser, pushEmpfaenger, vonHand };
