@@ -108,6 +108,9 @@ async function query(sql, p = []) {
     return { rows: [] };
   }
   if (s.includes('INSERT INTO station_events')) { db.ereignisse.push({ id: p[0], art: p[1], text: p[3] }); return { rows: [] }; }
+  if (s.includes('FROM station_events e')) {
+    return { rows: db.ereignisse.filter((e) => p[0].includes(e.art)).map((e, i) => ({ id: String(i + 1), station_id: e.id, art: e.art, text: e.text, erstellt: new Date(0), name: e.id })).reverse() };
+  }
   throw new Error('unbekannte Abfrage: ' + s.slice(0, 100));
 }
 const pool = {
@@ -126,6 +129,8 @@ reg('../lib/db', { pool, auditCtx: () => ({}) });
 reg('../middleware/auth', {
   authMiddleware: (req, res, next) => { req.user = { email: 'technik@example.org', groups: ['technik'] }; next(); },
 });
+const gemeldet = [];
+reg('../lib/push-melden', { APPS: { sicherungen: 'ch.rosenweg4303.sicherungen' }, melden: (x) => { gemeldet.push(x); return Promise.resolve({}); } });
 const { sicherungenRouter, alleNachfuehren } = require('../routes/sicherungen');
 
 // ─── Server ─────────────────────────────────────────────────────────
@@ -399,4 +404,23 @@ test('Chromecasts und eigene VMs: nicht in der Liste, kein Start, der Name bleib
     const neu = await rufen('POST', '/pcs', { name: 'VM-PC', mac: 'a8:bb:cc:dd:ee:77' });
     assert.ok(neu.d.ok, JSON.stringify(neu.d));
   } finally { stationen.splice(-2); db.eigene = db.eigene.filter((e) => e.name !== 'VM-PC'); }
+});
+
+test('Meldungen: Ende der Sicherung und gescheiterter Auto-Start, mit Push an Technik/Präsident', async () => {
+  const r = await rufen('GET', '/meldungen');
+  assert.equal(r.code, 200);
+  const arten = new Set(r.d.meldungen.map((m) => m.art));
+  assert.ok(arten.has('auto-fehlgeschlagen'), [...arten].join());
+  for (const a of arten) assert.ok(['erfolg', 'nicht_in_ordnung', 'fehler', 'verloren', 'auto-fehlgeschlagen', 'ablauf-fertig'].includes(a), a);
+  const m = r.d.meldungen[0];
+  assert.deepEqual(Object.keys(m).sort(), ['art', 'id', 'name', 'pc', 'text', 'zeit']);
+  // Push je Meldung (auch die Sicherung mit ERFOLG weiter oben), nie fuer "gestartet"/"vorgemerkt":
+  // die Datei hat viel mehr Ereignisse geschrieben als gemeldet
+  assert.ok(gemeldet.length >= 2, String(gemeldet.length));
+  assert.ok(gemeldet.length <= 8, String(gemeldet.length));
+  const g = gemeldet[0];
+  assert.equal(g.app, 'ch.rosenweg4303.sicherungen');
+  assert.equal(g.art, 'sicherung');
+  assert.equal(g.wer({ groups: ['technik'] }), true);
+  assert.equal(g.wer({ groups: ['bewohner'] }), false);
 });
