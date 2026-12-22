@@ -1,4 +1,4 @@
-// node --test api/test/isp-stoerung.test.js — Rosenweg Internet: "Stoerung melden" zeigt zuerst,
+// node --test api/test/isp-stoerung.test.js — Rosenweg ISP: "Stoerung melden" zeigt zuerst,
 // was im eigenen Haus schon bekannt ist (GET /api/isp/stoerungen/meine).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -65,7 +65,7 @@ test('Endpunkt: Anmeldung, Haus aus Wohnung/Hobbyraum, keine Admin-Felder', () =
   assert.equal((r.match(/auto_source/g) || []).length, 1);
 });
 
-test('Push an Rosenweg Internet: alle, Bewohner der Haeuser oder niemand', () => {
+test('Push an Rosenweg ISP: alle, Bewohner der Haeuser oder niemand', () => {
   assert.deepEqual(s.pushEmpfaenger({ all: true }, VLAN), { alle: true });
   assert.deepEqual(s.pushEmpfaenger(null, VLAN), { alle: true });
   assert.deepEqual(s.pushEmpfaenger({ houses: [13, 9] }, VLAN), { haeuser: [9, 13] });

@@ -31183,7 +31183,7 @@ async function ispHaeuserVon(email) {
   return haeuser;
 }
 
-// Push an Rosenweg Internet (lib/push-melden.js), ohne Inhalt: "bei Stoerungen/Wartungen gibt es
+// Push an Rosenweg ISP (lib/push-melden.js), ohne Inhalt: "bei Stoerungen/Wartungen gibt es
 // Neues" – angelegt, geaendert, begonnen, beendet, geloescht. Empfaenger: wem
 // GET /api/isp/stoerungen/meine den Eintrag zeigt (alle bzw. Bewohner der betroffenen Haeuser;
 // bei einer Aenderung des Bereichs alte und neue). Die App fragt danach selbst ab.
@@ -31205,7 +31205,7 @@ function internetMelden(...zeilen) {
   } catch (e) { console.warn('[isp] Push Internet:', e.message); }
 }
 
-// Wartungen und Stoerungen, die MEIN Haus betreffen (App Rosenweg Internet, "Stoerung melden":
+// Wartungen und Stoerungen, die MEIN Haus betreffen (App Rosenweg ISP, "Stoerung melden":
 // erst nachsehen, ob es schon bekannt ist). Haus = Wohnung/Hobbyraum der Person (wie /api/wifi);
 // Wartungen fuer alle oder fuer eines dieser Haeuser. Ohne Wohnung nur die fuer alle.
 app.get('/api/isp/stoerungen/meine', authMiddleware, async (req, res) => {

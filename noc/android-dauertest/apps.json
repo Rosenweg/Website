@@ -413,7 +413,7 @@
     },
     {
       "kennung": "internet",
-      "name": "Rosenweg Internet",
+      "name": "Rosenweg ISP",
       "paket": "ch.rosenweg4303.internet",
       "quelle": "index",
       "signatur": "index",

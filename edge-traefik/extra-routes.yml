@@ -131,7 +131,7 @@ http:
         certResolver: cf
         domains:
           - main: debug.rosenweg4303.ch
-    # speedtest.rosenweg4303.ch -> LibreSpeed (CT 146, 100.64.2.64) fuer die Rosenweg-Internet-App.
+    # speedtest.rosenweg4303.ch -> LibreSpeed (CT 146, 100.64.2.64) fuer die Rosenweg-ISP-App.
     # Oeffentlich (Stefan 16.12.2026): Cloudflare-DNS ohne Proxy (A + AAAA direkt auf die Edge), damit
     # die echte Leitung gemessen wird. Nur Seite + LibreSpeed-Backend, Grenzen je IP.
     speedtest-rw4303:

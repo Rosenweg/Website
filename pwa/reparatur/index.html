@@ -339,7 +339,7 @@
       const q = new URLSearchParams(location.search);
       code = q.get('ort'); kat = q.get('kategorie'); text = q.get('text');
     } catch {}
-    // Aus der App Rosenweg Internet: ?kategorie=netzwerk&text=… belegt Kategorie und Beschreibung vor.
+    // Aus der App Rosenweg ISP: ?kategorie=netzwerk&text=… belegt Kategorie und Beschreibung vor.
     if (!code && kat && /^[a-z]{2,20}$/.test(kat)) ortPrefill = { kategorie: kat };
     if (text) {
       const t = String(text).slice(0, 1000);
