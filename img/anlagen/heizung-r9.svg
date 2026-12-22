@@ -13,6 +13,7 @@
     <line x1="530" y1="72" x2="530" y2="84" stroke="#3a4a66" stroke-width="3"/>
     <rect x="508" y="84" width="44" height="28" rx="6" fill="#101c33" stroke="#21385c" stroke-width="1.5"/>
     <circle class="ind" data-stufe-wert="gas" cx="530" cy="98" r="6"/>
+    <text x="562" y="103" class="lbl" font-size="13">Gasmelder</text>
 
     <!-- ===== Gas-Faceplate (links, eigene Zone) ===== -->
     <rect x="40" y="84" width="210" height="96" rx="8" class="card"/>
@@ -46,8 +47,14 @@
     <text x="440" y="204" class="lbl" font-size="15" font-weight="600">Kombispeicher</text>
     <rect x="440" y="210" width="180" height="362" rx="26" fill="url(#tankgrad)"/>
     <rect x="440" y="210" width="180" height="362" rx="26" fill="none" stroke="#33507e" stroke-width="2.5"/>
-    <circle class="glow" data-an-wert="heiz" data-an-ab="0.05" cx="530" cy="528" r="64" fill="url(#heatglow)"/>
-    <path class="coil" data-an-wert="heiz" data-an-ab="0.05" d="M 462 518 h 136 M 462 532 h 136 M 462 546 h 136" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <circle class="glow" data-an-wert="heiz" data-an-ab="0.05" cx="512" cy="484" r="54" fill="url(#heatglow)"/>
+    <!-- Elektrischer Heizstab: von der Seite, knapp ueber der Heizwendel; wird orange, wenn er heizt -->
+    <rect x="428" y="476" width="14" height="16" rx="3" fill="#33507e"/>
+    <path class="coil" data-an-wert="heiz" data-an-ab="0.05" d="M 442 484 h 136" stroke-width="7" fill="none" stroke-linecap="round"/>
+    <text x="512" y="472" class="lbl" font-size="12" text-anchor="middle" fill="#eaf2ff">Heizstab</text>
+    <!-- Heizwendel (Waermetauscher): nur Zeichnung, kein Messwert -->
+    <path d="M 462 526 h 128 a 8 8 0 0 1 0 16 h -120 a 8 8 0 0 0 0 16 h 128" stroke="#7a8aa3" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <text x="530" y="514" class="lbl" font-size="12" text-anchor="middle" fill="#eaf2ff">Heizwendel</text>
     <circle cx="620" cy="256" r="6" fill="#eaf2ff" stroke="#0b1220" stroke-width="1.5"/>
     <line class="lead" x1="626" y1="256" x2="660" y2="256"/>
     <circle cx="620" cy="520" r="6" fill="#eaf2ff" stroke="#0b1220" stroke-width="1.5"/>

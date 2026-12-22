@@ -13,8 +13,14 @@
     <text x="105" y="36" class="lbl" font-size="12" text-anchor="middle">↑ Heizung / Warmwasser</text>
     <rect x="30" y="64" width="150" height="330" rx="24" fill="url(#tankgrad)"/>
     <rect x="30" y="64" width="150" height="330" rx="24" fill="none" stroke="#33507e" stroke-width="2.5"/>
-    <circle class="glow" data-an-wert="heiz" data-an-ab="0.05" cx="105" cy="350" r="58" fill="url(#heatglow)"/>
-    <path class="coil" data-an-wert="heiz" data-an-ab="0.05" d="M 48 340 h 114 M 48 353 h 114 M 48 366 h 114" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <circle class="glow" data-an-wert="heiz" data-an-ab="0.05" cx="92" cy="310" r="46" fill="url(#heatglow)"/>
+    <!-- Elektrischer Heizstab: von der Seite, knapp ueber der Heizwendel; wird orange, wenn er heizt -->
+    <rect x="19" y="302" width="13" height="16" rx="3" fill="#33507e"/>
+    <path class="coil" data-an-wert="heiz" data-an-ab="0.05" d="M 32 310 h 112" stroke-width="7" fill="none" stroke-linecap="round"/>
+    <text x="92" y="298" class="lbl" font-size="12" text-anchor="middle" fill="#eaf2ff">Heizstab</text>
+    <!-- Heizwendel (Waermetauscher): nur Zeichnung, kein Messwert -->
+    <path d="M 50 348 h 106 a 7 7 0 0 1 0 14 h -100 a 7 7 0 0 0 0 14 h 106" stroke="#7a8aa3" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <text x="105" y="337" class="lbl" font-size="12" text-anchor="middle" fill="#eaf2ff">Heizwendel</text>
     <text x="105" y="230" class="lbl" font-size="14" font-weight="600" text-anchor="middle" fill="#eaf2ff">Kombispeicher</text>
 
     <!-- Temperaturen -->
