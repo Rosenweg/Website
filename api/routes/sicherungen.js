@@ -76,6 +76,7 @@ const { pool } = require('../lib/db');
 const { authMiddleware } = require('../middleware/auth');
 const kartenAdmin = require('../lib/kartenadmin'); // Admin-Aktionen mit der Karte
 const { isTechnik, isPraesident } = require('../lib/groups');
+const push = require('../lib/push-melden');
 const { createSemaphore } = require('../lib/utils');
 const S = require('../lib/sicherungen');
 const V = require('../lib/sicherungen-vm');
@@ -600,7 +601,20 @@ function ensureSchema() {
 function ereignis(stationId, art, wer, text) {
   return pool.query('INSERT INTO station_events (station_id, art, wer, text) VALUES ($1,$2,$3,$4)',
     [stationId, art, wer || null, text || null])
+    .then(() => { if (MELDE_ARTEN.includes(art)) sicherungMelden(); })
     .catch((e) => console.warn('[sicherungen] Ereignis nicht geschrieben:', e.message));
+}
+
+// Was die App Rosenweg Sicherungen als Benachrichtigung zeigt (GET /meldungen): das Ende
+// einer Sicherung (gut oder nicht), eine verlorene Verbindung und ein gescheiterter
+// automatischer Start. Nicht jedes "vorgemerkt"/"gestartet" – das hat jemand selbst getan.
+const MELDE_ARTEN = ['sicherung-erfolg', 'sicherung-nicht_in_ordnung', 'sicherung-fehler',
+  'sicherung-verloren', 'sicherung-auto-fehlgeschlagen'];
+
+// Push an Rosenweg Sicherungen (lib/push-melden.js), ohne Inhalt, an alle, die die Seite
+// sehen duerfen (nurTechnik: Technik, Praesident). Die App fragt danach /meldungen ab.
+function sicherungMelden() {
+  return push.melden({ app: push.APPS.sicherungen, art: 'sicherung', wer: (p) => isTechnik(p.groups) || isPraesident(p.groups) });
 }
 
 const wer = (req) => req.user?.email || req.user?.username || req.user?.name || null;
@@ -1483,6 +1497,21 @@ function sicherungenRouter(deps = {}) {
       console.warn('[sicherungen] PBS:', e.message);
       res.status(502).json({ error: `PBS nicht lesbar: ${e.message}` });
     }
+  }));
+
+  // Meldungen der letzten 7 Tage fuer die Benachrichtigungen der App (neueste zuerst).
+  router.get('/meldungen', a(async (req, res) => {
+    const r = await pool.query(`
+      SELECT e.id, e.station_id, e.art, e.text, e.erstellt,
+             COALESCE(s.hostname, p.name, e.station_id) AS name
+        FROM station_events e
+        LEFT JOIN stations s ON s.id = e.station_id
+        LEFT JOIN pc_sicherung p ON p.station_id = e.station_id
+       WHERE e.art = ANY($1::text[]) AND e.erstellt > NOW() - interval '7 days'
+       ORDER BY e.id DESC LIMIT 50`, [MELDE_ARTEN]);
+    res.json({ meldungen: r.rows.map((z) => ({
+      id: Number(z.id), pc: z.station_id, name: z.name, art: z.art.replace(/^sicherung-/, ''), text: z.text || null, zeit: z.erstellt,
+    })) });
   }));
 
   router.get('/pcs', a(async (req, res) => {
