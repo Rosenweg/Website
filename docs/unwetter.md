@@ -54,15 +54,16 @@ Die Schnittstelle der MeteoSchweiz-App ist nicht dokumentiert und nicht freigege
    - Stufe höher → Push.
    - Stufe tiefer oder nur geänderter Text oder Zeitraum → kein Push, nur die Anzeige ändert sich.
    - Aufgehoben (`Cancel`) oder abgelaufen (`expires`) → sofort Entwarnung, leise, nur an Personen, die die Warnung bekommen hatten.
-   - Nicht mehr im Feed → Entwarnung erst, wenn sie **zwei Läufe in Folge** fehlt (ein lückenhafter Abruf entwarnt nicht).
-   - Kommt eine Warnung **innert 60 Minuten** nach der Entwarnung wieder, gibt es keinen neuen Push (nur wenn die Stufe höher ist); die spätere Entwarnung kommt wieder. Später gilt sie als neu.
+   - Nicht mehr im Feed → Entwarnung erst, wenn sie in **zwei frischen Abrufen** fehlt **und** seit dem ersten davon **mindestens 10 Minuten** vergangen sind. «Frisch» heisst: die Quelle hat in diesem Lauf geantwortet (200 oder 304 – 304 bestätigt den Stand zu einem späteren Zeitpunkt). Läufe, in denen BAFU aus dem Zwischenspeicher kommt (nur alle 10 Minuten geholt), und Ausfälle zählen nicht. Ein einzelner leerer, gültiger Abruf entwarnt so nie allein.
+   - Kommt eine Warnung **innert 60 Minuten** nach der Entwarnung wieder: Wer das «Ende» schon bekommen hat, bekommt die Warnung **neu** (auch Stufe 4 – sonst glaubte die Person an eine Entwarnung). Wer noch kein «Ende» bekam (z. B. von keinem Weg angenommen), bekommt keinen zweiten Push (ausser die Stufe ist höher). Die spätere Entwarnung kommt wieder. Nach über 60 Minuten gilt sie für alle als neu.
    - Eine aus `UNWETTER_QUELLEN` genommene Quelle: ihre offenen Warnungen enden beim nächsten Lauf.
-5. **Quelle nicht erreichbar oder Antwort unvollständig** (Feed ohne `</feed>`, CAP-Meldung ohne `</alert>`, Kennung oder Status, GeoJSON ohne `features`): Der letzte Stand bleibt stehen, es gibt weder eine neue Meldung noch eine Entwarnung. Das NOC zeigt es unter `GET /api/isp/noc/wetter` → `unwetter.quellen[]` (`lange_weg` nach 30 Minuten).
+5. **Quelle nicht erreichbar oder Antwort unvollständig** (Feed ohne `</feed>`, CAP-Meldung ohne `</alert>`, Kennung oder Status, GeoJSON ohne `features`): Der letzte Stand bleibt stehen, es gibt weder eine neue Meldung noch eine Entwarnung. Das NOC zeigt es unter `GET /api/isp/noc/wetter` → `unwetter.quellen[]`: `rot` nach 30 Minuten Ausfall (`lange_weg`) oder **sofort**, wenn eine Grenze überschritten ist (`grenze: true`) – dann bleibt die Quelle eingefroren, bis jemand nachsieht.
 6. **Wer bekommt was:**
    - Empfänger sind alle aktiven Personen mit Rosenweg Wetter: mit einem angemeldeten Push-Gerät (`push_geraete`) oder einer gespeicherten Wahl (`wetter_warn_wahl`). Die App speichert ihre Wahl beim ersten Start, damit auch Geräte ohne FCM (eigene Verbindung) dazugehören.
    - Je Person gelten «ab Stufe», die Arten und die Nachtruhe.
    - Was in der Nachtruhe nicht gemeldet wurde, kommt nach deren Ende, falls es noch gilt.
    - `unwetter_zustellung` merkt sich die gemeldete Stufe je Person: es geht nichts doppelt hinaus, auch nicht nach einem Neustart. Der Server merkt sich die Zustellung erst nach dem Senden und nur, wenn FCM oder die eigene Verbindung die Meldung angenommen hat; sonst versucht es der nächste Lauf wieder. Lieber doppelt als gar nicht.
+   - Bekannte Lücke: `zustellung.melden` (eigene Verbindung) meldet «angenommen», sobald die Verbindung zum Broker besteht. Scheitert dann nur FCM, gilt die Meldung als angenommen und wird nicht wiederholt; Geräte mit eigener Verbindung haben sie, reine FCM-Geräte nicht. Die App holt beim Öffnen und in der Hintergrund-Abfrage ohnehin die aktuelle Liste.
 7. **Versand** über `push-melden` (FCM und eigene Verbindung):
    - Warnung: `{art: "unwetter", app: "ch.rosenweg4303.wetter", version, warnung, stufe, gefahr, quelle}`
    - Entwarnung: `{art: "unwetter-ende", …, warnung}`
@@ -74,8 +75,11 @@ Die Schnittstelle der MeteoSchweiz-App ist nicht dokumentiert und nicht freigege
 | Was | Grenze | Folge |
 |---|---|---|
 | Abruf | nur die eingestellten Adressen; CAP-Meldungen nur **https** und nur vom **Host des Feeds** (`feeds.meteoalarm.org`); **keine Weiterleitungen**; höchstens **5 MB** je Antwort, Zeitlimit 15 s | sonst Fehler der Quelle, letzter Stand bleibt; eine Meldung am Ort mit fremder Adresse wird nie abgerufen |
-| Lesen | linear (kein Regex über das ganze Dokument), höchstens 500 Einträge je Feed, ein Eintrag höchstens 200'000 Zeichen; kaputte Einträge/Features werden übersprungen, ungültige Zeichen (`&#x110000;`) bleiben stehen | – |
-| Treffer | höchstens 20 Warnungen am Ort je Quelle und Lauf | mehr: Fehler der Quelle (NOC), nichts übernommen |
+| Lesen | linear (indexOf, auch CDATA; kein Regex über das ganze Dokument), ein Feld wird vor dem Entschlüsseln auf 20'000 Zeichen gekürzt; ungültige Zeichen (`&#x110000;`) bleiben stehen | – |
+| Feed | höchstens 3000 Einträge, ein Eintrag höchstens 200'000 Zeichen, Kennung höchstens 200 Zeichen, höchstens 50 Polygone je Eintrag; Eintrag ohne `</entry>` oder ohne `cap:identifier` | **werfen**: nichts wird still weggelassen (es könnte der Eintrag am Rosenweg sein = falsche Entwarnung). Letzter Stand bleibt, NOC sofort rot |
+| BAFU | höchstens 5000 Features; ein unlesbares Feature wird nicht übersprungen | werfen (wie oben); unbrauchbare Werte (fehlende Geometrie, Stufe keine Zahl) zählen als «nicht am Rosenweg» |
+| CAP mit Status ≠ `Actual` | wird gemerkt und nicht bei jedem Lauf neu geholt | – |
+| Treffer | höchstens 20 Warnungen am Ort je Quelle und Lauf | mehr: Fehler der Quelle, nichts übernommen, NOC sofort rot |
 | Texte | Titel/Ereignis 300, Beschreibung/Empfehlung/Auswirkungen je 4000 Zeichen, Gebiet 200, höchstens 6 Sprachen, Kennung 200, `meldungen` die letzten 50 | länger: gekürzt mit «…» (das Original bleibt über den Link erreichbar) |
 | Push | höchstens **6 Warn-Push je Person und Stunde unter Stufe 4** (Stufe 4/5 immer); höchste Stufe zuerst | Wartende kommen im nächsten Lauf dran; Anzahl im NOC (`unwetter.gedrosselt`) |
 
@@ -96,7 +100,7 @@ Wer nur ein geteiltes Telefon nutzt und nie eine Wahl gespeichert hat, steht tro
 | Route | Zugang | Antwort |
 |---|---|---|
 | `GET /api/wetter/r9/warnungen` | öffentlich (Cache 60 s) | `{aktiv, stand, warnungen: [{id, quelle, quelle_name, herausgeber, art, stufe, beginn, ende, ausgegeben, region, texte: {de: {ereignis, titel, beschreibung, empfehlung, auswirkungen}, …}, url, link}], quellen, hinweis}` |
-| `GET /api/isp/noc/wetter` (Technik) bzw. `/api/isp/noc/public/wetter` (NOC-Token) | – | Feld `unwetter: {an, quellen: [{name, ok, um, fehler, seit, lange_weg}], gedrosselt}`; öffentlich **ohne** `fehler` |
+| `GET /api/isp/noc/wetter` (Technik) bzw. `/api/isp/noc/public/wetter` (NOC-Token) | – | Feld `unwetter: {an, quellen: [{name, ok, um, fehler, seit, grenze, lange_weg, rot}], gedrosselt}`; öffentlich **ohne** `fehler`. «Öffentlich» setzt nur die Token-Route selbst (`req.nocOeffentlich`), nicht die Adresse |
 | `GET /api/me/wetter-warnungen` | angemeldet | `{wahl: {ab_stufe, arten (null = alle), ruhe, ruhe_von, ruhe_bis}, gespeichert, arten: [{key, name}], aktiv, test: [warnung]}` |
 | `PUT /api/me/wetter-warnungen` | angemeldet | `{ab_stufe 1–5, arten?, ruhe?, ruhe_von?, ruhe_bis?}` |
 | `POST /api/me/wetter-warnungen/test` | Technik, Präsident | `{stufe?, art?}` → Probewarnung «TEST» nur an sich selbst, 15 Minuten in `test` sichtbar |

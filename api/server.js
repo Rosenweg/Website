@@ -24335,12 +24335,14 @@ app.get('/api/isp/noc/server', authMiddleware, requireTechnikOrPraesident, nocSe
 const nocRunner = require('./routes/nocrunner');
 // Wetterstation im NOC (Kachel in der Dienste-Leiste): gelb, wenn Ersatzwerte laufen.
 async function nocWetterHandler(req, res) {
-  // öffentlicher Weg (/noc/public/…): ohne Fehlertexte der Quellen
-  try { res.json({ ...(await wetterErsatz.nocStatus()), unwetter: unwetter.nocStand({ oeffentlich: req.path.includes('/public/') }) }); }
+  // öffentlicher Weg (/noc/public/…): ohne Fehlertexte der Quellen. Merkmal setzt nur die
+  // öffentliche Route selbst (nicht aus der Adresse abgeleitet).
+  try { res.json({ ...(await wetterErsatz.nocStatus()), unwetter: unwetter.nocStand({ oeffentlich: req.nocOeffentlich === true }) }); }
   catch (e) { console.warn('[noc] Wetter:', e.message); res.status(500).json({ error: 'Wetter nicht lesbar' }); }
 }
 app.get('/api/isp/noc/public/wetter', (req, res) => {
   if (!checkNocToken(req, res)) return;
+  req.nocOeffentlich = true;
   return nocWetterHandler(req, res);
 });
 app.get('/api/isp/noc/wetter', authMiddleware, requireTechnikOrPraesident, nocWetterHandler);

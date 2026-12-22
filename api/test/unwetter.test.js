@@ -53,7 +53,12 @@ function speicherAttrappe(personen = []) {
       let r = 'gleich';
       if (!alt) r = 'neu';
       else if (alt.entwarnt_um && j - alt.entwarnt_um > 60 * MIN) { zu.delete(w.kette); r = 'neu'; }
-      else if (alt.entwarnt_um) { for (const z of (zu.get(w.kette) || new Map()).values()) z.entwarnt = false; r = w.stufe > alt.stufe ? 'hoeher' : 'wieder'; }
+      else if (alt.entwarnt_um) {
+        // wie speicherPg (NEU-1): wer das «Ende» schon bekam, bekommt die Warnung neu
+        const m = zu.get(w.kette) || new Map();
+        for (const [uid, z] of [...m]) if (z.entwarnt) m.delete(uid);
+        r = w.stufe > alt.stufe ? 'hoeher' : 'wieder';
+      }
       else if (w.stufe > alt.stufe) r = 'hoeher';
       warn.set(w.kette, { ...w, meldungen: [...new Set([...(alt?.meldungen || []), ...(w.meldungen || [])])], entwarnt_um: null });
       return r;
@@ -235,7 +240,7 @@ test('Schalter: Vorgabe aus (UNWETTER fehlt), aktiv() liefert dann nichts', asyn
 });
 
 test('MeteoAlarm: neu -> einmal melden; gleich -> nicht; Stufe höher -> nochmals; Entwarnung leise an Empfänger', async () => {
-  const { u, n, gemeldet, cfg, speicher } = aufbau();
+  const { u, n, gemeldet, cfg, speicher, uhr } = aufbau();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'), eintrag('W1', WEG, 'w1'));
   n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
   await u.lauf();
@@ -265,10 +270,13 @@ test('MeteoAlarm: neu -> einmal melden; gleich -> nicht; Stufe höher -> nochmal
   assert.equal(gemeldet.length, 2);
   assert.equal((await u.aktiv())[0].stufe, 2, 'Anzeige zeigt die neue Stufe');
 
-  // weg aus dem Feed -> Entwarnung erst im zweiten Lauf in Folge
+  // weg aus dem Feed -> Entwarnung erst nach zwei frischen Abrufen und 10 Minuten
   n.antworten[cfg.meteoalarmUrl] = atom();
   await u.lauf();
   assert.equal(gemeldet.length, 2, 'ein Lauf ohne die Warnung ist noch keine Entwarnung');
+  await u.lauf();
+  assert.equal(gemeldet.length, 2, 'zwei Läufe sofort hintereinander auch nicht (Mindestdauer)');
+  uhr.t += 10 * MIN;
   await u.lauf();
   assert.equal(gemeldet.length, 3);
   assert.equal(gemeldet[2].art, 'unwetter-ende');
@@ -482,34 +490,160 @@ test('H2: ungeschlossene Tags und viele «<» blockieren nicht (linear)', () => 
   const t0 = Date.now();
   const offen = `<feed>${'<entry>'.repeat(200000)}</feed>`;
   assert.deepEqual(uw.bloecke(offen, 'entry'), []);
-  assert.equal(uw.atomLesen(offen).length, 0);
-  const viele = `<feed>${'<entry><cap:identifier>A</cap:identifier></entry>'.repeat(2000)}</feed>`;
+  assert.throws(() => uw.atomLesen(offen), /ohne Ende/);
+  const viele = `<feed>${'<entry><cap:identifier>A</cap:identifier></entry>'.repeat(3500)}</feed>`;
   assert.equal(uw.bloecke(viele, 'entry', uw.GRENZE.eintraege).length, uw.GRENZE.eintraege);
+  assert.throws(() => uw.atomLesen(viele), /mehr als 3000/);
+  // CDATA linear, auch ungeschlossen
+  assert.equal(uw.bloecke(`<a><![CDATA[x<y]]> &amp; z</a>`, 'a').length, 1);
+  const cd = `<feed><entry><cap:identifier><![CDATA[${'<![CDATA['.repeat(20000)}</cap:identifier></entry></feed>`;
+  assert.throws(() => uw.atomLesen(cd), /Kennung über/);
   const hw = { features: [{ properties: { ID: 1, description: '<b>Rhein von Mündung Aare bis Mündung Ergolz</b>', text: '<'.repeat(30000), 'w-type': 'River', 'ws-class': 'River.3' }, geometry: null }] };
   assert.equal(uw.hochwasserLesen(hw, uw.konfig({})).length, 1);
   assert.ok(Date.now() - t0 < 1500, `zu langsam: ${Date.now() - t0} ms`);
   assert.deepEqual(uw.bloecke('<a>1</a><ab>x</ab><a x="1">2</a><a/>', 'a'), ['1', '2', '']);
 });
 
-test('H3: nach Entwarnung innert 60 Minuten wieder da -> kein neuer Push; später -> neu', async () => {
+test('H3/NEU-1: Flattern bei Stufe 4 – nach «Ende» meldet die Rückkehr wieder; lange vorbei -> neu', async () => {
   const { u, n, gemeldet, cfg, uhr } = aufbau();
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
-  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1', level: '4; red; Extreme' });
   await u.lauf();
   n.antworten[cfg.meteoalarmUrl] = atom();
-  await u.lauf(); await u.lauf();
+  await u.lauf(); uhr.t += 3 * MIN; await u.lauf(); uhr.t += 7 * MIN; await u.lauf();
   assert.deepEqual(gemeldet.map(g => g.art), ['unwetter', 'unwetter-ende']);
   uhr.t += 10 * MIN;
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
   await u.lauf();
-  assert.deepEqual(gemeldet.map(g => g.art), ['unwetter', 'unwetter-ende'], 'kurz weg: kein zweiter Push');
+  assert.deepEqual(gemeldet.map(g => g.art), ['unwetter', 'unwetter-ende', 'unwetter'], 'Rückkehr nach «Ende» wird wieder gemeldet');
+  assert.deepEqual(gemeldet.at(-1).uids, [1, 2]);
+  assert.equal(gemeldet.at(-1).zusatz.stufe, 4);
+  await u.lauf();
+  assert.equal(gemeldet.length, 3, 'nur einmal');
   n.antworten[cfg.meteoalarmUrl] = atom();
-  await u.lauf(); await u.lauf();
+  await u.lauf(); uhr.t += 10 * MIN; await u.lauf();
   assert.equal(gemeldet.at(-1).art, 'unwetter-ende', 'spätere Entwarnung kommt wieder');
   uhr.t += 2 * 60 * MIN;
   n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
   await u.lauf();
   assert.equal(gemeldet.at(-1).art, 'unwetter', 'lange vorbei: wieder neu');
+});
+
+test('NEU-1: wer noch kein «Ende» bekam, bleibt bei der Rückkehr ohne Push und bekommt das Ende später', async () => {
+  const cfg = { ...uw.konfig({ UNWETTER: '1' }), quellen: ['meteoalarm'] };
+  const n = netz({});
+  const uhr = { t: Date.parse('2026-12-22T11:00:00Z') };
+  const gemeldet = [];
+  let endeAn = false;   // «Ende» zuerst von keinem Weg angenommen
+  const u = uw.erstelle({ speicher: speicherAttrappe([{ id: 1 }]), abruf: n.abruf, cfg, uhr: () => uhr.t, log: { log() {}, warn() {} },
+    melden: async (a) => { gemeldet.push(a); return a.art === 'unwetter-ende' && !endeAn ? { personen: 1, fcm: 0, mqtt: 0 } : { personen: 1, fcm: 1, mqtt: 0 }; } });
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1', level: '4; red; Extreme' });
+  await u.lauf();
+  n.antworten[cfg.meteoalarmUrl] = atom();
+  await u.lauf(); uhr.t += 10 * MIN; await u.lauf();
+  assert.deepEqual(gemeldet.map(g => g.art), ['unwetter', 'unwetter-ende'], 'Ende versucht, nicht angenommen');
+  uhr.t += 5 * MIN;
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  await u.lauf();
+  assert.deepEqual(gemeldet.map(g => g.art), ['unwetter', 'unwetter-ende'], 'glaubt nicht an Entwarnung: kein zweiter Push');
+  endeAn = true;
+  n.antworten[cfg.meteoalarmUrl] = atom();
+  await u.lauf(); uhr.t += 10 * MIN; await u.lauf();
+  assert.equal(gemeldet.at(-1).art, 'unwetter-ende');
+});
+
+test('NEU-2: ein leerer gültiger Abruf entwarnt nie allein (BAFU-Zwischenspeicher, MeteoAlarm 304, Mindestdauer)', async () => {
+  // BAFU: einmal frisch «features: []» geholt, danach Läufe aus dem Zwischenspeicher -> keine Entwarnung
+  const { u, n, gemeldet, cfg, uhr } = aufbau({ quellen: ['bafu-waldbrand'] });
+  const [e, nn] = uw.lv95(47.535, 7.726);
+  const um = [[e - 10, nn - 10], [e + 10, nn - 10], [e + 10, nn + 10], [e - 10, nn + 10], [e - 10, nn - 10]];
+  const voll = JSON.stringify({ features: [{ properties: { region_id: 11, level: 4, name_de: 'Kanton Aargau', title_de: 'x' }, geometry: { type: 'Polygon', coordinates: [um] } }] });
+  n.antworten[cfg.waldbrandUrl] = voll;
+  await u.lauf();
+  assert.equal(gemeldet.length, 1);
+  uhr.t += 10 * MIN;
+  n.antworten[cfg.waldbrandUrl] = JSON.stringify({ features: [] });
+  await u.lauf();
+  for (let i = 0; i < 3; i++) { uhr.t += 3 * MIN; await u.lauf(); }
+  assert.equal(n.aufrufe.length, 2, 'nur einmal frisch geholt');
+  assert.equal(gemeldet.length, 1, 'aus dem Zwischenspeicher keine Entwarnung');
+  n.antworten[cfg.waldbrandUrl] = voll;
+  uhr.t += 3 * MIN;
+  await u.lauf();
+  assert.equal(gemeldet.length, 1, 'wieder da, ohne dass je entwarnt wurde');
+  // zweimal frisch leer (10 min auseinander) -> Entwarnung
+  n.antworten[cfg.waldbrandUrl] = JSON.stringify({ features: [] });
+  uhr.t += 10 * MIN; await u.lauf();
+  uhr.t += 10 * MIN; await u.lauf();
+  assert.equal(gemeldet.at(-1).art, 'unwetter-ende');
+
+  // MeteoAlarm: leer, dann 304 kurz danach -> noch keine Entwarnung (Mindestdauer 10 min)
+  const m = aufbau();
+  m.n.antworten[m.cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  m.n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
+  await m.u.lauf();
+  m.n.antworten[m.cfg.meteoalarmUrl] = { status: 200, text: atom(), etag: '"leer"' };
+  m.uhr.t += 3 * MIN; await m.u.lauf();
+  m.n.antworten[m.cfg.meteoalarmUrl] = { status: 304, text: '' };
+  m.uhr.t += 3 * MIN; await m.u.lauf();
+  m.uhr.t += 3 * MIN; await m.u.lauf();
+  m.uhr.t += 3 * MIN; await m.u.lauf();
+  assert.equal(m.gemeldet.length, 1, '9 min seit dem ersten leeren Abruf: noch keine Entwarnung');
+  m.uhr.t += 3 * MIN; await m.u.lauf();
+  assert.equal(m.gemeldet.at(-1).art, 'unwetter-ende', 'nach 10 min und mehreren Antworten der Quelle');
+  // Quelle antwortet gar nicht: zählt nicht
+  const f = aufbau();
+  f.n.antworten[f.cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  f.n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
+  await f.u.lauf();
+  f.n.antworten[f.cfg.meteoalarmUrl] = atom();
+  f.uhr.t += 3 * MIN; await f.u.lauf();
+  f.n.antworten[f.cfg.meteoalarmUrl] = { status: 503, text: '' };
+  for (let i = 0; i < 10; i++) { f.uhr.t += 3 * MIN; await f.u.lauf(); }
+  assert.equal(f.gemeldet.length, 1, 'Ausfall ist keine Bestätigung');
+});
+
+test('NEU-3: Grenzen lassen nichts still weg – werfen, Stand bleibt, NOC sofort rot', async () => {
+  const gross = eintrag('G1', HIER, 'g1').replace('<cap:areaDesc>Gebiet</cap:areaDesc>', `<cap:areaDesc>${'x'.repeat(uw.GRENZE.eintragZeichen)}</cap:areaDesc>`);
+  assert.throws(() => uw.atomLesen(atom(gross)), /über 200000 Zeichen/);
+  const polys = eintrag('P1', HIER, 'p1').replace('<cap:areaDesc>', `${`<cap:polygon>${WEG}</cap:polygon>`.repeat(uw.GRENZE.polygone)}<cap:areaDesc>`);
+  assert.throws(() => uw.atomLesen(atom(polys)), /mehr als 50 <cap:polygon>/);
+  assert.throws(() => uw.atomLesen(atom('<entry><cap:polygon>x</cap:polygon></entry>')), /ohne cap:identifier/);
+  assert.throws(() => uw.atomLesen(atom(eintrag('A', HIER, 'a'), '<entry><cap:identifier>B</cap:identifier>')), /ohne Ende/);
+  assert.throws(() => uw.waldbrandLesen({ features: Array(uw.GRENZE.features + 1).fill(null) }, uw.konfig({})), /mehr als 5000 Features/);
+
+  const { u, n, gemeldet, cfg } = aufbau();
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  n.antworten['https://feeds.meteoalarm.org/cap/u1'] = cap({ id: 'X1' });
+  await u.lauf();
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'), gross);
+  await u.lauf();
+  assert.equal((await u.aktiv()).length, 1, 'Stand bleibt');
+  assert.deepEqual(gemeldet.map(g => g.art), ['unwetter']);
+  const s = u.quellenStand()[0];
+  assert.equal(s.ok, false);
+  assert.equal(s.grenze, true);
+  assert.equal(s.rot, true, 'sofort rot, nicht erst nach 30 min');
+  assert.equal(u.nocStand({ oeffentlich: true }).quellen[0].rot, true);
+  // gewöhnlicher Ausfall: erst nach 30 min rot
+  n.antworten[cfg.meteoalarmUrl] = { status: 503, text: '' };
+  await u.lauf();
+  assert.equal(u.quellenStand()[0].grenze, false);
+  assert.equal(u.quellenStand()[0].rot, false);
+});
+
+test('NEU-4: CAP mit Status ≠ Actual wird gemerkt (nicht jedes Mal geholt); >20 Treffer sofort rot', async () => {
+  const { u, n, gemeldet, cfg } = aufbau();
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('T1', HIER, 't1'));
+  n.antworten['https://feeds.meteoalarm.org/cap/t1'] = cap({ id: 'T1' }).replace('<status>Actual</status>', '<status>Test</status>');
+  await u.lauf(); await u.lauf(); await u.lauf();
+  assert.equal(n.aufrufe.filter(a => a.url.endsWith('/cap/t1')).length, 1);
+  assert.equal(gemeldet.length, 0);
+  const viele = Array.from({ length: 21 }, (_, i) => eintrag(`V${i}`, HIER, `v${i}`));
+  n.antworten[cfg.meteoalarmUrl] = atom(...viele);
+  await u.lauf();
+  assert.equal(u.quellenStand()[0].rot, true);
 });
 
 test('M1: höchstens 20 Treffer je Quelle; höchstens 6 Warn-Push je Person und Stunde unter Stufe 4', async () => {
@@ -559,7 +693,7 @@ test('M4: Texte, Region, Sprachen und Kennungen begrenzt', () => {
   const v = uw.capLesen(`<alert><identifier>S1</identifier><status>Actual</status><sent>2026-12-22T10:00:00Z</sent>${zehn}</alert>`);
   assert.equal(Object.keys(v.texte).length, uw.GRENZE.sprachen);
   assert.throws(() => uw.capLesen(`<alert><identifier>${'i'.repeat(300)}</identifier><status>Actual</status></alert>`), /zu lang/);
-  assert.equal(uw.atomLesen(atom(eintrag('i'.repeat(300), HIER, 'x'))).length, 0);
+  assert.throws(() => uw.atomLesen(atom(eintrag('i'.repeat(300), HIER, 'x'))), /Kennung über 200/);
 });
 
 test('N2: öffentlicher NOC-Stand ohne Fehlertexte', async () => {
@@ -570,7 +704,10 @@ test('N2: öffentlicher NOC-Stand ohne Fehlertexte', async () => {
   assert.equal(u.nocStand({ oeffentlich: true }).quellen[0].fehler, undefined);
   assert.equal(u.nocStand({ oeffentlich: true }).quellen[0].ok, false);
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-  assert.match(src, /unwetter\.nocStand\(\{ oeffentlich: req\.path\.includes\('\/public\/'\) \}\)/);
+  assert.match(src, /unwetter\.nocStand\(\{ oeffentlich: req\.nocOeffentlich === true \}\)/);
+  // Merkmal nur in der öffentlichen Route nach checkNocToken, nie aus der Adresse
+  assert.match(src, /if \(!checkNocToken\(req, res\)\) return;\n  req\.nocOeffentlich = true;\n  return nocWetterHandler\(req, res\);/);
+  assert.doesNotMatch(src, /oeffentlich: req\.path/);
 });
 
 test('N3: Quelle aus UNWETTER_QUELLEN genommen -> ihre offenen Warnungen enden', async () => {
@@ -663,4 +800,15 @@ test('server.js: Unwetter eingebunden, Abruf nur mit Schalter', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(src, /require\('\.\/routes\/unwetter'\)\.unwetterRoutes\(app/);
   assert.match(src, /if \(unwetter\.cfg\.an\) \{\s*setTimeout\(unwetterLauf/);
+});
+
+test('speicherPg: meldungen alt -> neu, die 50 zuletzt genannten bleiben; «wieder» löscht nur Zustellungen mit Ende (gegen Postgres 17 geprüft)', async () => {
+  const sql = [];
+  const c = { query: async (q, v) => { sql.push(q); return q.includes('FOR UPDATE') ? { rows: [{ stufe: 4, entwarnt_um: new Date(Date.parse('2026-12-22T10:50:00Z')) }] } : { rows: [] }; }, release() {} };
+  const sp = uw.speicherPg({ connect: async () => c, query: async () => ({ rows: [] }) });
+  const r = await sp.speichern({ kette: 'k:1', quelle: 'meteoalarm', art: 'sturm', stufe: 4, texte: {}, meldungen: ['a'] }, Date.parse('2026-12-22T11:00:00Z'));
+  assert.equal(r, 'wieder');
+  assert.ok(sql.some(q => /DELETE FROM unwetter_zustellung WHERE kette = \$1 AND entwarnt_gemeldet/.test(q)));
+  assert.ok(!sql.some(q => /SET entwarnt_gemeldet = FALSE/.test(q)));
+  assert.ok(sql.some(q => /ORDER BY max\(o\) DESC LIMIT 50\) neueste ORDER BY o\)\)/.test(q)));
 });

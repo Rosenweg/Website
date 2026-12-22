@@ -49,16 +49,21 @@ const QUELLEN_NAMEN = {
 };
 
 const MIN = 60 * 1000;
+const ENTWARN_MIN = 10;   // "fehlt" gibt frühestens nach so vielen Minuten eine Entwarnung
 // Grenzen (Durchsicht Website#472): Antwortgrösse, Einträge, Textlängen, Push
 const GRENZE = Object.freeze({
   bytes: 5 * 1024 * 1024,   // eine Antwort höchstens 5 MB
-  eintraege: 500,           // Atom-Einträge je Feed
+  eintraege: 3000,           // Atom-Einträge je Feed
   eintragZeichen: 200000,   // ein Atom-Eintrag (Polygone)
   treffer: 20,              // Warnungen am Ort je Quelle und Lauf
   id: 200,                  // Kennung einer Meldung
   titel: 300, text: 4000, region: 200, sprachen: 6, meldungen: 50,
   pushJeStunde: 6,          // Warn-Push je Person und Stunde (Stufe 4/5 ausgenommen)
+  polygone: 50,             // Polygone je Feed-Eintrag
+  features: 5000,           // BAFU: Features je Datei
 });
+/** Eine Grenze ist überschritten: Quelle bleibt beim letzten Stand und das NOC zeigt sofort rot */
+class GrenzFehler extends Error {}
 const kuerzen = (v, n) => { const t = String(v ?? ''); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const crypto = require('node:crypto');
 /** Kettenschlüssel höchstens ~80 Zeichen (geht als Zusatz in die Meldung, Grenze 120) */
@@ -94,9 +99,22 @@ function konfig(env = process.env) {
 // ─── Hilfen: XML, Zeit, Fläche ──────────────────────────────────────────
 
 const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+/** CDATA-Hüllen entfernen, linear (indexOf statt Regex) */
+function ohneCdata(s) {
+  const t = String(s);
+  if (!t.includes('<![CDATA[')) return t;
+  let aus = '', i = 0;
+  for (;;) {
+    const a = t.indexOf('<![CDATA[', i);
+    if (a < 0) return aus + t.slice(i);
+    const e = t.indexOf(']]>', a + 9);
+    if (e < 0) return aus + t.slice(i);   // ungeschlossen: unverändert lassen
+    aus += t.slice(i, a) + t.slice(a + 9, e);
+    i = e + 3;
+  }
+}
 function entschluesseln(s) {
-  return String(s)
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+  return ohneCdata(s)
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
       if (e[0] === '#') {
         const c = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
@@ -105,30 +123,39 @@ function entschluesseln(s) {
       return ENT[e.toLowerCase()] ?? m;
     });
 }
-/** Alle Inhalte von <tag>…</tag> (ohne Attribute-Auswertung), roh. */
-function bloecke(xml, tag, hoechstens = Infinity) {
+/**
+ * Alle Inhalte von <tag>…</tag> (ohne Attribute-Auswertung), roh.
+ * streng: fehlendes Ende oder mehr als [hoechstens] Blöcke -> werfen (nichts still weglassen).
+ */
+function bloecke(xml, tag, hoechstens = Infinity, { streng = false } = {}) {
   // linear (indexOf), nie Regex über das ganze Dokument: ungeschlossene Tags dürfen die API nicht blockieren
   const t = String(xml), auf = `<${tag}`, zu = `</${tag}>`;
   const aus = [];
   let i = 0;
-  while (aus.length < hoechstens) {
+  for (;;) {
     const a = t.indexOf(auf, i);
     if (a < 0) break;
     const nach = t[a + auf.length];
     if (nach !== '>' && nach !== ' ' && nach !== '\t' && nach !== '\n' && nach !== '\r' && nach !== '/') { i = a + auf.length; continue; }
+    if (aus.length >= hoechstens) {
+      if (streng) throw new Error(`mehr als ${hoechstens} <${tag}>`);
+      break;
+    }
     const kopfEnde = t.indexOf('>', a);
-    if (kopfEnde < 0) break;
+    if (kopfEnde < 0) { if (streng) throw new Error(`<${tag}> ohne Ende`); break; }
     if (t[kopfEnde - 1] === '/') { aus.push(''); i = kopfEnde + 1; continue; }   // <tag/>
     const e = t.indexOf(zu, kopfEnde + 1);
-    if (e < 0) break;   // Ende fehlt: aufhören statt weitersuchen
+    if (e < 0) { if (streng) throw new Error(`<${tag}> ohne Ende`); break; }   // Ende fehlt: aufhören statt weitersuchen
     aus.push(t.slice(kopfEnde + 1, e));
     i = e + zu.length;
   }
   return aus;
 }
+// Rohblock vor dem Entschlüsseln kürzen: die Ersetzungen laufen so nie über riesige Texte
+const MAX_ROH = 20000;
 function feld(xml, tag) {
-  const b = bloecke(xml, tag);
-  return b.length ? entschluesseln(b[0]).trim() : '';
+  const b = bloecke(xml, tag, 1);
+  return b.length ? entschluesseln(b[0].slice(0, MAX_ROH)).trim() : '';
 }
 
 function zeit(s) {
@@ -228,26 +255,30 @@ function atomLesen(xml, { erlaubterHost = null } = {}) {
   // Abgeschnittene oder fremde Antwort (Fehlerseite) nie als "keine Warnungen" lesen:
   // sonst gäbe es eine falsche Entwarnung. Werfen -> letzter Stand bleibt.
   if (!/<feed[\s>]/.test(t) || !/<\/feed>\s*$/.test(t)) throw new Error('MeteoAlarm: Feed unvollständig');
+  // Grenzen nie still: ein weggelassener Eintrag könnte der am Rosenweg sein (= falsche Entwarnung).
+  // Darum werfen -> letzter Stand bleibt, NOC zeigt den Fehler.
   const je = new Map();
-  for (const e of bloecke(t, 'entry', GRENZE.eintraege)) {
-    try {
-      if (e.length > GRENZE.eintragZeichen) continue;
-      const id = feld(e, 'cap:identifier');
-      if (!id || id.length > GRENZE.id) continue;
-      const st = feld(e, 'cap:status');
-      if (st && st !== 'Actual') continue;   // Test, Übung, Entwurf
-      const x = je.get(id) || { id, capUrl: null, polygone: [], typ: feld(e, 'cap:message_type') };
-      for (const l of linkTags(e)) {
-        if (/type="application\/cap\+xml"/.test(l)) {
-          const h = /href="([^"]{1,500})"/.exec(l);
-          if (h) x.capUrl = capAdresse(entschluesseln(h[1]), erlaubterHost);
-        }
+  const eintraege = (() => {
+    try { return bloecke(t, 'entry', GRENZE.eintraege, { streng: true }); } catch (e) { throw new GrenzFehler(`MeteoAlarm: ${e.message}`); }
+  })();
+  for (const e of eintraege) {
+    if (e.length > GRENZE.eintragZeichen) throw new GrenzFehler(`MeteoAlarm: Eintrag über ${GRENZE.eintragZeichen} Zeichen`);
+    const id = feld(e, 'cap:identifier');
+    if (!id) throw new Error('MeteoAlarm: Eintrag ohne cap:identifier');
+    if (id.length > GRENZE.id) throw new GrenzFehler(`MeteoAlarm: Kennung über ${GRENZE.id} Zeichen`);
+    const st = feld(e, 'cap:status');
+    if (st && st !== 'Actual') continue;   // ausdrücklich Test, Übung, Entwurf: gewollt weggelassen
+    const x = je.get(id) || { id, capUrl: null, polygone: [], typ: feld(e, 'cap:message_type') };
+    for (const l of linkTags(e)) {
+      if (/type="application\/cap\+xml"/.test(l)) {
+        const h = /href="([^"]{1,500})"/.exec(l);
+        if (h) x.capUrl = capAdresse(entschluesseln(h[1]), erlaubterHost);
       }
-      for (const p of bloecke(e, 'cap:polygon', 50)) { const r = capRing(p); if (r.length >= 3) x.polygone.push(r); }
-      je.set(id, x);
-    } catch {
-      // ein kaputter Eintrag legt den Feed nicht still
     }
+    let polys;
+    try { polys = bloecke(e, 'cap:polygon', GRENZE.polygone, { streng: true }); } catch (f) { throw new GrenzFehler(`MeteoAlarm: ${f.message}`); }
+    for (const p of polys) { const r = capRing(p); if (r.length >= 3) x.polygone.push(r); }
+    je.set(id, x);
   }
   return [...je.values()];
 }
@@ -315,6 +346,7 @@ function quelleMeteoalarm(cfg, holen) {
   let letzte = null;        // { etag, liste }
   return {
     name: 'meteoalarm',
+    /** -> { liste, frisch }: frisch = die Quelle hat jetzt geantwortet (200 oder 304) */
     async holen() {
       const r = await holen(cfg.meteoalarmUrl, { etag: letzte?.etag });
       let eintraege;
@@ -325,25 +357,26 @@ function quelleMeteoalarm(cfg, holen) {
         letzte = { etag: r.etag || null, liste: eintraege };
       }
       const hier = eintraege.filter(e => e.polygone.some(ring => imRing(punkt, ring)));
-      if (hier.length > GRENZE.treffer) throw new Error(`MeteoAlarm: ${hier.length} Meldungen am Ort – mehr als ${GRENZE.treffer}, nichts übernommen`);
+      if (hier.length > GRENZE.treffer) throw new GrenzFehler(`MeteoAlarm: ${hier.length} Meldungen am Ort – mehr als ${GRENZE.treffer}, nichts übernommen`);
       const aus = [];
       for (const e of hier) {
         let w = caps.get(e.id);
+        if (caps.has(e.id) && !w) continue;   // schon geholt, Status nicht Actual: nicht jedes Mal neu holen
         if (!w) {
           // Meldung am Ort ohne (gültige) Adresse: nicht still weglassen (wäre eine Entwarnung)
           if (!e.capUrl) throw new Error('MeteoAlarm: Meldung am Ort ohne gültige CAP-Adresse (nur https, Host des Feeds)');
           const c = await holen(e.capUrl, {});
           if (c.status !== 200) throw new Error(`MeteoAlarm CAP HTTP ${c.status}`);
           w = capLesen(c.text, e.capUrl);   // wirft bei Unlesbarem -> ganze Quelle bleibt beim letzten Stand
+          caps.set(e.id, w);                // null = Status nicht Actual, merken
           if (!w) continue;
-          caps.set(e.id, w);
         }
         aus.push(w);
       }
       // Zwischenspeicher nur für Meldungen, die noch im Feed stehen
       const imFeed = new Set(eintraege.map(e => e.id));
       for (const k of caps.keys()) if (!imFeed.has(k)) caps.delete(k);
-      return aus;
+      return { liste: aus, frisch: true };
     },
   };
 }
@@ -358,6 +391,7 @@ function featuresPruefen(json, name) {
   if (!json || typeof json !== 'object' || !Array.isArray(json.features) || (json.type && json.type !== 'FeatureCollection')) {
     throw new Error(`${name}: Antwort ohne Features`);
   }
+  if (json.features.length > GRENZE.features) throw new GrenzFehler(`${name}: mehr als ${GRENZE.features} Features`);
   return json.features;
 }
 
@@ -367,10 +401,10 @@ function hochwasserLesen(json, cfg) {
   const ausgegeben = ortszeit(json?.creation_time);
   const abschnitte = new Set(cfg.hochwasserAbschnitte.map(s => s.toLowerCase()));
   const aus = [];
-  for (const f of features.slice(0, 5000)) {
-    try {
+  // kein try/catch je Feature: ein unlesbares Feature könnte das am Rosenweg sein -> werfen, letzter Stand bleibt
+  for (const f of features) {
     const p = f?.properties || {};
-    const name = (/<b>([^<]+)<\/b>/.exec(String(p.description || '')) || [])[1]?.trim() || '';
+    const name = (/<b>([^<]{1,300})<\/b>/.exec(String(p.description || '').slice(0, 2000)) || [])[1]?.trim() || '';
     const typ = String(p['w-type'] || '');
     const passt = typ === 'River' ? abschnitte.has(name.toLowerCase())
       : typ === 'Region' ? inGeometrie(pt, f.geometry) : false;
@@ -384,9 +418,6 @@ function hochwasserLesen(json, cfg) {
       texte: { de: { ereignis: 'Hochwasser', titel: kuerzen(`${name}: ${text}`, GRENZE.titel), beschreibung: kuerzen(text, GRENZE.text), empfehlung: '', auswirkungen: '' } },
       url: 'https://www.hydrodaten.admin.ch/de/hochwasserkarte', link: 'https://www.hydrodaten.admin.ch/de/hochwasserkarte',
     });
-    } catch {
-      // kaputtes Feature überspringen
-    }
   }
   return aus;
 }
@@ -396,8 +427,7 @@ function waldbrandLesen(json, cfg) {
   const features = featuresPruefen(json, 'Waldbrand');
   const pt = lv95(cfg.breite, cfg.laenge);
   const aus = [];
-  for (const f of features.slice(0, 5000)) {
-    try {
+  for (const f of features) {
     const p = f?.properties || {};
     if (!inGeometrie(pt, f?.geometry)) continue;
     const stufe = Number(p.level);
@@ -414,9 +444,6 @@ function waldbrandLesen(json, cfg) {
       region: kuerzen(p.name_de || '', GRENZE.region), texte,
       url: 'https://map.geo.admin.ch/?layers=ch.bafu.gefahren-waldbrand_warnung', link: 'https://map.geo.admin.ch/?layers=ch.bafu.gefahren-waldbrand_warnung',
     });
-    } catch {
-      // kaputtes Feature überspringen
-    }
   }
   return aus;
 }
@@ -425,14 +452,15 @@ function quelleBafu(name, url, lesen, cfg, holen, uhr) {
   let letzte = null;   // { modified, liste, um }
   return {
     name,
+    /** -> { liste, frisch }: aus dem Zwischenspeicher (seltener als alle bafuMin geholt) ist nicht frisch */
     async holen() {
-      if (letzte && uhr() - letzte.um < cfg.bafuMin * MIN) return letzte.liste;
+      if (letzte && uhr() - letzte.um < cfg.bafuMin * MIN) return { liste: letzte.liste, frisch: false };
       const r = await holen(url, { modified: letzte?.modified });
-      if (r.status === 304 && letzte) { letzte.um = uhr(); return letzte.liste; }
+      if (r.status === 304 && letzte) { letzte.um = uhr(); return { liste: letzte.liste, frisch: true }; }
       if (r.status !== 200) throw new Error(`${name} HTTP ${r.status}`);
       const liste = lesen(JSON.parse(r.text), cfg);
       letzte = { modified: r.modified || null, liste, um: uhr() };
-      return liste;
+      return { liste, frisch: true };
     },
   };
 }
@@ -534,18 +562,18 @@ function erstelle({ speicher, melden, abruf = null, quellen = null, cfg = konfig
   const alleQuellen = quellen || cfg.quellen.map(q => q === 'meteoalarm' ? quelleMeteoalarm(cfg, holen)
     : q === 'bafu-hochwasser' ? quelleBafu(q, cfg.hochwasserUrl, hochwasserLesen, cfg, holen, uhr)
       : quelleBafu(q, cfg.waldbrandUrl, waldbrandLesen, cfg, holen, uhr));
-  const stand = Object.fromEntries(alleQuellen.map(q => [q.name, { ok: null, um: null, fehler: null, seit: null }]));
+  const stand = Object.fromEntries(alleQuellen.map(q => [q.name, { ok: null, um: null, fehler: null, seit: null, grenze: false }]));
   let laeuft = false;
   let bereit = null;
-  const fehlt = new Map();      // kette -> Läufe in Folge ohne die Warnung (Entwarnung erst ab 2)
+  const fehlt = new Map();      // kette -> { n: frische Abrufe in Folge ohne die Warnung, seit: ms erster davon }
   const gesendetUm = new Map(); // user_id -> [ms] Warn-Push der letzten Stunde (Stufe < 4)
   let gedrosselt = 0;           // Personen, die im letzten Lauf wegen der Obergrenze warten
 
   const vorbereiten = () => (bereit ||= speicher.schema().catch((e) => { bereit = null; throw e; }));
 
   /** Eine Quelle auswerten -> Änderungen in der Datenbank */
-  async function quelleAuswerten(name, liste, jetzt) {
-    if (liste.length > GRENZE.treffer) throw new Error(`${name}: ${liste.length} Warnungen am Ort – mehr als ${GRENZE.treffer}, nichts übernommen`);
+  async function quelleAuswerten(name, { liste, frisch }, jetzt) {
+    if (liste.length > GRENZE.treffer) throw new GrenzFehler(`${name}: ${liste.length} Warnungen am Ort – mehr als ${GRENZE.treffer}, nichts übernommen`);
     const aktiv = new Map();   // kette -> zusammengefasste Warnung
     for (const w of liste) {
       if (w.aufgehoben) {
@@ -578,14 +606,16 @@ function erstelle({ speicher, melden, abruf = null, quellen = null, cfg = konfig
     }
     for (const r of bisher) {
       if (aktiv.get(r.kette)) continue;
-      // Aufgehoben (Cancel) oder abgelaufen: sofort. Nur "fehlt im Feed": erst beim zweiten Lauf in
-      // Folge – ein einzelner lückenhafter Abruf gibt keine Entwarnung.
+      // Aufgehoben (Cancel) oder abgelaufen: sofort. Nur "fehlt": erst nach zwei FRISCHEN Abrufen
+      // (Quelle hat geantwortet, nicht Zwischenspeicher) UND mindestens ENTWARN_MIN Minuten seit dem
+      // ersten – ein einzelner leerer Abruf gibt so nie allein eine Entwarnung.
       const aufgehoben = aktiv.has(r.kette);
       const abgelaufen = r.ende && Date.parse(r.ende) <= jetzt;
       if (!aufgehoben && !abgelaufen) {
-        const n = (fehlt.get(r.kette) || 0) + 1;
-        fehlt.set(r.kette, n);
-        if (n < 2) continue;
+        const f = fehlt.get(r.kette) || { n: 0, seit: jetzt };
+        if (frisch) f.n += 1;
+        fehlt.set(r.kette, f);
+        if (f.n < 2 || jetzt - f.seit < ENTWARN_MIN * MIN) continue;
       }
       fehlt.delete(r.kette);
       await speicher.entwarnen(r.kette, jetzt);
@@ -651,13 +681,13 @@ function erstelle({ speicher, melden, abruf = null, quellen = null, cfg = konfig
       for (const q of alleQuellen) {
         const s = stand[q.name];
         try {
-          const liste = await q.holen();
-          await quelleAuswerten(q.name, liste, jetzt);
-          Object.assign(s, { ok: true, um: new Date(jetzt).toISOString(), fehler: null, seit: null });
+          const r = await q.holen();   // { liste, frisch } (eigene Quellen dürfen eine Liste geben = frisch)
+          await quelleAuswerten(q.name, Array.isArray(r) ? { liste: r, frisch: true } : r, jetzt);
+          Object.assign(s, { ok: true, um: new Date(jetzt).toISOString(), fehler: null, seit: null, grenze: false });
         } catch (e) {
           // Quelle weg: letzter Stand bleibt stehen (weder neu noch Entwarnung)
           if (s.ok !== false) s.seit = new Date(jetzt).toISOString();
-          Object.assign(s, { ok: false, fehler: String(e.message || e).slice(0, 200) });
+          Object.assign(s, { ok: false, fehler: String(e.message || e).slice(0, 200), grenze: e instanceof GrenzFehler });
           log.warn(`[unwetter] ${q.name}: ${s.fehler}`);
         }
       }
@@ -687,10 +717,16 @@ function erstelle({ speicher, melden, abruf = null, quellen = null, cfg = konfig
   }
 
   /** Stand der Quellen (NOC): ok, Zeit, Fehler, ausgefallen seit. oeffentlich: ohne Fehlertext. */
+  // rot: Grenze überschritten (sofort – die Quelle ist eingefroren, bis jemand nachsieht) oder über 30 min weg
   function quellenStand({ oeffentlich = false } = {}) {
-    return Object.entries(stand).map(([name, s]) => ({ name, titel: QUELLEN_NAMEN[name], ...s,
-      fehler: oeffentlich ? undefined : s.fehler,
-      lange_weg: s.ok === false && s.seit ? uhr() - Date.parse(s.seit) > 30 * MIN : false }));
+    return Object.entries(stand).map(([name, s]) => {
+      const langeWeg = s.ok === false && s.seit ? uhr() - Date.parse(s.seit) > 30 * MIN : false;
+      return { name, titel: QUELLEN_NAMEN[name], ...s,
+        fehler: oeffentlich ? undefined : s.fehler,
+        grenze: s.ok === false && s.grenze === true,
+        lange_weg: langeWeg,
+        rot: s.ok === false && (s.grenze === true || langeWeg) };
+    });
   }
 
   /** Für das NOC: an, Quellen, gedrosselte Meldungen im letzten Lauf */
@@ -779,13 +815,17 @@ function speicherPg(pool, { app = APP, vorher = null } = {}) {
             await c.query(`DELETE FROM unwetter_zustellung WHERE kette = $1`, [w.kette]);
             ergebnis = 'neu';
           } else if (alt.entwarnt_um) {
-            // innert 60 Minuten wieder da: kein neuer Push (nur wenn höher), spätere Entwarnung wieder melden
-            await c.query(`UPDATE unwetter_zustellung SET entwarnt_gemeldet = FALSE WHERE kette = $1`, [w.kette]);
+            // innert 60 Minuten wieder da. Wer das «Ende» schon bekam, glaubt an eine Entwarnung: Zustellung
+            // löschen -> bekommt die Warnung neu (auch Stufe 4). Wer noch kein «Ende» bekam, bleibt ohne Push
+            // (ausser höher); seine spätere Entwarnung kommt wie gewohnt.
+            await c.query(`/* unwetter:wieder */ DELETE FROM unwetter_zustellung WHERE kette = $1 AND entwarnt_gemeldet`, [w.kette]);
             ergebnis = w.stufe > alt.stufe ? 'hoeher' : 'wieder';
           } else if (w.stufe > alt.stufe) ergebnis = 'hoeher';
           await c.query(`UPDATE unwetter_warnungen SET quelle=$2, art=$3, stufe=$4, beginn=$5, ende=$6, ausgegeben=$7, region=$8, texte=$9::jsonb,
               url=$10, link=$11,
-              meldungen=(SELECT ARRAY(SELECT m FROM unnest(meldungen || $12::text[]) WITH ORDINALITY AS t(m, o) GROUP BY m ORDER BY max(o) DESC LIMIT ${GRENZE.meldungen})),
+              -- alt -> neu gespeichert; ohne Doppel; nur die ${GRENZE.meldungen} zuletzt genannten bleiben (Reihenfolge bleibt alt -> neu)
+              meldungen=(SELECT ARRAY(SELECT m FROM (SELECT m, max(o) AS o FROM unnest(meldungen || $12::text[]) WITH ORDINALITY AS t(m, o)
+                GROUP BY m ORDER BY max(o) DESC LIMIT ${GRENZE.meldungen}) neueste ORDER BY o)),
               geaendert=$13, entwarnt_um=NULL WHERE kette=$1`, werte);
         }
         await c.query('COMMIT');
