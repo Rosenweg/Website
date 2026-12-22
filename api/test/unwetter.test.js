@@ -812,3 +812,36 @@ test('speicherPg: meldungen alt -> neu, die 50 zuletzt genannten bleiben; «wied
   assert.ok(!sql.some(q => /SET entwarnt_gemeldet = FALSE/.test(q)));
   assert.ok(sql.some(q => /ORDER BY max\(o\) DESC LIMIT 50\) neueste ORDER BY o\)\)/.test(q)));
 });
+
+test('R1: CAP mit mehr als 20 <info> oder 50 <parameter> wirft (nichts still weglassen)', () => {
+  const info = '<info><language>de</language><headline>H</headline></info>';
+  assert.throws(() => uw.capLesen(`<alert><identifier>R1</identifier><status>Actual</status>${info.repeat(21)}</alert>`), /mehr als 20 <info>/);
+  const par = '<parameter><valueName>a</valueName><value>1</value></parameter>';
+  assert.throws(() => uw.capLesen(`<alert><identifier>R2</identifier><status>Actual</status><info>${par.repeat(51)}</info></alert>`), /mehr als 50 <parameter>/);
+  assert.throws(() => uw.capLesen('<alert><identifier>R3</identifier><status>Actual</status><info><language>de</language></alert>'), /<info> ohne Ende/);
+  assert.ok(uw.capLesen(`<alert><identifier>R4</identifier><status>Actual</status>${info.repeat(20)}</alert>`));
+});
+
+test('R2: kaputter Eintrag / unlesbare Antwort friert die Quelle ein und zeigt sofort rot; Netzfehler erst nach 30 min', async () => {
+  const { u, n, cfg, uhr } = aufbau({ quellen: ['meteoalarm', 'bafu-waldbrand'] });
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('A', HIER, 'a'), '<entry><cap:polygon>x</cap:polygon></entry>');
+  n.antworten[cfg.waldbrandUrl] = '{"features": [';
+  await u.lauf();
+  const [m, w] = u.quellenStand();
+  assert.equal(m.ok, false); assert.equal(m.inhalt, true); assert.equal(m.grenze, false); assert.equal(m.rot, true);
+  assert.equal(w.ok, false); assert.equal(w.inhalt, true); assert.equal(w.rot, true, 'JSON kaputt');
+  assert.equal(u.nocStand({ oeffentlich: true }).quellen[0].rot, true);
+  // CAP am Ort unlesbar
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('A', HIER, 'a'));
+  n.antworten['https://feeds.meteoalarm.org/cap/a'] = '<html>502</html>';
+  await u.lauf();
+  assert.equal(u.quellenStand()[0].rot, true);
+  // Netzfehler: nicht sofort rot
+  n.antworten[cfg.meteoalarmUrl] = { status: 503, text: '' };
+  await u.lauf();
+  assert.equal(u.quellenStand()[0].inhalt, false);
+  assert.equal(u.quellenStand()[0].rot, false);
+  uhr.t += 31 * MIN;
+  await u.lauf();
+  assert.equal(u.quellenStand()[0].rot, true);
+});

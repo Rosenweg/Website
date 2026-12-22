@@ -63,7 +63,14 @@ const GRENZE = Object.freeze({
   features: 5000,           // BAFU: Features je Datei
 });
 /** Eine Grenze ist überschritten: Quelle bleibt beim letzten Stand und das NOC zeigt sofort rot */
-class GrenzFehler extends Error {}
+/** Antwort da, aber unlesbar (abgeschnitten, kaputter Eintrag): Quelle eingefroren -> NOC sofort rot */
+class InhaltFehler extends Error {}
+/** Eine Grenze ist überschritten: ebenso eingefroren, NOC sofort rot */
+class GrenzFehler extends InhaltFehler {}
+/** Lesefehler (auch TypeError, SyntaxError aus JSON.parse) als InhaltFehler weitergeben */
+function alsInhalt(name, f) {
+  try { return f(); } catch (e) { throw e instanceof InhaltFehler ? e : new InhaltFehler(`${name}: ${e.message || e}`); }
+}
 const kuerzen = (v, n) => { const t = String(v ?? ''); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const crypto = require('node:crypto');
 /** Kettenschlüssel höchstens ~80 Zeichen (geht als Zusatz in die Meldung, Grenze 120) */
@@ -307,13 +314,16 @@ function capLesen(xml, url = null) {
   if (status !== 'Actual') return null;   // ausdrücklich Test, Exercise, System, Draft: nie melden
   const msgType = feld(x, 'msgType');
   const bezuege = feld(x, 'references').split(/\s+/).slice(0, GRENZE.meldungen).map(r => r.split(',')[1]).filter(b => b && b.length <= GRENZE.id);
-  const infos = bloecke(x, 'info', 20);
+  let infos;
+  try { infos = bloecke(x, 'info', 20, { streng: true }); } catch (e) { throw new GrenzFehler(`CAP: ${e.message}`); }
   const texte = {};
   let stufe = 0, art = 'andere', beginn = null, ende = null, region = '', severity = '';
   for (const info of infos) {
     const sprache = feld(info, 'language').slice(0, 2).toLowerCase() || 'en';
     const params = {};
-    for (const p of bloecke(info, 'parameter', 50)) params[feld(p, 'valueName')] = feld(p, 'value');
+    let ps;
+    try { ps = bloecke(info, 'parameter', 50, { streng: true }); } catch (e) { throw new GrenzFehler(`CAP: ${e.message}`); }
+    for (const p of ps) params[feld(p, 'valueName')] = feld(p, 'value');
     severity = feld(info, 'severity') || severity;
     stufe = Math.max(stufe, capStufe(params.awareness_level, severity));
     const typ = parseInt(String(params.awareness_type || ''), 10);
@@ -353,7 +363,7 @@ function quelleMeteoalarm(cfg, holen) {
       if (r.status === 304 && letzte) eintraege = letzte.liste;
       else {
         if (r.status !== 200) throw new Error(`MeteoAlarm HTTP ${r.status}`);
-        eintraege = atomLesen(r.text, { erlaubterHost });
+        eintraege = alsInhalt('MeteoAlarm', () => atomLesen(r.text, { erlaubterHost }));
         letzte = { etag: r.etag || null, liste: eintraege };
       }
       const hier = eintraege.filter(e => e.polygone.some(ring => imRing(punkt, ring)));
@@ -364,10 +374,10 @@ function quelleMeteoalarm(cfg, holen) {
         if (caps.has(e.id) && !w) continue;   // schon geholt, Status nicht Actual: nicht jedes Mal neu holen
         if (!w) {
           // Meldung am Ort ohne (gültige) Adresse: nicht still weglassen (wäre eine Entwarnung)
-          if (!e.capUrl) throw new Error('MeteoAlarm: Meldung am Ort ohne gültige CAP-Adresse (nur https, Host des Feeds)');
+          if (!e.capUrl) throw new InhaltFehler('MeteoAlarm: Meldung am Ort ohne gültige CAP-Adresse (nur https, Host des Feeds)');
           const c = await holen(e.capUrl, {});
           if (c.status !== 200) throw new Error(`MeteoAlarm CAP HTTP ${c.status}`);
-          w = capLesen(c.text, e.capUrl);   // wirft bei Unlesbarem -> ganze Quelle bleibt beim letzten Stand
+          w = alsInhalt('MeteoAlarm CAP', () => capLesen(c.text, e.capUrl));   // wirft bei Unlesbarem -> ganze Quelle bleibt beim letzten Stand
           caps.set(e.id, w);                // null = Status nicht Actual, merken
           if (!w) continue;
         }
@@ -458,7 +468,7 @@ function quelleBafu(name, url, lesen, cfg, holen, uhr) {
       const r = await holen(url, { modified: letzte?.modified });
       if (r.status === 304 && letzte) { letzte.um = uhr(); return { liste: letzte.liste, frisch: true }; }
       if (r.status !== 200) throw new Error(`${name} HTTP ${r.status}`);
-      const liste = lesen(JSON.parse(r.text), cfg);
+      const liste = alsInhalt(name, () => lesen(JSON.parse(r.text), cfg));
       letzte = { modified: r.modified || null, liste, um: uhr() };
       return { liste, frisch: true };
     },
@@ -562,7 +572,7 @@ function erstelle({ speicher, melden, abruf = null, quellen = null, cfg = konfig
   const alleQuellen = quellen || cfg.quellen.map(q => q === 'meteoalarm' ? quelleMeteoalarm(cfg, holen)
     : q === 'bafu-hochwasser' ? quelleBafu(q, cfg.hochwasserUrl, hochwasserLesen, cfg, holen, uhr)
       : quelleBafu(q, cfg.waldbrandUrl, waldbrandLesen, cfg, holen, uhr));
-  const stand = Object.fromEntries(alleQuellen.map(q => [q.name, { ok: null, um: null, fehler: null, seit: null, grenze: false }]));
+  const stand = Object.fromEntries(alleQuellen.map(q => [q.name, { ok: null, um: null, fehler: null, seit: null, grenze: false, inhalt: false }]));
   let laeuft = false;
   let bereit = null;
   const fehlt = new Map();      // kette -> { n: frische Abrufe in Folge ohne die Warnung, seit: ms erster davon }
@@ -683,11 +693,11 @@ function erstelle({ speicher, melden, abruf = null, quellen = null, cfg = konfig
         try {
           const r = await q.holen();   // { liste, frisch } (eigene Quellen dürfen eine Liste geben = frisch)
           await quelleAuswerten(q.name, Array.isArray(r) ? { liste: r, frisch: true } : r, jetzt);
-          Object.assign(s, { ok: true, um: new Date(jetzt).toISOString(), fehler: null, seit: null, grenze: false });
+          Object.assign(s, { ok: true, um: new Date(jetzt).toISOString(), fehler: null, seit: null, grenze: false, inhalt: false });
         } catch (e) {
           // Quelle weg: letzter Stand bleibt stehen (weder neu noch Entwarnung)
           if (s.ok !== false) s.seit = new Date(jetzt).toISOString();
-          Object.assign(s, { ok: false, fehler: String(e.message || e).slice(0, 200), grenze: e instanceof GrenzFehler });
+          Object.assign(s, { ok: false, fehler: String(e.message || e).slice(0, 200), grenze: e instanceof GrenzFehler, inhalt: e instanceof InhaltFehler });
           log.warn(`[unwetter] ${q.name}: ${s.fehler}`);
         }
       }
@@ -717,15 +727,16 @@ function erstelle({ speicher, melden, abruf = null, quellen = null, cfg = konfig
   }
 
   /** Stand der Quellen (NOC): ok, Zeit, Fehler, ausgefallen seit. oeffentlich: ohne Fehlertext. */
-  // rot: Grenze überschritten (sofort – die Quelle ist eingefroren, bis jemand nachsieht) oder über 30 min weg
+  // rot: Antwort unlesbar oder Grenze überschritten (sofort – die Quelle ist eingefroren, bis jemand nachsieht) oder über 30 min weg
   function quellenStand({ oeffentlich = false } = {}) {
     return Object.entries(stand).map(([name, s]) => {
       const langeWeg = s.ok === false && s.seit ? uhr() - Date.parse(s.seit) > 30 * MIN : false;
       return { name, titel: QUELLEN_NAMEN[name], ...s,
         fehler: oeffentlich ? undefined : s.fehler,
         grenze: s.ok === false && s.grenze === true,
+        inhalt: s.ok === false && s.inhalt === true,   // Antwort da, aber unlesbar (inkl. Grenze)
         lange_weg: langeWeg,
-        rot: s.ok === false && (s.grenze === true || langeWeg) };
+        rot: s.ok === false && (s.inhalt === true || s.grenze === true || langeWeg) };
     });
   }
 
