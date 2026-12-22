@@ -739,3 +739,10 @@ test('L8b: Gruppenanteil je Slot aus Netz- und Produktionszaehler', () => {
   assert.equal(a.get(2), 0.25);
   assert.equal(a.has(3), false);
 });
+
+test('mqtt: Cache-Schluessel des Passwort-Logins ist kein einloesbarer sha256-Hash', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /const idHash = 'pwlogin:' \+ crypto\.createHash\('sha256'\)/);
+  assert.doesNotMatch(src, /update\('pwlogin:' \+ String\(username/);
+  assert.match(src, /DELETE FROM mqtt_tokens\s+WHERE token_hash = encode\(sha256\(convert_to\('pwlogin:' \|\| username/);
+});
