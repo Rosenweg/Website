@@ -1,0 +1,84 @@
+# Unwetterwarnungen für Rosenweg Wetter
+
+Stand 22.12.2026. Entscheide Stefan vom 22.12.2026:
+- Rosenweg Wetter bekommt Push für amtliche Warnungen am Rosenweg (4303 Kaiseraugst).
+- Die Stufe wählt jede Person in der App, Vorgabe ist Stufe 3.
+- Die Gefahrenarten lassen sich einzeln abschalten.
+- Die Warnung geht in der Meldung mit.
+- Nachtruhe ist wählbar für Stufe 1–3 (Vorgabe aus); ab Stufe 4 wird immer gemeldet.
+- Hochwasser und Waldbrand vom BAFU kommen als weitere Arten dazu.
+
+Code:
+- `api/lib/unwetter.js` (Quellen, Auswertung, Speicher)
+- `api/routes/unwetter.js` (Routen)
+- Zusatz in `api/lib/push-melden.js`
+- Tests: `api/test/unwetter.test.js`
+
+## Schalter
+
+| Variable | Vorgabe | Bedeutung |
+|---|---|---|
+| `UNWETTER` | aus | `1` = abrufen und Push senden. Ohne die Variable bleiben die Routen da, `GET /api/wetter/r9/warnungen` liefert `aktiv: false` und keine Warnungen. Die eigene Wahl lässt sich trotzdem speichern. |
+| `UNWETTER_QUELLEN` | `meteoalarm,bafu-hochwasser,bafu-waldbrand` | Quellen, einzeln wählbar |
+| `UNWETTER_INTERVALL_MIN` | 3 (höchstens 5) | Takt des Abrufs. MeteoAlarm verlangt für die Weiterverbreitung im Mittel unter 5 Minuten Verzug, nie über 10. |
+| `UNWETTER_BAFU_MIN` | 10 | BAFU-Karten höchstens so oft holen (mit `If-Modified-Since`) |
+| `UNWETTER_BREITE`, `UNWETTER_LAENGE` | 47.535 / 7.726 | Ort, wie `lib/sonne_mond.dart` der Wetter-App |
+| `UNWETTER_HOCHWASSER_ABSCHNITTE` | `Rhein von Mündung Aare bis Mündung Ergolz\|Rhein von Mündung Ergolz bis Basel` | Flussabschnitte in der Hochwasserkarte. Beide Abschnitte, weil die Grenze die Ergolz-Mündung in Augst ist. |
+| `UNWETTER_METEOALARM_URL`, `UNWETTER_HOCHWASSER_URL`, `UNWETTER_WALDBRAND_URL`, `UNWETTER_TIMEOUT_MS` | siehe Code | Adressen und Zeitlimit |
+
+**Einschalten erst nach der Antwort von MeteoSchweiz.** Den Mail-Entwurf hat der Teamleiter Stefan am 22.12.2026 vorgelegt. Die Fragen darin: Wie stehen die Stufen 4 und 5 im Feed? Welche Warnregion gilt für Kaiseraugst? Ist die Weitergabe so in Ordnung?
+
+## Quellen (geprüft 22.12.2026)
+
+| Quelle | Inhalt | Gebiet | Fundstelle | Pflichten |
+|---|---|---|---|---|
+| `meteoalarm` | Wetterwarnungen von MeteoSchweiz (Sturm, Gewitter, Regen, Schnee/Glätte, Hitze, Kälte …) im Standard CAP 1.2, Texte de/fr/it/rm/en | Polygon der Warnregion; der Server prüft, ob der Ort darin liegt | https://feeds.meteoalarm.org/feeds/meteoalarm-legacy-atom-switzerland, je Meldung `…/api/v1/warnings/feeds-switzerland/<uuid>` | Bedingungen https://meteoalarm.org/en/live/page/terms-and-conditions: Quelle nennen (MeteoSchweiz), Ausgabezeit zeigen, Link auf www.meteoalarm.org, Hinweis auf mögliche Verzögerung, Inhalt unverändert |
+| `bafu-hochwasser` | Hochwasserwarnkarte, Stufe 1–5 | Flussabschnitte (oben) und Region per Fläche (heute «östlicher Jura») | https://opendata.swiss/de/dataset/hochwasserwarnkarte → `data.geo.admin.ch/ch.bafu.hydroweb-warnkarte_national/…_de.json` | opendata.swiss «Freie Nutzung»; Quelle BAFU genannt |
+| `bafu-waldbrand` | Waldbrandgefahr, Stufe 1–5 | Warnregion per Fläche (heute «Kanton Aargau») | https://opendata.swiss/de/dataset/waldbrandgefahrenwarnung → `data.geo.admin.ch/ch.bafu.gefahren-waldbrand_warnung/…_2056.geojson` | wie oben |
+
+**Nicht vorhanden:**
+- Warnungen in den Open Data von MeteoSchweiz (STAC, opendata.swiss).
+- Eine offene Tabelle Gemeinde → Warnregion.
+
+Die Schnittstelle der MeteoSchweiz-App ist nicht dokumentiert und nicht freigegeben. Sie wird darum bewusst nicht benutzt.
+
+**Stufen bei MeteoAlarm:** Der Feed kennt nur vier Farben. Die Zahl vorne in `awareness_level` gilt als MeteoSchweiz-Stufe. Stufe 5 ist im Feed nicht von 4 zu unterscheiden und kommt als 4 an; das ist eine Annahme bis zur Antwort von MeteoSchweiz. Stufe 1 («keine oder geringe Gefahr») ist bei keiner Quelle eine Warnung.
+
+## Ablauf
+
+1. Alle `UNWETTER_INTERVALL_MIN` Minuten werden die Quellen geholt. Bei MeteoAlarm holt der Server nur dann die einzelne CAP-Meldung, wenn eine Fläche den Ort enthält. Jede Meldung wird je Kennung nur einmal geholt.
+2. **Kette:** MeteoSchweiz schickt Änderungen als neue Meldung mit Verweis (`references`). Eine Warnung ist darum eine Kette (`unwetter_warnungen.kette`, alle Kennungen in `meldungen`). Bei den BAFU-Quellen ist die Kette der Abschnitt bzw. die Region.
+3. **Was passiert wann:**
+   - neu → Push.
+   - Stufe höher → Push.
+   - Stufe tiefer oder nur geänderter Text oder Zeitraum → kein Push, nur die Anzeige ändert sich.
+   - Aufgehoben (`Cancel`), abgelaufen (`expires`) oder nicht mehr im Feed → Entwarnung, leise, nur an Personen, die die Warnung bekommen hatten.
+   - Kommt eine Warnung danach wieder, gilt sie als neu.
+4. **Quelle nicht erreichbar:** Der letzte Stand bleibt stehen, es gibt weder eine neue Meldung noch eine Entwarnung. Das NOC zeigt es unter `GET /api/isp/noc/wetter` → `unwetter.quellen[]` (`lange_weg` nach 30 Minuten).
+5. **Wer bekommt was:**
+   - Empfänger sind alle aktiven Personen mit Rosenweg Wetter: mit einem angemeldeten Push-Gerät (`push_geraete`) oder einer gespeicherten Wahl (`wetter_warn_wahl`). Die App speichert ihre Wahl beim ersten Start, damit auch Geräte ohne FCM (eigene Verbindung) dazugehören.
+   - Je Person gelten «ab Stufe», die Arten und die Nachtruhe.
+   - Was in der Nachtruhe nicht gemeldet wurde, kommt nach deren Ende, falls es noch gilt.
+   - `unwetter_zustellung` merkt sich die gemeldete Stufe je Person: es geht nichts doppelt hinaus, auch nicht nach einem Neustart.
+6. **Versand** über `push-melden` (FCM und eigene Verbindung):
+   - Warnung: `{art: "unwetter", app: "ch.rosenweg4303.wetter", version, warnung, stufe, gefahr, quelle}`
+   - Entwarnung: `{art: "unwetter-ende", …, warnung}`
+   - Das ist die erlaubte Ausnahme vom «nur art/app/version»: öffentlich, ohne Personenbezug.
+7. Entwarnte Warnungen werden nach 30 Tagen gelöscht.
+
+## Routen
+
+| Route | Zugang | Antwort |
+|---|---|---|
+| `GET /api/wetter/r9/warnungen` | öffentlich (Cache 60 s) | `{aktiv, stand, warnungen: [{id, quelle, quelle_name, herausgeber, art, stufe, beginn, ende, ausgegeben, region, texte: {de: {ereignis, titel, beschreibung, empfehlung, auswirkungen}, …}, url, link}], quellen, hinweis}` |
+| `GET /api/me/wetter-warnungen` | angemeldet | `{wahl: {ab_stufe, arten (null = alle), ruhe, ruhe_von, ruhe_bis}, gespeichert, arten: [{key, name}], aktiv, test: [warnung]}` |
+| `PUT /api/me/wetter-warnungen` | angemeldet | `{ab_stufe 1–5, arten?, ruhe?, ruhe_von?, ruhe_bis?}` |
+| `POST /api/me/wetter-warnungen/test` | Technik, Präsident | `{stufe?, art?}` → Probewarnung «TEST» nur an sich selbst, 15 Minuten in `test` sichtbar |
+
+Gefahrenarten (`arten`): `sturm`, `gewitter`, `regen`, `schnee`, `hitze`, `kaelte`, `hochwasser`, `waldbrand`, `andere`.
+
+## Was die App zeigen muss
+
+- Den Text unverändert.
+- «Quelle: MeteoSchweiz» bzw. «BAFU», die Ausgabezeit und einen Link auf www.meteoalarm.org (bei BAFU den Link der Warnung).
+- Den Hinweis aus `hinweis`. Er nennt mögliche Verzögerungen, verweist auf die Originale und sagt, dass Alertswiss nicht ersetzt wird.

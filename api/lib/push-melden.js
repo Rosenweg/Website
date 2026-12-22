@@ -11,6 +11,9 @@
 //   Verbindung die App merkt sich je Thema die letzte version und stösst nur bei Neuem an
 //
 // Inhalt immer nur { art, app, version } – nie Titel, Namen, Beträge oder Texte.
+// Ausnahme `zusatz` (Entscheid Stefan 22.12.2026, «Warnung mitschicken»): nur für
+// Öffentliches ohne Personenbezug, heute die amtlichen Unwetterwarnungen (lib/unwetter.js):
+// höchstens 8 flache Felder (Zahl/Text bis 120 Zeichen), überschreibt art/app/version nie.
 // version ist ein Zeitstempel (ms, streng steigend), damit die eigene Verbindung
 // alte retained Stände erkennt.
 //
@@ -50,11 +53,29 @@ const APPS = Object.freeze({
   sicherungen: 'ch.rosenweg4303.sicherungen',
   zutritt: 'ch.rosenweg4303.zutritt',
   personen: 'ch.rosenweg4303.personen',
+  wetter: 'ch.rosenweg4303.wetter',
 });
 
 function gruppenLesen(json) {
   if (Array.isArray(json)) return json;
   try { const g = JSON.parse(json || '[]'); return Array.isArray(g) ? g : []; } catch { return []; }
+}
+
+const ZUSATZ_FELD = /^[a-z][a-z0-9_]{0,19}$/;
+/** Zusatzfelder prüfen -> flaches Objekt oder null (Ungültiges wirft: die Meldung geht dann nicht). */
+function zusatzPruefen(zusatz) {
+  if (zusatz == null) return null;
+  if (typeof zusatz !== 'object' || Array.isArray(zusatz)) throw new Error('Zusatz ungültig');
+  const e = Object.entries(zusatz);
+  if (e.length > 8) throw new Error('Zusatz: höchstens 8 Felder');
+  const aus = {};
+  for (const [k, w] of e) {
+    if (!ZUSATZ_FELD.test(k) || ['art', 'app', 'version'].includes(k)) throw new Error(`Zusatz: Feld ${k} ungültig`);
+    if (typeof w === 'number' && Number.isFinite(w)) aus[k] = w;
+    else if (typeof w === 'string' && w.length <= 120) aus[k] = w;
+    else throw new Error(`Zusatz: Wert für ${k} ungültig`);
+  }
+  return e.length ? aus : null;
 }
 
 function erstelle({ pool, fcm = null, benachrichtigen = null, zustellung = null, uhr = Date.now, log = console } = {}) {
@@ -97,7 +118,7 @@ function erstelle({ pool, fcm = null, benachrichtigen = null, zustellung = null,
    * Meldung "Neues in <art>" an die Empfänger für eine App. Lehnt nie ab.
    * -> { personen, fcm, mqtt }  (Anzahl; zum Testen und fürs Log)
    */
-  async function melden({ uids, emails, wer, alle = false, app, art, version: v } = {}) {
+  async function melden({ uids, emails, wer, alle = false, app, art, version: v, zusatz = null } = {}) {
     const aus = { personen: 0, fcm: 0, mqtt: 0 };
     try {
       if (!PAKET.test(String(app || ''))) throw new Error(`App-Kennung ungültig: ${app}`);
@@ -106,10 +127,11 @@ function erstelle({ pool, fcm = null, benachrichtigen = null, zustellung = null,
       aus.personen = ids.length;
       if (!ids.length) return aus;
       const ver = Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : version();
-      const daten = { art, app, version: ver };
+      const extra = zusatzPruefen(zusatz);
+      const daten = { ...extra, art, app, version: ver };
       await Promise.all(ids.map(async (userId) => {
         try {
-          if (zustellung && zustellung.melden({ userId, app, version: ver, art })) aus.mqtt += 1;
+          if (zustellung && zustellung.melden(extra ? { userId, app, version: ver, art, daten } : { userId, app, version: ver, art })) aus.mqtt += 1;
         } catch (e) { log.warn(`[push-melden] ${app}/${art} mqtt: ${e.message}`); }
         try {
           if (benachrichtigen && fcm) {
@@ -142,4 +164,4 @@ function melden(angaben) {
   return instanz.melden(angaben).catch(() => ({ personen: 0, fcm: 0, mqtt: 0 }));
 }
 
-module.exports = { erstelle, einrichten, melden, APPS, gruppenLesen };
+module.exports = { erstelle, einrichten, melden, APPS, gruppenLesen, zusatzPruefen };
