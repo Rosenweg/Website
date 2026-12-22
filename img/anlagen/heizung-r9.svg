@@ -13,6 +13,7 @@
     <line x1="530" y1="72" x2="530" y2="84" stroke="#3a4a66" stroke-width="3"/>
     <rect x="508" y="84" width="44" height="28" rx="6" fill="#101c33" stroke="#21385c" stroke-width="1.5"/>
     <circle class="ind" data-stufe-wert="gas" cx="530" cy="98" r="6"/>
+    <text x="562" y="103" class="lbl" font-size="13">Gasmelder</text>
 
     <!-- ===== Gas-Faceplate (links, eigene Zone) ===== -->
     <rect x="40" y="84" width="210" height="96" rx="8" class="card"/>
@@ -48,6 +49,7 @@
     <rect x="440" y="210" width="180" height="362" rx="26" fill="none" stroke="#33507e" stroke-width="2.5"/>
     <circle class="glow" data-an-wert="heiz" data-an-ab="0.05" cx="530" cy="528" r="64" fill="url(#heatglow)"/>
     <path class="coil" data-an-wert="heiz" data-an-ab="0.05" d="M 462 518 h 136 M 462 532 h 136 M 462 546 h 136" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <text x="530" y="506" class="lbl" font-size="12" text-anchor="middle" fill="#eaf2ff">Heizstab</text>
     <circle cx="620" cy="256" r="6" fill="#eaf2ff" stroke="#0b1220" stroke-width="1.5"/>
     <line class="lead" x1="626" y1="256" x2="660" y2="256"/>
     <circle cx="620" cy="520" r="6" fill="#eaf2ff" stroke="#0b1220" stroke-width="1.5"/>
