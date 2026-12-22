@@ -89,3 +89,10 @@ test('Stand merken: nur mit Token; Nachfassen sendet ab dem Stand und zaehlt', a
   assert.deepEqual(JSON.parse(gesendet[0].daten.eintraege).map(e => e.id), ['b', 'c']);
   assert.ok(abfragen.some(a => a.marke === 'nachgefasst' && a.p[0] === 'schlaeft'));
 });
+
+test('Nachfassen: Parameter in CASE tragen einen Typ (sonst: make_interval(mins => text) does not exist)', async () => {
+  let sql = '';
+  const pool = { query: async (q) => { if (/push:faellig/.test(q)) sql = q; return { rows: [], rowCount: 0 }; } };
+  await erstelle({ pool, fcm: { aktiv: () => true, senden: async () => ({ ok: true }) }, lesen: async () => [] }).nachfassen();
+  assert.match(sql, /THEN \$3::int ELSE \$4::int END/);
+});
