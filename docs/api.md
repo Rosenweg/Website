@@ -160,6 +160,7 @@ Schnittstelle zu (fail closed).
 | `/api/mqtt/getuser`, `superuser`, `aclcheck`; `POST /api/wetter/:station/ingest` | Query `?k=` (vom Broker) | `MQTT_AUTH_SECRET` | 403 | 403 |
 | `/api/ssh/authorized-keys/:login`, `konten`, `sitzung`, `dienste` (POST) | `X-Host-Token` | `SSH_HOST_TOKEN` | 403; nach > 20 Fehlversuchen je Quelle 429 | 503 |
 | `GET /api/cf-ddns` | `Authorization` | `CF_DDNS_TOKEN` | Fehlertext | `badconfig` (500) |
+| `POST /api/intern/passwort/mail-hinweis` (Passwort-Server, Mail «Bestätigung wartet» an Passwort-Admins; [`email.md`](email.md) «Mail-Hinweis des Passwort-Managers») | `Authorization: Bearer …` | `PASSWORT_MAIL_TOKEN` (mind. 32 Zeichen) | 401; Empfänger keine aktive Admin-Person 403; Grenze 429 | 503 |
 | `POST /api/stations/login`, `POST /api/stations/app-login` | AD-Benutzer und -Passwort im Körper; liefern Einrichtungs- bzw. App-Token | – | 401; 10 Fehlversuche / 15 Min. je Name bzw. 50 je IP → 429 | 503, wenn das AD nicht erreichbar ist |
 | `/api/stations/register`, `types` | `Bearer rw_setup_…` (Einrichtungstoken) | – | 401 | – |
 | `/api/stations/:id/*`, `/api/benutzer/:login/einstellungen` | `Bearer rw_station_…` (Stationstoken) | – | 401 | – |

@@ -468,6 +468,8 @@ nie im Repo.**
 
 | Variable | Wirkung |
 |---|---|
+| `PASSWORT_MAIL_TOKEN` | Dienst-Token des Passwort-Servers für `POST /api/intern/passwort/mail-hinweis` (gleicher Wert dort in `PASSWORT_MAIL_TOKEN`, mind. 32 Zeichen). Fehlt → 503, keine Mail-Hinweise. Rotieren: neuen Wert an beiden Orten setzen, beide neu starten |
+| `PASSWORT_MAIL_GRUPPEN` | Empfänger des Mail-Hinweises: aktive Personen in einer dieser Gruppen (Vorgabe `technik,präsident,praesident`, leer = jede aktive Person der API) |
 | `OTP_LOGIN_ENABLED=1` | OTP-Login per E-Mail einschalten (Standard: aus) |
 | `OTP_GLOBAL_MAX_10MIN` | globales Code-Limit je Zweck (Standard 1000) |
 | `NOC_PUBLIC_OPEN`, `NOC_PUBLIC_TOKEN` | NOC-Wandbild: ohne Token gekürzte Sicht |
