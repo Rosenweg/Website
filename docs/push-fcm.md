@@ -54,7 +54,7 @@ pushMelden.melden({ app: pushMelden.APPS.stweg, art: 'mitteilung', wer: (p) => �
 - Geht zugleich über FCM (`pushGeraete.benachrichtigen`) und die eigene Verbindung
   (`zustellung.melden`, retained). `version` ist ein streng steigender Zeitstempel, damit die
   eigene Verbindung alte retained Stände erkennt.
-- Inhalt nur `{art, app, version}`: nie Titel, Namen, Beträge oder Texte.
+- Inhalt nur `{art, app, version}`: nie Titel, Namen, Beträge oder Texte. Ausnahme `zusatz` (höchstens 8 flache Felder) nur für Öffentliches ohne Personenbezug – heute die Unwetterwarnungen.
 - Empfänger: `uids`, `emails` (über `users.email`), `wer(person)` (Rechte-Prüfung je Person,
   `person = {id, email, groups}`; mit `uids`/`emails` nur diese nachgeprüft, sonst alle aktiven
   Personen) oder `alle: true`. Inaktive Personen nie; ohne Angabe niemand.
@@ -81,6 +81,7 @@ pushMelden.melden({ app: pushMelden.APPS.stweg, art: 'mitteilung', wer: (p) => �
 | Internet | `ch.rosenweg4303.internet` | `stoerung` | Wartung/Störung (`isp_maintenance`) angelegt, geändert, gelöscht (`/api/isp/maintenance`), begonnen/beendet (Minuten-Lauf). Nur von Hand angelegte; automatische Geräte-Meldungen (UniFi) stehen in der Liste (`automatisch: true`), ohne Push | wem `GET /api/isp/stoerungen/meine` sie zeigt: alle bzw. Bewohner der betroffenen Häuser (`lib/isp-stoerung.js` `pushEmpfaenger`) |
 | Sicherungen | `ch.rosenweg4303.sicherungen` | `sicherung` | Sicherung beendet (Erfolg, nicht in Ordnung, Fehler), Verbindung verloren, automatischer Start gescheitert, Ablauf «Sicherung starten» fertig (`routes/sicherungen.js` `ereignis`, `MELDE_ARTEN`); Liste: `GET /api/sicherungen/meldungen` | Technik, Präsident (`nurTechnik`) |
 | Zutritt | `ch.rosenweg4303.zutritt` | `tuer-alarm` | Tür länger als 5 Minuten offen, Tür-Hub länger als 10 Minuten nicht erreichbar, und die Entwarnung (`lib/tuer-alarm.js`, minütlich `GET /doors` von UniFi Access; `TUER_ALARM_OFFEN_MINUTEN`, `TUER_ALARM_HUB_MINUTEN`); Liste: `GET /api/access/alarme` Stand 22.12.2026: die einzige Tür in Access („Schlüsselkasten R9 UG“) hat keinen Türkontakt (`door_position_status` leer) – „offen“ meldet erst mit Türkontakt, heute wirkt nur „Hub nicht erreichbar“. | Technik, Präsident |
+| Wetter | `ch.rosenweg4303.wetter` | `unwetter`, `unwetter-ende` | amtliche Unwetterwarnung am Rosenweg neu oder Stufe höher, Entwarnung (`lib/unwetter.js`, nur mit `UNWETTER=1`; [unwetter.md](unwetter.md)). **Mit Zusatz** `warnung`, `stufe`, `gefahr`, `quelle` (öffentlich, Entscheid 22.12.2026). Liste: `GET /api/wetter/r9/warnungen` | Personen mit der App, je nach eigener Wahl (Stufe, Arten, Nachtruhe) |
 | Personen | `ch.rosenweg4303.personen` | `loeschung` | Konto neu zur Löschung vorgemerkt (Kontakt aus der letzten Wohnung entfernt) oder neu „manuell zu prüfen“ (beim Vormerken oder im Löschlauf) | deren STWEG-Sicht die Vormerkung zeigt (`lib/stweg-sicht.js`); lesen darf sie nur, wer das Recht `loeschungen` hat |
 
 Nicht angehängt: Energie-Rechnungen (gibt es nicht, Rechnungen laufen über ZEV). Was ohne die API

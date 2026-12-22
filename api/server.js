@@ -24335,11 +24335,14 @@ app.get('/api/isp/noc/server', authMiddleware, requireTechnikOrPraesident, nocSe
 const nocRunner = require('./routes/nocrunner');
 // Wetterstation im NOC (Kachel in der Dienste-Leiste): gelb, wenn Ersatzwerte laufen.
 async function nocWetterHandler(req, res) {
-  try { res.json(await wetterErsatz.nocStatus()); }
+  // öffentlicher Weg (/noc/public/…): ohne Fehlertexte der Quellen. Merkmal setzt nur die
+  // öffentliche Route selbst (nicht aus der Adresse abgeleitet).
+  try { res.json({ ...(await wetterErsatz.nocStatus()), unwetter: unwetter.nocStand({ oeffentlich: req.nocOeffentlich === true }) }); }
   catch (e) { console.warn('[noc] Wetter:', e.message); res.status(500).json({ error: 'Wetter nicht lesbar' }); }
 }
 app.get('/api/isp/noc/public/wetter', (req, res) => {
   if (!checkNocToken(req, res)) return;
+  req.nocOeffentlich = true;
   return nocWetterHandler(req, res);
 });
 app.get('/api/isp/noc/wetter', authMiddleware, requireTechnikOrPraesident, nocWetterHandler);
@@ -26725,6 +26728,20 @@ zustellungLib.zustellungRoutes(app, { authMiddleware, zustellung });
 // Neues fuer alle Rosenweg-Apps (rosenweg-basis RosenwegPush): FCM und eigene Verbindung
 // zusammen, Haken in den Routen (lib/push-melden.js, docs/push-fcm.md "Sende-Haken").
 pushMelden.einrichten({ pool, fcm, benachrichtigen: pushGeraete.benachrichtigen, zustellung });
+// Amtliche Unwetterwarnungen -> Rosenweg Wetter (lib/unwetter.js, routes/unwetter.js, docs/unwetter.md).
+// Abruf und Versand nur mit UNWETTER=1 (Vorgabe aus, bis MeteoSchweiz geantwortet hat).
+const unwetterLib = require('./lib/unwetter');
+const unwetter = unwetterLib.erstelle({
+  speicher: unwetterLib.speicherPg(pool, { vorher: pushGeraete.ensureSchema }),
+  melden: (angaben) => pushMelden.melden(angaben),
+});
+require('./routes/unwetter').unwetterRoutes(app, {
+  authMiddleware, unwetter, melden: (angaben) => pushMelden.melden(angaben),
+  darfTesten: (req) => isTechnik(req.user?.groups || []) || isPraesident(req.user?.groups || []),
+});
+async function unwetterLauf() {
+  try { await unwetter.lauf(); } catch (e) { console.warn('[unwetter] Lauf:', e.message); }
+}
 // Die Meldung traegt die Eintraege selbst und wird wiederholt, bis das Geraet bestaetigt
 // (lib/app-daten-push.js): ein schlafendes Geraet kann nicht selbst holen.
 const appDatenRouten = require('./routes/app-daten');
@@ -38231,6 +38248,11 @@ initDB()
       setTimeout(maintPollControllers,  45 * 1000);
       activeIntervals.push(setInterval(maintPollUnifiDevices, 60 * 1000));
       activeIntervals.push(setInterval(tuerAlarmLauf, 60 * 1000));
+      if (unwetter.cfg.an) {
+        setTimeout(unwetterLauf, 50 * 1000);
+        activeIntervals.push(setInterval(unwetterLauf, unwetter.cfg.intervallMin * 60 * 1000));
+        console.log(`[unwetter] Abruf alle ${unwetter.cfg.intervallMin} min: ${unwetter.cfg.quellen.join(', ')}`);
+      }
       activeIntervals.push(setInterval(maintPollUnifiProtect, 60 * 1000));
       activeIntervals.push(setInterval(maintPollUnifiAccess,  60 * 1000));
       activeIntervals.push(setInterval(maintPollControllers,  60 * 1000));
