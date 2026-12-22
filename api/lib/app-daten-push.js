@@ -112,14 +112,15 @@ function erstelle({ pool, fcm = null, zustellung = null, lesen, schema = async (
   async function nachfassen() {
     if (!fcm) return 0;
     await schema();
+    // ::int noetig: in CASE nimmt Postgres Parameter ohne Typ als text, make_interval(mins => text) gibt es nicht
     const r = await pool.query(
       `/* push:faellig */ SELECT g.token, g.user_id, g.app, g.stand, v.version
          FROM push_geraete g
          JOIN (SELECT user_id, app, MAX(version) AS version FROM app_daten GROUP BY user_id, app) v
            ON v.user_id = g.user_id AND v.app = g.app
-        WHERE g.stand IS NOT NULL AND g.stand < v.version AND g.versuche < $1
+        WHERE g.stand IS NOT NULL AND g.stand < v.version AND g.versuche < $1::int
           AND (g.gemeldet_um IS NULL OR g.gemeldet_um < NOW() - make_interval(mins =>
-                CASE WHEN g.versuche < $2 THEN $3 ELSE $4 END))`,
+                CASE WHEN g.versuche < $2::int THEN $3::int ELSE $4::int END))`,
       [VERSUCHE, RASCH, RASCH_MIN, LANGSAM_MIN]);
     const merk = new Map();
     let gesendet = 0;
