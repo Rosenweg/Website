@@ -56,6 +56,7 @@ const usernetzV6 = require('./lib/usernetz-ipv6');
 const clientRouterV6 = require('./lib/client-router-ipv6');
 const portfreigaben = require('./lib/portfreigaben');
 const ispStoerung = require('./lib/isp-stoerung');
+const tuerAlarm = require('./lib/tuer-alarm').erstelle();
 const { taeglichUm } = require('./lib/tageszeit');
 const papierkorb = require('./lib/papierkorb');
 const unterlagen = require('./lib/unterlagen');
@@ -4219,6 +4220,34 @@ app.get('/api/access/doors', authMiddleware, adminOnly, async (req, res) => {
   res.json({ doors, raw_status: r.status });
 });
 
+// ── Tür-Alarm (lib/tuer-alarm.js, Entscheid Stefan 22.12.2026) ──
+// Jede Minute GET /doors: Tür länger als 5 Minuten offen bzw. Hub länger als 10 Minuten nicht
+// erreichbar -> Push ohne Inhalt an Rosenweg Zutritt (Technik, Präsident – wer die Seite
+// benutzen darf), ebenso bei der Entwarnung. Die App liest danach /api/access/alarme.
+// Ohne eingerichtetes Access (Host/Token fehlen) geschieht nichts.
+let tuerAlarmLaeuft = false;
+async function tuerAlarmLauf() {
+  if (tuerAlarmLaeuft) return;
+  tuerAlarmLaeuft = true;
+  try {
+    const r = await unifiAccessRaw('GET', '/doors');
+    if (r.error === 'not_configured') return;
+    const { neu, entwarnt } = tuerAlarm.auswerten(accessOk(r) && Array.isArray(r.body?.data) ? r.body.data : null);
+    for (const a of neu) console.warn(`[tuer-alarm] ${a.art === 'hub' ? 'Hub nicht erreichbar' : 'Tür offen'}: ${a.name} seit ${a.seit}`);
+    for (const a of entwarnt) console.log(`[tuer-alarm] Entwarnung (${a.art}): ${a.name}`);
+    if (neu.length || entwarnt.length) {
+      pushMelden.melden({ app: pushMelden.APPS.zutritt, art: 'tuer-alarm', wer: (p) => isTechnik(p.groups) || isPraesident(p.groups) });
+    }
+  } catch (e) {
+    console.warn('[tuer-alarm]', e.message);
+  } finally {
+    tuerAlarmLaeuft = false;
+  }
+}
+app.get('/api/access/alarme', authMiddleware, adminOnly, (req, res) => {
+  res.json({ alarme: tuerAlarm.aktiv(), offen_minuten: tuerAlarm.offenMs / 60000, hub_minuten: tuerAlarm.hubMs / 60000 });
+});
+
 // ── Remote-Öffnen (temporär) ──
 app.post('/api/access/doors/:id/unlock', authMiddleware, adminOnly, async (req, res) => {
   const r = await unifiAccessRaw('PUT', `/doors/${encodeURIComponent(req.params.id)}/unlock`, {});
@@ -7527,6 +7556,7 @@ async function trackRemovedKontakte(wohnungId, stweg, oldKontakte, newKontakte) 
       [email, k.name || '', stweg, manuell, kontoLoeschung.FRIST_TAGE]
     );
     console.log(`[Authentik] ${manuell ? 'Manuell zu pruefen' : 'Scheduled deletion in 30 days'}: ${email}`);
+    loeschungMelden(stweg);
   }
 }
 
@@ -7571,6 +7601,16 @@ app.get('/api/admin/mail-chain', authMiddleware, requireTechnikOrPraesident, asy
 // seiner Sicht (Ausschuss/Verwaltung, lib/stweg-sicht.js). Jede Aktion steht im
 // admin_protokoll (Bereich 'loeschungen'), mit der Karte auch im Kartenprotokoll.
 const loeschungenLesen = [requirePermission('loeschungen', 'read')];
+
+// Push an Rosenweg Personen (lib/push-melden.js), ohne Inhalt: ein Konto ist neu zur Löschung
+// vorgemerkt oder steht neu unter „manuell zu prüfen“ (Entscheid Stefan 22.12.2026). An alle,
+// deren STWEG-Sicht die Vormerkung zeigt (Technik/Präsident, Ausschuss und Verwaltung der
+// STWEG: lib/stweg-sicht.js wie die Liste). Ob jemand die Liste lesen darf (Recht
+// `loeschungen`), prüft weiterhin GET /api/admin/pending-deletions – der Push verrät nichts.
+function loeschungMelden(stweg) {
+  pushMelden.melden({ app: pushMelden.APPS.personen, art: 'loeschung',
+    wer: (p) => stwegSichtLib.sichtErlaubt(stwegSichtLib.stwegSicht(p.groups), stweg) });
+}
 const loeschungenSchreiben = [requirePermission('loeschungen', 'write'), kartenAdmin.mitKarteProtokollieren];
 
 /** Vormerkung laden und gegen die STWEG-Sicht pruefen. -> Zeile | null (Antwort gesendet) */
@@ -7968,6 +8008,7 @@ async function processAuthentiKDeletions() {
         if (user && !kontoAutoLoeschbar(user, row.stweg)) {
           console.warn(`[Authentik] Loeschung ${row.email} abgebrochen: Konto nicht nur Bewohner/Eigentuemer STWEG ${row.stweg}`);
           await pool.query(`UPDATE authentik_pending_deletions SET manuell_pruefen = true, grund = 'Konto hat weitere Gruppen' WHERE id = $1`, [row.id]);
+          loeschungMelden(row.stweg);
           continue;
         }
         if (user) {
@@ -38180,6 +38221,7 @@ initDB()
       setTimeout(maintPollUnifiAccess,  40 * 1000);
       setTimeout(maintPollControllers,  45 * 1000);
       activeIntervals.push(setInterval(maintPollUnifiDevices, 60 * 1000));
+      activeIntervals.push(setInterval(tuerAlarmLauf, 60 * 1000));
       activeIntervals.push(setInterval(maintPollUnifiProtect, 60 * 1000));
       activeIntervals.push(setInterval(maintPollUnifiAccess,  60 * 1000));
       activeIntervals.push(setInterval(maintPollControllers,  60 * 1000));
