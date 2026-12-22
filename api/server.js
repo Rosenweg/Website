@@ -18866,6 +18866,10 @@ pool.query(`CREATE TABLE IF NOT EXISTS mqtt_tokens (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 )`).then(() => pool.query(`ALTER TABLE mqtt_tokens ADD COLUMN IF NOT EXISTS username TEXT`))
   .then(() => pool.query(`CREATE INDEX IF NOT EXISTS idx_mqtt_tokens_username ON mqtt_tokens(username)`))
+  // Altbestand: Cache-Zeilen des Passwort-Logins mit errechenbarem Schluessel
+  // (sha256('pwlogin:' + username)) entfernen; neue tragen das Praefix 'pwlogin:'.
+  .then(() => pool.query(`DELETE FROM mqtt_tokens
+     WHERE token_hash = encode(sha256(convert_to('pwlogin:' || username, 'UTF8')), 'hex')`))
   .catch(e => console.error('[mqtt] table init:', e.message));
 
 // MQTT-only Service-User (existieren NUR im Broker, nicht in Authentik) — fuer
@@ -19219,7 +19223,10 @@ app.post('/api/mqtt/getuser', mqttBrokerGuard, async (req, res) => {
         // Identitaet + Gruppen kurz als mqtt_tokens-Zeile cachen (Username als
         // Schluessel), damit aclcheck dieselbe Gruppen-/Zaehler-Logik wie beim
         // Browser-Token nutzt. Ein Eintrag pro Username, bei Re-Login aktualisiert.
-        const idHash = crypto.createHash('sha256').update('pwlogin:' + String(username || '')).digest('hex');
+        // Der Schluessel traegt ein Praefix, das kein sha256-Hex ist: die
+        // Passwortpruefung oben vergleicht sha256(Passwort) mit token_hash, ein
+        // reiner Hash des Benutzernamens waere dort als Passwort einloesbar.
+        const idHash = 'pwlogin:' + crypto.createHash('sha256').update(String(username || '')).digest('hex');
         await pool.query(
           `INSERT INTO mqtt_tokens (token_hash, username, email, groups_json, is_technik, expires_at)
              VALUES ($1, $2, $3, $4, $5, NOW() + interval '1 hour')
