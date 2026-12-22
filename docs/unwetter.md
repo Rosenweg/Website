@@ -47,24 +47,25 @@ Die Schnittstelle der MeteoSchweiz-App ist nicht dokumentiert und nicht freigege
 ## Ablauf
 
 1. Alle `UNWETTER_INTERVALL_MIN` Minuten werden die Quellen geholt. Bei MeteoAlarm holt der Server nur dann die einzelne CAP-Meldung, wenn eine Fläche den Ort enthält. Jede Meldung wird je Kennung nur einmal geholt.
-2. **Kette:** MeteoSchweiz schickt Änderungen als neue Meldung mit Verweis (`references`). Eine Warnung ist darum eine Kette (`unwetter_warnungen.kette`, alle Kennungen in `meldungen`). Bei den BAFU-Quellen ist die Kette der Abschnitt bzw. die Region.
-3. **Was passiert wann:**
+2. Gezählt werden nur echte Meldungen (CAP `status` = `Actual`); Test, Übung und Entwurf nie.
+3. **Kette:** MeteoSchweiz schickt Änderungen als neue Meldung mit Verweis (`references`). Eine Warnung ist darum eine Kette (`unwetter_warnungen.kette`, alle Kennungen in `meldungen`). Bei den BAFU-Quellen ist die Kette der Abschnitt bzw. die Region.
+4. **Was passiert wann:**
    - neu → Push.
    - Stufe höher → Push.
    - Stufe tiefer oder nur geänderter Text oder Zeitraum → kein Push, nur die Anzeige ändert sich.
    - Aufgehoben (`Cancel`), abgelaufen (`expires`) oder nicht mehr im Feed → Entwarnung, leise, nur an Personen, die die Warnung bekommen hatten.
    - Kommt eine Warnung danach wieder, gilt sie als neu.
-4. **Quelle nicht erreichbar:** Der letzte Stand bleibt stehen, es gibt weder eine neue Meldung noch eine Entwarnung. Das NOC zeigt es unter `GET /api/isp/noc/wetter` → `unwetter.quellen[]` (`lange_weg` nach 30 Minuten).
-5. **Wer bekommt was:**
+5. **Quelle nicht erreichbar oder Antwort unvollständig** (Feed ohne `</feed>`, GeoJSON ohne `features`): Der letzte Stand bleibt stehen, es gibt weder eine neue Meldung noch eine Entwarnung. Das NOC zeigt es unter `GET /api/isp/noc/wetter` → `unwetter.quellen[]` (`lange_weg` nach 30 Minuten).
+6. **Wer bekommt was:**
    - Empfänger sind alle aktiven Personen mit Rosenweg Wetter: mit einem angemeldeten Push-Gerät (`push_geraete`) oder einer gespeicherten Wahl (`wetter_warn_wahl`). Die App speichert ihre Wahl beim ersten Start, damit auch Geräte ohne FCM (eigene Verbindung) dazugehören.
    - Je Person gelten «ab Stufe», die Arten und die Nachtruhe.
    - Was in der Nachtruhe nicht gemeldet wurde, kommt nach deren Ende, falls es noch gilt.
-   - `unwetter_zustellung` merkt sich die gemeldete Stufe je Person: es geht nichts doppelt hinaus, auch nicht nach einem Neustart.
-6. **Versand** über `push-melden` (FCM und eigene Verbindung):
+   - `unwetter_zustellung` merkt sich die gemeldete Stufe je Person: es geht nichts doppelt hinaus, auch nicht nach einem Neustart. Der Server merkt sich die Zustellung erst nach dem Senden; bricht etwas dazwischen ab, kommt die Warnung lieber doppelt als gar nicht.
+7. **Versand** über `push-melden` (FCM und eigene Verbindung):
    - Warnung: `{art: "unwetter", app: "ch.rosenweg4303.wetter", version, warnung, stufe, gefahr, quelle}`
    - Entwarnung: `{art: "unwetter-ende", …, warnung}`
    - Das ist die erlaubte Ausnahme vom «nur art/app/version»: öffentlich, ohne Personenbezug.
-7. Entwarnte Warnungen werden nach 30 Tagen gelöscht.
+8. Entwarnte Warnungen werden nach 30 Tagen gelöscht.
 
 ## Routen
 

@@ -356,6 +356,41 @@ test('BAFU-Quelle: höchstens alle 10 Minuten, Stufe 1 ist keine Warnung', async
   assert.equal(gemeldet[0].zusatz.stufe, 4);
 });
 
+test('Abgeschnittener Feed oder kaputtes GeoJSON: keine falsche Entwarnung', async () => {
+  const { u, n, gemeldet, cfg } = aufbau();
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  await u.lauf();
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1')).slice(0, 200);
+  await u.lauf();
+  n.antworten[cfg.meteoalarmUrl] = '<html>Wartung</html>';
+  await u.lauf();
+  assert.deepEqual(gemeldet.map(g => g.art), ['unwetter']);
+  assert.equal((await u.aktiv()).length, 1);
+  assert.match(u.quellenStand()[0].fehler, /unvollständig/);
+  assert.throws(() => uw.hochwasserLesen({ error: 'x' }, uw.konfig({})), /ohne Features/);
+  assert.throws(() => uw.waldbrandLesen(null, uw.konfig({})), /ohne Features/);
+});
+
+test('Nur echte Meldungen (status Actual): Test und Übung nie', () => {
+  assert.equal(uw.capLesen(cap({ id: 'T1' }).replace('<status>Actual</status>', '<status>Test</status>')), null);
+  assert.equal(uw.capLesen(cap({ id: 'T2' }).replace('<status>Actual</status>', '<status>Exercise</status>')), null);
+  const e = eintrag('T3', HIER, 't3').replace('<cap:message_type>', '<cap:status>Exercise</cap:status><cap:message_type>');
+  assert.equal(uw.atomLesen(atom(e)).length, 0);
+});
+
+test('Kettenschlüssel bleibt kurz (passt in den Zusatz der Meldung)', async () => {
+  const lang = 'X'.repeat(300);
+  assert.ok(uw.ketteAus('meteoalarm', lang).length <= 80);
+  assert.equal(uw.ketteAus('meteoalarm', 'abc'), 'meteoalarm:abc');
+  const { u, n, gemeldet, cfg } = aufbau();
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag(lang, HIER, 'l1'));
+  n.antworten['https://feeds.example/cap/l1'] = cap({ id: lang });
+  await u.lauf();
+  assert.equal(gemeldet.length, 1);
+  assert.doesNotThrow(() => pm.zusatzPruefen(gemeldet[0].zusatz));
+});
+
 test('Lauf läuft nie doppelt', async () => {
   const { u, n, cfg } = aufbau();
   let loslassen;

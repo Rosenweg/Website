@@ -49,6 +49,13 @@ const QUELLEN_NAMEN = {
 };
 
 const MIN = 60 * 1000;
+const crypto = require('node:crypto');
+/** Kettenschlüssel höchstens ~80 Zeichen (geht als Zusatz in die Meldung, Grenze 120) */
+function ketteAus(name, id) {
+  const roh = String(id || '');
+  const teil = roh.length > 64 ? crypto.createHash('sha256').update(roh).digest('hex').slice(0, 32) : roh;
+  return `${name}:${teil}`;
+}
 
 function konfig(env = process.env) {
   const n = (k, d) => { const v = Number(env[k]); return Number.isFinite(v) && v > 0 ? v : d; };
@@ -162,10 +169,16 @@ function capRing(text) {
 
 /** Atom-Feed -> [{ id, capUrl, polygone: [ring], typ }] (je CAP-Meldung zusammengefasst) */
 function atomLesen(xml) {
+  const t = String(xml || '');
+  // Abgeschnittene oder fremde Antwort (Fehlerseite) nie als "keine Warnungen" lesen:
+  // sonst gäbe es eine falsche Entwarnung. Werfen -> letzter Stand bleibt.
+  if (!/<feed[\s>]/.test(t) || !/<\/feed>\s*$/.test(t)) throw new Error('MeteoAlarm: Feed unvollständig');
   const je = new Map();
-  for (const e of bloecke(String(xml || ''), 'entry')) {
+  for (const e of bloecke(t, 'entry')) {
     const id = feld(e, 'cap:identifier');
     if (!id) continue;
+    const st = feld(e, 'cap:status');
+    if (st && st !== 'Actual') continue;   // Test, Übung, Entwurf
     const m = /<link[^>]*type="application\/cap\+xml"[^>]*href="([^"]+)"/.exec(e) || /<link[^>]*href="([^"]+)"[^>]*type="application\/cap\+xml"/.exec(e);
     const x = je.get(id) || { id, capUrl: m ? entschluesseln(m[1]) : null, polygone: [], typ: feld(e, 'cap:message_type') };
     for (const p of bloecke(e, 'cap:polygon')) { const r = capRing(p); if (r.length >= 3) x.polygone.push(r); }
@@ -192,6 +205,7 @@ function capLesen(xml, url = null) {
   const x = String(xml || '');
   const id = feld(x, 'identifier');
   if (!id) return null;
+  if (feld(x, 'status') !== 'Actual') return null;   // Test, Exercise, System, Draft: nie melden
   const msgType = feld(x, 'msgType');
   const bezuege = feld(x, 'references').split(/\s+/).map(r => r.split(',')[1]).filter(Boolean);
   const infos = bloecke(x, 'info');
@@ -266,12 +280,20 @@ function quelleMeteoalarm(cfg, holen) {
 const ohneHtml = (s) => entschluesseln(String(s || '').replace(/<[^>]+>/g, '')).trim();
 
 /** Hochwasserwarnkarte (GeoJSON LV95) -> Warnungen am Rosenweg */
+function featuresPruefen(json, name) {
+  if (!json || typeof json !== 'object' || !Array.isArray(json.features) || (json.type && json.type !== 'FeatureCollection')) {
+    throw new Error(`${name}: Antwort ohne Features`);
+  }
+  return json.features;
+}
+
 function hochwasserLesen(json, cfg) {
+  const features = featuresPruefen(json, 'Hochwasser');
   const pt = lv95(cfg.breite, cfg.laenge);
   const ausgegeben = ortszeit(json?.creation_time);
   const abschnitte = new Set(cfg.hochwasserAbschnitte.map(s => s.toLowerCase()));
   const aus = [];
-  for (const f of Array.isArray(json?.features) ? json.features : []) {
+  for (const f of features) {
     const p = f.properties || {};
     const name = (/<b>([^<]+)<\/b>/.exec(String(p.description || '')) || [])[1]?.trim() || '';
     const typ = String(p['w-type'] || '');
@@ -292,9 +314,10 @@ function hochwasserLesen(json, cfg) {
 
 /** Waldbrandgefahr (GeoJSON LV95) -> Warnung der Region am Rosenweg */
 function waldbrandLesen(json, cfg) {
+  const features = featuresPruefen(json, 'Waldbrand');
   const pt = lv95(cfg.breite, cfg.laenge);
   const aus = [];
-  for (const f of Array.isArray(json?.features) ? json.features : []) {
+  for (const f of features) {
     const p = f.properties || {};
     if (!inGeometrie(pt, f.geometry)) continue;
     const stufe = Number(p.level);
@@ -416,7 +439,8 @@ function erstelle({ speicher, melden, abruf = null, quellen = null, cfg = konfig
       }
       if (w.stufe < cfg.abStufeQuelle) continue;
       if (w.ende && Date.parse(w.ende) <= jetzt) continue;
-      const kette = (await speicher.ketteFuer([w.id, ...w.bezuege])) || (w.bezuege[0] ? `${name}:${w.bezuege[0]}` : (w.id.startsWith(`${name}:`) ? w.id : `${name}:${w.id}`));
+      const kette = (await speicher.ketteFuer([w.id, ...w.bezuege]))
+        || (w.bezuege[0] ? ketteAus(name, w.bezuege[0]) : w.id.startsWith(`${name}:`) && w.id.length <= 80 ? w.id : ketteAus(name, w.id.replace(`${name}:`, '')));
       const alt = aktiv.get(kette);
       if (alt === null) continue;   // in diesem Lauf aufgehoben
       if (!alt || (w.ausgegeben || '') >= (alt.ausgegeben || '')) {
@@ -458,14 +482,15 @@ function erstelle({ speicher, melden, abruf = null, quellen = null, cfg = konfig
         const schon = zu.get(w.kette) || new Map();
         const uids = personen.filter(p => sollMelden(p.wahl, w, jetzt) && !((schon.get(p.id) ?? 0) >= w.stufe)).map(p => p.id);
         if (!uids.length) continue;
-        await speicher.zugestellt(w.kette, uids, w.stufe, jetzt);
+        // erst senden, dann merken: bricht etwas dazwischen ab, kommt die Warnung lieber doppelt als gar nicht
         await melden({ uids, app: APP, art: 'unwetter', zusatz: { warnung: w.kette, stufe: w.stufe, gefahr: w.art, quelle: w.quelle } });
+        await speicher.zugestellt(w.kette, uids, w.stufe, jetzt);
         gesendet.warnungen += uids.length;
       }
     }
     for (const { kette, uids } of await speicher.offeneEntwarnungen()) {
-      await speicher.entwarnungGemeldet(kette, uids);
       await melden({ uids, app: APP, art: 'unwetter-ende', zusatz: { warnung: kette } });
+      await speicher.entwarnungGemeldet(kette, uids);
       gesendet.entwarnungen += uids.length;
     }
     return gesendet;
@@ -662,7 +687,7 @@ function speicherPg(pool, { app = APP, vorher = null } = {}) {
 }
 
 module.exports = {
-  APP, ARTEN, QUELLEN_NAMEN, WAHL_VORGABE, konfig, erstelle, speicherPg, abrufErstellen,
+  APP, ARTEN, QUELLEN_NAMEN, ketteAus, WAHL_VORGABE, konfig, erstelle, speicherPg, abrufErstellen,
   // reine Funktionen (Tests)
   atomLesen, capLesen, capStufe, hochwasserLesen, waldbrandLesen, lv95, imRing, inGeometrie, capRing,
   ortszeit, ortsMinuten, wahlPruefen, inRuhe, sollMelden, quelleMeteoalarm, quelleBafu,
