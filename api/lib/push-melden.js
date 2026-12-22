@@ -46,6 +46,7 @@ const APPS = Object.freeze({
   unterlagen: 'ch.rosenweg4303.unterlagen',
   projekte: 'ch.rosenweg4303.projekte',
   mailfreigabe: 'ch.rosenweg4303.mailfreigabe',
+  internet: 'ch.rosenweg4303.internet',
 });
 
 function gruppenLesen(json) {

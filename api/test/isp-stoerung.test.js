@@ -52,11 +52,47 @@ test('Endpunkt: Anmeldung, Haus aus Wohnung/Hobbyraum, keine Admin-Felder', () =
   const j = server.indexOf('\napp.', i + 10);
   const r = server.slice(i, j);
   assert.match(r, /authMiddleware/);
-  assert.match(r, /getUserVlanOptions/);
-  assert.match(r, /'wohnung'/);
-  assert.match(r, /'hobbyraum'/);
+  // Haeuser der Person: ispHaeuserVon (auch fuer den Push, internetMelden)
+  assert.match(r, /ispHaeuserVon\(req\.user\.email\)/);
+  const h = server.slice(server.indexOf('async function ispHaeuserVon('), i);
+  assert.match(h, /getUserVlanOptions/);
+  assert.match(h, /'wohnung'/);
+  assert.match(h, /'hobbyraum'/);
   assert.match(r, /ispStoerung\.wartungenFuerHaeuser/);
   assert.match(server, /const ispStoerung = require\('\.\/lib\/isp-stoerung'\)/);
   assert.doesNotMatch(r, /SELECT \*/);
-  assert.doesNotMatch(r, /auto_source/);
+  // auto_source geht nie roh hinaus, nur als Ja/Nein "automatisch" (lib/isp-stoerung.js)
+  assert.equal((r.match(/auto_source/g) || []).length, 1);
+});
+
+test('Push an Rosenweg Internet: alle, Bewohner der Haeuser oder niemand', () => {
+  assert.deepEqual(s.pushEmpfaenger({ all: true }, VLAN), { alle: true });
+  assert.deepEqual(s.pushEmpfaenger(null, VLAN), { alle: true });
+  assert.deepEqual(s.pushEmpfaenger({ houses: [13, 9] }, VLAN), { haeuser: [9, 13] });
+  assert.deepEqual(s.pushEmpfaenger({ vlans: [99] }, VLAN), { haeuser: [9] });
+  assert.equal(s.pushEmpfaenger({ vlans: [4711] }, VLAN), null);
+  // Bereich geaendert: alte und neue Haeuser; eines davon "alle" -> alle
+  assert.deepEqual(s.pushEmpfaenger([{ houses: [9] }, { houses: [13] }], VLAN), { haeuser: [9, 13] });
+  assert.deepEqual(s.pushEmpfaenger([{ houses: [9] }, {}], VLAN), { alle: true });
+});
+
+test('server.js: Push bei jeder Aenderung an isp_maintenance, Empfaenger wie /stoerungen/meine', () => {
+  assert.match(server, /function internetMelden\(\.\.\.zeilen\)[\s\S]{0,400}ispStoerung\.pushEmpfaenger\(scopes, vlanZuHaus\)/);
+  assert.match(server, /internetMelden\(prev\.rows\[0\], updated\)/);
+  assert.match(server, /DELETE FROM isp_maintenance WHERE id = \$1 RETURNING scope, auto_source/);
+  assert.match(server, /const haeuser = await ispHaeuserVon\(req\.user\.email\)/);
+});
+
+test('automatische Geraete-Meldungen: in der Liste gekennzeichnet, kein Push', () => {
+  assert.equal(s.vonHand({ auto_source: 'manual' }), true);
+  assert.equal(s.vonHand({ auto_source: null }), true);
+  assert.equal(s.vonHand({ auto_source: 'unifi_device_update' }), false);
+  const [a, b] = s.wartungenFuerHaeuser([w(1, {}), w(2, {}, { auto_source: 'unifi_device_update' })], [9], VLAN);
+  assert.equal(a.automatisch, false);
+  assert.equal(b.automatisch, true);
+  assert.equal('auto_source' in b, false);
+  assert.match(server, /zeilen\.filter\(z => z && ispStoerung\.vonHand\(z\)\)/);
+  // die automatischen Stellen (openAndNotify, Geraet wieder online) rufen den Push nicht
+  const auto = server.slice(server.indexOf('async function maintHandleDeviceUpdate('), server.indexOf('async function maintPollUnifiDevices('));
+  assert.doesNotMatch(auto, /internetMelden/);
 });
