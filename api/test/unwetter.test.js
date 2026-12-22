@@ -379,6 +379,39 @@ test('Nur echte Meldungen (status Actual): Test und Übung nie', () => {
   assert.equal(uw.atomLesen(atom(e)).length, 0);
 });
 
+test('Unlesbare CAP-Meldung: Quelle bleibt beim letzten Stand (keine stille Entwarnung)', async () => {
+  assert.throws(() => uw.capLesen(cap({ id: 'K1' }).slice(0, 300)), /unvollständig/);
+  assert.throws(() => uw.capLesen(cap({ id: 'K1' }).replace('<status>Actual</status>', '')), /Status fehlt/);
+  const { u, n, gemeldet, cfg } = aufbau();
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  await u.lauf();
+  // Update mit neuer Kennung, deren CAP kaputt ankommt
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X2', HIER, 'u2'));
+  n.antworten['https://feeds.example/cap/u2'] = '<html>502</html>';
+  await u.lauf();
+  assert.deepEqual(gemeldet.map(g => g.art), ['unwetter']);
+  assert.equal((await u.aktiv()).length, 1);
+  assert.equal(u.quellenStand()[0].ok, false);
+});
+
+test('Kein Weg hat angenommen: nicht merken, nächster Lauf sendet nochmals', async () => {
+  const cfg = { ...uw.konfig({ UNWETTER: '1' }), quellen: ['meteoalarm'] };
+  const n = netz({});
+  const antworten = [{ personen: 2, fcm: 0, mqtt: 0 }, { personen: 2, fcm: 1, mqtt: 0 }];
+  const gemeldet = [];
+  const u = uw.erstelle({ speicher: speicherAttrappe([{ id: 1 }, { id: 2 }]), abruf: n.abruf, cfg, uhr: () => Date.parse('2026-12-22T11:00:00Z'),
+    melden: async (a) => { gemeldet.push(a); return antworten.shift() || { personen: 2, fcm: 1, mqtt: 1 }; }, log: { log() {}, warn() {} } });
+  n.antworten[cfg.meteoalarmUrl] = atom(eintrag('X1', HIER, 'u1'));
+  n.antworten['https://feeds.example/cap/u1'] = cap({ id: 'X1' });
+  await u.lauf();
+  await u.lauf();
+  await u.lauf();
+  assert.equal(gemeldet.length, 2, 'zweiter Lauf wiederholt, dritter nicht mehr');
+  assert.equal(uw.angenommen({ personen: 0, fcm: 0, mqtt: 0 }), false);
+  assert.equal(uw.angenommen({ personen: 1, fcm: 0, mqtt: 1 }), true);
+});
+
 test('Kettenschlüssel bleibt kurz (passt in den Zusatz der Meldung)', async () => {
   const lang = 'X'.repeat(300);
   assert.ok(uw.ketteAus('meteoalarm', lang).length <= 80);

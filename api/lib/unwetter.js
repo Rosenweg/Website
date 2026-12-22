@@ -203,9 +203,12 @@ function capStufe(level, severity) {
 /** CAP-Meldung -> normierte Warnung (ohne Prüfung des Gebiets) */
 function capLesen(xml, url = null) {
   const x = String(xml || '');
+  // Unlesbar (abgeschnitten, Fehlerseite) ist nicht "keine Warnung": werfen, letzter Stand bleibt
+  if (!/<alert[\s>]/.test(x) || !/<\/alert>\s*$/.test(x)) throw new Error('CAP: Meldung unvollständig');
   const id = feld(x, 'identifier');
-  if (!id) return null;
-  if (feld(x, 'status') !== 'Actual') return null;   // Test, Exercise, System, Draft: nie melden
+  const status = feld(x, 'status');
+  if (!id || !status) throw new Error('CAP: Kennung oder Status fehlt');
+  if (status !== 'Actual') return null;   // ausdrücklich Test, Exercise, System, Draft: nie melden
   const msgType = feld(x, 'msgType');
   const bezuege = feld(x, 'references').split(/\s+/).map(r => r.split(',')[1]).filter(Boolean);
   const infos = bloecke(x, 'info');
@@ -261,7 +264,7 @@ function quelleMeteoalarm(cfg, holen) {
           if (!e.capUrl) continue;
           const c = await holen(e.capUrl, {});
           if (c.status !== 200) throw new Error(`MeteoAlarm CAP HTTP ${c.status}`);
-          w = capLesen(c.text, e.capUrl);
+          w = capLesen(c.text, e.capUrl);   // wirft bei Unlesbarem -> ganze Quelle bleibt beim letzten Stand
           if (!w) continue;
           caps.set(e.id, w);
         }
@@ -414,6 +417,16 @@ function sollMelden(wahl, w, jetzt) {
 // ─── Auswertung und Versand ─────────────────────────────────────────────
 
 /**
+ * Hat push-melden die Meldung abgegeben? ({personen, fcm, mqtt}) – mindestens eine Person und ein
+ * Weg. push-melden kennt keine Zustellung je Person: erreicht ein Weg einen Teil, gilt es für alle
+ * (ein Gerät ohne Netz holt die Warnung mit der regelmässigen Abfrage der App).
+ */
+function angenommen(r) {
+  if (!r || typeof r !== 'object') return true;   // Test-Attrappen ohne Rückgabe
+  return Number(r.personen) > 0 && Number(r.fcm || 0) + Number(r.mqtt || 0) > 0;
+}
+
+/**
  * speicher: siehe speicherPg() (Postgres) bzw. die Attrappe in den Tests.
  * melden({ uids, app, art, zusatz }) -> Promise (lib/push-melden.js)
  */
@@ -482,14 +495,17 @@ function erstelle({ speicher, melden, abruf = null, quellen = null, cfg = konfig
         const schon = zu.get(w.kette) || new Map();
         const uids = personen.filter(p => sollMelden(p.wahl, w, jetzt) && !((schon.get(p.id) ?? 0) >= w.stufe)).map(p => p.id);
         if (!uids.length) continue;
-        // erst senden, dann merken: bricht etwas dazwischen ab, kommt die Warnung lieber doppelt als gar nicht
-        await melden({ uids, app: APP, art: 'unwetter', zusatz: { warnung: w.kette, stufe: w.stufe, gefahr: w.art, quelle: w.quelle } });
+        // erst senden, dann merken: bricht etwas dazwischen ab, kommt die Warnung lieber doppelt als gar nicht.
+        // Hat kein Weg (FCM, eigene Verbindung) die Meldung angenommen, nicht merken: nächster Lauf versucht es wieder.
+        const r = await melden({ uids, app: APP, art: 'unwetter', zusatz: { warnung: w.kette, stufe: w.stufe, gefahr: w.art, quelle: w.quelle } });
+        if (!angenommen(r)) { log.warn(`[unwetter] ${w.kette}: Meldung von keinem Weg angenommen, nächster Lauf versucht es wieder`); continue; }
         await speicher.zugestellt(w.kette, uids, w.stufe, jetzt);
         gesendet.warnungen += uids.length;
       }
     }
     for (const { kette, uids } of await speicher.offeneEntwarnungen()) {
-      await melden({ uids, app: APP, art: 'unwetter-ende', zusatz: { warnung: kette } });
+      const r = await melden({ uids, app: APP, art: 'unwetter-ende', zusatz: { warnung: kette } });
+      if (!angenommen(r)) continue;
       await speicher.entwarnungGemeldet(kette, uids);
       gesendet.entwarnungen += uids.length;
     }
@@ -690,5 +706,5 @@ module.exports = {
   APP, ARTEN, QUELLEN_NAMEN, ketteAus, WAHL_VORGABE, konfig, erstelle, speicherPg, abrufErstellen,
   // reine Funktionen (Tests)
   atomLesen, capLesen, capStufe, hochwasserLesen, waldbrandLesen, lv95, imRing, inGeometrie, capRing,
-  ortszeit, ortsMinuten, wahlPruefen, inRuhe, sollMelden, quelleMeteoalarm, quelleBafu,
+  angenommen, ortszeit, ortsMinuten, wahlPruefen, inRuhe, sollMelden, quelleMeteoalarm, quelleBafu,
 };
