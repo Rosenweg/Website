@@ -5075,6 +5075,63 @@ def telefon_portal():
                     "sitzung": _portal_sitzung_marke(ext, s)})
 
 
+# ─── Rosenweg Passwort auf geteilten Telefonen (Etappe 3e, Entscheid Stefan 22.12.2026) ─────
+# Der Passwortmanager (passwort.rosenweg4303.ch) nimmt nur authentik-Tokens an; auf geteilten
+# Telefonen hat keine App eines. Darum stellt die Anlage fuer die gerade angemeldete Person ein
+# eigenes kurzes Token aus, nur fuer den Passwortmanager und nur fuer die App
+# ch.rosenweg4303.passwort (Rosenweg Geraet gibt es nur ihr, AnlageProvider "passwort_token"):
+#   HS256 mit PASSWORT_ANLAGE_SECRET (eigener Schluessel, nicht PORTAL_ANLAGE_SECRET: ein Token der
+#   Haupt-API gilt beim Passwortmanager nicht und umgekehrt), iss "rosenweg-anlage",
+#   aud "rosenweg-passwort", email, name, ext (Kennung des Telefons), sitzung (Marke der Anmeldung
+#   am Telefon), paket, iat, exp (+PASSWORT_TOKEN_S), jti.
+# Anders als beim Portal verlaesst dieses Token CT 220: die App schickt es selbst an den
+# Passwortmanager (der Strom der Signale und die Groesse der Tresore passen nicht durch das
+# Portal). Es oeffnet allein nichts: dafuer braucht es die PIN der Person und den Keystore des
+# Telefons (rosenweg-passwort, docs/sicherheit.md). Den authentik-sub sucht der Passwortmanager
+# ueber die E-Mail selbst.
+PASSWORT_ANLAGE_SECRET = os.environ.get("PASSWORT_ANLAGE_SECRET", "")
+PASSWORT_TOKEN_S = 300
+PASSWORT_PAKET = "ch.rosenweg4303.passwort"
+
+
+def _passwort_token(sitzung, ext, jetzt=None):
+    jetzt = int(jetzt if jetzt is not None else time.time())
+    kopf = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    daten = {
+        "iss": "rosenweg-anlage", "aud": "rosenweg-passwort", "email": sitzung["email"],
+        "name": sitzung["name"] or "", "ext": ext, "sitzung": _portal_sitzung_marke(ext, sitzung),
+        "paket": PASSWORT_PAKET, "iat": jetzt, "exp": jetzt + PASSWORT_TOKEN_S, "jti": pysecrets.token_hex(16),
+    }
+    inhalt = _b64url(json.dumps(daten, separators=(",", ":"), ensure_ascii=False).encode())
+    sig = _b64url(hmac.new(PASSWORT_ANLAGE_SECRET.encode(), f"{kopf}.{inhalt}".encode(), hashlib.sha256).digest())
+    return f"{kopf}.{inhalt}.{sig}"
+
+
+@app.post("/api/telefon/passwort-token")
+def telefon_passwort_token():
+    """Rosenweg Geraet: {paket} -> {token, bis (ms), sitzung}. Nur fuer Rosenweg Passwort.
+    409 nicht_angemeldet: niemand am Telefon. 503: PASSWORT_ANLAGE_SECRET fehlt."""
+    ext, deny = _geraet()
+    if deny:
+        return deny
+    if not PASSWORT_ANLAGE_SECRET:
+        return jsonify({"error": "Passwortmanager auf geteilten Telefonen nicht eingerichtet"}), 503
+    b = request.get_json(silent=True) or {}
+    if str(b.get("paket") or "") != PASSWORT_PAKET:
+        return jsonify({"error": "Nur fuer Rosenweg Passwort"}), 403
+    conn = db.connect()
+    try:
+        s = conn.execute("SELECT user_id, email, name, seit FROM telefon_sitzungen WHERE ext = ?", (ext,)).fetchone()
+    finally:
+        conn.close()
+    if not s or not s["email"]:
+        return jsonify({"error": "Niemand angemeldet", "nicht_angemeldet": True}), 409
+    jetzt = int(time.time())
+    app.logger.info("passwort-token %s", ext)
+    return jsonify({"token": _passwort_token(s, ext, jetzt), "bis": (jetzt + PASSWORT_TOKEN_S) * 1000,
+                    "sitzung": _portal_sitzung_marke(ext, s)})
+
+
 @app.get("/api/pbx/nummernplan")
 def nummernplan_liste():
     """Admin: persoenliche Nummern (3000er) und Verwaltung (4000er)."""
