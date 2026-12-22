@@ -141,6 +141,48 @@ Systemmails. Der Mail-Composer der Website sendet **immer über die
 Freigabe-Outbox**; direkt nur an einen Stammempfänger mit „ohne Freigabe“, wenn
 alle Adressen unverändert sind (50 Mails pro Stunde).
 
+## Mail-Hinweis des Passwort-Managers
+
+Der Passwort-Server (rosenweg-passwort, `passwort.rosenweg4303.ch`) hat keine
+SMTP-Zugangsdaten. Wartet dort eine Bestätigung durch einen Admin (Tresor-Dienst
+neu, neues Mitglied, geänderter Schlüssel), ruft er die API auf; die API schreibt
+und sendet die Mail (`api/routes/passwort-mail.js`, Gateway `noreply`, trigger
+`passwort-hinweis` bzw. `passwort-hinweis-erinnerung` in `email_log`).
+
+```
+POST /api/intern/passwort/mail-hinweis
+Authorization: Bearer <PASSWORT_MAIL_TOKEN>
+Content-Type: application/json
+
+{ "an": "person@example.ch",
+  "hinweise": [ { "art": "neues_mitglied", "person": "Anna Muster" } ],
+  "erinnerung": false }
+```
+
+| Feld | Regel |
+|---|---|
+| `an` | eine Adresse; nur aktive Personen in `users` (aus authentik abgeglichen) in einer Gruppe aus `PASSWORT_MAIL_GRUPPEN` (Vorgabe `technik,präsident,praesident`), sonst **403** `empfaenger_nicht_erlaubt` |
+| `hinweise[].art` | `dienst_neu`, `dienst_ersetzt`, `neues_mitglied`, `schluessel_geaendert`, `bestaetigung` – der Text dazu steht fest in der Route |
+| `hinweise[].person` | Name der Person, die bestätigt werden soll; die Route lässt nur Buchstaben, Leerzeichen, `-` und `'` stehen (keine Links), höchstens 80 Zeichen |
+| `erinnerung` | `true` → Betreff «Erinnerung: …» |
+
+- Höchstens 20 Hinweise, Body höchstens 16 KB, unbekannte Felder → 400.
+- Die Mail ist reiner Text: «Im Passwort-Manager wartet eine Bestätigung», die
+  Liste (Art + Name), Link `https://passwort.rosenweg4303.ch`. **Nie** Prüfcode,
+  Tresornamen oder andere Inhalte – die stehen nur in der App.
+- Grenzen (im Speicher, gleitend): je Empfänger 10 Mails in 24 h, insgesamt 40
+  in der Stunde → **429**. Das Entprellen (eine Mail beim Entstehen, Erinnerungen
+  nach 24 h und dann alle 3 Tage, höchstens 3) macht der Passwort-Server.
+- Versand scheitert → **502** `senden_fehlgeschlagen` (Einzelheiten nur im Log).
+- `PASSWORT_MAIL_TOKEN` fehlt oder ist kürzer als 32 Zeichen → **503**. Token und
+  Body werden nie geloggt.
+
+Einrichten: Token erzeugen (z. B. `openssl rand -base64 48`), in
+`/opt/rosenweg-core/.env` als `PASSWORT_MAIL_TOKEN` und beim Passwort-Server als
+`PASSWORT_MAIL_TOKEN` (dazu `PASSWORT_MAIL_URL=https://www.rosenweg4303.ch/api/intern/passwort/mail-hinweis`
+bzw. die interne Adresse der API) eintragen, beide neu starten, Wert im
+Passwortmanager ablegen. Ablauf: rosenweg-passwort `betrieb/AUSROLLEN.md` §26.
+
 ## DNS-Einträge (Stand der früheren Doku, nicht nachgemessen)
 
 | Record | Wert | Beschreibung |

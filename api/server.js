@@ -87,6 +87,8 @@ app.use('/api/briefe/upload', ausweisVorBody('application/json', (req, res, next
 app.use('/api/github/actions-webhook', express.raw({ type: '*/*', limit: '2mb' }));
 // Datei-Zugriffe der Sammler (CT 104/106/206): eigenes Token und eigene Grenze, Body erst nach dem Token
 app.use('/api/intern/zugriffe', require('./routes/zugriffe'));
+// Mail-Hinweis des Passwort-Managers (routes/passwort-mail.js): eigenes Token, Body erst nach dem Token
+app.use('/api/intern/passwort', require('./routes/passwort-mail'));
 // Problemmeldungen der Apps (routes/app-problem.js): höchstens 512 KB, auch ohne Anmeldung
 app.use('/api/apps/problem', express.json({ limit: require('./lib/problemmeldung').MAX_BODY }));
 app.use(express.json({ limit: '10mb' }));
