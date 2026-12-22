@@ -85,7 +85,7 @@ test('apps-register.json ist gueltig und kennt die bisherigen Apps', () => {
   assert.ok(!daten.apps.projekte.technik);
   assert.equal(daten.apps.projekte.logo, '/img/apps/rosenweg-projekte.png?v=20261128');
   assert.ok(fs.existsSync(path.join(WURZEL, daten.apps.projekte.logo.split('?')[0])));
-  // Rosenweg Internet: nur Bewohner, keine Verwaltung (Welle 4), also nie 'technik'
+  // Rosenweg ISP: nur Bewohner, keine Verwaltung (Welle 4), also nie 'technik'
   assert.equal(daten.apps.internet.paket, 'ch.rosenweg4303.internet');
   assert.equal(daten.apps.internet.repo, 'Rosenweg/rosenweg-internet');
   assert.ok(!daten.apps.internet.technik);

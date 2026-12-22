@@ -238,7 +238,7 @@
       }
     },
     "internet": {
-      "name": "Rosenweg Internet",
+      "name": "Rosenweg ISP",
       "repo": "Rosenweg/rosenweg-internet",
       "paket": "ch.rosenweg4303.internet",
       "logo": "/img/apps/rosenweg-internet.png?v=20261128",

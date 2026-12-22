@@ -59,7 +59,7 @@ Grösse = Umfang der Web-Seite (Zeilen) als Anhaltspunkt.
 | `index.html#dokumente`, `/api/documents` (Repo `documents`) | Ablage: Ordner, Dateien, Vorschau | je nach Recht | `/api/documents`, `/documents/:path`, `/documents-preview`, `/folder`, `/move` | Up (raw bis 500 MB), PDF, Office-Vorschau | Teil | **Rosenweg Unterlagen** (`rosenweg-unterlagen`) – Name bewusst ≠ *Rosenweg Dokumente* (Fossify-Leser) | **wird abgelöst** (nur der Abschnitt Dokumente; `index.html` bleibt Web) |
 | `stweg1…7/index.html`, `meg/index.html`, `meg/pages/einstellplaetze.html` | Seite der eigenen Gemeinschaft: Kontakte, Module, Kalender, Termine, Einstellplätze | Bewohner/Eigentümer der STWEG/MEG | `/api/stweg/*`, `/stweg-content`, `/stweg-sections`, `/stweg-modules`, `/calendar`, `/verteiler/by-stweg`, `/meg/einstellplaetze` | Druck (Listen) | 7×~115, STWEG 3: 1152 | **Rosenweg STWEG** (`rosenweg-stweg`) | bleibt (gebündelt) |
 | `stweg-module.html`, `stweg-seite-editor.html` | Module und Inhalt der STWEG-Seite pflegen | Ausschuss | `/api/stweg-modules`, `/stweg-sections` | Textbearbeitung (Markdown/Rich) | 282 + 421 | → Rosenweg STWEG (Bereich „Seite bearbeiten“) | bleibt (gebündelt) |
-| `isp.html`, `isp-mein-zugang.html`, `wlan.html` | Internet-Zugang, VPN, Mailbox, Weiterleitungen, Reverse-Proxy, DNS, WLAN-Zugang | ISP-Kunden (Bewohner) | `/api/isp/subscribers`, `/vpn-accounts`, `/mailbox-requests`, `/redirects`, `/reverse-proxy`, `/dns-info`, `/vlan-requests`, `/wifi`, `/isp/status-summary` | QR+ (WLAN-QR, WireGuard-QR) | 560 + 1207 + 215 | **Rosenweg Internet** (`rosenweg-internet`) | bleibt (gebündelt) |
+| `isp.html`, `isp-mein-zugang.html`, `wlan.html` | Internet-Zugang, VPN, Mailbox, Weiterleitungen, Reverse-Proxy, DNS, WLAN-Zugang | ISP-Kunden (Bewohner) | `/api/isp/subscribers`, `/vpn-accounts`, `/mailbox-requests`, `/redirects`, `/reverse-proxy`, `/dns-info`, `/vlan-requests`, `/wifi`, `/isp/status-summary` | QR+ (WLAN-QR, WireGuard-QR) | 560 + 1207 + 215 | **Rosenweg ISP** (`rosenweg-internet`) | bleibt (gebündelt) |
 | `tv.html` | TV7-Sender schauen, Playlist für externe Player | ISP-Kunden | `/api/tv/channels`, `/stream-url`, `/stream`, `/playlist`, `/extern` | **Video** (HLS/UDP-Proxy), QR+ | 519 | **Rosenweg TV** (`rosenweg-tv`) | **wird abgelöst** |
 | `steuerung.html`, `stweg3/pages/alarmpanel.html`, `iobroker/heizung-operator.html` | Haustechnik: Live-Ansichten (ioBroker/HA eingebettet), Alarme, Heizraum | `r9`, `stweg3`, Technik | `/api/alarmpanel/*`, MQTT; Steuerung = iframes fremder Oberflächen | RT, **WebView** | 152 + 282 + 234 | **Rosenweg Anlagen** (`rosenweg-anlagen`) | bleibt (gebündelt) |
 | `salz.html` | Salzvorrat | Bewohner R2/R4/R9, Kooperation, Technik | `/api/salz` | Barcode | 264 | **Rosenweg Salz** (besteht) | **wird abgelöst** |
@@ -142,7 +142,7 @@ Entscheid Stefan 27.11.2026: **jede App bekommt ihr eigenes Logo** im Stil A2 wi
 | Rosenweg Unterlagen | `rosenweg-unterlagen` | 2 | M | Ordner | wird abgelöst (Abschnitt) |
 | Rosenweg Projekte | `rosenweg-projekte` | 2 | M | Kran/Bauplan | wird abgelöst |
 | Rosenweg STWEG | `rosenweg-stweg` | 2 | M | Hausgruppe (drei Dächer) | bleibt (gebündelt) |
-| Rosenweg Internet | `rosenweg-internet` | 2 | M | Globus/WLAN-Bögen | bleibt (gebündelt) |
+| Rosenweg ISP | `rosenweg-internet` | 2 | M | Globus/WLAN-Bögen | bleibt (gebündelt) |
 | Rosenweg TV | `rosenweg-tv` | 2 | M | Fernseher | wird abgelöst |
 | Rosenweg Mail-Freigabe | `rosenweg-mail-freigabe` | 2 | M | Brief mit Haken | bleibt (gebündelt) |
 | Rosenweg Auslagen | `rosenweg-auslagen` | 3 | L | Quittung mit Franken-Zeichen | bleibt (gebündelt) |
@@ -308,7 +308,7 @@ Begründung: Ohne Vorlage und Basis würde jede der 37 Apps dieselben Bausteine 
 | Rosenweg Unterlagen | M | Upload/Download/PDF |
 | Rosenweg Projekte | M | Unterlagen, Termine (Deep-Links) |
 | Rosenweg STWEG | M | Editor für Ausschuss; Drucken als PDF (4.2.5) |
-| Rosenweg Internet | M | QR-Erzeugen (WLAN, WireGuard) |
+| Rosenweg ISP | M | QR-Erzeugen (WLAN, WireGuard) |
 | Rosenweg TV | M | Video (`media_kit`) – iOS/Mac-Grenzen beim UDP-Proxy prüfen |
 | **Rosenweg Mail-Freigabe** | M | vorgezogen: wenige Nutzer, aber täglich und eilig; profitiert stark von Push |
 

@@ -1,6 +1,6 @@
 # Speedtest (CT 146, pve2, 100.64.2.64)
 
-LibreSpeed (nginx + php-fpm) unter `https://speedtest.rosenweg4303.ch/`. Die Rosenweg-Internet-App
+LibreSpeed (nginx + php-fpm) unter `https://speedtest.rosenweg4303.ch/`. Die Rosenweg-ISP-App
 misst gegen `/backend/` (`empty.php`, `garbage.php`, `getIP.php`); die Seite selbst ist `index.html`
 hier, im Rosenweg-Design (wie isp.*), ohne fremde Schriften oder Skripte.
 

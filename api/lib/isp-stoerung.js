@@ -1,5 +1,5 @@
 // Internet (ISP): welche Wartungen und Stoerungen betreffen MEIN Haus?
-// (App Rosenweg Internet, Entscheid Stefan 28.11.2026: bekannte Stoerungen des eigenen Hauses
+// (App Rosenweg ISP, Entscheid Stefan 28.11.2026: bekannte Stoerungen des eigenen Hauses
 // zeigen, bevor jemand eine meldet.)
 //
 // scope einer Wartung (isp_maintenance.scope), wie maintSubscriberRecipientsForScope:
@@ -49,7 +49,7 @@ function wartungenFuerHaeuser(zeilen, meineHaeuser, vlanZuHaus = {}) {
 }
 
 /**
- * Wer bekommt den Push "Neues bei Stoerungen/Wartungen" (App Rosenweg Internet)? Dieselben,
+ * Wer bekommt den Push "Neues bei Stoerungen/Wartungen" (App Rosenweg ISP)? Dieselben,
  * denen GET /api/isp/stoerungen/meine den Eintrag zeigt:
  *   { alle: true }        alle Personen (scope alle/leer)
  *   { haeuser: [9, 13] }  Bewohner dieser Haeuser
