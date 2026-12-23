@@ -45,6 +45,7 @@ const ispZugang = require('./lib/isp-zugang');
 const ispProtokollLib = require('./lib/isp-protokoll');
 const wlanPpsk = require('./lib/wlan-ppsk');
 const mailRelayMx = require('./lib/mail-relay-mx');
+const { relayAnsicht } = require('./lib/mail-relay-ansicht');
 const pmgRelaySync = require('./lib/pmg-relay-sync');
 const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
@@ -32698,7 +32699,8 @@ app.get('/api/isp/mail-relays', authMiddleware, async (req, res) => {
                ON LOWER(u.sender_domain) = LOWER(r.domain) AND u.year_month = $1
             WHERE LOWER(r.owner_email) = $2
             ORDER BY r.domain`, [ym, email]);
-    res.json({ mail_relays: r.rows, is_admin: admin, current_month: ym });
+    // Der private DKIM-Schluessel verlaesst den Server nie (lib/mail-relay-ansicht.js).
+    res.json({ mail_relays: r.rows.map(relayAnsicht), is_admin: admin, current_month: ym });
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
@@ -32748,7 +32750,7 @@ app.post('/api/isp/mail-relays', authMiddleware, async (req, res) => {
        b.smtps_sni_hostname ? String(b.smtps_sni_hostname).toLowerCase() : null, b.smtps_host || null, b.smtps_port,
        mailcowManaged, allowedGroups],
     );
-    res.json({ ...r.rows[0], dns_info: ispResolveTarget() });
+    res.json({ ...relayAnsicht(r.rows[0]), dns_info: ispResolveTarget() });
   } catch (err) {
     if (String(err.message).includes('duplicate key')) return res.status(409).json({ error: 'Domain bereits registriert' });
     res.status(500).json({ error: fehlerFuerClient(err) });
@@ -32798,7 +32800,7 @@ app.put('/api/isp/mail-relays/:id', authMiddleware, async (req, res) => {
     push('updated_at', new Date());
     params.push(id);
     const r = await pool.query(`UPDATE isp_mail_relays SET ${updates.join(', ')} WHERE id = $${params.length} RETURNING *`, params);
-    res.json(r.rows[0]);
+    res.json(relayAnsicht(r.rows[0]));
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
