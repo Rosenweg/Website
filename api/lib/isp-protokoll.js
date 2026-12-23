@@ -99,10 +99,13 @@ function eintrag(methode, pfad, body, status, ausgang) {
  */
 function middleware(schreiben) {
   return (req, res, next) => {
+    // Ausgang immer setzen (null = der Weg hat keinen genannt); die Wege ueberschreiben ihn.
+    if (res.locals) res.locals.ispProtokollAktion = null;
     if (AKTION_JE_METHODE[req.method]) {
       const pfad = req.path;
       res.on('finish', () => {
-        const e = eintrag(req.method, pfad, req.body, res.statusCode, res.locals && res.locals.ispProtokollAktion);
+        const ausgang = res.locals && typeof res.locals.ispProtokollAktion === 'string' ? res.locals.ispProtokollAktion : null;
+        const e = eintrag(req.method, pfad, req.body, res.statusCode, ausgang);
         if (e && req.user) Promise.resolve().then(() => schreiben(req, e)).catch(err => console.error('[isp-protokoll]', err.message));
       });
     }

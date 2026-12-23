@@ -47,7 +47,10 @@ const erschlAblauf = require('./lib/erschliessung-ablauf');
 const ispProtokollLib = require('./lib/isp-protokoll');
 const wlanPpsk = require('./lib/wlan-ppsk');
 const mailRelayMx = require('./lib/mail-relay-mx');
-const { relayAnsicht } = require('./lib/mail-relay-ansicht');
+const { relayAnsicht, spaltenSql: mailRelaySpaltenSql } = require('./lib/mail-relay-ansicht');
+// Mail-Relays lesen: nie SELECT * – der private DKIM-Schluessel bleibt in der Datenbank.
+const MAIL_RELAY_SPALTEN = mailRelaySpaltenSql();
+const MAIL_RELAY_SPALTEN_R = mailRelaySpaltenSql('r');
 const { netzAnsicht } = require('./lib/netz-ansicht');
 const pmgRelaySync = require('./lib/pmg-relay-sync');
 const { istEchterSwitch } = require('./lib/isp-unifi');
@@ -8193,7 +8196,7 @@ async function ispRecheckPendingDns() {
     }
     // Mail-Relays: dieselbe MX-Pruefung wie der Knopf «MX pruefen», als Nicht-Admin —
     // eine passende MX hebt nur auf pending_admin, freigeschaltet wird nie automatisch.
-    const mrs = await pool.query(`SELECT * FROM isp_mail_relays WHERE approval_status = 'pending_dns'`).catch(() => ({ rows: [] }));
+    const mrs = await pool.query(`SELECT ${MAIL_RELAY_SPALTEN} FROM isp_mail_relays WHERE approval_status = 'pending_dns'`).catch(() => ({ rows: [] }));
     for (const r of mrs.rows) {
       try {
         const { matches } = await mailRelayMxPruefen(r, { admin: false });
@@ -25124,7 +25127,7 @@ async function buildTraefikDynamicConfig() {
 
   // 2) TCP-SNI-Passthrough für Mail-Relays
   const mrs = await pool.query(
-    `SELECT * FROM isp_mail_relays
+    `SELECT ${MAIL_RELAY_SPALTEN} FROM isp_mail_relays
       WHERE active = true
         AND COALESCE(approval_status,'approved') = 'approved'
         AND (imap_sni_hostname IS NOT NULL OR smtps_sni_hostname IS NOT NULL OR sni_alias IS NOT NULL)
@@ -26494,7 +26497,7 @@ function erschlWeg(ablauf, technikWeg = false) {
       const [status, antwort] = await ablauf({ email: req.user.email || '', technik: technikWeg ? ispIsAdmin(req) : false }, req);
       // Ausgang fuers Protokoll (lib/isp-protokoll.js); geht nicht an den Client.
       const { aktion, ...rest } = antwort || {};
-      if (aktion) res.locals.ispProtokollAktion = aktion;
+      res.locals.ispProtokollAktion = aktion || null;   // immer setzen: nie der Wert einer frueheren Stelle
       res.status(status).json(rest);
     } catch (err) {
       console.error('[erschliessung]', err);
@@ -26540,8 +26543,8 @@ app.post('/api/isp/subscribers', authMiddleware, async (req, res) => {
     }
     res.json({ ...row, unifi_sync: sync });
   } catch (err) {
-    // Falls die Datenbank je Objekt nur einen Anschluss zulaesst: klare Auskunft statt Fehler 500.
-    if (err && err.code === '23505') return res.status(409).json({ error: 'Für dieses Objekt gibt es schon einen Anschluss — den bestehenden bearbeiten' });
+    // Je Objekt ein Anschluss (UNIQUE (wohnung_id) = isp_subscribers_wohnung_id_key): klare Auskunft statt Fehler 500.
+    if (err && err.code === '23505' && err.constraint === 'isp_subscribers_wohnung_id_key') return res.status(409).json({ error: 'Für dieses Objekt gibt es schon einen Anschluss — den bestehenden bearbeiten' });
     res.status(500).json({ error: fehlerFuerClient(err) });
   }
 });
@@ -29009,7 +29012,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     if (becameApproved && ((isSubnet && updated.art !== 'vxlan' && hasRequiredFields) || vxlanBereit)) {
       try {
         provisioning = await runProvisioning(id);
-      } catch (e) { provisioning = { ok: false, errors: [{ step: 'auto_provision', error: e.message }] }; }
+      } catch (e) { provisioning = { ok: false, errors: [{ step: 'auto_provision', error: fehlerFuerClient(e, 'Das Einrichten ist fehlgeschlagen — bitte bei der Technik melden') }] }; }
       // Aktualisierte Row nochmal lesen (status könnte jetzt 'deployed' sein)
       const final = await pool.query('SELECT * FROM isp_vlan_requests WHERE id = $1', [id]);
       return res.json(netzAnsicht({ ...final.rows[0], provisioning }));
@@ -29019,7 +29022,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     const vrfGewechselt = b.vrf_id !== undefined && String(v.vrf_id || '') !== String(updated.vrf_id || '');
     if (vrfGewechselt && ['approved', 'deployed'].includes(updated.status) && (updated.kind || 'vlan') === 'subnet' && updated.assigned_router_id) {
       try { provisioning = await runProvisioning(id); }
-      catch (e) { provisioning = { ok: false, errors: [{ step: 'vrf_wechsel', error: e.message }] }; }
+      catch (e) { provisioning = { ok: false, errors: [{ step: 'vrf_wechsel', error: fehlerFuerClient(e, 'Das Umstellen des Routers ist fehlgeschlagen — bitte bei der Technik melden') }] }; }
       return res.json(netzAnsicht({ ...updated, provisioning }));
     }
     res.json(netzAnsicht(artWechsel ? { ...updated, art_wechsel: artWechsel } : updated));
@@ -32264,7 +32267,7 @@ app.get('/api/isp/traefik-config', async (req, res) => {
     // setzt der Besitzer teils selbst.
     const routes = (await pool.query(`SELECT * FROM isp_reverse_proxy_routes WHERE active = true AND COALESCE(approval_status,'approved') = 'approved'`)).rows;
     const redirects = (await pool.query(`SELECT * FROM isp_redirects WHERE active = true AND COALESCE(approval_status,'approved') = 'approved'`)).rows;
-    const mailRelays = (await pool.query(`SELECT * FROM isp_mail_relays WHERE active = true AND COALESCE(approval_status,'approved') = 'approved'`)).rows;
+    const mailRelays = (await pool.query(`SELECT ${MAIL_RELAY_SPALTEN} FROM isp_mail_relays WHERE active = true AND COALESCE(approval_status,'approved') = 'approved'`)).rows;
     const config = { http: { routers: {}, services: {}, middlewares: {} }, tcp: { routers: {}, services: {} } };
 
     // Dieser Endpoint wird vom Swarm-Traefik gepollt (HTTP-Provider).
@@ -33035,13 +33038,13 @@ app.get('/api/isp/mail-relays', authMiddleware, async (req, res) => {
     const ym = new Date().toISOString().slice(0, 7);  // '2026-06'
     const r = admin
       ? await pool.query(
-          `SELECT r.*, COALESCE(u.count, 0) AS outbound_this_month
+          `SELECT ${MAIL_RELAY_SPALTEN_R}, COALESCE(u.count, 0) AS outbound_this_month
              FROM isp_mail_relays r
              LEFT JOIN isp_outbound_usage u
                ON LOWER(u.sender_domain) = LOWER(r.domain) AND u.year_month = $1
             ORDER BY r.active DESC, r.domain`, [ym])
       : await pool.query(
-          `SELECT r.*, COALESCE(u.count, 0) AS outbound_this_month
+          `SELECT ${MAIL_RELAY_SPALTEN_R}, COALESCE(u.count, 0) AS outbound_this_month
              FROM isp_mail_relays r
              LEFT JOIN isp_outbound_usage u
                ON LOWER(u.sender_domain) = LOWER(r.domain) AND u.year_month = $1
@@ -33088,7 +33091,7 @@ app.post('/api/isp/mail-relays', authMiddleware, async (req, res) => {
                                      smtps_sni_hostname, smtps_host, smtps_port,
                                      mailcow_managed, allowed_groups)
        VALUES ($1,$2,COALESCE($3,25),COALESCE($4,false),$5,$6,$7,$8,$9,$10,$11,$12,$13,
-               $14,$15,COALESCE($16,993),$17,$18,COALESCE($19,465),$20,$21) RETURNING *`,
+               $14,$15,COALESCE($16,993),$17,$18,COALESCE($19,465),$20,$21) RETURNING ${MAIL_RELAY_SPALTEN}`,
       [b.domain.toLowerCase(), b.target_host, b.target_port, b.target_use_mx,
        owner, b.wohnung_id || null, b.dkim_selector || null,
        decision.approval_status, decision.approval_reason,
@@ -33108,7 +33111,7 @@ app.post('/api/isp/mail-relays', authMiddleware, async (req, res) => {
 app.put('/api/isp/mail-relays/:id', authMiddleware, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
-    const e = await pool.query('SELECT * FROM isp_mail_relays WHERE id = $1', [id]);
+    const e = await pool.query(`SELECT ${MAIL_RELAY_SPALTEN} FROM isp_mail_relays WHERE id = $1`, [id]);
     if (e.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const v = e.rows[0];
     const admin = ispIsAdmin(req);
@@ -33147,7 +33150,7 @@ app.put('/api/isp/mail-relays/:id', authMiddleware, async (req, res) => {
     if (updates.length === 0) return res.status(400).json({ error: 'Keine Änderungen' });
     push('updated_at', new Date());
     params.push(id);
-    const r = await pool.query(`UPDATE isp_mail_relays SET ${updates.join(', ')} WHERE id = $${params.length} RETURNING *`, params);
+    const r = await pool.query(`UPDATE isp_mail_relays SET ${updates.join(', ')} WHERE id = $${params.length} RETURNING ${MAIL_RELAY_SPALTEN}`, params);
     res.json(relayAnsicht(r.rows[0]));
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
@@ -33155,7 +33158,7 @@ app.put('/api/isp/mail-relays/:id', authMiddleware, async (req, res) => {
 app.delete('/api/isp/mail-relays/:id', authMiddleware, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
-    const e = await pool.query('SELECT * FROM isp_mail_relays WHERE id = $1', [id]);
+    const e = await pool.query(`SELECT ${MAIL_RELAY_SPALTEN} FROM isp_mail_relays WHERE id = $1`, [id]);
     if (e.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const v = e.rows[0];
     const admin = ispIsAdmin(req);
@@ -33306,7 +33309,7 @@ app.post('/api/isp/mail-relays/:id/smarthost', authMiddleware, requireTechnikOrP
   try {
     const id = parseInt(req.params.id, 10);
     const enable = !!req.body?.enable;
-    const e = await pool.query('SELECT * FROM isp_mail_relays WHERE id = $1', [id]);
+    const e = await pool.query(`SELECT ${MAIL_RELAY_SPALTEN} FROM isp_mail_relays WHERE id = $1`, [id]);
     if (e.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const v = e.rows[0];
 
@@ -33338,7 +33341,7 @@ app.post('/api/isp/mail-relays/:id/smarthost', authMiddleware, requireTechnikOrP
 app.post('/api/isp/mail-relays/:id/smarthost/recheck', authMiddleware, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
-    const e = await pool.query('SELECT * FROM isp_mail_relays WHERE id = $1', [id]);
+    const e = await pool.query(`SELECT ${MAIL_RELAY_SPALTEN} FROM isp_mail_relays WHERE id = $1`, [id]);
     if (e.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const v = e.rows[0];
     const isOwner = ispIstBesitzer(req, v);
@@ -33360,7 +33363,7 @@ app.post('/api/isp/mail-relays/:id/smarthost/recheck', authMiddleware, async (re
 app.post('/api/isp/mail-relays/:id/recheck-dns', authMiddleware, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
-    const e = await pool.query('SELECT * FROM isp_mail_relays WHERE id = $1', [id]);
+    const e = await pool.query(`SELECT ${MAIL_RELAY_SPALTEN} FROM isp_mail_relays WHERE id = $1`, [id]);
     if (e.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
     const v = e.rows[0];
     const isOwner = ispIstBesitzer(req, v);

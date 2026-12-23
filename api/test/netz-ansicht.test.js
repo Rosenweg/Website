@@ -60,3 +60,35 @@ test('Technik-Seite zeigt nach der Provisionierung kein Passwort mehr an', () =>
   assert.ok(!html.includes('esc(data.wlan_password)'));
   assert.strictEqual(html.split('data.has_wlan_password ?').length - 1, 2);
 });
+
+test('PUT vlan-requests: auch im Provisionierungs-Ergebnis kein roher Fehlertext', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const a = src.indexOf("app.put('/api/isp/vlan-requests/:id', authMiddleware");
+  const teil = src.slice(a, src.indexOf('\n});', a));
+  assert.strictEqual(/error: e\.message/.test(teil), false);
+  assert.strictEqual(teil.split("error: fehlerFuerClient(e, '").length - 1, 2);
+  for (const schritt of ['auto_provision', 'vrf_wechsel']) {
+    assert.ok(new RegExp(`step: '${schritt}', error: fehlerFuerClient\\(e, '[^']+bei der Technik melden'\\)`).test(teil), schritt);
+  }
+});
+
+test('Anschluss anlegen: 409 nur für die Einschränkung «ein Anschluss je Objekt»', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const a = src.indexOf("app.post('/api/isp/subscribers', authMiddleware");
+  const teil = src.slice(a, src.indexOf('\n});', a));
+  assert.ok(teil.includes("err.code === '23505' && err.constraint === 'isp_subscribers_wohnung_id_key'"));
+  assert.strictEqual(teil.split("'23505'").length - 1, 1);
+  assert.ok(teil.includes('res.status(500).json({ error: fehlerFuerClient(err) })'));
+  // die Einschraenkung steht im Schema (Name = Vorgabe von PostgreSQL fuer UNIQUE (wohnung_id))
+  const t = src.indexOf('CREATE TABLE IF NOT EXISTS isp_subscribers (');
+  assert.ok(src.slice(t, src.indexOf('\n      );', t)).includes('UNIQUE (wohnung_id)'));
+});
+
+test('Technik-Seite: «öffnen und aktiv setzen» erst nach dem Laden der Anschlüsse, nie mit leerem Formular', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', '..', 'isp-admin.html'), 'utf8');
+  assert.ok(html.includes("data-braucht-anschluesse ${subscribersGeladen ? '' : 'disabled'}"));
+  assert.ok(/subscribers = \(await r\.json\(\)\)\.subscribers \|\| \[\];\s*subscribersGeladen = true;\s*document\.querySelectorAll\('\[data-braucht-anschluesse\]'\)/.test(html));
+  const fn = html.slice(html.indexOf('function erschlAnschlussOeffnen('), html.indexOf('function erschlAnschlussOeffnen(') + 500);
+  assert.ok(/if \(!s\) \{ alert\([^)]*\); return; \}\s*showSubModal\(s\);/.test(fn));
+  assert.strictEqual(html.includes('onclick="editSub(${Number(a.anschluss.id)})"'), false);
+});
