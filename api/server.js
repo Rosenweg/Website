@@ -26037,7 +26037,8 @@ async function reservierungLoesen(id, rid, wer, { grund = 'Reservierung im Adres
             `UPDATE isp_allgemein_antraege SET status = 'entzogen', ablehnung_grund = $1, reservierung_id = NULL,
                     bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW() WHERE reservierung_id = $3 AND status = 'aktiv'`, [grund, wer || null, rid]);
         }
-        await db.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [rid]);
+        // false = ein gleichzeitiger Aufruf war schneller: dann nichts mehr tun (404)
+        return (await db.query('DELETE FROM isp_adress_reservierungen WHERE id = $1 AND subscriber_id = $2', [rid, id])).rowCount > 0;
       },
       unifi: () => unifiSetStaticDhcp(r.rows[0].mac, null, null),
       commit: () => db.query('COMMIT'),

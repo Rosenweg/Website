@@ -241,6 +241,7 @@ async function entziehen(d, wer, id, body) {
  * Kennzeichen «allgemein»), und die Datenbank vergisst nichts, was UniFi noch hat:
  *   - Datenbank scheitert            -> ROLLBACK, UniFi unberuehrt, Fehler geht weiter
  *   - UniFi scheitert                -> ROLLBACK, nichts geaendert, 502
+ *   - Zeile schon weg (dbSchritte = false) -> ROLLBACK, UniFi unberuehrt, 404
  *   - COMMIT scheitert (nach UniFi)  -> Datenbank kennt die Reservierung noch, UniFi nicht mehr:
  *                                       die sichere Richtung; nochmals loesen raeumt auf, 500
  * Liefert null (alles erledigt) oder [status, antwort].
@@ -248,8 +249,15 @@ async function entziehen(d, wer, id, body) {
 async function loesenInReihenfolge({ beginnen, dbSchritte, unifi, commit, rollback, log }) {
   const zurueck = async () => { try { await rollback(); } catch (e) { /* Verbindung weg: die Transaktion endet ohnehin */ } };
   await beginnen();
-  try { await dbSchritte(); }
+  let da;
+  try { da = await dbSchritte(); }
   catch (e) { await zurueck(); throw e; }
+  // Ein zweiter, gleichzeitiger Aufruf hat die Zeile schon geloescht (dbSchritte liefert false):
+  // nichts festschreiben und UniFi nicht noch einmal anfassen.
+  if (da === false) {
+    await zurueck();
+    return [404, { error: 'Reservierung nicht gefunden' }];
+  }
   try { await unifi(); }
   catch (e) {
     await zurueck();
