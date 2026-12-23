@@ -3350,8 +3350,14 @@ def _stand_veraltet(ist_version, ist_code, s):
 @app.get("/api/pbx/apps-stand")
 def apps_stand_liste():
     """Fuer das NOC (ISP-Admin, Reiter App-Versionen): je App und Plattform Anteil veralteter Geraete
-    und die Liste. Eigene Geraete nur mit gekuerzter Kennung; geteilte Telefone mit Nebenstelle."""
-    _, deny = require_admin()
+    und die Liste. Eigene Geraete nur mit gekuerzter Kennung; geteilte Telefone mit Nebenstelle.
+    Auch fuer die Haupt-API (X-PBX-Secret): sie reicht die Liste unter GET /api/isp/apps-stand an die
+    Rosenweg-ISP-App weiter (die App erreicht nur die Haupt-API, auf geteilten Telefonen gibt es kein
+    Token fuer die Anlage) und prueft dort selbst Technik/Praesident."""
+    if "X-PBX-Secret" in request.headers:
+        deny = require_agi()
+    else:
+        _, deny = require_admin()
     if deny:
         return deny
     conn = db.connect()

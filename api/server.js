@@ -27168,6 +27168,12 @@ require('./routes/telefonanlage').telefonanlageRoutes(app, {
   authMiddleware, pbxUrl: PBX_API_URL, pbxGeheimnis: () => PBX_SHARED_SECRET,
 });
 
+// Rosenweg-ISP-App, Technik-Reiter «App-Versionen»: GET /api/isp/apps-stand reicht die Liste der
+// Telefonanlage weiter – nur lesen, nur Technik/Präsident (routes/isp-apps-stand.js).
+require('./routes/isp-apps-stand').ispAppsStandRoutes(app, {
+  authMiddleware, requireTechnikOrPraesident, pbxUrl: PBX_API_URL, pbxGeheimnis: () => PBX_SHARED_SECRET,
+});
+
 app.post('/api/isp/vpn-accounts', authMiddleware, async (req, res) => {
   try {
     if (!WG_CONTROL_TOKEN) return res.status(503).json({ error: 'wg-control nicht konfiguriert (WG_CONTROL_TOKEN fehlt)' });

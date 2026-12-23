@@ -107,6 +107,22 @@ class AppsStandTest(unittest.TestCase):
         self.assertEqual(r.status_code, 403)
         self.assertEqual(self.c.get("/api/pbx/apps-stand").status_code, 401)
 
+    def test_noc_haupt_api_mit_geheimnis(self):
+        """Die Haupt-API holt die Liste mit X-PBX-Secret (GET /api/isp/apps-stand fuer die ISP-App)."""
+        with mock.patch.object(pbx, "PBX_SHARED_SECRET", "agi-geheimnis"), \
+                mock.patch.object(pbx.requests, "get", side_effect=AssertionError("kein Token zu pruefen")):
+            r = self.c.get("/api/pbx/apps-stand", headers={"X-PBX-Secret": "agi-geheimnis"})
+            self.assertEqual(r.status_code, 200, r.get_json())
+            self.assertIn("apps", r.get_json())
+            self.assertEqual(r.get_json()["alter_tage"], pbx.STAND_ALTER_TAGE)
+            # falsches oder leeres Geheimnis: abgelehnt, auch wenn ein gueltiges Token dabei waere
+            for kopf in ({"X-PBX-Secret": "falsch"}, {"X-PBX-Secret": ""},
+                         {"X-PBX-Secret": "falsch", "Authorization": "Bearer t"}):
+                self.assertEqual(self.c.get("/api/pbx/apps-stand", headers=kopf).status_code, 401, kopf)
+        # ohne eingerichtetes Geheimnis gilt der Kopf nie
+        with mock.patch.object(pbx, "PBX_SHARED_SECRET", ""):
+            self.assertEqual(self.c.get("/api/pbx/apps-stand", headers={"X-PBX-Secret": ""}).status_code, 401)
+
     def test_version_vergleich(self):
         self.assertTrue(pbx._stand_veraltet("1.9.3", None, {"version": "1.10.0"}))
         self.assertFalse(pbx._stand_veraltet("1.10.0+5", None, {"version": "1.10.0"}))
