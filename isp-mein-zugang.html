@@ -62,6 +62,17 @@
         <div id="v6c-liste" class="space-y-2"></div>
       </section>
 
+      <!-- Geraet an einem allgemeinen Anschluss (Dose, die zu keiner Wohnung gehoert): Antrag hier,
+           Freigabe durch die Technik (isp-admin). Gehoert zum Anschluss, kein Netzwerk-Antrag. -->
+      <section id="allg-box" class="bg-white rounded-lg shadow p-5 hidden">
+        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
+          <h2 class="text-lg font-semibold">🔌 Gerät an einem allgemeinen Anschluss</h2>
+          <button id="allg-neu" onclick="allgDialog()" class="text-sm bg-indigo-600 text-white px-3 py-1.5 rounded disabled:opacity-40">Gerät anmelden</button>
+        </div>
+        <p class="text-xs text-gray-500 mb-2">Steht ein eigenes Gerät an einer Netzwerkdose, die nicht zu deiner Wohnung gehört (z. B. ein Access Point im Keller oder im Zivilschutzraum)? Melde es hier an. Es bekommt eine feste Adresse aus dem Block deiner Wohnung, sobald die Technik es freigegeben hat.</p>
+        <div id="allg-liste" class="space-y-2"></div>
+      </section>
+
       <!-- VPN-Konten -->
       <section class="bg-white rounded-lg shadow p-5">
         <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
@@ -142,7 +153,7 @@
     if (!u) return;
     document.getElementById('auth-gate').classList.add('hidden');
     document.getElementById('content').classList.remove('hidden');
-    ladeAnschluss(); ladePortfreigaben(); ladeV6Client(); loadVpn(); loadVlan(); ladeVxlan(); loadRp(); loadRelays(); loadMailboxes();
+    ladeAnschluss(); ladePortfreigaben(); ladeV6Client(); ladeAllgemein(); loadVpn(); loadVlan(); ladeVxlan(); loadRp(); loadRelays(); loadMailboxes();
   });
 
   // VPN
@@ -811,6 +822,116 @@
     const r = await AuthentikAuth.apiFetch('/api/isp/ipv6-client/me/' + id, { method: 'DELETE' });
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); }
     ladeV6Client();
+  }
+
+  // Geraet an einem allgemeinen Anschluss (/api/isp/allgemeine-ports/me). Die Regeln prueft der Server.
+  let allgDaten = { ports: [], antraege: [], anschluesse: [], hoechstens: 5 };
+  const ALLG_STATUS = {
+    beantragt: ['bg-amber-100 text-amber-800', 'beantragt – wartet auf die Technik'],
+    aktiv: ['bg-green-100 text-green-800', 'aktiv'],
+    abgelehnt: ['bg-red-100 text-red-800', 'abgelehnt'],
+    entzogen: ['bg-gray-200 text-gray-700', 'beendet'],
+  };
+  async function ladeAllgemein() {
+    const box = document.getElementById('allg-box');
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/allgemeine-ports/me');
+      if (!r.ok) { box.classList.add('hidden'); return; }
+      allgDaten = await r.json();
+    } catch { box.classList.add('hidden'); return; }
+    if (!allgDaten.anschluesse.length && !allgDaten.antraege.length) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    document.getElementById('allg-neu').disabled = !allgDaten.anschluesse.length;
+    const liste = document.getElementById('allg-liste');
+    if (!allgDaten.antraege.length) { liste.innerHTML = '<p class="text-gray-400 italic text-sm">Kein Gerät angemeldet.</p>'; return; }
+    liste.innerHTML = allgDaten.antraege.map(a => {
+      const [cls, lbl] = ALLG_STATUS[a.status] || ['bg-gray-100 text-gray-700', esc(a.status)];
+      const wo = a.port_bezeichnung ? esc(a.port_bezeichnung) : 'Ort: ' + esc(a.ort || '—');
+      const knopf = a.status === 'beantragt' ? 'Zurückziehen' : a.status === 'aktiv' ? 'Zurückgeben' : 'Entfernen';
+      return `<div class="border rounded p-3 text-sm">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <span class="font-medium">${esc(a.bezeichnung)}</span>
+          <span class="text-xs ${cls} px-2 py-0.5 rounded">${lbl}</span>
+        </div>
+        <div class="text-xs text-gray-600 mt-1">${wo}</div>
+        <div class="text-xs text-gray-600 font-mono">${esc(a.ip)} · ${esc(a.mac)}</div>
+        ${a.ablehnung_grund ? `<div class="text-xs text-red-700 mt-1">Grund: ${esc(a.ablehnung_grund)}</div>` : ''}
+        <div class="text-right mt-1"><button onclick="allgWeg(${Number(a.id)}, '${a.status === 'aktiv' ? 'aktiv' : a.status === 'beantragt' ? 'offen' : 'alt'}')" class="text-xs text-red-600 hover:underline">${knopf}</button></div>
+      </div>`;
+    }).join('');
+  }
+  function allgDialog() {
+    document.querySelectorAll('[data-modal="allg"]').forEach(el => el.remove());
+    const anschl = allgDaten.anschluesse.map(a => `<option value="${Number(a.id)}">${esc(a.label || 'Anschluss ' + a.id)}</option>`).join('');
+    const ports = allgDaten.ports.map(p => `<option value="${Number(p.id)}">${p.haus != null ? 'Haus ' + esc(p.haus) + ' – ' : ''}${esc(p.bezeichnung)}</option>`).join('');
+    const html = `<div data-modal="allg" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-1">Gerät an einem allgemeinen Anschluss anmelden</h2>
+        <p class="text-xs text-gray-500 mb-3">Die Technik prüft den Antrag. Erst nach der Freigabe ist die Adresse für das Gerät reserviert.</p>
+        <label class="block text-xs font-medium text-gray-700">Zu welcher Wohnung gehört das Gerät?</label>
+        <select id="allg-anschluss" onchange="allgAdressen()" class="w-full border rounded px-2 py-1 text-sm mb-2">${anschl}</select>
+        <label class="block text-xs font-medium text-gray-700">Wo steht es?</label>
+        <select id="allg-port" onchange="allgOrtZeigen()" class="w-full border rounded px-2 py-1 text-sm">${ports}<option value="">Die Dose steht nicht in der Liste …</option></select>
+        <input id="allg-ort" maxlength="200" placeholder="Ort der Dose beschreiben, z. B. Veloraum Haus 11, links" class="w-full border rounded px-2 py-1 text-sm mt-1 hidden">
+        <label class="block text-xs font-medium text-gray-700 mt-2">Name des Geräts</label>
+        <input id="allg-bez" maxlength="80" placeholder="z. B. Access Point Keller" class="w-full border rounded px-2 py-1 text-sm">
+        <label class="block text-xs font-medium text-gray-700 mt-2">MAC-Adresse des Geräts</label>
+        <input id="allg-mac" oninput="vrMac(this)" maxlength="17" placeholder="aa:bb:cc:dd:ee:ff" class="w-full border rounded px-2 py-1 text-sm font-mono">
+        <p class="text-[11px] text-gray-500 mt-1">Steht meist auf einem Kleber am Gerät.</p>
+        <label class="block text-xs font-medium text-gray-700 mt-2">Adresse aus dem Block deiner Wohnung</label>
+        <select id="allg-ip" class="w-full border rounded px-2 py-1 text-sm font-mono"></select>
+        <p class="text-[11px] text-gray-500 mt-1">Die Technik kann beim Freigeben eine andere Adresse wählen.</p>
+        <p id="allg-fehler" class="text-xs mt-2 text-red-600"></p>
+        <div class="flex justify-end gap-2 mt-3">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button id="allg-absenden" onclick="allgSpeichern()" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm">Beantragen</button>
+        </div>
+      </div></div>`;
+    document.body.insertAdjacentHTML('beforeend', html);
+    allgAdressen(); allgOrtZeigen();
+  }
+  function allgOrtZeigen() {
+    const ort = document.getElementById('allg-ort');
+    if (ort) ort.classList.toggle('hidden', document.getElementById('allg-port').value !== '');
+  }
+  // Freie Adressen des gewaehlten Anschlusses (aus «Mein Anschluss»), ohne die in offenen Antraegen vorgesehenen.
+  function allgAdressen() {
+    const sel = document.getElementById('allg-anschluss'), ip = document.getElementById('allg-ip');
+    if (!sel || !ip) return;
+    const a = meineAnschluesse.find(x => x.id === Number(sel.value));
+    const vorgesehen = new Set(allgDaten.antraege.filter(x => x.status === 'beantragt' || x.status === 'aktiv').map(x => x.ip));
+    const frei = a && a.adressblock ? a.adressblock.adressen.filter(x => !x.technik && !x.belegt && !vorgesehen.has(x.ip)) : [];
+    ip.innerHTML = frei.length ? frei.map(x => `<option>${esc(x.ip)}</option>`).join('') : '<option value="">keine freie Adresse</option>';
+  }
+  async function allgSpeichern() {
+    const fehler = document.getElementById('allg-fehler');
+    const knopf = document.getElementById('allg-absenden');
+    const port = document.getElementById('allg-port').value;
+    const body = {
+      subscriber_id: Number(document.getElementById('allg-anschluss').value),
+      port_id: port === '' ? null : Number(port),
+      ort: port === '' ? document.getElementById('allg-ort').value.trim() : '',
+      bezeichnung: document.getElementById('allg-bez').value.trim(),
+      mac: document.getElementById('allg-mac').value.trim(),
+      ip: document.getElementById('allg-ip').value,
+    };
+    fehler.textContent = ''; knopf.disabled = true;
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/allgemeine-ports/me', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { fehler.textContent = d.error || `Fehler (HTTP ${r.status})`; knopf.disabled = false; return; }
+      document.querySelector('[data-modal="allg"]')?.remove();
+      ladeAllgemein();
+    } catch (e) { fehler.textContent = 'Fehler: ' + e.message; knopf.disabled = false; }
+  }
+  async function allgWeg(id, art) {
+    const frage = art === 'aktiv' ? 'Freigabe zurückgeben? Die Adresse des Geräts wird wieder frei.'
+      : art === 'offen' ? 'Antrag zurückziehen?' : 'Eintrag aus der Liste entfernen?';
+    if (!confirm(frage)) return;
+    const r = await AuthentikAuth.apiFetch('/api/isp/allgemeine-ports/me/' + id, { method: 'DELETE' });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); }
+    ladeAllgemein(); ladeAnschluss();
   }
 
   // VLAN

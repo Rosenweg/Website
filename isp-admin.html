@@ -33,6 +33,7 @@
           <button data-tab="vlan" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🌐 Netzwerk-Anträge <span id="vlan-pending-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
           <button data-tab="portfreigaben" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🔀 Portweiterleitungen <span id="pf-offen-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
           <button data-tab="clientrouter" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🌐 IPv6 Client-Router <span id="v6c-offen-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
+          <button data-tab="allgemein" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🔌 Allgemeine Ports <span id="allg-offen-badge" class="hidden text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">0</span></button>
           <button data-tab="ips" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">📍 Fix-IPs</button>
           <button data-tab="rp" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🔁 Routing</button>
           <button data-tab="routers" class="tab-btn py-2 px-1 text-sm border-b-2 border-transparent text-gray-500 hover:text-gray-700">🛣 Router-LXCs</button>
@@ -85,6 +86,19 @@
         <p class="text-xs text-gray-500 mb-2">Bestätigen vergibt das nächste freie /60 im Block des Hauses (<span class="font-mono">2a02:16a:1400:f200::/56</span> … <span class="font-mono">ff00::/56</span>, je Haus 16 /60 aufsteigend: Haus 1 → f2xx, 2 → f3xx, 4 → f4xx … 18 → ffxx; Verzeichnis, gleiche Sperre wie bei den Usernetz-Routern) und legt auf der UDM Rosenweg die statische Route /60 → Next Hop an (Network-API). Next Hop = globale WAN-Adresse des Routers; vor dem Bestätigen prüfen. Entziehen löscht die Route und gibt das /60 frei. «Direkt anlegen» vergibt ohne Antrag (Gerät mit Reservierung oder Router am Anschluss).</p>
         <div class="flex justify-end mb-2"><button onclick="v6cDirektDialog()" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm">+ Direkt anlegen</button></div>
         <div id="v6c-admin-liste" class="space-y-2"></div>
+      </div>
+
+      <!-- Allgemeine Ports: Dosen, die zu keiner Wohnung gehoeren, und die Geraete der Bewohner daran.
+           Gehoert zum Anschluss (nicht zu den Netzwerk-Antraegen). Die Sperre am Switch bleibt aus. -->
+      <div id="tab-allgemein" class="tab-view hidden">
+        <p class="text-xs text-gray-500 mb-2">Netzwerkdosen, die zu keiner Wohnung gehören (z. B. Zivilschutz, Veloraum). Bewohner melden eigene Geräte daran unter «Mein Zugang» an; Freigeben reserviert die Adresse im Block ihrer Wohnung und führt die MAC in der Liste des Ports. <strong>Am Switch wird an diesen Ports nichts umgestellt</strong> – die Liste ist die Grundlage für eine spätere Absicherung.</p>
+        <h3 class="font-semibold text-sm mt-3 mb-1">Anträge</h3>
+        <div id="allg-antraege" class="space-y-2"></div>
+        <div class="flex items-center justify-between mt-5 mb-1">
+          <h3 class="font-semibold text-sm">Ports und genehmigte Geräte</h3>
+          <button onclick="allgPortDialog()" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm">+ Port erfassen</button>
+        </div>
+        <div id="allg-ports" class="space-y-2"></div>
       </div>
 
       <!-- Fix-IPs -->
@@ -281,7 +295,7 @@
     document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
     // Zugriffsprotokoll nur für die Technik (Präsident sieht den Reiter nicht, die API prüft selbst)
     if ((user.groups || []).some(g => String(g).toLowerCase() === 'technik')) document.getElementById('zugriffe-tab-btn').classList.remove('hidden');
-    loadSubs(); loadVlans(); loadPortfreigaben(); loadV6Client(); loadIps(); loadRp(); loadVpns(); loadRelays(); loadMailboxRequests(); loadRouters(); loadMaint(); checkMailcow();
+    loadSubs(); loadVlans(); loadPortfreigaben(); loadV6Client(); loadAllgemein(); loadIps(); loadRp(); loadVpns(); loadRelays(); loadMailboxRequests(); loadRouters(); loadMaint(); checkMailcow();
     loadPveMessages(); setInterval(loadPveMessages, 60000);
     loadAppStand();
     // Problemmeldungen sieht nur Technik (die API prüft es auch)
@@ -619,6 +633,146 @@
   async function pveDelete(id) {
     await AuthentikAuth.apiFetch('/api/pve-messages/' + id, { method: 'DELETE' });
     await loadPveMessages();
+  }
+
+  // === Allgemeine Ports (/api/isp/allgemeine-ports) ===
+  let allgAdmin = { ports: [], antraege: [] };
+  const ALLG_STATUS = {
+    beantragt: ['bg-amber-100 text-amber-800', 'beantragt'],
+    aktiv: ['bg-green-100 text-green-800', 'aktiv'],
+    abgelehnt: ['bg-red-100 text-red-800', 'abgelehnt'],
+    entzogen: ['bg-gray-200 text-gray-700', 'beendet'],
+  };
+  async function loadAllgemein() {
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/allgemeine-ports');
+      if (!r.ok) return;
+      allgAdmin = await r.json();
+    } catch { return; }
+    const offen = allgAdmin.antraege.filter(a => a.status === 'beantragt').length;
+    const badge = document.getElementById('allg-offen-badge');
+    badge.textContent = offen; badge.classList.toggle('hidden', offen === 0);
+    const aw = document.getElementById('allg-antraege');
+    aw.innerHTML = allgAdmin.antraege.length ? allgAdmin.antraege.map(a => {
+      const [cls, lbl] = ALLG_STATUS[a.status] || ['bg-gray-100 text-gray-700', esc(a.status)];
+      const wo = a.port_bezeichnung ? esc(a.port_bezeichnung) : '<span class="text-amber-700">Ort (nicht in der Liste): ' + esc(a.ort || '—') + '</span>';
+      const knoepfe = a.status === 'beantragt'
+        ? `<button onclick="allgFreigebenDialog(${Number(a.id)})" class="text-xs text-green-700 hover:underline">Freigeben</button>
+           <button onclick="allgAblehnen(${Number(a.id)})" class="text-xs text-red-600 hover:underline">Ablehnen</button>`
+        : a.status === 'aktiv' ? `<button onclick="allgEntziehen(${Number(a.id)})" class="text-xs text-red-600 hover:underline">Entziehen</button>` : '';
+      return `<div class="bg-white rounded-lg shadow p-3 text-sm">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <span><span class="font-medium">${esc(a.bezeichnung)}</span> <span class="text-xs text-gray-500">#${Number(a.id)} · ${esc(a.wohnung_bezeichnung || 'Anschluss ' + a.subscriber_id)} · ${esc(a.erstellt_von || '')}</span></span>
+          <span class="text-xs ${cls} px-2 py-0.5 rounded">${lbl}</span>
+        </div>
+        <div class="text-xs text-gray-600 mt-1">${wo}</div>
+        <div class="text-xs text-gray-600 font-mono">${esc(a.ip)} · ${esc(a.mac)}</div>
+        ${a.ablehnung_grund ? `<div class="text-xs text-red-700 mt-1">Grund: ${esc(a.ablehnung_grund)}</div>` : ''}
+        <div class="text-right space-x-3 mt-1">${knoepfe}</div>
+      </div>`;
+    }).join('') : '<p class="text-gray-400 italic text-sm">Keine Anträge.</p>';
+    const pw = document.getElementById('allg-ports');
+    pw.innerHTML = allgAdmin.ports.length ? allgAdmin.ports.map(p => `
+      <div class="bg-white rounded-lg shadow p-3 text-sm ${p.aktiv ? '' : 'opacity-60'}">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <span><span class="font-medium">${esc(p.bezeichnung)}</span>
+            <span class="text-xs text-gray-500">${p.haus != null ? 'Haus ' + esc(p.haus) + ' · ' : ''}<span class="font-mono">${esc(p.switch_name || 'Switch —')}${p.switch_port ? ' :' + esc(p.switch_port) : ''}</span>${p.aktiv ? '' : ' · stillgelegt'}</span></span>
+          <span class="space-x-3"><button onclick="allgPortDialog(${Number(p.id)})" class="text-xs text-blue-600 hover:underline">Bearbeiten</button>
+            <button onclick="allgPortLoeschen(${Number(p.id)})" class="text-xs text-red-600 hover:underline">Löschen</button></span>
+        </div>
+        ${p.notiz ? `<div class="text-xs text-gray-500 mt-1">${esc(p.notiz)}</div>` : ''}
+        ${p.geraete.length ? `<table class="text-xs mt-2 w-full"><tbody>${p.geraete.map(g => `<tr class="border-t">
+            <td class="py-1 font-mono">${esc(g.mac)}</td><td class="font-mono">${esc(g.ip)}</td><td>${esc(g.bezeichnung)}</td><td class="text-gray-500">${esc(g.wohnung || '')}</td></tr>`).join('')}</tbody></table>`
+          : '<div class="text-xs text-gray-400 italic mt-1">Keine genehmigten Geräte.</div>'}
+      </div>`).join('') : '<p class="text-gray-400 italic text-sm">Noch keine allgemeinen Ports erfasst.</p>';
+  }
+  async function allgSenden(pfad, methode, body) {
+    const r = await AuthentikAuth.apiFetch(pfad, { method: methode, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
+  }
+  function allgPortDialog(id) {
+    document.querySelectorAll('[data-modal="allgport"]').forEach(el => el.remove());
+    const p = allgAdmin.ports.find(x => x.id === id) || {};
+    const html = `<div data-modal="allgport" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-3">${id ? 'Allgemeinen Port bearbeiten' : 'Allgemeinen Port erfassen'}</h2>
+        <label class="block text-xs font-medium text-gray-700">Bezeichnung (so sehen sie die Bewohner)</label>
+        <input id="ap-bez" maxlength="80" value="${esc(p.bezeichnung || '')}" placeholder="z. B. Zivilschutz Nord, Dose 3" class="w-full border rounded px-2 py-1 text-sm mb-2">
+        <div class="grid grid-cols-3 gap-2">
+          <div><label class="block text-xs font-medium text-gray-700">Haus</label><input id="ap-haus" value="${esc(p.haus ?? '')}" class="w-full border rounded px-2 py-1 text-sm"></div>
+          <div><label class="block text-xs font-medium text-gray-700">Switch</label><input id="ap-switch" maxlength="120" value="${esc(p.switch_name || '')}" class="w-full border rounded px-2 py-1 text-sm font-mono"></div>
+          <div><label class="block text-xs font-medium text-gray-700">Port</label><input id="ap-port" maxlength="3" value="${esc(p.switch_port || '')}" class="w-full border rounded px-2 py-1 text-sm font-mono"></div>
+        </div>
+        <label class="block text-xs font-medium text-gray-700 mt-2">Notiz (nur Technik)</label>
+        <textarea id="ap-notiz" maxlength="500" rows="2" class="w-full border rounded px-2 py-1 text-sm">${esc(p.notiz || '')}</textarea>
+        <label class="flex items-center gap-2 text-sm mt-2"><input id="ap-aktiv" type="checkbox" ${p.aktiv === false ? '' : 'checked'}> aktiv (Bewohner können ihn wählen)</label>
+        <p id="ap-fehler" class="text-xs mt-2 text-red-600"></p>
+        <div class="flex justify-end gap-2 mt-3">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button onclick="allgPortSpeichern(${id ? Number(id) : 'null'})" class="px-3 py-1.5 bg-blue-600 text-white rounded text-sm">Speichern</button>
+        </div>
+      </div></div>`;
+    document.body.insertAdjacentHTML('beforeend', html);
+  }
+  async function allgPortSpeichern(id) {
+    const body = { bezeichnung: document.getElementById('ap-bez').value, haus: document.getElementById('ap-haus').value,
+      switch_name: document.getElementById('ap-switch').value, switch_port: document.getElementById('ap-port').value,
+      notiz: document.getElementById('ap-notiz').value, aktiv: document.getElementById('ap-aktiv').checked };
+    try {
+      await allgSenden('/api/isp/allgemeine-ports' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body);
+      document.querySelector('[data-modal="allgport"]')?.remove();
+      loadAllgemein();
+    } catch (e) { document.getElementById('ap-fehler').textContent = e.message; }
+  }
+  async function allgPortLoeschen(id) {
+    if (!confirm('Port löschen? (Geht nur ohne Anträge – sonst unter «Bearbeiten» stilllegen.)')) return;
+    try { await allgSenden('/api/isp/allgemeine-ports/' + id, 'DELETE'); } catch (e) { alert(e.message); }
+    loadAllgemein();
+  }
+  function allgFreigebenDialog(id) {
+    document.querySelectorAll('[data-modal="allgfrei"]').forEach(el => el.remove());
+    const a = allgAdmin.antraege.find(x => x.id === id);
+    if (!a) return;
+    const ports = allgAdmin.ports.filter(p => p.aktiv).map(p => `<option value="${Number(p.id)}" ${p.id === a.port_id ? 'selected' : ''}>${esc(p.bezeichnung)}</option>`).join('');
+    const html = `<div data-modal="allgfrei" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
+        <h2 class="font-bold mb-1">Gerät freigeben</h2>
+        <p class="text-xs text-gray-500 mb-3">${esc(a.bezeichnung)} (${esc(a.mac)}) für ${esc(a.wohnung_bezeichnung || 'Anschluss ' + a.subscriber_id)}. Freigeben reserviert die Adresse im Block der Wohnung (UniFi) und trägt die MAC in die Liste des Ports ein.</p>
+        ${a.port_id ? '' : `<p class="text-xs text-amber-700 mb-2">Ort laut Antrag: ${esc(a.ort || '—')}. Fehlt der Port in der Liste, zuerst unten «+ Port erfassen».</p>`}
+        <label class="block text-xs font-medium text-gray-700">Allgemeiner Port</label>
+        <select id="af-port" class="w-full border rounded px-2 py-1 text-sm mb-2">${a.port_id ? '' : '<option value="">– wählen –</option>'}${ports}</select>
+        <label class="block text-xs font-medium text-gray-700">Adresse (vom Bewohner gewählt, änderbar)</label>
+        <input id="af-ip" value="${esc(a.ip)}" class="w-full border rounded px-2 py-1 text-sm font-mono">
+        <p id="af-fehler" class="text-xs mt-2 text-red-600"></p>
+        <div class="flex justify-end gap-2 mt-3">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button id="af-ok" onclick="allgFreigeben(${Number(id)})" class="px-3 py-1.5 bg-green-600 text-white rounded text-sm">Freigeben</button>
+        </div>
+      </div></div>`;
+    document.body.insertAdjacentHTML('beforeend', html);
+  }
+  async function allgFreigeben(id) {
+    const knopf = document.getElementById('af-ok'); knopf.disabled = true;
+    try {
+      await allgSenden(`/api/isp/allgemeine-ports/antraege/${id}/freigeben`, 'POST',
+        { port_id: document.getElementById('af-port').value, ip: document.getElementById('af-ip').value.trim() });
+      document.querySelector('[data-modal="allgfrei"]')?.remove();
+      loadAllgemein();
+    } catch (e) { document.getElementById('af-fehler').textContent = e.message; knopf.disabled = false; }
+  }
+  async function allgAblehnen(id) {
+    const grund = prompt('Grund der Ablehnung (sieht der Bewohner):');
+    if (!grund) return;
+    try { await allgSenden(`/api/isp/allgemeine-ports/antraege/${id}/ablehnen`, 'POST', { grund }); } catch (e) { alert(e.message); }
+    loadAllgemein();
+  }
+  async function allgEntziehen(id) {
+    const grund = prompt('Freigabe entziehen – Grund (sieht der Bewohner). Die Reservierung wird gelöst:');
+    if (!grund) return;
+    try { await allgSenden(`/api/isp/allgemeine-ports/antraege/${id}/entziehen`, 'POST', { grund }); } catch (e) { alert(e.message); }
+    loadAllgemein();
   }
 
   // === Subscribers / Erschliessung ===
