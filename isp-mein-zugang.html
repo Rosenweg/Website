@@ -243,7 +243,7 @@
     const zeilen = b.adressen.map(x => {
       let status, aktion = '';
       if (x.technik) status = '<span class="text-gray-600">reserviert</span>';
-      else if (x.belegt) status = `<span class="text-rose-700">belegt${x.quelle === 'reservierung' ? ' (reserviert)' : ''}</span>`;
+      else if (x.belegt) status = `<span class="text-rose-700">belegt${x.reserviert || x.quelle === 'reservierung' ? ' (reserviert)' : ''}</span>`;
       else status = '<span class="text-emerald-700">frei</span>';
       if (x.eigene_reservierung_id) {
         aktion = `<button onclick="reservierungLoesen(${a.id}, ${x.eigene_reservierung_id})" class="text-xs text-rose-600 hover:underline">lösen</button>`;

@@ -1,7 +1,7 @@
 // node --test api/test/adressblock.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { belegtDurchAnderes, apHaeuserAusGruppen, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler } = require('../lib/adressblock');
+const { belegtDurchAnderes, apHaeuserAusGruppen, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, statusText, geraeteText } = require('../lib/adressblock');
 
 test('Beispiel aus der Doku: Haus 9, Einheit 9 = 100.64.99.90-99', () => {
   const b = blockBerechnen(9, 9);
@@ -136,4 +136,34 @@ test('fremdeReservierungen: UniFi-Eintraege im Block uebernehmen', () => {
   ];
   const r = fremdeReservierungen(block, users, [{ id: 1, ip: '100.64.99.94' }], 'DD:DD:DD:DD:DD:DD');
   assert.deepStrictEqual(r, [{ ip: '100.64.99.91', mac: 'e4:38:83:23:25:6f', bezeichnung: 'Clientrouter' }]);
+});
+
+test('statusText: laufendes reserviertes Geraet ist «belegt (reserviert)»', () => {
+  const b = blockBerechnen(9, 9);
+  const r = belegungBerechnen(b,
+    [{ ip: '100.64.99.95', mac: 'aa:bb:cc:00:00:04', hostname: 'nas' }, { ip: '100.64.99.96', mac: 'aa:bb:cc:00:00:05' }],
+    [], [{ id: 7, ip: '100.64.99.95', mac: 'aa:bb:cc:00:00:04', bezeichnung: 'NAS' }, { id: 8, ip: '100.64.99.97', mac: 'aa:bb:cc:00:00:06' }]);
+  const von = ip => r.find(x => x.ip === ip);
+  assert.deepEqual([von('100.64.99.95').quelle, von('100.64.99.95').reserviert], ['client', true]);
+  assert.equal(statusText(von('100.64.99.95')), 'belegt (reserviert)');   // laeuft und ist reserviert
+  assert.equal(statusText(von('100.64.99.97')), 'belegt (reserviert)');   // reserviert, laeuft nicht
+  assert.equal(statusText(von('100.64.99.96')), 'belegt');                // laeuft ohne Reservierung
+  assert.equal(statusText(von('100.64.99.98')), 'frei');
+  assert.equal(statusText(r.find(x => x.technik)), 'reserviert');
+  assert.equal(statusText(null), '');
+});
+
+test('geraeteText: Ein- und Mehrzahl', () => {
+  assert.equal(geraeteText(1), '1 Gerät');
+  assert.equal(geraeteText(4), '4 Geräte');
+  assert.equal(geraeteText(0), '0 Geräte');
+});
+
+test('Seite «Mein Zugang» zeigt den Status nach derselben Regel; Server nutzt geraeteText', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const seite = fs.readFileSync(path.join(__dirname, '..', '..', 'isp-mein-zugang.html'), 'utf8');
+  assert.match(seite, /belegt\$\{x\.reserviert \|\| x\.quelle === 'reservierung' \? ' \(reserviert\)' : ''\}/);
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.ok(!server.includes("Gerät(e) im VLAN"));
+  assert.match(server, /adressblock\.geraeteText\(amPort\.length\)/);
 });

@@ -24685,7 +24685,7 @@ function bewerteAnschluesse(subs, sicht, opt) {
     let zustand, grund;
     if (!mac) {
       zustand = amPort.length ? 'aktiv' : 'provisioniert';
-      grund = (amPort.length ? amPort.length + ' Gerät(e) im VLAN' : 'kein Gerät gesehen') + ', keine MAC hinterlegt';
+      grund = (amPort.length ? adressblock.geraeteText(amPort.length) + ' im VLAN' : 'kein Gerät gesehen') + ', keine MAC hinterlegt';
     } else if (aufIp && String(aufIp.mac || '').toLowerCase() !== mac) {
       zustand = 'fehler';
       grund = `fremde MAC auf ${sub.fixed_ip}: ${aufIp.mac}${aufIp.hostname ? ' (' + aufIp.hostname + ')' : ''} statt ${mac}`;

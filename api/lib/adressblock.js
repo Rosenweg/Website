@@ -212,4 +212,17 @@ function belegtDurchAnderes(stas, users, ip, mac) {
   return null;
 }
 
-module.exports = { fremdeReservierungen, belegtDurchAnderes, apHaeuserAusGruppen, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };
+// Anzeige einer Adresse im Block (Seite «Mein Zugang» und App): ein reserviertes
+// Geraet, das gerade laeuft, hat quelle 'client' UND reserviert — auch das ist
+// «belegt (reserviert)», sonst steht «belegt» neben dem Knopf «lösen».
+function statusText(x) {
+  if (!x) return '';
+  if (x.technik) return 'reserviert';
+  if (!x.belegt) return 'frei';
+  return x.reserviert || x.quelle === 'reservierung' ? 'belegt (reserviert)' : 'belegt';
+}
+
+// «1 Gerät», «4 Geräte» (statt «4 Gerät(e)»).
+function geraeteText(n) { return Number(n) === 1 ? '1 Gerät' : `${Number(n) || 0} Geräte`; }
+
+module.exports = { statusText, geraeteText, fremdeReservierungen, belegtDurchAnderes, apHaeuserAusGruppen, geraetAmAnschluss, belegungBerechnen, blockBerechnen, hausVlan, ipImBlock, reservierungsFehler, ROLLEN, EINHEIT_MIN, EINHEIT_MAX };
