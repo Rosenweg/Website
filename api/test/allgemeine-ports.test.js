@@ -189,7 +189,11 @@ test('server.js: alle Wege gehen durch den Ablauf; kein Eingriff am Switch in di
   }
   const gesehen = teil.slice(teil.indexOf("/antraege/:id/gesehen'"));
   assert.ok(/if \(!ispIsAdmin\(req\)\) return res\.status\(403\)/.test(gesehen.split('\n').slice(0, 4).join('\n')));
-  assert.ok(teil.includes('technik: ispIsAdmin(req)'), 'die Rolle kommt aus ispIsAdmin, nie aus der Anfrage');
+  assert.ok(teil.includes('technik: technikWeg ? ispIsAdmin(req) : false'), 'die Rolle kommt aus ispIsAdmin, nie aus der Anfrage');
+  // nur die Technik-Wege fragen ispIsAdmin (Karten-Vermerk); die /me-Wege nie
+  for (const z of teil.split('\n').filter(x => /^app\.(get|post|put|delete)\(.*allgWeg\(/.test(x))) {
+    assert.strictEqual(/, true\)\);$/.test(z), !z.includes('/allgemeine-ports/me'), `technikWeg falsch gesetzt: ${z}`);
+  }
   for (const verboten of ['switchPortSetzen(', 'portFreigabeNachziehen(', 'unifiSetPortConfig(', 'err.message })']) {
     assert.ok(!teil.includes(verboten), `im Abschnitt verboten: ${verboten}`);
   }

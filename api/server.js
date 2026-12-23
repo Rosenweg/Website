@@ -48,6 +48,7 @@ const ispProtokollLib = require('./lib/isp-protokoll');
 const wlanPpsk = require('./lib/wlan-ppsk');
 const mailRelayMx = require('./lib/mail-relay-mx');
 const { relayAnsicht } = require('./lib/mail-relay-ansicht');
+const { netzAnsicht } = require('./lib/netz-ansicht');
 const pmgRelaySync = require('./lib/pmg-relay-sync');
 const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
@@ -26302,10 +26303,12 @@ const allgDienste = {
 };
 
 // Jeder Weg ruft den Ablauf mit { email, technik } – die Rollenpruefung steht dort (und ist dort getestet).
-function allgWeg(ablauf) {
+// technikWeg: nur die Wege der Technik fragen ispIsAdmin (das vermerkt einen Zugriff mit der Karte);
+// auf den /me-Wegen gilt technik = false.
+function allgWeg(ablauf, technikWeg = false) {
   return async (req, res) => {
     try {
-      const [status, antwort] = await ablauf({ email: req.user.email || '', technik: ispIsAdmin(req) }, req);
+      const [status, antwort] = await ablauf({ email: req.user.email || '', technik: technikWeg ? ispIsAdmin(req) : false }, req);
       res.status(status).json(antwort);
     } catch (err) {
       console.error('[allgemeine-ports]', err);
@@ -26321,13 +26324,13 @@ app.post('/api/isp/allgemeine-ports/me', authMiddleware, allgWeg((wer, req) => a
 app.delete('/api/isp/allgemeine-ports/me/:id', authMiddleware, allgWeg((wer, req) => allgAblauf.entfernen(allgDienste, wer, req.params.id)));
 
 // --- Technik/Praesident (der Ablauf lehnt alle anderen mit 403 ab) ---
-app.get('/api/isp/allgemeine-ports', authMiddleware, allgWeg((wer) => allgAblauf.technikListe(allgDienste, wer)));
-app.post('/api/isp/allgemeine-ports', authMiddleware, allgWeg((wer, req) => allgAblauf.portSpeichern(allgDienste, wer, null, req.body)));
-app.put('/api/isp/allgemeine-ports/:id', authMiddleware, allgWeg((wer, req) => allgAblauf.portSpeichern(allgDienste, wer, req.params.id, req.body)));
-app.delete('/api/isp/allgemeine-ports/:id', authMiddleware, allgWeg((wer, req) => allgAblauf.portLoeschen(allgDienste, wer, req.params.id)));
-app.post('/api/isp/allgemeine-ports/antraege/:id/freigeben', authMiddleware, allgWeg((wer, req) => allgAblauf.freigeben(allgDienste, wer, req.params.id, req.body)));
-app.post('/api/isp/allgemeine-ports/antraege/:id/ablehnen', authMiddleware, allgWeg((wer, req) => allgAblauf.ablehnen(allgDienste, wer, req.params.id, req.body)));
-app.post('/api/isp/allgemeine-ports/antraege/:id/entziehen', authMiddleware, allgWeg((wer, req) => allgAblauf.entziehen(allgDienste, wer, req.params.id, req.body)));
+app.get('/api/isp/allgemeine-ports', authMiddleware, allgWeg((wer) => allgAblauf.technikListe(allgDienste, wer), true));
+app.post('/api/isp/allgemeine-ports', authMiddleware, allgWeg((wer, req) => allgAblauf.portSpeichern(allgDienste, wer, null, req.body), true));
+app.put('/api/isp/allgemeine-ports/:id', authMiddleware, allgWeg((wer, req) => allgAblauf.portSpeichern(allgDienste, wer, req.params.id, req.body), true));
+app.delete('/api/isp/allgemeine-ports/:id', authMiddleware, allgWeg((wer, req) => allgAblauf.portLoeschen(allgDienste, wer, req.params.id), true));
+app.post('/api/isp/allgemeine-ports/antraege/:id/freigeben', authMiddleware, allgWeg((wer, req) => allgAblauf.freigeben(allgDienste, wer, req.params.id, req.body), true));
+app.post('/api/isp/allgemeine-ports/antraege/:id/ablehnen', authMiddleware, allgWeg((wer, req) => allgAblauf.ablehnen(allgDienste, wer, req.params.id, req.body), true));
+app.post('/api/isp/allgemeine-ports/antraege/:id/entziehen', authMiddleware, allgWeg((wer, req) => allgAblauf.entziehen(allgDienste, wer, req.params.id, req.body), true));
 
 // Vor dem Freigeben: wo sieht UniFi das Geraet, und passt das zum gewaehlten Port? (nur Auskunft)
 app.get('/api/isp/allgemeine-ports/antraege/:id/gesehen', authMiddleware, async (req, res) => {
@@ -26445,7 +26448,18 @@ const erschlDb = {
   ausblenden: async (id, email) => (await pool.query(
     `UPDATE isp_erschliessung_antraege SET ausgeblendet_am = NOW()
       WHERE id = $1 AND LOWER(antragsteller_email) = $2 AND status <> 'beantragt' AND ausgeblendet_am IS NULL`, [id, email])).rowCount > 0,
-  alle: async () => (await pool.query(`${ERSCHL_SELECT} ORDER BY (a.status = 'beantragt') DESC, a.created_at DESC LIMIT 200`)).rows,
+  // Technik: dazu, ob der Antragsteller heute noch einen gueltigen Kontakt zum Objekt hat, und ob am
+  // Objekt schon irgendein Anschluss besteht (auch geplant/inaktiv – dann nicht neu anlegen).
+  alle: async () => (await pool.query(
+    `SELECT x.*,
+            EXISTS (SELECT 1 FROM wohnungen_kontakte wk JOIN personen p ON p.id = wk.person_id
+                     WHERE wk.wohnung_id = x.wohnung_id AND ${ispZugang.kontaktGiltSql('wk')} AND wk.deleted_at IS NULL
+                       AND ( LOWER(p.email) = LOWER(x.antragsteller_email)
+                             OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(p.emails,'[]'::jsonb)) e WHERE LOWER(e) = LOWER(x.antragsteller_email)) )) AS kontakt_gilt,
+            (SELECT b.id FROM isp_subscribers b WHERE b.wohnung_id = x.wohnung_id ORDER BY (b.status = 'aktiv') DESC, b.id LIMIT 1) AS anschluss_id,
+            (SELECT b.status FROM isp_subscribers b WHERE b.wohnung_id = x.wohnung_id ORDER BY (b.status = 'aktiv') DESC, b.id LIMIT 1) AS anschluss_status
+       FROM (${ERSCHL_SELECT}) x
+      ORDER BY (x.status = 'beantragt') DESC, x.created_at DESC LIMIT 200`)).rows,
   ablehnen: async (id, wer, grund) => (await pool.query(
     `UPDATE isp_erschliessung_antraege SET status = 'abgelehnt', ablehnung_grund = $1, bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW()
       WHERE id = $3 AND status = 'beantragt'`, [grund, wer, id])).rowCount > 0,
@@ -26471,11 +26485,16 @@ const erschlDienste = {
 };
 
 // Jeder Weg ruft den Ablauf mit { email, technik } – die Rollenpruefung steht dort (und ist dort getestet).
-function erschlWeg(ablauf) {
+// technikWeg: nur die Wege der Technik fragen ispIsAdmin (das vermerkt einen Zugriff mit der Karte);
+// auf den /me-Wegen spielt die Rolle keine Rolle, dort gilt technik = false.
+function erschlWeg(ablauf, technikWeg = false) {
   return async (req, res) => {
     try {
-      const [status, antwort] = await ablauf({ email: req.user.email || '', technik: ispIsAdmin(req) }, req);
-      res.status(status).json(antwort);
+      const [status, antwort] = await ablauf({ email: req.user.email || '', technik: technikWeg ? ispIsAdmin(req) : false }, req);
+      // Ausgang fuers Protokoll (lib/isp-protokoll.js); geht nicht an den Client.
+      const { aktion, ...rest } = antwort || {};
+      if (aktion) res.locals.ispProtokollAktion = aktion;
+      res.status(status).json(rest);
     } catch (err) {
       console.error('[erschliessung]', err);
       res.status(500).json({ error: fehlerFuerClient(err) });
@@ -26490,9 +26509,9 @@ app.post('/api/isp/erschliessung/me', authMiddleware, erschlWeg((wer, req) => er
 app.delete('/api/isp/erschliessung/me/:id', authMiddleware, erschlWeg((wer, req) => erschlAblauf.entfernen(erschlDienste, wer, req.params.id)));
 
 // --- Technik/Praesident (der Ablauf lehnt alle anderen mit 403 ab) ---
-app.get('/api/isp/erschliessung', authMiddleware, erschlWeg((wer) => erschlAblauf.technikListe(erschlDienste, wer)));
-app.post('/api/isp/erschliessung/:id/ablehnen', authMiddleware, erschlWeg((wer, req) => erschlAblauf.ablehnen(erschlDienste, wer, req.params.id, req.body)));
-app.post('/api/isp/erschliessung/:id/erledigen', authMiddleware, erschlWeg((wer, req) => erschlAblauf.erledigen(erschlDienste, wer, req.params.id)));
+app.get('/api/isp/erschliessung', authMiddleware, erschlWeg((wer) => erschlAblauf.technikListe(erschlDienste, wer), true));
+app.post('/api/isp/erschliessung/:id/ablehnen', authMiddleware, erschlWeg((wer, req) => erschlAblauf.ablehnen(erschlDienste, wer, req.params.id, req.body), true));
+app.post('/api/isp/erschliessung/:id/erledigen', authMiddleware, erschlWeg((wer, req) => erschlAblauf.erledigen(erschlDienste, wer, req.params.id), true));
 // === Ende Erschliessungs-Antrag ===
 
 app.post('/api/isp/subscribers', authMiddleware, async (req, res) => {
@@ -26519,7 +26538,11 @@ app.post('/api/isp/subscribers', authMiddleware, async (req, res) => {
       row = dg.rows[0];
     }
     res.json({ ...row, unifi_sync: sync });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) {
+    // Falls die Datenbank je Objekt nur einen Anschluss zulaesst: klare Auskunft statt Fehler 500.
+    if (err && err.code === '23505') return res.status(409).json({ error: 'Für dieses Objekt gibt es schon einen Anschluss — den bestehenden bearbeiten' });
+    res.status(500).json({ error: fehlerFuerClient(err) });
+  }
 });
 
 app.put('/api/isp/subscribers/:id', authMiddleware, async (req, res) => {
@@ -28864,11 +28887,11 @@ app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
       `\n${SITE_URL}/isp-admin.html#vlan`,
       'vlan-request',
     ).catch(e => console.warn('[vlan-request notify]', e.message));
-    res.json(created);
+    res.json(netzAnsicht(created));
   } catch (err) {
     // zwei Antraege gleichzeitig mit derselben inneren ID im VXLAN
     if (err && err.code === '23505' && err.constraint === 'idx_isp_vlanreq_vxlan_innen') return res.status(409).json({ error: usernetzVxlan.eindeutigMeldung(err.constraint) });
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: fehlerFuerClient(err) });
   }
 });
 
@@ -28988,7 +29011,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
       } catch (e) { provisioning = { ok: false, errors: [{ step: 'auto_provision', error: e.message }] }; }
       // Aktualisierte Row nochmal lesen (status könnte jetzt 'deployed' sein)
       const final = await pool.query('SELECT * FROM isp_vlan_requests WHERE id = $1', [id]);
-      return res.json({ ...final.rows[0], provisioning });
+      return res.json(netzAnsicht({ ...final.rows[0], provisioning }));
     }
     // VRF gewechselt bei einem ausgerollten Netz: Router neu einrichten
     // (RouterOS; Router-CTs kennen gewaehlte VRFs noch nicht, Stefan: CT danach)
@@ -28996,10 +29019,10 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     if (vrfGewechselt && ['approved', 'deployed'].includes(updated.status) && (updated.kind || 'vlan') === 'subnet' && updated.assigned_router_id) {
       try { provisioning = await runProvisioning(id); }
       catch (e) { provisioning = { ok: false, errors: [{ step: 'vrf_wechsel', error: e.message }] }; }
-      return res.json({ ...updated, provisioning });
+      return res.json(netzAnsicht({ ...updated, provisioning }));
     }
-    res.json(artWechsel ? { ...updated, art_wechsel: artWechsel } : updated);
-  } catch (err) { res.status(500).json({ error: err.message }); }
+    res.json(netzAnsicht(artWechsel ? { ...updated, art_wechsel: artWechsel } : updated));
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
 // Vorschlag für nächste freie VLAN-ID nach Schema <HausNr><NN>
@@ -30458,8 +30481,8 @@ app.post('/api/isp/vlan-requests/:id/provision', authMiddleware, async (req, res
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Admin' });
     const id = parseInt(req.params.id, 10);
     const r = await runProvisioning(id);
-    res.json(r);
-  } catch (err) { res.status(500).json({ error: err.message }); }
+    res.json(netzAnsicht(r));
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
 // Verzeichnis 2a02:16a:1400:f000::/52 (lib/usernetz-ipv6.js): nur lesen.
@@ -35873,6 +35896,9 @@ async function initDB() {
       -- archiviert der Nacht-Job sie — Miteigentuemer/Mitbewohner bleiben unberuehrt.
       ALTER TABLE wohnungen_kontakte ADD COLUMN IF NOT EXISTS ersetzt_vorgaenger BOOLEAN NOT NULL DEFAULT false;
       ALTER TABLE wohnungen_kontakte ADD COLUMN IF NOT EXISTS archiviert_am DATE;
+      -- Weich geloescht (u. a. lib/isp-zugang.js, Erschliessungs-Antrag): auf einem frischen Schema fehlten die Spalten.
+      ALTER TABLE wohnungen ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+      ALTER TABLE wohnungen_kontakte ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
     `);
 
     // Pending Authentik user deletions (30-day grace period)
@@ -36989,6 +37015,11 @@ async function initDB() {
         updated_at TIMESTAMPTZ DEFAULT NOW(),
         CONSTRAINT isp_erschl_status_chk CHECK (status IN ('beantragt','erledigt','abgelehnt','zurueckgezogen'))
       );
+      -- Nachtraeglich dazugekommen: auch auf einer Datenbank ergaenzen, die die Tabelle schon hat.
+      ALTER TABLE isp_erschliessung_antraege ADD COLUMN IF NOT EXISTS antragsteller_rolle VARCHAR(120);
+      ALTER TABLE isp_erschliessung_antraege ADD COLUMN IF NOT EXISTS ausgeblendet_am TIMESTAMPTZ;
+      ALTER TABLE isp_erschliessung_antraege DROP CONSTRAINT IF EXISTS isp_erschl_status_chk;
+      ALTER TABLE isp_erschliessung_antraege ADD CONSTRAINT isp_erschl_status_chk CHECK (status IN ('beantragt','erledigt','abgelehnt','zurueckgezogen'));
       CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_erschl_offen ON isp_erschliessung_antraege(wohnung_id) WHERE status = 'beantragt';
       CREATE INDEX IF NOT EXISTS idx_isp_erschl_mail ON isp_erschliessung_antraege(LOWER(antragsteller_email));
 

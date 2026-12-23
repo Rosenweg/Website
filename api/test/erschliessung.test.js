@@ -120,7 +120,16 @@ test('server.js: alle Wege über den Ablauf; SQL: gültiger Kontakt, nur aktive 
   for (const z of wege) {
     assert.ok(/authMiddleware, erschlWeg\(\(wer(, req)?\) => erschlAblauf\.\w+\(erschlDienste, wer[,)]/.test(z), `nicht über den Ablauf: ${z}`);
   }
-  assert.ok(teil.includes('technik: ispIsAdmin(req)'), 'die Rolle kommt aus ispIsAdmin, nie aus der Anfrage');
+  assert.ok(teil.includes('technik: technikWeg ? ispIsAdmin(req) : false'), 'die Rolle kommt aus ispIsAdmin, nie aus der Anfrage');
+  // nur die drei Technik-Wege fragen ispIsAdmin (das vermerkt einen Zugriff mit der Karte); /me nie
+  for (const z of wege) {
+    assert.strictEqual(/, true\)\);$/.test(z), !z.includes("/erschliessung/me"), `technikWeg falsch gesetzt: ${z}`);
+  }
+  assert.strictEqual(teil.split('ispIsAdmin(').length - 1, 1, 'ispIsAdmin nur an einer Stelle');
+  // die Technik-Liste kennt verwaiste Antraege und einen schon bestehenden Anschluss
+  assert.ok(/AS kontakt_gilt,[\s\S]{0,400}AS anschluss_id,[\s\S]{0,300}AS anschluss_status/.test(teil));
+  // Ausgang fuers Protokoll bleibt im Server
+  assert.ok(teil.includes('const { aktion, ...rest } = antwort || {};') && teil.includes('res.status(status).json(rest);'));
   assert.ok(teil.includes("ispZugang.kontaktGiltSql('wk')"));
   assert.ok(!/DELETE FROM isp_erschliessung_antraege/.test(teil), 'Anträge werden nie gelöscht (Nachweis des Kostenhinweises)');
   assert.ok(!teil.includes('err.message })'), 'keine Fehlertexte der Datenbank an den Client');
@@ -132,4 +141,49 @@ test('server.js: alle Wege über den Ablauf; SQL: gültiger Kontakt, nur aktive 
   assert.ok(!/INSERT INTO isp_subscribers|UPDATE isp_subscribers|DELETE FROM isp_subscribers/.test(teil));
   // getrennt von den Netzwerk-Antraegen
   assert.ok(!/isp_vlan_requests/.test(teil));
+});
+
+test('Protokoll: Zurückziehen und Ausblenden sind getrennte Aktionen', () => {
+  const p = require('../lib/isp-protokoll');
+  assert.strictEqual(p.eintrag('DELETE', '/erschliessung/me/5', {}, 200, 'zurueckgezogen').aktion, 'zurueckgezogen');
+  assert.strictEqual(p.eintrag('DELETE', '/erschliessung/me/5', {}, 200, 'ausgeblendet').aktion, 'ausgeblendet');
+  // ohne oder mit unbekanntem Ausgang: nichts erfinden
+  assert.strictEqual(p.eintrag('DELETE', '/erschliessung/me/5', {}, 200).aktion, 'zurueckgezogen-oder-ausgeblendet');
+  assert.strictEqual(p.eintrag('DELETE', '/erschliessung/me/5', {}, 200, 'geloescht').aktion, 'zurueckgezogen-oder-ausgeblendet');
+  // andere Regeln lassen sich vom Ausgang nicht umbenennen
+  assert.strictEqual(p.eintrag('POST', '/erschliessung/5/ablehnen', { grund: 'x' }, 200, 'ausgeblendet').aktion, 'abgelehnt');
+  assert.strictEqual(p.eintrag('DELETE', '/fixed-ips/3', {}, 200, 'ausgeblendet').aktion, 'geloescht');
+});
+
+test('Technik-Hinweise: verwaister Antrag und schon bestehender Anschluss', () => {
+  const offen = { status: 'beantragt', kontakt_gilt: true, anschluss_id: null, anschluss_status: null };
+  assert.deepStrictEqual(er.technikHinweise(offen), { kontakt_ungueltig: false, anschluss: null, anschluss_aktiv: false });
+  assert.strictEqual(er.technikHinweise({ ...offen, kontakt_gilt: false }).kontakt_ungueltig, true);
+  // geplant/inaktiv/gekuendigt: zum bestehenden Anschluss fuehren statt neu anlegen
+  for (const st of ['geplant', 'inaktiv', 'gekuendigt']) {
+    assert.deepStrictEqual(er.technikHinweise({ ...offen, anschluss_id: '12', anschluss_status: st }),
+      { kontakt_ungueltig: false, anschluss: { id: 12, status: st }, anschluss_aktiv: false });
+  }
+  assert.deepStrictEqual(er.technikHinweise({ ...offen, anschluss_id: 12, anschluss_status: 'aktiv' }),
+    { kontakt_ungueltig: false, anschluss: null, anschluss_aktiv: true });
+  // abgeschlossene Antraege: keine Hinweise mehr
+  assert.deepStrictEqual(er.technikHinweise({ status: 'erledigt', kontakt_gilt: false, anschluss_id: 12, anschluss_status: 'geplant' }),
+    { kontakt_ungueltig: false, anschluss: null, anschluss_aktiv: false });
+  assert.deepStrictEqual(er.technikHinweise(null), { kontakt_ungueltig: false, anschluss: null, anschluss_aktiv: false });
+});
+
+test('Schema: Spalten werden auch auf bestehender Datenbank ergänzt; deleted_at für Wohnungen und Kontakte', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  for (const z of [
+    'ALTER TABLE isp_erschliessung_antraege ADD COLUMN IF NOT EXISTS antragsteller_rolle VARCHAR(120);',
+    'ALTER TABLE isp_erschliessung_antraege ADD COLUMN IF NOT EXISTS ausgeblendet_am TIMESTAMPTZ;',
+    'ALTER TABLE isp_erschliessung_antraege DROP CONSTRAINT IF EXISTS isp_erschl_status_chk;',
+    "ALTER TABLE isp_erschliessung_antraege ADD CONSTRAINT isp_erschl_status_chk CHECK (status IN ('beantragt','erledigt','abgelehnt','zurueckgezogen'));",
+    'ALTER TABLE wohnungen ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;',
+    'ALTER TABLE wohnungen_kontakte ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;',
+  ]) assert.strictEqual(src.split(z).length - 1, 1, z);
+  // Reihenfolge: Tabelle, Spalten, dann erst der Index und die Abfragen darauf
+  assert.ok(src.indexOf('CREATE TABLE IF NOT EXISTS isp_erschliessung_antraege') < src.indexOf('ADD COLUMN IF NOT EXISTS antragsteller_rolle'));
+  assert.ok(src.indexOf('DROP CONSTRAINT IF EXISTS isp_erschl_status_chk') < src.indexOf('ADD CONSTRAINT isp_erschl_status_chk'));
+  assert.ok(src.indexOf('CREATE TABLE IF NOT EXISTS wohnungen_kontakte') < src.indexOf('ALTER TABLE wohnungen_kontakte ADD COLUMN IF NOT EXISTS deleted_at'));
 });
