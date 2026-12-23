@@ -43,6 +43,7 @@ const waschRegeln = require('./lib/wasch-regeln');
 const adminProtokoll = require('./lib/admin-protokoll');
 const ispZugang = require('./lib/isp-zugang');
 const erschliessung = require('./lib/erschliessung');
+const erschlAblauf = require('./lib/erschliessung-ablauf');
 const ispProtokollLib = require('./lib/isp-protokoll');
 const wlanPpsk = require('./lib/wlan-ppsk');
 const mailRelayMx = require('./lib/mail-relay-mx');
@@ -26181,134 +26182,104 @@ app.get('/api/isp/subscribers/me', authMiddleware, async (req, res) => {
 });
 
 // === Erschliessungs-Antrag ===
-// lib/erschliessung.js (Entscheid Stefan 23.12.2026). Thema ANSCHLUSS: Dosen/Anschluesse legt
-// weiter nur die Technik an (POST /api/isp/subscribers, unveraendert). Hat ein Objekt noch
-// keinen Anschluss, stellt eine Person mit aktivem Kontakt zu diesem Objekt einen Antrag;
+// Entscheid Stefan 23.12.2026. Thema ANSCHLUSS: Dosen/Anschluesse legt weiter nur die
+// Technik an (POST /api/isp/subscribers, unveraendert). Hat ein Objekt noch keinen aktiven
+// Anschluss, stellt eine Person mit heute gueltigem Kontakt zu diesem Objekt einen Antrag;
 // die Technik legt den Anschluss an und schliesst den Antrag ab, oder lehnt ab.
 // Nie mit den Netzwerk-Antraegen mischen.
-const ERSCHL_SELECT = `SELECT a.id, a.wohnung_id, a.antragsteller_email, a.art, a.bemerkung, a.status, a.ablehnung_grund,
-         a.subscriber_id, a.bearbeitet_von, a.bearbeitet_am, a.created_at, w.bezeichnung AS wohnung_bezeichnung, w.stweg
+//   Regeln:  lib/erschliessung.js
+//   Ablauf:  lib/erschliessung-ablauf.js (Rollen, Reihenfolge, Begrenzung – mit Tests)
+//   hier:    nur die Datenbank-Schritte (erschlDb) und die Anbindung an Express.
+const ERSCHL_SELECT = `SELECT a.id, a.wohnung_id, a.antragsteller_email, a.antragsteller_rolle, a.art, a.bemerkung, a.status, a.ablehnung_grund,
+         a.subscriber_id, a.bearbeitet_von, a.bearbeitet_am, a.ausgeblendet_am, a.created_at, w.bezeichnung AS wohnung_bezeichnung, w.stweg
     FROM isp_erschliessung_antraege a JOIN wohnungen w ON w.id = a.wohnung_id`;
 
-// Objekte der Person: jeder AKTIVE Kontakt zaehlt (auch Verwaltung/Kontaktperson – anders als
-// bei Anschluss, VPN und Netz-Antraegen, wo man dort wohnen muss), alle Objektarten.
-async function erschlObjekte(email) {
-  if (!email) return [];
-  const r = await pool.query(
-    `SELECT DISTINCT w.id AS wohnung_id, w.bezeichnung, w.stweg,
-            EXISTS (SELECT 1 FROM isp_subscribers s WHERE s.wohnung_id = w.id) AS hat_anschluss,
-            EXISTS (SELECT 1 FROM isp_erschliessung_antraege a WHERE a.wohnung_id = w.id AND a.status = 'beantragt') AS offener_antrag
-       FROM wohnungen_kontakte wk
-       JOIN wohnungen w ON w.id = wk.wohnung_id
-       JOIN personen p  ON p.id = wk.person_id
-      WHERE wk.archiviert_am IS NULL
-        AND ( LOWER(p.email) = LOWER($1)
-              OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(p.emails,'[]'::jsonb)) e WHERE LOWER(e) = LOWER($1)) )
-      ORDER BY w.bezeichnung`, [email]);
-  return r.rows.map(o => ({ ...o, art: classifyVpnEntry(o.bezeichnung).kind }));
+const erschlDb = {
+  // Objekte der Person: jeder HEUTE gueltige Kontakt zaehlt (ispZugang.kontaktGiltSql: nicht
+  // archiviert, gueltig_ab erreicht) – jede Rolle, auch Verwaltung/Kontaktperson (anders als bei
+  // Anschluss, VPN und Netz-Antraegen, wo man dort wohnen muss), alle Objektarten. Ein kuenftiger
+  // Mieter oder Kaeufer zaehlt noch nicht. «Hat Anschluss» heisst: ein AKTIVER Anschluss –
+  // gekuendigte, inaktive und erst geplante zaehlen nicht (Entscheid Teamleitung 23.12.2026).
+  objekte: async (email) => {
+    if (!email) return [];
+    const r = await pool.query(
+      `SELECT w.id AS wohnung_id, w.bezeichnung, w.stweg, string_agg(DISTINCT wk.rolle, ',' ORDER BY wk.rolle) AS rolle,
+              EXISTS (SELECT 1 FROM isp_subscribers s WHERE s.wohnung_id = w.id AND s.status = 'aktiv') AS hat_anschluss,
+              EXISTS (SELECT 1 FROM isp_erschliessung_antraege a WHERE a.wohnung_id = w.id AND a.status = 'beantragt') AS offener_antrag
+         FROM wohnungen_kontakte wk
+         JOIN wohnungen w ON w.id = wk.wohnung_id AND w.deleted_at IS NULL
+         JOIN personen p  ON p.id = wk.person_id
+        WHERE ${ispZugang.kontaktGiltSql('wk')} AND wk.deleted_at IS NULL
+          AND ( LOWER(p.email) = LOWER($1)
+                OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(p.emails,'[]'::jsonb)) e WHERE LOWER(e) = LOWER($1)) )
+        GROUP BY w.id, w.bezeichnung, w.stweg
+        ORDER BY w.bezeichnung`, [email]);
+    return r.rows.map(o => ({ ...o, art: classifyVpnEntry(o.bezeichnung).kind }));
+  },
+  anlegen: async (neu, email, rolle) => {
+    try {
+      return { id: (await pool.query(
+        `INSERT INTO isp_erschliessung_antraege (wohnung_id, antragsteller_email, antragsteller_rolle, art, bemerkung, kosten_gelesen_am)
+         VALUES ($1,$2,$3,$4,$5,NOW()) RETURNING id`, [neu.wohnung_id, email, rolle, neu.art, neu.bemerkung])).rows[0].id };
+    } catch (err) { if (err.code === '23505') return { doppelt: true }; throw err; }
+  },
+  antrag: async (id) => (await pool.query(`${ERSCHL_SELECT} WHERE a.id = $1`, [id])).rows[0] || null,
+  meine: async (email) => (await pool.query(
+    `${ERSCHL_SELECT} WHERE LOWER(a.antragsteller_email) = $1 AND a.ausgeblendet_am IS NULL ORDER BY a.created_at DESC`, [email])).rows,
+  zurueckziehen: async (id, email) => (await pool.query(
+    `UPDATE isp_erschliessung_antraege SET status = 'zurueckgezogen', updated_at = NOW()
+      WHERE id = $1 AND LOWER(antragsteller_email) = $2 AND status = 'beantragt'`, [id, email])).rowCount > 0,
+  ausblenden: async (id, email) => (await pool.query(
+    `UPDATE isp_erschliessung_antraege SET ausgeblendet_am = NOW()
+      WHERE id = $1 AND LOWER(antragsteller_email) = $2 AND status <> 'beantragt' AND ausgeblendet_am IS NULL`, [id, email])).rowCount > 0,
+  alle: async () => (await pool.query(`${ERSCHL_SELECT} ORDER BY (a.status = 'beantragt') DESC, a.created_at DESC LIMIT 200`)).rows,
+  ablehnen: async (id, wer, grund) => (await pool.query(
+    `UPDATE isp_erschliessung_antraege SET status = 'abgelehnt', ablehnung_grund = $1, bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW()
+      WHERE id = $3 AND status = 'beantragt'`, [grund, wer, id])).rowCount > 0,
+  // Ein Statement: der aktive Anschluss des Objekts wird in derselben Anweisung gesucht und verknuepft.
+  erledigen: async (id, wer) => {
+    const r = await pool.query(
+      `UPDATE isp_erschliessung_antraege a
+          SET status = 'erledigt', ablehnung_grund = NULL, bearbeitet_von = $1, bearbeitet_am = NOW(), updated_at = NOW(),
+              subscriber_id = (SELECT s.id FROM isp_subscribers s WHERE s.wohnung_id = a.wohnung_id AND s.status = 'aktiv' ORDER BY s.id LIMIT 1)
+        WHERE a.id = $2 AND a.status = 'beantragt'
+          AND EXISTS (SELECT 1 FROM isp_subscribers s WHERE s.wohnung_id = a.wohnung_id AND s.status = 'aktiv')
+        RETURNING a.subscriber_id`, [wer, id]);
+    return r.rows.length ? r.rows[0].subscriber_id : null;
+  },
+};
+
+const erschlDienste = {
+  db: erschlDb,
+  limit: (name, schluessel, anzahl, ms) => rateLimitGuard(name, schluessel, anzahl, ms).ok,
+  melden: (text) => notifyTechnik(text, 'isp-erschliessung'),
+  seite: `${SITE_URL}/isp-admin.html#erschliessung`,
+  log: console,
+};
+
+// Jeder Weg ruft den Ablauf mit { email, technik } – die Rollenpruefung steht dort (und ist dort getestet).
+function erschlWeg(ablauf) {
+  return async (req, res) => {
+    try {
+      const [status, antwort] = await ablauf({ email: req.user.email || '', technik: ispIsAdmin(req) }, req);
+      res.status(status).json(antwort);
+    } catch (err) {
+      console.error('[erschliessung]', err);
+      res.status(500).json({ error: fehlerFuerClient(err) });
+    }
+  };
 }
 
-// --- Person mit aktivem Kontakt ---
-app.get('/api/isp/erschliessung/me', authMiddleware, async (req, res) => {
-  try {
-    const email = (req.user.email || '').toLowerCase();
-    const objekte = await erschlObjekte(email);
-    const a = (await pool.query(`${ERSCHL_SELECT} WHERE LOWER(a.antragsteller_email) = $1 ORDER BY a.created_at DESC`, [email])).rows;
-    res.json({
-      objekte: erschliessung.waehlbar(objekte).map(o => ({ wohnung_id: o.wohnung_id, bezeichnung: o.bezeichnung, art: o.art })),
-      antraege: a.map(erschliessung.antragFuerPerson),
-      arten: erschliessung.ARTEN,
-      kosten_hinweis: erschliessung.KOSTEN_HINWEIS,
-    });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
+// --- Person mit gueltigem Kontakt ---
+app.get('/api/isp/erschliessung/me', authMiddleware, erschlWeg((wer) => erschlAblauf.liste(erschlDienste, wer)));
+app.post('/api/isp/erschliessung/me', authMiddleware, erschlWeg((wer, req) => erschlAblauf.beantragen(erschlDienste, wer, req.body)));
+// Offenen Antrag zurueckziehen oder Abgeschlossenes aus der eigenen Liste nehmen – die Zeile bleibt.
+app.delete('/api/isp/erschliessung/me/:id', authMiddleware, erschlWeg((wer, req) => erschlAblauf.entfernen(erschlDienste, wer, req.params.id)));
 
-app.post('/api/isp/erschliessung/me', authMiddleware, async (req, res) => {
-  try {
-    const email = (req.user.email || '').toLowerCase();
-    const e = erschliessung.antragEingabe(req.body);
-    if (e.fehler) return res.status(400).json({ error: e.fehler });
-    const neu = e.wert;
-    const sperre = erschliessung.antragSperre(await erschlObjekte(email), neu.wohnung_id);
-    if (sperre) return res.status(sperre.status).json({ error: sperre.error });
-    let id;
-    try {
-      id = (await pool.query(
-        `INSERT INTO isp_erschliessung_antraege (wohnung_id, antragsteller_email, art, bemerkung, kosten_gelesen_am)
-         VALUES ($1,$2,$3,$4,NOW()) RETURNING id`, [neu.wohnung_id, req.user.email, neu.art, neu.bemerkung])).rows[0].id;
-    } catch (err) {
-      if (err.code === '23505') return res.status(409).json({ error: 'Für dieses Objekt läuft schon ein Antrag auf Erschliessung' });
-      throw err;
-    }
-    const z = (await pool.query(`${ERSCHL_SELECT} WHERE a.id = $1`, [id])).rows[0];
-    const clamp = (t, n = 120) => String(t || '').replace(/[*_`~]/g, '').slice(0, n);
-    notifyTechnik(
-      `🆕 *Antrag auf Erschliessung* (#${id})\n` +
-      `${clamp(z.wohnung_bezeichnung, 80)} — von ${clamp(req.user.email)}\n` +
-      `Gewünscht: ${clamp(erschliessung.artText(neu.art), 40)}${neu.bemerkung ? '\n' + clamp(neu.bemerkung, 300) : ''}\n${SITE_URL}/isp-admin.html#erschliessung`,
-      'isp-erschliessung',
-    ).catch(err => console.warn('[erschliessung notify]', err.message));
-    res.json(erschliessung.antragFuerPerson(z));
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// Eigenen Antrag zurueckziehen (offen) oder aus der Liste nehmen (abgelehnt/erledigt).
-app.delete('/api/isp/erschliessung/me/:id', authMiddleware, async (req, res) => {
-  try {
-    const id = parseInt(req.params.id, 10);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
-    const r = await pool.query('DELETE FROM isp_erschliessung_antraege WHERE id = $1 AND LOWER(antragsteller_email) = $2',
-      [id, (req.user.email || '').toLowerCase()]);
-    if (!r.rowCount) return res.status(404).json({ error: 'Antrag nicht gefunden' });
-    res.json({ ok: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// --- Technik/Praesident ---
-app.get('/api/isp/erschliessung', authMiddleware, async (req, res) => {
-  try {
-    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
-    const a = (await pool.query(
-      `${ERSCHL_SELECT} ORDER BY (a.status = 'beantragt') DESC, a.created_at DESC LIMIT 200`)).rows;
-    res.json({ antraege: a.map(z => ({ ...z, art_text: erschliessung.artText(z.art) })) });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/isp/erschliessung/:id/ablehnen', authMiddleware, async (req, res) => {
-  try {
-    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
-    const id = parseInt(req.params.id, 10);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
-    const grund = String(req.body?.grund || '').trim();
-    if (!grund || grund.length > 500 || /[<>\u0000-\u0009\u000B-\u001F\u007F]/.test(grund)) {
-      return res.status(400).json({ error: 'Grund fehlt oder ist ungültig (höchstens 500 Zeichen)' });
-    }
-    const r = await pool.query(
-      `UPDATE isp_erschliessung_antraege SET status = 'abgelehnt', ablehnung_grund = $1, bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW()
-        WHERE id = $3 AND status = 'beantragt' RETURNING id`, [grund, req.user.email, id]);
-    if (!r.rowCount) return res.status(409).json({ error: 'Nur offene Anträge ablehnen' });
-    res.json({ ok: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// Abschliessen, sobald die Technik den Anschluss angelegt hat (Tab «Erschliessung»). Der
-// Anschluss wird hier nur gesucht und verknuepft, nie angelegt.
-app.post('/api/isp/erschliessung/:id/erledigen', authMiddleware, async (req, res) => {
-  try {
-    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
-    const id = parseInt(req.params.id, 10);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
-    const z = (await pool.query('SELECT id, wohnung_id, status FROM isp_erschliessung_antraege WHERE id = $1', [id])).rows[0];
-    const sub = z ? (await pool.query('SELECT id FROM isp_subscribers WHERE wohnung_id = $1 ORDER BY id LIMIT 1', [z.wohnung_id])).rows[0] : null;
-    const sperre = erschliessung.erledigenSperre(z, sub && sub.id);
-    if (sperre) return res.status(sperre.status).json({ error: sperre.error });
-    const r = await pool.query(
-      `UPDATE isp_erschliessung_antraege SET status = 'erledigt', subscriber_id = $1, ablehnung_grund = NULL, bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW()
-        WHERE id = $3 AND status = 'beantragt' RETURNING id`, [sub.id, req.user.email, id]);
-    if (!r.rowCount) return res.status(409).json({ error: 'Nur offene Anträge abschliessen' });
-    res.json({ ok: true, subscriber_id: sub.id });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
+// --- Technik/Praesident (der Ablauf lehnt alle anderen mit 403 ab) ---
+app.get('/api/isp/erschliessung', authMiddleware, erschlWeg((wer) => erschlAblauf.technikListe(erschlDienste, wer)));
+app.post('/api/isp/erschliessung/:id/ablehnen', authMiddleware, erschlWeg((wer, req) => erschlAblauf.ablehnen(erschlDienste, wer, req.params.id, req.body)));
+app.post('/api/isp/erschliessung/:id/erledigen', authMiddleware, erschlWeg((wer, req) => erschlAblauf.erledigen(erschlDienste, wer, req.params.id)));
 // === Ende Erschliessungs-Antrag ===
 
 app.post('/api/isp/subscribers', authMiddleware, async (req, res) => {
@@ -36743,6 +36714,7 @@ async function initDB() {
         id SERIAL PRIMARY KEY,
         wohnung_id INTEGER NOT NULL REFERENCES wohnungen(id) ON DELETE CASCADE,
         antragsteller_email VARCHAR(255) NOT NULL,
+        antragsteller_rolle VARCHAR(120),        -- Rolle(n) am Objekt beim Stellen des Antrags (fuer die Technik)
         art VARCHAR(30) NOT NULL,                -- wie isp_subscribers.anschluss_typ
         bemerkung TEXT,
         kosten_gelesen_am TIMESTAMPTZ NOT NULL,  -- Hinweis «nach Aufwand» bestaetigt
@@ -36751,9 +36723,10 @@ async function initDB() {
         subscriber_id INTEGER REFERENCES isp_subscribers(id) ON DELETE SET NULL,
         bearbeitet_von VARCHAR(255),
         bearbeitet_am TIMESTAMPTZ,
+        ausgeblendet_am TIMESTAMPTZ,             -- von der Person aus ihrer Liste genommen; die Zeile bleibt
         created_at TIMESTAMPTZ DEFAULT NOW(),
         updated_at TIMESTAMPTZ DEFAULT NOW(),
-        CONSTRAINT isp_erschl_status_chk CHECK (status IN ('beantragt','erledigt','abgelehnt'))
+        CONSTRAINT isp_erschl_status_chk CHECK (status IN ('beantragt','erledigt','abgelehnt','zurueckgezogen'))
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_erschl_offen ON isp_erschliessung_antraege(wohnung_id) WHERE status = 'beantragt';
       CREATE INDEX IF NOT EXISTS idx_isp_erschl_mail ON isp_erschliessung_antraege(LOWER(antragsteller_email));

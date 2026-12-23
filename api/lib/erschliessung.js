@@ -22,21 +22,37 @@ const OFFEN = 'beantragt';
 
 const text = (v) => String(v == null ? '' : v).trim();
 
+// Nicht erlaubt in Freitext: spitze Klammern, Steuerzeichen (C0 ausser Zeilenumbruch, C1),
+// unsichtbare und richtungsumkehrende Zeichen (U+200B–U+200F, U+202A–U+202E, U+2060–U+2069,
+// U+FEFF) und die Zeilentrenner U+2028/U+2029 – damit laesst sich Text taeuschend darstellen.
+const VERBOTEN = /[<>\u0000-\u0009\u000B-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/;
+
 /**
  * Eingabe pruefen. Liefert { fehler } oder { wert: { wohnung_id, art, bemerkung } }.
- * kosten_gelesen muss genau true sein (Haekchen, Entscheid «Hinweis + Häkchen»).
+ * Streng nach Typ: wohnung_id ist eine ganze Zahl (keine Zeichenkette, kein Feld),
+ * art und bemerkung sind Zeichenketten, kosten_gelesen ist genau true (Haekchen,
+ * Entscheid «Hinweis + Häkchen»).
  */
 function antragEingabe(b) {
-  const wid = Number(b && b.wohnung_id);
-  if (!Number.isInteger(wid) || wid < 1) return { fehler: 'Objekt wählen' };
-  const art = text(b && b.art);
-  if (!ARTEN.some(a => a.wert === art)) return { fehler: 'Gewünschte Art des Anschlusses wählen' };
-  const bemerkung = text(b && b.bemerkung);
-  if (bemerkung.length > 1000 || /[<>\u0000-\u0009\u000B-\u001F\u007F]/.test(bemerkung)) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return { fehler: 'Objekt wählen' };
+  const wid = b.wohnung_id;
+  if (typeof wid !== 'number' || !Number.isInteger(wid) || wid < 1) return { fehler: 'Objekt wählen' };
+  if (typeof b.art !== 'string' || !ARTEN.some(a => a.wert === b.art)) return { fehler: 'Gewünschte Art des Anschlusses wählen' };
+  if (b.bemerkung != null && typeof b.bemerkung !== 'string') return { fehler: 'Bemerkung ist ungültig (höchstens 1000 Zeichen)' };
+  const bemerkung = text(b.bemerkung);
+  if (bemerkung.length > 1000 || VERBOTEN.test(bemerkung)) {
     return { fehler: 'Bemerkung ist ungültig (höchstens 1000 Zeichen)' };
   }
-  if (!(b && b.kosten_gelesen === true)) return { fehler: 'Bitte den Hinweis zu den Kosten bestätigen' };
-  return { wert: { wohnung_id: wid, art, bemerkung: bemerkung || null } };
+  if (b.kosten_gelesen !== true) return { fehler: 'Bitte den Hinweis zu den Kosten bestätigen' };
+  return { wert: { wohnung_id: wid, art: b.art, bemerkung: bemerkung || null } };
+}
+
+/** Grund der Technik (sieht die Person): Pflicht, einzeilig erlaubt mit Umbruch, hoechstens 500 Zeichen. */
+function grundPruefen(roh) {
+  if (typeof roh !== 'string') return null;
+  const grund = roh.trim();
+  if (!grund || grund.length > 500 || VERBOTEN.test(grund)) return null;
+  return grund;
 }
 
 /**
@@ -62,6 +78,25 @@ function artText(wert) {
   return a ? a.text : (wert || '—');
 }
 
+const ROLLEN = { eigentuemer: 'Eigentümer', mieter: 'Mieter', bewohner: 'Bewohner', verwalter: 'Verwaltung', verwaltung: 'Verwaltung', kontaktperson: 'Kontaktperson', kontakt: 'Kontaktperson' };
+
+/** Rolle(n) des Antragstellers am Objekt, lesbar: «eigentuemer,verwalter» -> «Eigentümer, Verwaltung». */
+function rollenText(roh) {
+  const teile = [...new Set(text(roh).split(',').map(r => r.trim().toLowerCase()).filter(Boolean))];
+  return teile.map(r => ROLLEN[r] || r).join(', ') || null;
+}
+
+/**
+ * Meldung an die Technik zu einem neuen Antrag. Der Freitext der Person geht NICHT mit
+ * (nur «Bemerkung vorhanden»): so kann niemand der Gruppe Zeilen oder Links unterschieben.
+ */
+function meldung(z, email, seite) {
+  const sauber = (t, n) => String(t == null ? '' : t).replace(/[*_`~]/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
+  return `🆕 *Antrag auf Erschliessung* (#${Number(z.id)})\n` +
+    `${sauber(z.wohnung_bezeichnung, 80)} — von ${sauber(email, 120)}${z.antragsteller_rolle ? ' (' + sauber(rollenText(z.antragsteller_rolle), 60) + ')' : ''}\n` +
+    `Gewünscht: ${sauber(artText(z.art), 40)}${z.bemerkung ? ' · Bemerkung vorhanden' : ''}\n${seite}`;
+}
+
 /** Was die antragstellende Person sieht: nie, wer bearbeitet hat, nie die Mail anderer. */
 function antragFuerPerson(a) {
   return {
@@ -72,12 +107,9 @@ function antragFuerPerson(a) {
   };
 }
 
-/** Darf die Technik den Antrag als erledigt abschliessen? Nur offene, und nur wenn der Anschluss da ist. */
-function erledigenSperre(antrag, anschlussId) {
-  if (!antrag) return { status: 404, error: 'Antrag nicht gefunden' };
-  if (antrag.status !== OFFEN) return { status: 409, error: 'Nur offene Anträge abschliessen' };
-  if (!anschlussId) return { status: 409, error: 'Für dieses Objekt gibt es noch keinen Anschluss — zuerst unter «Erschliessung» anlegen' };
-  return null;
+/** Darf die Person mit dem Antrag in diesem Status das tun? 'zurueckziehen' nur offen; 'ausblenden' nur Abgeschlossenes. */
+function personAktion(status) {
+  return status === OFFEN ? 'zurueckziehen' : 'ausblenden';
 }
 
-module.exports = { ARTEN, KOSTEN_HINWEIS, antragEingabe, antragSperre, waehlbar, artText, antragFuerPerson, erledigenSperre };
+module.exports = { ARTEN, KOSTEN_HINWEIS, VERBOTEN, antragEingabe, grundPruefen, antragSperre, waehlbar, artText, rollenText, meldung, antragFuerPerson, personAktion };
