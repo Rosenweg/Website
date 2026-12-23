@@ -92,3 +92,49 @@ test('Technik-Seite: «öffnen und aktiv setzen» erst nach dem Laden der Anschl
   assert.ok(/if \(!s\) \{ alert\([^)]*\); return; \}\s*showSubModal\(s\);/.test(fn));
   assert.strictEqual(html.includes('onclick="editSub(${Number(a.anschluss.id)})"'), false);
 });
+
+test('provisioningFuerBewohner: nur Schritt und Erfolg – keine rohen Fehlertexte, kein Skript, keine Kennungen', () => {
+  const { provisioningFuerBewohner, FEHLER_BEWOHNER } = require('../lib/netz-ansicht');
+  const protokoll = [];
+  const roh = {
+    ok: false, unifi_network_id: 'n1', wlan_password: 'ERFUNDEN-neu', router_lxc_script: 'pct exec 999 -- ERFUNDEN',
+    steps: [{ step: 'unifi_network', ok: true, unifi_network_id: 'n1' }, { step: 'ipv6_praefix', ok: true, router_praefix: '2001:db8:1::/60' }],
+    errors: [{ step: 'router_lxc', error: 'ssh: connect to host 192.0.2.7 port 22: ERFUNDEN' }],
+  };
+  const a = provisioningFuerBewohner(roh, (...t) => protokoll.push(t.join(' ')));
+  assert.deepStrictEqual(a, {
+    ok: false,
+    steps: [{ step: 'unifi_network', ok: true }, { step: 'ipv6_praefix', ok: true }],
+    errors: [{ step: 'router_lxc', error: FEHLER_BEWOHNER }],
+  });
+  for (const verboten of ['ERFUNDEN', '192.0.2.7', '2001:db8', 'n1', 'pct exec']) assert.strictEqual(JSON.stringify(a).includes(verboten), false, verboten);
+  // der rohe Text steht dafür im Protokoll
+  assert.strictEqual(protokoll.length, 1);
+  assert.ok(protokoll[0].includes('router_lxc') && protokoll[0].includes('192.0.2.7'));
+  // ohne Fehler: ok bleibt, nichts wird protokolliert
+  assert.deepStrictEqual(provisioningFuerBewohner({ ok: true, steps: [{ step: 'ppsk', ok: true }], errors: [] }, () => { throw new Error('nichts zu protokollieren'); }),
+    { ok: true, steps: [{ step: 'ppsk', ok: true }], errors: [] });
+  assert.strictEqual(provisioningFuerBewohner(null), null);
+  // das Original bleibt, wie es ist (die Technik bekommt es weiter vollständig)
+  assert.strictEqual(roh.errors[0].error.includes('192.0.2.7'), true);
+});
+
+test('server.js: VRF-Wechsel durch Bewohner gibt das Ergebnis nur gekürzt heraus; Anschluss: Gastnetz beim Anlegen, Objekt bleibt fest', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const a = src.indexOf("app.put('/api/isp/vlan-requests/:id', authMiddleware");
+  const put = src.slice(a, src.indexOf('\n});', a));
+  assert.match(put, /step: 'vrf_wechsel'[^\n]+\n[^\n]*\n\s*if \(!admin\) provisioning = provisioningFuerBewohner\(provisioning\);\s*return res\.json\(netzAnsicht\(\{ \.\.\.updated, provisioning \}\)\);/);
+  // die rohe UniFi-Antwort geht nicht mehr in den Fehlertext
+  assert.strictEqual(src.includes("'UniFi Response ohne _id: ' + JSON.stringify(created)"), false);
+  const b = src.indexOf("app.post('/api/isp/subscribers', authMiddleware");
+  const post = src.slice(b, src.indexOf('\n});', b));
+  assert.match(post, /port_profile_id, fixed_ip, gastnetz\)\s*VALUES \(\$1,[^)]*\$15\) RETURNING \*/);
+  assert.ok(post.includes('b.fixed_ip || null, b.gastnetz === true]'));
+  const c = src.indexOf("app.put('/api/isp/subscribers/:id', authMiddleware");
+  const sput = src.slice(c, src.indexOf('\n});', c));
+  assert.ok(sput.includes("Number(b.wohnung_id) !== Number(alt.wohnung_id)"));
+  assert.ok(sput.indexOf('Das Objekt eines Anschlusses lässt sich nicht ändern') < sput.indexOf('const updates = []'));
+  const html = fs.readFileSync(path.join(__dirname, '..', '..', 'isp-admin.html'), 'utf8');
+  assert.ok(html.includes(`<select id="s-wohnung" class="w-full border rounded px-2 py-1 disabled:bg-gray-100" \${s.id ? 'disabled title="Das Objekt eines Anschlusses lässt sich nicht ändern"' : ''}>`));
+  assert.ok(html.includes('Die Anschlüsse liessen sich nicht laden – Seite neu laden'));
+});

@@ -158,3 +158,44 @@ test('server.js bindet die Route mit der Prüfung Technik/Präsident ein; die An
   const fn = py.slice(py.indexOf('def apps_stand_liste():'), py.indexOf('@app.get("/api/pbx/apps-versionen")'));
   assert.match(fn, /if "X-PBX-Secret" in request\.headers:\s+deny = require_agi\(\)\s+else:\s+_, deny = require_admin\(\)/);
 });
+
+test('textMitGrenze: zu grosse Antworten brechen ab, bevor sie ganz gelesen sind', async () => {
+  const { textMitGrenze } = require('../routes/isp-apps-stand');
+  const strom = (teile) => {
+    const lage = { gelesen: 0, abgebrochen: false };
+    const r = {
+      headers: { get: () => null },
+      body: { getReader: () => ({
+        read: async () => (lage.gelesen < teile.length ? { done: false, value: Buffer.from(teile[lage.gelesen++]) } : { done: true }),
+        cancel: async () => { lage.abgebrochen = true; },
+      }) },
+      text: async () => { throw new Error('text() darf mit Strom nicht gerufen werden'); },
+    };
+    return { r, lage };
+  };
+  // passt: alle Teile zusammengesetzt (auch Umlaute über die Teilgrenze hinweg)
+  const u = Buffer.from('{"a":"Zürich"}');
+  const ok = strom([u.subarray(0, 8), u.subarray(8)]);
+  assert.equal(await textMitGrenze(ok.r, 100), '{"a":"Zürich"}');
+  // zu gross laut Content-Length: gar nicht erst lesen
+  const kopf = strom(['xx']);
+  kopf.r.headers = { get: (k) => (k === 'content-length' ? '101' : null) };
+  await assert.rejects(textMitGrenze(kopf.r, 100), /Antwort zu gross/);
+  assert.equal(kopf.lage.gelesen, 0);
+  // zu gross ohne Content-Length: nach dem Teil, der die Grenze reisst, ist Schluss
+  const viel = strom(['a'.repeat(60), 'b'.repeat(60), 'c'.repeat(60)]);
+  await assert.rejects(textMitGrenze(viel.r, 100), /Antwort zu gross/);
+  assert.equal(viel.lage.gelesen, 2);
+  assert.equal(viel.lage.abgebrochen, true);
+  // ohne Strom (Test-Ersatz, alte Laufzeit): Rückfall auf text(), Grenze in Bytes
+  assert.equal(await textMitGrenze({ text: async () => 'kurz' }, 100), 'kurz');
+  await assert.rejects(textMitGrenze({ text: async () => 'ü'.repeat(60) }, 100), /Antwort zu gross/);
+});
+
+test('Route: eine zu grosse Antwort der Anlage gibt 502 und wird nicht gemerkt', async () => {
+  const { ANTWORT_MAX } = require('../routes/isp-apps-stand');
+  const a = aufbauen({ antwort: { status: 200, text: 'x'.repeat(ANTWORT_MAX + 1) } });
+  const res = await a.rufen();
+  assert.equal(res.code, 502);
+  assert.deepEqual(res.daten, { error: 'App-Versionen nicht lesbar (Telefonanlage)' });
+});

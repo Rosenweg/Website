@@ -23,6 +23,34 @@ const text = (w, max) => (typeof w === 'string' ? w.slice(0, max) : '');
 const zahl = (w) => (Number.isFinite(w) ? w : null);
 const anzahl = (w) => (Number.isInteger(w) && w >= 0 ? w : 0);
 
+/**
+ * Liest die Antwort höchstens bis [max] Bytes: eine zu grosse Antwort wird abgebrochen,
+ * bevor sie ganz im Speicher liegt (Content-Length zuerst, sonst beim Lesen gezählt).
+ */
+async function textMitGrenze(r, max) {
+  const laenge = Number(r.headers?.get?.('content-length'));
+  if (Number.isFinite(laenge) && laenge > max) throw new Error('Antwort zu gross');
+  const leser = r.body?.getReader?.();
+  if (!leser) {
+    const roh = await r.text();
+    if (Buffer.byteLength(roh) > max) throw new Error('Antwort zu gross');
+    return roh;
+  }
+  const teile = [];
+  let summe = 0;
+  for (;;) {
+    const { done, value } = await leser.read();
+    if (done) break;
+    summe += value.byteLength;
+    if (summe > max) {
+      await leser.cancel().catch(() => {});
+      throw new Error('Antwort zu gross');
+    }
+    teile.push(Buffer.from(value));
+  }
+  return Buffer.concat(teile).toString('utf8');
+}
+
 /** Antwort der Anlage → genau die Felder, die der Reiter zeigt. Unbekanntes fällt weg. */
 function standFuerApp(roh) {
   const d = roh && typeof roh === 'object' ? roh : {};
@@ -68,8 +96,7 @@ function ispAppsStandRoutes(app, deps) {
           signal: AbortSignal.timeout(8000),
         });
         if (r.status !== 200) throw new Error('pbx-api HTTP ' + r.status);
-        const roh = await r.text();
-        if (roh.length > ANTWORT_MAX) throw new Error('Antwort zu gross');
+        const roh = await textMitGrenze(r, ANTWORT_MAX);
         gemerkt = standFuerApp(JSON.parse(roh));
         gemerktUm = jetzt();
       }
@@ -81,4 +108,4 @@ function ispAppsStandRoutes(app, deps) {
   });
 }
 
-module.exports = { ispAppsStandRoutes, standFuerApp, MERKEN_MS };
+module.exports = { ispAppsStandRoutes, standFuerApp, textMitGrenze, MERKEN_MS, ANTWORT_MAX };

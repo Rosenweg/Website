@@ -16,4 +16,21 @@ function netzAnsicht(zeile) {
   return aus;
 }
 
-module.exports = { netzAnsicht, GEHEIM };
+// Ergebnis einer Provisionierung für Bewohner (z. B. nach einem VRF-Wechsel am eigenen Netz):
+// nur, ob es geklappt hat und welcher Schritt nicht. Rohe Fehlertexte von UniFi, Router oder
+// Proxmox, Knoten- und Container-Nummern und das Einrichte-Skript sind Sache der Technik –
+// die Fehler stehen im Server-Protokoll.
+const FEHLER_BEWOHNER = 'Das Einrichten ist fehlgeschlagen — bitte bei der Technik melden';
+
+function provisioningFuerBewohner(p, protokoll = console.error) {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return p;
+  const fehler = Array.isArray(p.errors) ? p.errors : [];
+  for (const e of fehler) protokoll('[isp-provision]', e && e.step, e && e.error);
+  return {
+    ok: p.ok === true,
+    steps: (Array.isArray(p.steps) ? p.steps : []).map(s => ({ step: s && s.step, ok: !!(s && s.ok) })),
+    errors: fehler.map(e => ({ step: e && e.step, error: FEHLER_BEWOHNER })),
+  };
+}
+
+module.exports = { netzAnsicht, provisioningFuerBewohner, GEHEIM, FEHLER_BEWOHNER };
