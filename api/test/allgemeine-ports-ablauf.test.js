@@ -480,6 +480,23 @@ test('Lösen: ein scheiternder ROLLBACK verdeckt den eigentlichen Ausgang nicht'
   await assert.rejects(() => ablauf.loesenInReihenfolge(v.teile), /db kaputt/);
 });
 
+test('Lösen: zweiter gleichzeitiger Aufruf (Zeile schon weg) -> ROLLBACK und 404, UniFi wird nicht angefasst (N8)', async () => {
+  const w = loeseWelt();
+  w.teile.dbSchritte = async () => { w.schritte.push('db'); return false; };
+  const r = await ablauf.loesenInReihenfolge(w.teile);
+  assert.strictEqual(r[0], 404);
+  assert.deepStrictEqual(w.schritte, ['BEGIN', 'db', 'ROLLBACK']);
+  assert.strictEqual(w.unifiHatAdresse, true);
+  // true oder nichts (aeltere Aufrufer) heisst: weiter wie bisher
+  const v = loeseWelt();
+  v.teile.dbSchritte = async () => { v.schritte.push('db'); v.vorgemerkt = true; return true; };
+  assert.strictEqual(await ablauf.loesenInReihenfolge(v.teile), null);
+  assert.deepStrictEqual(v.schritte, ['BEGIN', 'db', 'unifi', 'COMMIT']);
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'server.js'), 'utf8');
+  const fn = src.slice(src.indexOf('async function reservierungLoesen('), src.indexOf("app.post('/api/isp/subscribers/me/:id/reservierungen'"));
+  assert.ok(/return \(await db\.query\('DELETE FROM isp_adress_reservierungen WHERE id = \$1 AND subscriber_id = \$2', \[rid, id\]\)\)\.rowCount > 0;/.test(fn));
+});
+
 test('server.js: reservierungLoesen ruft UniFi nur innerhalb der Reihenfolge', () => {
   const fs = require('node:fs'), path = require('node:path');
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');

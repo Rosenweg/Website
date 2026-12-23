@@ -16,7 +16,8 @@ const REGELN = [
   [/^\/subscribers(?:\/(\d+))?$/, 'Anschluss'],
   [/^\/erschliessung\/(\d+)\/ablehnen$/, 'Erschliessungs-Antrag', 'abgelehnt'],
   [/^\/erschliessung\/(\d+)\/erledigen$/, 'Erschliessungs-Antrag', 'erledigt'],
-  [/^\/erschliessung\/me\/(\d+)$/, 'Erschliessungs-Antrag', 'zurueckgezogen-oder-ausgeblendet'],
+  // Zwei moegliche Ausgaenge: der Weg nennt ihn (res.locals.ispProtokollAktion), sonst steht beides da.
+  [/^\/erschliessung\/me\/(\d+)$/, 'Erschliessungs-Antrag', ['zurueckgezogen', 'ausgeblendet']],
   [/^\/erschliessung\/me$/, 'Erschliessungs-Antrag', 'beantragt'],
   [/^\/fixed-ips(?:\/(\d+))?$/, 'Fix-IP'],
   [/^\/client-vlan-routers\/bootstrap-all$/, 'Client-VLAN-Router', 'bootstrap-alle'],
@@ -69,8 +70,10 @@ function bodyText(body) {
 /**
  * Eintrag fuer eine Anfrage oder null. pfad = Pfad nach /api/isp (ohne Query).
  * status = HTTP-Status der Antwort; nur Erfolge (< 400) werden protokolliert.
+ * ausgang = was der Weg tatsaechlich getan hat; zaehlt nur bei Regeln mit einer Liste
+ *           moeglicher Aktionen und nur, wenn er in dieser Liste steht.
  */
-function eintrag(methode, pfad, body, status) {
+function eintrag(methode, pfad, body, status, ausgang) {
   const m = String(methode || '').toUpperCase();
   if (!AKTION_JE_METHODE[m] || !(status < 400)) return null;
   const p = String(pfad || '').split('?')[0].replace(/\/+$/, '');
@@ -80,9 +83,11 @@ function eintrag(methode, pfad, body, status) {
     const id = t[1];
     const name = body && typeof body === 'object' ? NAMENSFELDER.map(f => body[f]).find(v => typeof v === 'string' && v) : null;
     const ziel = [bereichName + (id ? ` #${id}` : ''), t[2] ? `Eintrag #${t[2]}` : null, name].filter(Boolean).join(' · ');
-    const aktion = feste
-      ? (feste === 'reservierung' ? `reservierung-${AKTION_JE_METHODE[m]}` : feste)
-      : AKTION_JE_METHODE[m];
+    const aktion = Array.isArray(feste)
+      ? (feste.includes(ausgang) ? ausgang : feste.join('-oder-'))
+      : feste
+        ? (feste === 'reservierung' ? `reservierung-${AKTION_JE_METHODE[m]}` : feste)
+        : AKTION_JE_METHODE[m];
     return { bereich: 'isp', aktion, ziel, detail: bodyText(body) };
   }
   return null;
@@ -97,7 +102,7 @@ function middleware(schreiben) {
     if (AKTION_JE_METHODE[req.method]) {
       const pfad = req.path;
       res.on('finish', () => {
-        const e = eintrag(req.method, pfad, req.body, res.statusCode);
+        const e = eintrag(req.method, pfad, req.body, res.statusCode, res.locals && res.locals.ispProtokollAktion);
         if (e && req.user) Promise.resolve().then(() => schreiben(req, e)).catch(err => console.error('[isp-protokoll]', err.message));
       });
     }

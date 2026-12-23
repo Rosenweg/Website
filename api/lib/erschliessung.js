@@ -112,4 +112,23 @@ function personAktion(status) {
   return status === OFFEN ? 'zurueckziehen' : 'ausblenden';
 }
 
-module.exports = { ARTEN, KOSTEN_HINWEIS, VERBOTEN, antragEingabe, grundPruefen, antragSperre, waehlbar, artText, rollenText, meldung, antragFuerPerson, personAktion };
+/**
+ * Hinweise fuer die Technik zu einem Antrag (z = Zeile mit kontakt_gilt, anschluss_id, anschluss_status).
+ *   kontakt_ungueltig: der Antrag ist offen, aber der Antragsteller hat heute keinen gueltigen
+ *                      Kontakt mehr zum Objekt (weggezogen, archiviert) – «verwaist».
+ *   anschluss:         am Objekt besteht schon ein Anschluss, der nicht aktiv ist (geplant, inaktiv,
+ *                      gekuendigt): nicht neu anlegen, sondern diesen bearbeiten.
+ * Nur bei offenen Antraegen; abgeschlossene bleiben, wie sie waren.
+ */
+function technikHinweise(z) {
+  const offen = !!z && z.status === 'beantragt';
+  const id = offen && z.anschluss_id != null ? Number(z.anschluss_id) : null;
+  return {
+    kontakt_ungueltig: offen && z.kontakt_gilt === false,
+    anschluss: id && z.anschluss_status !== 'aktiv' ? { id, status: String(z.anschluss_status || '') } : null,
+    anschluss_aktiv: !!(id && z.anschluss_status === 'aktiv'),
+  };
+}
+
+module.exports = {
+  technikHinweise, ARTEN, KOSTEN_HINWEIS, VERBOTEN, antragEingabe, grundPruefen, antragSperre, waehlbar, artText, rollenText, meldung, antragFuerPerson, personAktion };

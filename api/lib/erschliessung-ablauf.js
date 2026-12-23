@@ -12,7 +12,9 @@
 //     meine(email)                    -> eigene, nicht ausgeblendete Antraege
 //     zurueckziehen(id, email)        -> bool  (nur eigener, nur «beantragt»)
 //     ausblenden(id, email)           -> bool  (nur eigener, nur abgeschlossener; die Zeile bleibt)
-//     alle()                          -> Zeilen fuer die Technik
+//     alle()                          -> Zeilen fuer die Technik, dazu kontakt_gilt (hat der Antragsteller
+//                                        HEUTE noch einen gueltigen Kontakt zum Objekt?) und
+//                                        anschluss_id/anschluss_status (irgendein Anschluss am Objekt)
 //     ablehnen(id, wer, grund)        -> bool  (nur «beantragt»)
 //     erledigen(id, wer)              -> subscriber_id | null  (nur «beantragt» UND aktiver Anschluss am Objekt, ein Schritt)
 //   },
@@ -25,8 +27,11 @@ const regeln = require('./erschliessung');
 
 const NUR_TECHNIK = [403, { error: 'Nur Technik/Präsident' }];
 const TAG = 24 * 60 * 60 * 1000;
-// Antraege je Person und Meldungen an die Technik-Gruppe insgesamt (Pruefung 23.12.2026).
+// Antraege je Objekt und je Person, Meldungen an die Technik-Gruppe insgesamt (Pruefung 23.12.2026).
+// Je OBJEKT 3 am Tag (zurueckziehen und neu stellen in Schleife); je PERSON 20 am Tag, damit eine
+// Verwaltung mit vielen Objekten nicht nach dem dritten stecken bleibt.
 const ANTRAEGE_JE_TAG = 3;
+const ANTRAEGE_JE_PERSON_TAG = 20;
 const MELDUNGEN_JE_STUNDE = 20;
 
 const mail = (wer) => String((wer && wer.email) || '').toLowerCase();
@@ -57,8 +62,11 @@ async function beantragen(d, wer, body) {
   if (sperre) return [sperre.status, { error: sperre.error }];
   // Erst jetzt zaehlen (nur wer wirklich beantragen duerfte) – und vor dem Einfuegen:
   // zurueckziehen und neu stellen in Schleife loest hoechstens 3 Meldungen am Tag aus.
-  if (!d.limit('isp-erschliessung-antrag', email, ANTRAEGE_JE_TAG, TAG)) {
-    return [429, { error: `Höchstens ${ANTRAEGE_JE_TAG} Anträge auf Erschliessung pro Tag — bitte morgen nochmal oder bei der Technik melden` }];
+  if (!d.limit('isp-erschliessung-person', email, ANTRAEGE_JE_PERSON_TAG, TAG)) {
+    return [429, { error: `Höchstens ${ANTRAEGE_JE_PERSON_TAG} Anträge auf Erschliessung pro Tag — bitte morgen nochmal oder bei der Technik melden` }];
+  }
+  if (!d.limit('isp-erschliessung-objekt', String(neu.wohnung_id), ANTRAEGE_JE_TAG, TAG)) {
+    return [429, { error: `Höchstens ${ANTRAEGE_JE_TAG} Anträge auf Erschliessung pro Tag und Objekt — bitte morgen nochmal oder bei der Technik melden` }];
   }
   const o = objekte.find(x => x.wohnung_id === neu.wohnung_id);
   const r = await d.db.anlegen(neu, wer.email, o.rolle || null);
@@ -82,12 +90,12 @@ async function entfernen(d, wer, id) {
   // fremder Antrag = «gibt es nicht»: Nummern lassen sich nicht abtasten
   if (!z || String(z.antragsteller_email || '').toLowerCase() !== email || z.ausgeblendet_am) return [404, { error: 'Antrag nicht gefunden' }];
   if (regeln.personAktion(z.status) === 'zurueckziehen') {
-    if (await d.db.zurueckziehen(id, email)) return [200, { ok: true, status: 'zurueckgezogen' }];
+    if (await d.db.zurueckziehen(id, email)) return [200, { ok: true, status: 'zurueckgezogen', aktion: 'zurueckgezogen' }];
     // inzwischen von der Technik abgeschlossen oder abgelehnt
     return [409, { error: 'Der Antrag wurde inzwischen bearbeitet — bitte die Seite neu laden' }];
   }
   await d.db.ausblenden(id, email);
-  return [200, { ok: true }];
+  return [200, { ok: true, aktion: 'ausgeblendet' }];
 }
 
 // --- Technik/Praesident ---
@@ -95,7 +103,10 @@ async function entfernen(d, wer, id) {
 async function technikListe(d, wer) {
   if (!wer.technik) return NUR_TECHNIK;
   const a = await d.db.alle();
-  return [200, { antraege: a.map(z => ({ ...z, art_text: regeln.artText(z.art), rolle_text: regeln.rollenText(z.antragsteller_rolle) })) }];
+  return [200, { antraege: a.map(z => ({
+    ...z, art_text: regeln.artText(z.art), rolle_text: regeln.rollenText(z.antragsteller_rolle),
+    ...regeln.technikHinweise(z),
+  })) }];
 }
 
 async function ablehnen(d, wer, id, body) {
@@ -123,4 +134,4 @@ async function erledigen(d, wer, id) {
   return [409, { error: 'Für dieses Objekt gibt es noch keinen aktiven Anschluss — zuerst unter «Erschliessung» anlegen und aktiv setzen' }];
 }
 
-module.exports = { ANTRAEGE_JE_TAG, MELDUNGEN_JE_STUNDE, liste, beantragen, entfernen, technikListe, ablehnen, erledigen };
+module.exports = { ANTRAEGE_JE_TAG, ANTRAEGE_JE_PERSON_TAG, MELDUNGEN_JE_STUNDE, liste, beantragen, entfernen, technikListe, ablehnen, erledigen };

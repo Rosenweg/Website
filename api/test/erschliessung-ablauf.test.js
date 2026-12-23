@@ -131,7 +131,7 @@ test('Doppelter Antrag 409 – auch von einer anderen Person mit Kontakt zum sel
   assert.strictEqual(v.antraege.length, 1);
 });
 
-test('Flut: zurückziehen und neu stellen – höchstens 3 Anträge je Person und Tag, danach 429 ohne Meldung', async () => {
+test('Flut: zurückziehen und neu stellen – höchstens 3 Anträge je Objekt und Tag, danach 429 ohne Meldung', async () => {
   const w = welt();
   for (let i = 0; i < ablauf.ANTRAEGE_JE_TAG; i++) {
     const [s, a] = await ablauf.beantragen(w.d, ERIKA, antrag());
@@ -234,4 +234,46 @@ test('Ablehnen: Grund Pflicht und sauber; unbekannter Antrag 404', async () => {
   assert.strictEqual((await ablauf.ablehnen(w.d, TECHNIK, a.id, { grund: 'Kein Leerrohr' }))[0], 200);
   // nach einer Ablehnung darf neu beantragt werden (zaehlt gegen die Tagesgrenze)
   assert.strictEqual((await ablauf.beantragen(w.d, ERIKA, antrag()))[0], 200);
+});
+
+test('Grenzen: 3 je Objekt gelten für alle Personen des Objekts; je Person 20 am Tag über alle Objekte', async () => {
+  // je Objekt: auch die Kontaktperson desselben Objekts kommt nach drei Antraegen nicht mehr durch
+  const w = welt();
+  for (let i = 0; i < ablauf.ANTRAEGE_JE_TAG; i++) {
+    const [s, a] = await ablauf.beantragen(w.d, ERIKA, antrag());
+    assert.strictEqual(s, 200);
+    await ablauf.entfernen(w.d, ERIKA, a.id);
+  }
+  const [s1, r1] = await ablauf.beantragen(w.d, FREMD, antrag());
+  assert.strictEqual(s1, 429);
+  assert.match(r1.error, /Höchstens 3 .*Objekt/);
+  // je Person: die Grenze eines Objekts sperrt kein anderes Objekt …
+  assert.strictEqual(w.zaehler.get('isp-erschliessung-objekt:80'), ablauf.ANTRAEGE_JE_TAG + 1);
+  assert.strictEqual(w.zaehler.get('isp-erschliessung-objekt:81'), undefined);
+  // … aber nach 20 Antraegen am Tag ist fuer die Person Schluss, bevor das Objekt gezaehlt wird
+  const v = welt();
+  v.zaehler.set('isp-erschliessung-person:erika@beispiel.example', ablauf.ANTRAEGE_JE_PERSON_TAG);
+  const [s2, r2] = await ablauf.beantragen(v.d, ERIKA, antrag());
+  assert.strictEqual(s2, 429);
+  assert.match(r2.error, /Höchstens 20 /);
+  assert.strictEqual(v.zaehler.get('isp-erschliessung-objekt:80'), undefined);
+  assert.strictEqual(v.antraege.length, 0);
+  assert.strictEqual(ablauf.ANTRAEGE_JE_PERSON_TAG, 20);
+});
+
+test('Entfernen nennt den Ausgang fürs Protokoll: zurückgezogen oder ausgeblendet', async () => {
+  const w = welt();
+  const [, a] = await ablauf.beantragen(w.d, ERIKA, antrag());
+  assert.strictEqual((await ablauf.entfernen(w.d, ERIKA, a.id))[1].aktion, 'zurueckgezogen');
+  assert.strictEqual((await ablauf.entfernen(w.d, ERIKA, a.id))[1].aktion, 'ausgeblendet');
+});
+
+test('Technik-Liste: verwaister Antrag und bestehender geplanter Anschluss werden gekennzeichnet', async () => {
+  const w = welt();
+  await ablauf.beantragen(w.d, ERIKA, antrag());
+  const alle = w.d.db.alle;
+  w.d.db.alle = async () => (await alle()).map(z => ({ ...z, kontakt_gilt: false, anschluss_id: 12, anschluss_status: 'geplant' }));
+  const [, t] = await ablauf.technikListe(w.d, TECHNIK);
+  assert.strictEqual(t.antraege[0].kontakt_ungueltig, true);
+  assert.deepStrictEqual(t.antraege[0].anschluss, { id: 12, status: 'geplant' });
 });
