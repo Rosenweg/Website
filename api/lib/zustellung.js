@@ -91,7 +91,7 @@ function erstelle({ pool, publish = null, log = console }) {
       `/* zustellung:zugang */ INSERT INTO mqtt_tokens (token_hash, username, email, groups_json, is_technik, expires_at, zustellung)
          VALUES ($1, $2, $3, '[]', false, NOW() + make_interval(secs => $4), $5)`,
       [hash, username, String(email || '').toLowerCase(), laufzeitS, eigenes]);
-    pool.query(`DELETE FROM mqtt_tokens WHERE expires_at < NOW()`).catch(() => {});
+    pool.query(`DELETE FROM mqtt_tokens WHERE expires_at < NOW() AND token_hash NOT LIKE 'pwlogin:%'`).catch(() => {});
     return { url: BROKER, username, password, themen: [eigenes, KRISE], expires_in: laufzeitS };
   }
 

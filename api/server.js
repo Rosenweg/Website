@@ -19005,7 +19005,15 @@ async function mqttUserByUsername(username) {
             u.groups_json AS user_groups, u.active AS user_active, (u.id IS NOT NULL) AS hat_user
        FROM mqtt_tokens t
        LEFT JOIN users u ON LOWER(u.email) = LOWER(t.email)
-       WHERE t.username = $1 AND t.expires_at > NOW()
+       WHERE t.username = $1
+         AND (t.expires_at > NOW()
+              -- Passwort-Login (getuser): die Zeile ist nur ein Merkzettel fuer
+              -- aclcheck. Nach 1 h lehnte aclcheck sonst alle Themen ab, waehrend
+              -- die Verbindung offen blieb (Broker verwirft still, Feed friert ein;
+              -- iobroker-r9eg seit 23.11.2026 stuendlich). Mit lokalem, aktivem
+              -- User gelten ohnehin dessen aktuelle Gruppen (unten); jede neue
+              -- Verbindung prueft das Passwort wieder bei Authentik.
+              OR (t.token_hash LIKE 'pwlogin:%' AND u.active IS TRUE))
        ORDER BY t.expires_at DESC LIMIT 1`,
     [String(username || '')]
   );
@@ -19041,7 +19049,8 @@ app.post('/api/mqtt/token', authMiddleware, async (req, res) => {
          VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6))`,
       [hash, username, email, JSON.stringify(groups), isTech, laufzeitS]
     );
-    pool.query(`DELETE FROM mqtt_tokens WHERE expires_at < NOW()`).catch(() => {});
+    // pwlogin-Zeilen nicht: die gelten bis zum Widerruf (mqttUserByUsername)
+    pool.query(`DELETE FROM mqtt_tokens WHERE expires_at < NOW() AND token_hash NOT LIKE 'pwlogin:%'`).catch(() => {});
     res.json({ username, password: token, is_technik: isTech, prefix: 'energy', expires_in: laufzeitS });
   } catch (err) {
     console.error('[mqtt] token error:', err.message);
@@ -19597,6 +19606,14 @@ app.post('/api/mqtt/my-app-passwords', authMiddleware, requireUserLogin, async (
     res.json({ ...created, username: au.username });
   } catch (e) { res.status(500).json({ error: fehlerFuerClient(e) }); }
 });
+// Widerruf eines App-Passworts: den Passwort-Login-Merkzettel des Kontos
+// loeschen, damit aclcheck offene Verbindungen sofort abweist (die Zeile gilt
+// sonst bis zum Widerruf, siehe mqttUserByUsername). Andere Geraete des
+// Kontos verbinden sich danach neu und pruefen ihr Passwort bei Authentik.
+async function pwLoginVergessen(username) {
+  if (!username) return;
+  await pool.query(`DELETE FROM mqtt_tokens WHERE token_hash LIKE 'pwlogin:%' AND username = $1`, [String(username)]);
+}
 app.delete('/api/mqtt/my-app-passwords/:id', authMiddleware, requireUserLogin, async (req, res) => {
   try {
     const au = await authentikUserByEmail(req.user.email);
@@ -19604,6 +19621,7 @@ app.delete('/api/mqtt/my-app-passwords/:id', authMiddleware, requireUserLogin, a
     const id = String(req.params.id || '');
     if (!id.startsWith(`mqtt-${au.pk}-`)) return res.status(403).json({ error: 'Nicht dein App-Passwort' });
     await authentikAPI('DELETE', `/core/tokens/${encodeURIComponent(id)}/`);
+    await pwLoginVergessen(au.username);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: fehlerFuerClient(e) }); }
 });
@@ -19640,6 +19658,9 @@ app.delete('/api/mqtt/user-app-passwords/:id', authMiddleware, requireUserLogin,
     const id = String(req.params.id || '');
     if (!/^mqtt-\d+-/.test(id)) return res.status(400).json({ error: 'Kein MQTT-App-Passwort' });
     await authentikAPI('DELETE', `/core/tokens/${encodeURIComponent(id)}/`);
+    const pk = id.split('-')[1];
+    const au = await authentikAPI('GET', `/core/users/${encodeURIComponent(pk)}/`).catch(() => null);
+    await pwLoginVergessen(au && au.username);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: fehlerFuerClient(e) }); }
 });
