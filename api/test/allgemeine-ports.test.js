@@ -189,3 +189,16 @@ test('server.js: alle Wege gehen durch den Ablauf; kein Eingriff am Switch in di
   assert.ok(anlegen.includes('const anDose = !allgemein &&'));
   assert.ok(src.includes('return allgemeinePorts.dosenMacs(r.rows);'));
 });
+
+test('Protokoll (admin_protokoll, Bereich isp): Anträge und Technik-Aktionen stehen drin, Fehlschläge nicht', () => {
+  const p = require('../lib/isp-protokoll');
+  assert.strictEqual(p.eintrag('POST', '/allgemeine-ports/me', { bezeichnung: 'Keller-AP', mac: 'aa:bb:cc:00:11:22' }, 200).ziel, 'Allgemeiner Port: Antrag · Keller-AP');
+  assert.strictEqual(p.eintrag('DELETE', '/allgemeine-ports/me/7', {}, 200).ziel, 'Allgemeiner Port: Antrag #7');
+  assert.strictEqual(p.eintrag('POST', '/allgemeine-ports/antraege/7/freigeben', { port_id: 2, ip: '100.64.99.37', abweichung_ok: true }, 200).aktion, 'freigegeben');
+  assert.match(p.eintrag('POST', '/allgemeine-ports/antraege/7/freigeben', { port_id: 2, abweichung_ok: true }, 200).detail, /abweichung_ok=true/);
+  assert.strictEqual(p.eintrag('POST', '/allgemeine-ports/antraege/7/ablehnen', { grund: 'x' }, 200).aktion, 'abgelehnt');
+  assert.strictEqual(p.eintrag('POST', '/allgemeine-ports/antraege/7/entziehen', { grund: 'x' }, 200).aktion, 'entzogen');
+  assert.strictEqual(p.eintrag('PUT', '/allgemeine-ports/2', { bezeichnung: 'Zivilschutz Nord' }, 200).ziel, 'Allgemeiner Port #2 · Zivilschutz Nord');
+  assert.strictEqual(p.eintrag('POST', '/allgemeine-ports/antraege/7/freigeben', {}, 409), null);
+  assert.strictEqual(p.eintrag('GET', '/allgemeine-ports/antraege/7/gesehen', null, 200), null);
+});
