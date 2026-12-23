@@ -745,6 +745,7 @@
         <select id="af-port" onchange="allgGesehen(${Number(id)})" class="w-full border rounded px-2 py-1 text-sm mb-2">${a.port_id ? '' : '<option value="">– wählen –</option>'}${ports}</select>
         <label class="block text-xs font-medium text-gray-700">Adresse (vom Bewohner gewählt, änderbar)</label>
         <input id="af-ip" value="${esc(a.ip)}" class="w-full border rounded px-2 py-1 text-sm font-mono">
+        <p id="af-netz" class="text-xs mt-2 text-gray-700 bg-blue-50 border border-blue-200 rounded p-2">Die Dose von Hand ins Hausnetz der Wohnung stellen – nur dort wirkt die feste Adresse. Darum: nur eine Wohnung je Dose.</p>
         <p id="af-gesehen" class="text-xs mt-2 text-gray-600">UniFi wird gefragt, wo das Gerät hängt …</p>
         <label id="af-abw-zeile" class="hidden items-start gap-2 text-xs mt-1 text-amber-800"><input id="af-abw" type="checkbox" class="mt-0.5"> Trotzdem freigeben – ich habe geprüft, dass das Gerät an diesen Port gehört.</label>
         <p id="af-fehler" class="text-xs mt-2 text-red-600"></p>
@@ -769,9 +770,20 @@
     const port = document.getElementById('af-port').value;
     feld.className = 'text-xs mt-2 text-gray-600'; feld.textContent = 'UniFi wird gefragt, wo das Gerät hängt …';
     allgAbweichungZeigen(false);
+    // Entscheid Stefan 23.12.2026: die Technik stellt die Dose von Hand ins Hausnetz der Wohnung (nur eine Wohnung je Dose).
+    const netz = document.getElementById('af-netz');
+    const antrag = allgAdmin.antraege.find(x => x.id === id) || {};
+    const andere = [...new Set(((allgAdmin.ports.find(p => String(p.id) === String(port)) || {}).geraete || [])
+      .map(g => g.wohnung).filter(w => w && w !== antrag.wohnung_bezeichnung))];
+    const netzText = (vlan) => 'Die Dose von Hand ins Hausnetz der Wohnung stellen' + (vlan ? ` (VLAN ${Number(vlan)})` : '')
+      + ' – nur dort wirkt die feste Adresse. Darum: nur eine Wohnung je Dose.'
+      + (andere.length ? ` Achtung: an dieser Dose ist schon ein Gerät von ${andere.join(', ')} freigegeben.` : '');
+    netz.textContent = netzText(null);
+    netz.classList.toggle('text-amber-800', andere.length > 0);
     try {
       const g = await allgSenden(`/api/isp/allgemeine-ports/antraege/${id}/gesehen` + (port ? '?port_id=' + encodeURIComponent(port) : ''), 'GET');
       if (!document.getElementById('af-gesehen')) return;
+      netz.textContent = netzText(g.block_vlan);
       feld.textContent = g.text || '';
       feld.className = 'text-xs mt-2 ' + (g.fremd ? 'text-red-700 font-medium' : g.abweichung ? 'text-amber-800' : g.passt ? 'text-green-700' : 'text-gray-600');
       if (g.fremd) feld.textContent += ' Freigeben ist so nicht möglich.';
