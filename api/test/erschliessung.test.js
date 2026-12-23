@@ -187,3 +187,31 @@ test('Schema: Spalten werden auch auf bestehender Datenbank ergänzt; deleted_at
   assert.ok(src.indexOf('DROP CONSTRAINT IF EXISTS isp_erschl_status_chk') < src.indexOf('ADD CONSTRAINT isp_erschl_status_chk'));
   assert.ok(src.indexOf('CREATE TABLE IF NOT EXISTS wohnungen_kontakte') < src.indexOf('ALTER TABLE wohnungen_kontakte ADD COLUMN IF NOT EXISTS deleted_at'));
 });
+
+test('Protokoll-Middleware: der Ausgang wird immer gesetzt und nur als Text übernommen', async () => {
+  const p = require('../lib/isp-protokoll');
+  const lauf = async (pfad, setzen, status = 200) => {
+    const geschrieben = [];
+    const hoerer = {};
+    const req = { method: 'DELETE', path: pfad, body: {}, user: { email: 'a@beispiel.example' } };
+    const res = { statusCode: status, locals: { ispProtokollAktion: 'ausgeblendet' }, on: (was, f) => { hoerer[was] = f; } };
+    p.middleware(async (r, e) => { geschrieben.push(e); })(req, res, () => {});
+    // die Middleware raeumt einen fremden/alten Wert weg, bevor der Weg laeuft
+    assert.strictEqual(res.locals.ispProtokollAktion, null);
+    setzen(res);
+    hoerer.finish();
+    await new Promise(r => setImmediate(r));
+    return geschrieben;
+  };
+  assert.strictEqual((await lauf('/erschliessung/me/5', (res) => { res.locals.ispProtokollAktion = 'zurueckgezogen'; }))[0].aktion, 'zurueckgezogen');
+  assert.strictEqual((await lauf('/erschliessung/me/5', (res) => { res.locals.ispProtokollAktion = 'ausgeblendet'; }))[0].aktion, 'ausgeblendet');
+  // der Weg nennt nichts: nichts erfinden und nichts von vorher uebernehmen
+  assert.strictEqual((await lauf('/erschliessung/me/5', () => {}))[0].aktion, 'zurueckgezogen-oder-ausgeblendet');
+  // kein Text (Objekt, Zahl): wie nicht genannt
+  assert.strictEqual((await lauf('/erschliessung/me/5', (res) => { res.locals.ispProtokollAktion = { toString: () => 'ausgeblendet' }; }))[0].aktion, 'zurueckgezogen-oder-ausgeblendet');
+  // Fehler werden nicht protokolliert
+  assert.strictEqual((await lauf('/erschliessung/me/5', (res) => { res.locals.ispProtokollAktion = 'zurueckgezogen'; }, 409)).length, 0);
+  // server.js: der Weg setzt den Ausgang immer (auch «keiner»)
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.ok(src.includes('res.locals.ispProtokollAktion = aktion || null;'));
+});

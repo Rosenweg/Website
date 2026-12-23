@@ -831,6 +831,8 @@
     const r = await AuthentikAuth.apiFetch('/api/isp/subscribers');
     if (!r.ok) return;
     subscribers = (await r.json()).subscribers || [];
+    subscribersGeladen = true;
+    document.querySelectorAll('[data-braucht-anschluesse]').forEach(b => { b.disabled = false; });
     renderSubs();
   }
   // Live-Zustand eines Anschlusses (aus UniFi): kein Gerät / falsche MAC / keine IP /
@@ -860,6 +862,13 @@
   // Antraege auf Erschliessung (/api/isp/erschliessung): Anschluss anlegen = bestehendes Formular,
   // danach «Erledigt» (der Server prueft, dass der Anschluss da ist).
   let erschlAntraege = [];
+  // «öffnen und aktiv setzen» braucht die geladene Anschlussliste – sonst ginge ein leeres Formular auf.
+  let subscribersGeladen = false;
+  function erschlAnschlussOeffnen(id) {
+    const s = subscribersGeladen ? subscribers.find(x => x.id === id) : null;
+    if (!s) { alert('Die Anschlüsse sind noch nicht geladen oder der Anschluss fehlt in der Liste — bitte kurz warten und nochmals.'); return; }
+    showSubModal(s);
+  }
   async function loadErschlAntraege() {
     const box = document.getElementById('erschl-admin');
     try {
@@ -881,7 +890,7 @@
         ${a.ablehnung_grund ? `<div class="text-xs text-red-700 mt-1">Grund: ${esc(a.ablehnung_grund)}</div>` : ''}
         ${a.status === 'beantragt' ? `<div class="text-right space-x-3 mt-1">
           ${a.anschluss
-            ? `<span class="text-xs text-amber-800">Anschluss #${Number(a.anschluss.id)} besteht schon (${esc(a.anschluss.status)})</span> <button onclick="editSub(${Number(a.anschluss.id)})" class="text-xs text-blue-600 hover:underline">öffnen und aktiv setzen …</button>`
+            ? `<span class="text-xs text-amber-800">Anschluss #${Number(a.anschluss.id)} besteht schon (${esc(a.anschluss.status)})</span> <button onclick="erschlAnschlussOeffnen(${Number(a.anschluss.id)})" data-braucht-anschluesse ${subscribersGeladen ? '' : 'disabled'} class="text-xs text-blue-600 hover:underline disabled:text-gray-400 disabled:no-underline">öffnen und aktiv setzen …</button>`
             : a.anschluss_aktiv ? '<span class="text-xs text-green-700">Anschluss ist aktiv</span>'
             : `<button onclick="erschlAnschluss(${Number(a.id)})" class="text-xs text-blue-600 hover:underline">Anschluss anlegen …</button>`}
           <button onclick="erschlErledigt(${Number(a.id)})" class="text-xs text-green-700 hover:underline">Erledigt</button>

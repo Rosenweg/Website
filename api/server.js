@@ -26497,7 +26497,7 @@ function erschlWeg(ablauf, technikWeg = false) {
       const [status, antwort] = await ablauf({ email: req.user.email || '', technik: technikWeg ? ispIsAdmin(req) : false }, req);
       // Ausgang fuers Protokoll (lib/isp-protokoll.js); geht nicht an den Client.
       const { aktion, ...rest } = antwort || {};
-      if (aktion) res.locals.ispProtokollAktion = aktion;
+      res.locals.ispProtokollAktion = aktion || null;   // immer setzen: nie der Wert einer frueheren Stelle
       res.status(status).json(rest);
     } catch (err) {
       console.error('[erschliessung]', err);
@@ -26543,8 +26543,8 @@ app.post('/api/isp/subscribers', authMiddleware, async (req, res) => {
     }
     res.json({ ...row, unifi_sync: sync });
   } catch (err) {
-    // Falls die Datenbank je Objekt nur einen Anschluss zulaesst: klare Auskunft statt Fehler 500.
-    if (err && err.code === '23505') return res.status(409).json({ error: 'Für dieses Objekt gibt es schon einen Anschluss — den bestehenden bearbeiten' });
+    // Je Objekt ein Anschluss (UNIQUE (wohnung_id) = isp_subscribers_wohnung_id_key): klare Auskunft statt Fehler 500.
+    if (err && err.code === '23505' && err.constraint === 'isp_subscribers_wohnung_id_key') return res.status(409).json({ error: 'Für dieses Objekt gibt es schon einen Anschluss — den bestehenden bearbeiten' });
     res.status(500).json({ error: fehlerFuerClient(err) });
   }
 });
@@ -29012,7 +29012,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     if (becameApproved && ((isSubnet && updated.art !== 'vxlan' && hasRequiredFields) || vxlanBereit)) {
       try {
         provisioning = await runProvisioning(id);
-      } catch (e) { provisioning = { ok: false, errors: [{ step: 'auto_provision', error: e.message }] }; }
+      } catch (e) { provisioning = { ok: false, errors: [{ step: 'auto_provision', error: fehlerFuerClient(e, 'Das Einrichten ist fehlgeschlagen — bitte bei der Technik melden') }] }; }
       // Aktualisierte Row nochmal lesen (status könnte jetzt 'deployed' sein)
       const final = await pool.query('SELECT * FROM isp_vlan_requests WHERE id = $1', [id]);
       return res.json(netzAnsicht({ ...final.rows[0], provisioning }));
@@ -29022,7 +29022,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     const vrfGewechselt = b.vrf_id !== undefined && String(v.vrf_id || '') !== String(updated.vrf_id || '');
     if (vrfGewechselt && ['approved', 'deployed'].includes(updated.status) && (updated.kind || 'vlan') === 'subnet' && updated.assigned_router_id) {
       try { provisioning = await runProvisioning(id); }
-      catch (e) { provisioning = { ok: false, errors: [{ step: 'vrf_wechsel', error: e.message }] }; }
+      catch (e) { provisioning = { ok: false, errors: [{ step: 'vrf_wechsel', error: fehlerFuerClient(e, 'Das Umstellen des Routers ist fehlgeschlagen — bitte bei der Technik melden') }] }; }
       return res.json(netzAnsicht({ ...updated, provisioning }));
     }
     res.json(netzAnsicht(artWechsel ? { ...updated, art_wechsel: artWechsel } : updated));
