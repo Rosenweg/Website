@@ -69,7 +69,6 @@ test('spaltenSql: feste Spaltenliste ohne den Schluessel, dazu dkim_gesetzt aus 
   assert.ok(r.startsWith('r.id, r.domain, '));
   assert.ok(r.endsWith("(r.dkim_private_key IS NOT NULL AND btrim(r.dkim_private_key) <> '') AS dkim_gesetzt"));
   for (const boese of ['r; DROP', 'R', 'r.x', '', '1r', 'a'.repeat(12)]) {
-    if (boese === '') { assert.equal(spaltenSql(''), spaltenSql()); continue; }
     assert.throws(() => spaltenSql(boese), /Alias/, boese);
   }
 });
