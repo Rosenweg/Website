@@ -92,4 +92,10 @@ function oeffentlich(z) {
   return { ...z, apps: z.apps.map(a => ({ ...a, grund: a.ok ? null : 'rot', schirmbild: false })) };
 }
 
-module.exports = { eingabePruefen, bewerten, zusammenfassung, oeffentlich, ALT_MS, MAX_BILD };
+// Das Schirmbild als JSON (?als=json): für Clients, deren Transport nur JSON liest –
+// die Rosenweg-ISP-App, auf geteilten Telefonen über die Anlage (portal_anfrage).
+function schirmbildJson(kennung, bild) {
+  return { kennung: String(kennung || ''), typ: 'image/png', daten: Buffer.from(bild).toString('base64') };
+}
+
+module.exports = { eingabePruefen, bewerten, zusammenfassung, oeffentlich, schirmbildJson, ALT_MS, MAX_BILD };

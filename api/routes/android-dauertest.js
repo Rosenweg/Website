@@ -4,6 +4,7 @@
 //   POST /api/isp/noc/android-dauertest          CT 149 (X-Dauertest-Token, Absender-IP)
 //   GET  /api/isp/noc/public/android-dauertest   NOC (X-Noc-Token)  | ohne public: angemeldet
 //   GET  /api/isp/noc/public/android-dauertest/:kennung/schirmbild
+//        (image/png; mit ?als=json als {kennung, typ, daten: base64} für die Rosenweg-ISP-App)
 const { pool } = require('../lib/db');
 const { geheimnisGleich } = require('../lib/utils');
 const ad = require('../lib/android-dauertest');
@@ -90,6 +91,7 @@ async function schirmbild(req, res) {
     const r = await pool.query('SELECT schirmbild FROM android_dauertest WHERE kennung = $1', [String(req.params.kennung || '')]);
     const b = r.rows[0]?.schirmbild;
     if (!b) return res.status(404).json({ error: 'kein Schirmbild' });
+    if (req.query?.als === 'json') return res.set('Cache-Control', 'no-store').json(ad.schirmbildJson(req.params.kennung, b));
     res.set('Content-Type', 'image/png').set('Cache-Control', 'no-store').send(b);
   } catch (e) {
     console.warn('[android-dauertest] schirmbild:', e.message);
