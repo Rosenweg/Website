@@ -21,9 +21,13 @@
 const WOHNT_ROLLEN = ['mieter', 'bewohner'];
 
 /** SQL-Bedingung "dieser Kontakt k an Wohnung w wohnt heute dort". */
+/** SQL-Bedingung "dieser Kontakt k gilt heute" (jede Rolle): nicht archiviert, gueltig_ab erreicht. */
+function kontaktGiltSql(k = 'k') {
+  return `(${k}.archiviert_am IS NULL AND (${k}.gueltig_ab IS NULL OR ${k}.gueltig_ab <= CURRENT_DATE))`;
+}
+
 function wohntSql(k = 'k', w = 'w') {
-  return `(${k}.archiviert_am IS NULL
-      AND (${k}.gueltig_ab IS NULL OR ${k}.gueltig_ab <= CURRENT_DATE)
+  return `(${kontaktGiltSql(k)}
       AND (${k}.rolle IN ('mieter', 'bewohner')
            OR (${k}.rolle = 'eigentuemer' AND COALESCE(${w}.bewohnt_von, 'eigentuemer') = 'eigentuemer')))`;
 }
@@ -133,6 +137,6 @@ function hausAusVlan(vlan) {
 }
 
 module.exports = {
-  WOHNT_ROLLEN, ART_TEXT, wohntSql, wohntDort, wohnsitzArt, vpnAbgleichPlan, vlanAusNotiz,
+  WOHNT_ROLLEN, ART_TEXT, kontaktGiltSql, wohntSql, wohntDort, wohnsitzArt, vpnAbgleichPlan, vlanAusNotiz,
   wgPublicKeyGueltig, nurMeine, hausAusVlan,
 };
