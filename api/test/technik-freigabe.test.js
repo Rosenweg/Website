@@ -23,6 +23,22 @@ test('Soll-Adressen: IPv4 aus Reservierung + fester IP, IPv6 global über die re
   assert.deepEqual(s.v6, ['2a02:16a:1400:15::66', '2a02:16a:1400:15:e638:83ff:fe23:256f', '2a02:16a:1400:f200::/60']);
 });
 
+test('Geräte an allgemeinen Ports bringen weder Adresse noch MAC/IPv6 in die Technik-Gruppen (H2)', () => {
+  const z = [
+    { fix: null, ip: '100.64.99.91', mac: 'e4:38:83:23:25:6f', allgemein: false, vlan: 99, praefix6: null },
+    { fix: null, ip: '100.64.99.95', mac: 'aa:bb:cc:00:00:09', allgemein: true, vlan: 99, praefix6: null },   // Access Point im Keller
+  ];
+  const c = [
+    { mac: 'e4:38:83:23:25:6f', vlan: 99, ipv6_addresses: ['2a02:16a:1400:15::1'] },
+    { mac: 'aa:bb:cc:00:00:09', vlan: 99, ipv6_addresses: ['2a02:16a:1400:15::9'] },   // nachgeahmte MAC an der offenen Dose
+  ];
+  const s = t.sollAdressen(z, c);
+  assert.deepEqual(s.v4, ['100.64.99.91']);
+  assert.deepEqual(s.v6, ['2a02:16a:1400:15::1']);
+  // und schon die Abfrage laesst sie weg
+  assert.match(t.SQL_TECHNIK, /LEFT JOIN isp_adress_reservierungen a ON a\.subscriber_id = s\.id AND a\.allgemein IS NOT TRUE/);
+});
+
 test('SQL: nur aktive Konten, exakte Gruppe, keine archivierten Kontakte, keine Verwalter', () => {
   assert.match(t.SQL_TECHNIK, /u\.active IS TRUE/);
   assert.match(t.SQL_TECHNIK, /LOWER\(g\) = 'technik'/);

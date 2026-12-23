@@ -30,13 +30,15 @@ const GRUPPE_V6 = 'Technik IPv6';
 // Eigentuemer nur bei bewohnt_von = eigentuemer; Verwalter nie. Geloeschte Wohnungen
 // und Kontakte (deleted_at) zaehlen nicht.
 const SQL_TECHNIK = `
-  SELECT DISTINCT host(s.fixed_ip) AS fix, host(a.ip) AS ip, LOWER(a.mac) AS mac, s.vlan, x.praefix::text AS praefix6
+  SELECT DISTINCT host(s.fixed_ip) AS fix, host(a.ip) AS ip, LOWER(a.mac) AS mac, COALESCE(a.allgemein, FALSE) AS allgemein, s.vlan, x.praefix::text AS praefix6
     FROM users u
     JOIN personen p ON LOWER(p.email) = LOWER(u.email)
     JOIN wohnungen_kontakte k ON k.person_id = p.id AND k.deleted_at IS NULL
     JOIN wohnungen w ON w.id = k.wohnung_id AND w.deleted_at IS NULL
     JOIN isp_subscribers s ON s.wohnung_id = w.id AND s.status = 'aktiv'
-    LEFT JOIN isp_adress_reservierungen a ON a.subscriber_id = s.id
+    -- Geraete an ALLGEMEINEN Ports (Keller, Zivilschutz) zaehlen nie: an einer offenen Dose
+    -- kann jeder die MAC nachahmen und erbte sonst den Technik-Zugriff.
+    LEFT JOIN isp_adress_reservierungen a ON a.subscriber_id = s.id AND a.allgemein IS NOT TRUE
     LEFT JOIN isp_ipv6_praefixe x ON x.subscriber_id = s.id
    WHERE u.active IS TRUE
      AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(
@@ -67,8 +69,11 @@ function sollAdressen(zeilen, clients = []) {
   const macVlan = new Map();   // reservierte MAC -> VLAN ihres Anschlusses
   for (const z of zeilen || []) {
     if (istV4(z.fix)) v4.push(z.fix);
-    if (istV4(z.ip)) v4.push(z.ip);
-    if (z.mac && Number.isInteger(Number(z.vlan)) && z.vlan !== null) macVlan.set(String(z.mac).toLowerCase(), Number(z.vlan));
+    // Zweite Sicherung neben dem JOIN: eine Reservierung an einem allgemeinen Port bringt
+    // weder ihre Adresse noch ihre MAC (IPv6 aus UniFi) in die Technik-Gruppen.
+    const allgemein = z.allgemein === true;
+    if (!allgemein && istV4(z.ip)) v4.push(z.ip);
+    if (!allgemein && z.mac && Number.isInteger(Number(z.vlan)) && z.vlan !== null) macVlan.set(String(z.mac).toLowerCase(), Number(z.vlan));
     if (z.praefix6 && istGlobalV6(z.praefix6)) v6.push(z.praefix6);
   }
   for (const c of clients || []) {
