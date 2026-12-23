@@ -19005,7 +19005,15 @@ async function mqttUserByUsername(username) {
             u.groups_json AS user_groups, u.active AS user_active, (u.id IS NOT NULL) AS hat_user
        FROM mqtt_tokens t
        LEFT JOIN users u ON LOWER(u.email) = LOWER(t.email)
-       WHERE t.username = $1 AND t.expires_at > NOW()
+       WHERE t.username = $1
+         AND (t.expires_at > NOW()
+              -- Passwort-Login (getuser): die Zeile ist nur ein Merkzettel fuer
+              -- aclcheck. Nach 1 h lehnte aclcheck sonst alle Themen ab, waehrend
+              -- die Verbindung offen blieb (Broker verwirft still, Feed friert ein;
+              -- iobroker-r9eg seit 23.11.2026 stuendlich). Mit lokalem, aktivem
+              -- User gelten ohnehin dessen aktuelle Gruppen (unten); jede neue
+              -- Verbindung prueft das Passwort wieder bei Authentik.
+              OR (t.token_hash LIKE 'pwlogin:%' AND u.active IS TRUE))
        ORDER BY t.expires_at DESC LIMIT 1`,
     [String(username || '')]
   );
