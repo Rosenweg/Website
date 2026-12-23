@@ -25940,7 +25940,7 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false, allgeme
       const g = allgemeinePorts.gesehenBewerten(client, switchNamen, allgemein.port, dosen, id, block.vlan);
       if (g.fremd) return [409, { error: g.text + ' Nicht freigegeben.', gesehen: g.gesehen }];
       if (allgemeinePorts.abweichung(g) && !allgemein.abweichungOk) {
-        return [409, { error: g.text + ' Port korrigieren oder die Abweichung bestätigen.', abweichung: true, gesehen: g.gesehen }];
+        return [409, { error: g.text + ' ' + allgemeinePorts.abweichungFrage(g), abweichung: true, gesehen: g.gesehen }];
       }
       hinweis = g.text;
       amPort = { ok: true, weg: 'keiner' };
@@ -26021,20 +26021,28 @@ async function reservierungLoesen(id, rid, wer, { grund = 'Reservierung im Adres
     "SELECT COUNT(*)::int AS n FROM isp_ipv6_client_antraege WHERE subscriber_id = $1 AND LOWER(geraet_mac) = LOWER($2) AND status = 'aktiv'",
     [id, r.rows[0].mac]).catch(() => ({ rows: [{ n: 0 }] }));
   if (v6Auf.rows[0].n > 0) return [409, { error: 'Dieses Gerät hat noch ein IPv6-Präfix für eigenen Router — zuerst durch die Technik entziehen lassen' }];
-  try { await unifiSetStaticDhcp(r.rows[0].mac, null, null); }
-  catch (e) { console.warn('[isp] Reservierung loesen UniFi:', e.message); return [502, { error: 'UniFi hat das Lösen nicht angenommen' }]; }
+  // Reihenfolge (lib/allgemeine-ports-ablauf.js loesenInReihenfolge): Datenbank in offener
+  // Transaktion -> UniFi -> COMMIT. So bleibt in UniFi nie eine feste Adresse stehen, die die
+  // Datenbank nicht mehr kennt.
   const db = await pool.connect();
   try {
-    await db.query('BEGIN');
-    if (grund !== null) {
-      await db.query(
-        `UPDATE isp_allgemein_antraege SET status = 'entzogen', ablehnung_grund = $1, reservierung_id = NULL,
-                bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW() WHERE reservierung_id = $3 AND status = 'aktiv'`, [grund, wer || null, rid]);
-    }
-    await db.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [rid]);
-    await db.query('COMMIT');
-  } catch (e) { await db.query('ROLLBACK').catch(() => {}); throw e; }
-  finally { db.release(); }
+    const fehler = await allgAblauf.loesenInReihenfolge({
+      beginnen: () => db.query('BEGIN'),
+      dbSchritte: async () => {
+        if (grund !== null) {
+          await db.query(
+            `UPDATE isp_allgemein_antraege SET status = 'entzogen', ablehnung_grund = $1, reservierung_id = NULL,
+                    bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW() WHERE reservierung_id = $3 AND status = 'aktiv'`, [grund, wer || null, rid]);
+        }
+        await db.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [rid]);
+      },
+      unifi: () => unifiSetStaticDhcp(r.rows[0].mac, null, null),
+      commit: () => db.query('COMMIT'),
+      rollback: () => db.query('ROLLBACK'),
+      log: console,
+    });
+    if (fehler) return fehler;
+  } finally { db.release(); }
   // MAC auch von der Freigabeliste der Dose nehmen – nur wenn sie dort stehen konnte.
   if (!r.rows[0].allgemein) {
     try { await portFreigabeNachziehen(id); }
@@ -26453,6 +26461,10 @@ app.delete('/api/isp/subscribers/:id', authMiddleware, async (req, res) => {
     // Aktive IPv6-Client-Router-Praefixe haben eine UDM-Route: nicht still wegkaskadieren.
     const v6Auf = await pool.query("SELECT COUNT(*)::int AS n FROM isp_ipv6_client_antraege WHERE subscriber_id = $1 AND status = 'aktiv'", [id]);
     if (v6Auf.rows[0].n > 0) return res.status(409).json({ error: 'Anschluss hat noch aktive IPv6-Präfixe für eigene Router — zuerst entziehen' });
+    // Aktive Geraete an allgemeinen Anschluessen haben eine feste Adresse in UniFi und stehen
+    // in der Liste ihres Ports: nicht still wegkaskadieren, zuerst entziehen.
+    const allgAuf = await pool.query("SELECT COUNT(*)::int AS n FROM isp_allgemein_antraege WHERE subscriber_id = $1 AND status = 'aktiv'", [id]);
+    if (allgAuf.rows[0].n > 0) return res.status(409).json({ error: 'Anschluss hat noch aktive Geräte an allgemeinen Anschlüssen — zuerst dort entziehen' });
     await pool.query('DELETE FROM isp_subscribers WHERE id = $1', [id]);
     pfUdmNachziehen('Anschluss ' + id);
     if (old.rows[0]) await syncSubscriberToUnifi(old.rows[0], null);
@@ -29763,7 +29775,7 @@ async function pfZielKontext({ subscriber_id, vlan_request_id }) {
       `SELECT s.id, s.wohnung_id, w.haus FROM isp_subscribers s JOIN wohnungen w ON w.id = s.wohnung_id WHERE s.id = $1`, [sid])).rows[0];
     if (!s) return { fehler: 'Anschluss nicht gefunden', status: 404 };
     const res = (await pool.query(
-      'SELECT HOST(ip) AS ip, LOWER(mac) AS mac, bezeichnung FROM isp_adress_reservierungen WHERE subscriber_id = $1 ORDER BY ip', [sid])).rows;
+      'SELECT HOST(ip) AS ip, LOWER(mac) AS mac, bezeichnung, COALESCE(allgemein, FALSE) AS allgemein FROM isp_adress_reservierungen WHERE subscriber_id = $1 ORDER BY ip', [sid])).rows;
     return { art: 'geraet', subscriber_id: s.id, wohnung_id: s.wohnung_id, haus: s.haus === null ? null : Number(s.haus), reservierungen: res };
   }
   const v = (await pool.query(
@@ -29795,6 +29807,9 @@ function pfZielFehler(k, e, sicht) {
   if (k.art === 'geraet') {
     const res = (k.reservierungen || []).find(x => x.ip === e.ziel_ip);
     if (!res) return 'Die Adresse ist keine Reservierung dieses Anschlusses — zuerst im Adressblock reservieren';
+    // Geraet an einem allgemeinen Anschluss: nur im Rosenweg-Netz, nie aus dem Internet.
+    const allgFehler = allgemeinePorts.weiterleitungFehler(res, e.umfang);
+    if (allgFehler) return allgFehler;
     if (e.ziel_ip6) return portfreigaben.ip6GeraetFehler(e.ziel_ip6, res.mac, pfV6Opt(sicht, k.haus));
     return null;
   }
@@ -29871,7 +29886,7 @@ async function pfEinrichten(id, wer) {
     if (!['beantragt', 'fehler'].includes(z.status)) return [409, { error: `Status «${z.status}» — nur beantragte oder fehlerhafte lassen sich einrichten` }];
     // Ziel nochmals pruefen: Reservierung oder Usernetz koennen sich seit dem Antrag geaendert haben.
     const k = await pfZielKontext({ subscriber_id: z.subscriber_id, vlan_request_id: z.vlan_request_id });
-    const grund = k.fehler || pfZielFehler(k, { ziel_ip: z.ziel_ip, ziel_ip6: z.ziel_ip6 ? portfreigaben.ip6Normal(z.ziel_ip6) : null }, await unifiSicht());
+    const grund = k.fehler || pfZielFehler(k, { ziel_ip: z.ziel_ip, ziel_ip6: z.ziel_ip6 ? portfreigaben.ip6Normal(z.ziel_ip6) : null, umfang: z.umfang }, await unifiSicht());
     if (grund) {
       await pool.query("UPDATE isp_portfreigaben SET status = 'fehler', fehler = $1, updated_at = NOW() WHERE id = $2", [grund, id]);
       return [409, { error: grund }];
@@ -29961,7 +29976,7 @@ app.get('/api/isp/portfreigaben/me', authMiddleware, async (req, res) => {
       const k = await pfZielKontext({ subscriber_id: s.id });
       const v6 = pfV6Opt(sicht, k.haus);
       anschluesse.push({ id: s.id, label: s.bezeichnung, haus: k.haus,
-        geraete: (k.reservierungen || []).map(r => ({ ip: r.ip, mac: r.mac, bezeichnung: r.bezeichnung,
+        geraete: (k.reservierungen || []).map(r => ({ ip: r.ip, mac: r.mac, bezeichnung: r.bezeichnung, allgemein: r.allgemein === true,
           ipv6_vorschlaege: portfreigaben.ip6Vorschlaege(r.mac, v6) })) });
     }
     const usernetze = [];
@@ -30441,8 +30456,9 @@ async function v6cUdmRouteWeg(praefix60) {
 // UND der Router am Anschluss selbst (isp_subscribers.mac_dot1x + fixed_ip) — der
 // steht nicht in isp_adress_reservierungen, ist aber genau der typische Client-Router.
 async function v6cGeraete(sid) {
-  const r = (await pool.query(
-    'SELECT HOST(ip) AS ip, LOWER(mac) AS mac, bezeichnung FROM isp_adress_reservierungen WHERE subscriber_id = $1 ORDER BY ip', [sid])).rows;
+  // Geraete an allgemeinen Anschluessen sind nie Client-Router der Wohnung (Pruefung 23.12.2026, A1).
+  const r = allgemeinePorts.ohneAllgemeine((await pool.query(
+    'SELECT HOST(ip) AS ip, LOWER(mac) AS mac, bezeichnung, COALESCE(allgemein, FALSE) AS allgemein FROM isp_adress_reservierungen WHERE subscriber_id = $1 ORDER BY ip', [sid])).rows);
   const s = (await pool.query(
     'SELECT LOWER(mac_dot1x) AS mac, HOST(fixed_ip) AS ip FROM isp_subscribers WHERE id = $1', [sid])).rows[0];
   if (s && s.mac && s.ip && /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(s.mac) && !r.some(x => x.mac === s.mac)) {

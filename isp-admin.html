@@ -1268,7 +1268,8 @@
             <div><label class="block text-xs text-gray-600">Port am Gerät</label><input id="pfa-port" type="number" min="1" max="65535" class="w-full border rounded px-2 py-1"></div>
             <div><label class="block text-xs text-gray-600">Protokoll</label><select id="pfa-proto" class="w-full border rounded px-2 py-1"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="beide">TCP + UDP</option></select></div>
           </div>
-          <div><label class="block text-xs text-gray-600">Umfang</label><select id="pfa-umfang" class="w-full border rounded px-2 py-1"><option value="gbt">nur im GBT</option><option value="internet">aus dem Internet (und aus den gewählten Häusern)</option></select></div>
+          <div><label class="block text-xs text-gray-600">Umfang</label><select id="pfa-umfang" class="w-full border rounded px-2 py-1"><option value="gbt">nur im GBT</option><option value="internet">aus dem Internet (und aus den gewählten Häusern)</option></select>
+            <p class="text-[11px] text-gray-500 mt-0.5">Geräte an allgemeinen Anschlüssen: nur im Rosenweg-Netz – «aus dem Internet» lehnt der Server ab (auch beim Bewilligen).</p></div>
           <div><label class="block text-xs text-gray-600">Aus welchen Häusern im GBT (bei «nur im GBT» mindestens eines)</label>${pfHaeuserHtml()}</div>
           <div><label class="block text-xs text-gray-600">IPv6 des Geräts (optional)</label><input id="pfa-ip6" class="w-full border rounded px-2 py-1 font-mono text-xs"></div>
           <div><label class="block text-xs text-gray-600">Bezeichnung</label><input id="pfa-bez" maxlength="80" class="w-full border rounded px-2 py-1"></div>

@@ -201,9 +201,47 @@ function gesehenBewerten(client, switchNamen, port, dosen, eigener, blockVlan) {
     text: (passt ? `UniFi sieht das Gerät am gewählten Port (${wo}).` : `UniFi sieht das Gerät an ${wo}, nicht am gewählten Port (${String(port.switch_name).trim()} Port ${port.switch_port}).`) + vlanText };
 }
 
-/** Braucht die Freigabe eine ausdrueckliche Bestaetigung der Technik? (woanders gesehen oder falsches Netz) */
+/**
+ * Braucht die Freigabe eine ausdrueckliche Bestaetigung der Technik? Ja, sobald das Geraet
+ * nicht nachweislich am gewaehlten Port haengt: woanders gesehen, falsches Netz – und auch,
+ * wenn UniFi es gar nicht sieht oder der Vergleich nicht moeglich ist (Pruefung 23.12.2026, M1).
+ * Ohne Bewertung (g fehlt) gilt dasselbe.
+ */
 function abweichung(g) {
-  return !!g && !g.fremd && (g.passt === false || g.vlanPasst === false);
+  if (!g) return true;
+  return !g.fremd && (g.passt !== true || g.vlanPasst === false);
+}
+
+/** Was die Technik bei einer Abweichung tun soll (Zusatz zum Text der Bewertung). */
+function abweichungFrage(g) {
+  return g && g.passt === false
+    ? 'Port korrigieren oder die Abweichung bestätigen.'
+    : g && g.passt === true
+      ? 'Dose ins richtige Netz stellen oder die Abweichung bestätigen.'
+      : 'Nicht nachgeprüft – trotzdem freigeben? Dann bestätigen.';
+}
+
+/**
+ * Darf dieses Geraet Ziel einer Portweiterleitung mit diesem Umfang sein? Fehlertext oder null.
+ * Ein Geraet an einem allgemeinen Anschluss ist nur im Rosenweg-Netz erreichbar, nie aus dem
+ * Internet (Entscheid Stefan 23.12.2026 «Nur im Rosenweg-Netz»). Gilt fuer Antrag, Bewilligung
+ * und Direktanlage durch die Technik gleich. Alles ausser 'gbt' ist gesperrt (auch ein
+ * fehlender Umfang).
+ *   res: Zeile der Reservierung mit { allgemein }
+ */
+function weiterleitungFehler(res, umfang) {
+  if (!res || res.allgemein !== true) return null;
+  if (umfang === 'gbt') return null;
+  return 'Dieses Gerät hängt an einem allgemeinen Anschluss – dorthin gibt es Weiterleitungen nur im Rosenweg-Netz, nicht aus dem Internet';
+}
+
+/**
+ * Geraete, die ein IPv6-Praefix fuer einen eigenen Router bekommen koennen: nie die an
+ * allgemeinen Anschluessen (dort steht kein Router der Wohnung).
+ * zeilen: [{ ip, mac, bezeichnung, allgemein }] -> ohne das Kennzeichen
+ */
+function ohneAllgemeine(zeilen) {
+  return (zeilen || []).filter(z => z && z.allgemein !== true).map(({ allgemein, ...rest }) => rest);
 }
 
 /** Text fuer eine Meldung an die Technik: keine Formatierzeichen, einzeilig, begrenzt. */
@@ -227,5 +265,6 @@ function meldung(z, email, seite) {
 module.exports = {
   HOECHSTENS_JE_ANSCHLUSS, macLesen, macFehler, portEingabe, antragEingabe, antragKonflikt,
   aktionErlaubt, portFuerBewohner, antragFuerBewohner, geraeteJePort,
-  dosenMacs, gesehenBewerten, abweichung, meldungsText, freitext, meldung,
+  dosenMacs, gesehenBewerten, abweichung, abweichungFrage, weiterleitungFehler, ohneAllgemeine,
+  meldungsText, freitext, meldung,
 };

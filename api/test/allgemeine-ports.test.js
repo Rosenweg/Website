@@ -128,9 +128,16 @@ test('Wo hängt das Gerät? fremde Dose = nie; anderer Port, WLAN oder falsches 
   const port = { switch_name: 'SW-ZS ', switch_port: '7' };
   const dosen = [{ id: 1, switch_name: 'sw-9', switch_port: 3 }, { id: 2, switch_name: 'sw-9', switch_port: 4 }];
   const kabel = (sw, p, vlan = 99) => ({ mac: 'aa:bb:cc:00:11:22', is_wired: true, sw_mac: sw, sw_port: p, vlan });
-  // nicht gesehen: nichts zu vergleichen, keine Bestaetigung noetig
+  // nicht gesehen: nichts nachgewiesen -> nur mit Bestaetigung
   let g = ap.gesehenBewerten(undefined, namen, port, dosen, 1, 99);
-  assert.deepStrictEqual([g.gesehen, g.fremd, g.passt, ap.abweichung(g)], [null, false, null, false]);
+  assert.deepStrictEqual([g.gesehen, g.fremd, g.passt, ap.abweichung(g)], [null, false, null, true]);
+  assert.match(ap.abweichungFrage(g), /trotzdem freigeben/);
+  // Kabel, aber UniFi kennt den Switch-Port nicht: ebenso
+  g = ap.gesehenBewerten({ is_wired: true, vlan: 99 }, namen, port, dosen, 1, 99);
+  assert.deepStrictEqual([g.passt, ap.abweichung(g)], [null, true]);
+  // ohne Bewertung: nie stillschweigend freigeben
+  assert.strictEqual(ap.abweichung(null), true);
+  assert.strictEqual(ap.abweichung(undefined), true);
   // am gewaehlten Port, richtiges Netz
   g = ap.gesehenBewerten(kabel('F0:00:00:00:00:01', 7), namen, port, dosen, 1, 99);
   assert.deepStrictEqual([g.fremd, g.passt, g.vlanPasst, ap.abweichung(g)], [false, true, true, false]);
@@ -143,6 +150,7 @@ test('Wo hängt das Gerät? fremde Dose = nie; anderer Port, WLAN oder falsches 
   // an der EIGENEN Wohnungsdose: nicht fremd, aber nicht am gewaehlten Port
   g = ap.gesehenBewerten(kabel('f0:00:00:00:00:02', 3), namen, port, dosen, 1, 99);
   assert.deepStrictEqual([g.fremd, g.passt, ap.abweichung(g)], [false, false, true]);
+  assert.match(ap.abweichungFrage(g), /Port korrigieren/);
   // anderer Port desselben Switches
   g = ap.gesehenBewerten(kabel('f0:00:00:00:00:01', 8), namen, port, dosen, 1, 99);
   assert.deepStrictEqual([g.fremd, g.passt, ap.abweichung(g)], [false, false, true]);
@@ -150,12 +158,14 @@ test('Wo hängt das Gerät? fremde Dose = nie; anderer Port, WLAN oder falsches 
   g = ap.gesehenBewerten(kabel('f0:00:00:00:00:01', 7, 139), namen, port, dosen, 1, 99);
   assert.deepStrictEqual([g.passt, g.vlanPasst, ap.abweichung(g)], [true, false, true]);
   assert.match(g.text, /VLAN 139.*VLAN 99/);
+  assert.match(ap.abweichungFrage(g), /richtige Netz/);
   // WLAN
   g = ap.gesehenBewerten({ is_wired: false, vlan: 99 }, namen, port, dosen, 1, 99);
   assert.deepStrictEqual([g.gesehen.wlan, g.passt, ap.abweichung(g)], [true, false, true]);
   // Port ohne erfassten Switch: nicht vergleichbar, aber fremde Dose wird trotzdem erkannt
   g = ap.gesehenBewerten(kabel('f0:00:00:00:00:01', 7), namen, { switch_name: null, switch_port: null }, dosen, 1, 99);
-  assert.deepStrictEqual([g.passt, ap.abweichung(g)], [null, false]);
+  assert.deepStrictEqual([g.passt, ap.abweichung(g)], [null, true]);
+  assert.match(ap.abweichungFrage(g), /trotzdem freigeben/);
   assert.strictEqual(ap.gesehenBewerten(kabel('f0:00:00:00:00:02', 4), namen, null, dosen, 1, 99).fremd, true);
   // unbekannter Switch (kein Name): faellt auf die MAC zurueck und passt zu keiner Dose
   g = ap.gesehenBewerten(kabel('f0:00:00:00:00:09', 4), namen, port, dosen, 1, 99);
@@ -188,6 +198,59 @@ test('server.js: alle Wege gehen durch den Ablauf; kein Eingriff am Switch in di
   assert.ok(/if \(!allgemein\) \{\s*try \{ await portFreigabeNachziehen\(id\); \}/.test(anlegen));
   assert.ok(anlegen.includes('const anDose = !allgemein &&'));
   assert.ok(src.includes('return allgemeinePorts.dosenMacs(r.rows);'));
+  assert.ok(anlegen.includes("allgemeinePorts.abweichung(g) && !allgemein.abweichungOk"));
+});
+
+test('Portweiterleitung auf ein Gerät an einem allgemeinen Anschluss: nur im Rosenweg-Netz', () => {
+  const allg = { ip: '100.64.99.37', mac: 'aa:bb:cc:00:11:22', allgemein: true };
+  const wohnung = { ip: '100.64.99.34', mac: 'aa:bb:cc:00:11:23', allgemein: false };
+  assert.match(ap.weiterleitungFehler(allg, 'internet'), /nur im Rosenweg-Netz, nicht aus dem Internet/);
+  assert.strictEqual(ap.weiterleitungFehler(allg, 'gbt'), null);
+  // fehlender oder unbekannter Umfang: gesperrt, nicht durchgewinkt
+  assert.ok(ap.weiterleitungFehler(allg, undefined));
+  assert.ok(ap.weiterleitungFehler(allg, 'Internet'));
+  // Geraete der Wohnung: unveraendert beides
+  assert.strictEqual(ap.weiterleitungFehler(wohnung, 'internet'), null);
+  assert.strictEqual(ap.weiterleitungFehler(wohnung, 'gbt'), null);
+  assert.strictEqual(ap.weiterleitungFehler({ ip: '100.64.99.35' }, 'internet'), null, 'alte Zeile ohne Kennzeichen');
+  assert.strictEqual(ap.weiterleitungFehler(null, 'internet'), null);
+
+  // server.js: dieselbe Regel bei Antrag/Direktanlage (pfAnlegen) UND Bewilligung (pfEinrichten)
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const kontext = src.slice(src.indexOf('async function pfZielKontext('), src.indexOf('function pfUsernetzGrund('));
+  assert.ok(kontext.includes('COALESCE(allgemein, FALSE) AS allgemein'), 'der Zielkontext kennt das Kennzeichen');
+  const zielFehler = src.slice(src.indexOf('function pfZielFehler('), src.indexOf('async function pfAnlegen('));
+  assert.ok(zielFehler.includes('allgemeinePorts.weiterleitungFehler(res, e.umfang)'));
+  const anlegen = src.slice(src.indexOf('async function pfAnlegen('), src.indexOf('async function pfEinrichten('));
+  assert.ok(/e = portfreigaben\.eingabePruefen\(eingabe\)[\s\S]{0,200}pfZielFehler\(k, e, /.test(anlegen), 'Antrag prüft mit dem geprüften Umfang');
+  const einrichten = src.slice(src.indexOf('async function pfEinrichten('));
+  assert.ok(/pfZielFehler\(k, \{[^}]*umfang: z\.umfang \}/.test(einrichten.slice(0, 1500)), 'Bewilligung prüft mit dem gespeicherten Umfang');
+  // und es gibt keinen dritten Aufrufer, der den Umfang weglassen koennte
+  assert.strictEqual(src.split('pfZielFehler(').length - 1, 3, 'Definition + genau zwei Aufrufe');
+});
+
+test('Geräte an allgemeinen Anschlüssen sind keine Client-Router (A1)', () => {
+  assert.deepStrictEqual(ap.ohneAllgemeine([
+    { ip: '100.64.99.34', mac: 'aa:bb:cc:00:00:01', bezeichnung: 'Router', allgemein: false },
+    { ip: '100.64.99.37', mac: 'aa:bb:cc:00:00:02', bezeichnung: 'Keller', allgemein: true },
+    { ip: '100.64.99.35', mac: 'aa:bb:cc:00:00:03', bezeichnung: 'alt' },
+  ]), [
+    { ip: '100.64.99.34', mac: 'aa:bb:cc:00:00:01', bezeichnung: 'Router' },
+    { ip: '100.64.99.35', mac: 'aa:bb:cc:00:00:03', bezeichnung: 'alt' },
+  ]);
+  assert.deepStrictEqual(ap.ohneAllgemeine(null), []);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const fn = src.slice(src.indexOf('async function v6cGeraete('), src.indexOf("app.get('/api/isp/ipv6-client/me'"));
+  assert.ok(/const r = allgemeinePorts\.ohneAllgemeine\(\(await pool\.query\(\s*'SELECT[^']*COALESCE\(allgemein, FALSE\) AS allgemein FROM isp_adress_reservierungen/.test(fn));
+});
+
+test('Anschluss löschen: nicht, solange Geräte an allgemeinen Anschlüssen aktiv sind (N6)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const weg = src.slice(src.indexOf("app.delete('/api/isp/subscribers/:id'"), src.indexOf('// === Fix-IPs ==='));
+  const sperre = weg.indexOf("FROM isp_allgemein_antraege WHERE subscriber_id = $1 AND status = 'aktiv'");
+  const loeschen = weg.indexOf("'DELETE FROM isp_subscribers WHERE id = $1'");
+  assert.ok(sperre > 0 && loeschen > sperre, 'die Sperre steht vor dem Löschen');
+  assert.ok(/if \(allgAuf\.rows\[0\]\.n > 0\) return res\.status\(409\)/.test(weg.slice(sperre, loeschen)));
 });
 
 test('Protokoll (admin_protokoll, Bereich isp): Anträge und Technik-Aktionen stehen drin, Fehlschläge nicht', () => {

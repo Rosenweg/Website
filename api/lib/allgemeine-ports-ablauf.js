@@ -231,7 +231,42 @@ async function entziehen(d, wer, id, body) {
   return beenden(d, z, wer, grund);
 }
 
+/**
+ * Reihenfolge beim Loesen einer Reservierung (server.js reservierungLoesen; Pruefung 23.12.2026, N7):
+ *   1. Datenbank-Schritte in einer OFFENEN Transaktion (Antrag beenden, Reservierung loeschen)
+ *   2. UniFi: feste Adresse loesen
+ *   3. COMMIT
+ * So bleibt nie eine feste Adresse in UniFi stehen, die die Datenbank nicht mehr kennt (eine
+ * solche verwaiste Adresse wuerde spaeter als gewoehnliche Reservierung uebernommen – ohne das
+ * Kennzeichen «allgemein»), und die Datenbank vergisst nichts, was UniFi noch hat:
+ *   - Datenbank scheitert            -> ROLLBACK, UniFi unberuehrt, Fehler geht weiter
+ *   - UniFi scheitert                -> ROLLBACK, nichts geaendert, 502
+ *   - COMMIT scheitert (nach UniFi)  -> Datenbank kennt die Reservierung noch, UniFi nicht mehr:
+ *                                       die sichere Richtung; nochmals loesen raeumt auf, 500
+ * Liefert null (alles erledigt) oder [status, antwort].
+ */
+async function loesenInReihenfolge({ beginnen, dbSchritte, unifi, commit, rollback, log }) {
+  const zurueck = async () => { try { await rollback(); } catch (e) { /* Verbindung weg: die Transaktion endet ohnehin */ } };
+  await beginnen();
+  try { await dbSchritte(); }
+  catch (e) { await zurueck(); throw e; }
+  try { await unifi(); }
+  catch (e) {
+    await zurueck();
+    if (log) log.warn('[isp] Reservierung loesen UniFi:', e && e.message);
+    return [502, { error: 'UniFi hat das Lösen nicht angenommen' }];
+  }
+  try { await commit(); }
+  catch (e) {
+    await zurueck();
+    if (log) log.error('[isp] Reservierung loesen, COMMIT nach UniFi:', e && e.message);
+    return [500, { error: 'In UniFi ist die Adresse gelöst, in der Datenbank noch nicht — bitte nochmals lösen' }];
+  }
+  return null;
+}
+
 module.exports = {
   ANTRAEGE_JE_STUNDE, MELDUNGEN_JE_STUNDE, grundPruefen,
   liste, beantragen, entfernen, technikListe, portSpeichern, portLoeschen, freigeben, ablehnen, entziehen,
+  loesenInReihenfolge,
 };

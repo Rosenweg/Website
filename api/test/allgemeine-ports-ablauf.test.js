@@ -413,3 +413,80 @@ test('Ablehnen: Grund Pflicht, nur offene; unbekannter Antrag 404', async () => 
   const [, l] = await ablauf.liste(w.d, ERIKA);
   assert.strictEqual(l.antraege[0].ablehnung_grund, 'Dort gibt es keine Dose');
 });
+
+// --- Reihenfolge beim Loesen einer Reservierung (N7) ---
+function loeseWelt({ dbFehler, unifiFehler, commitFehler, rollbackFehler } = {}) {
+  const schritte = [];
+  const w = {
+    schritte, warn: [], error: [],
+    // Zustand wie in Wirklichkeit: Datenbank (festgeschrieben) und UniFi
+    dbHatReservierung: true, unifiHatAdresse: true, offen: false, vorgemerkt: false,
+  };
+  w.teile = {
+    beginnen: async () => { schritte.push('BEGIN'); w.offen = true; },
+    dbSchritte: async () => { schritte.push('db'); if (dbFehler) throw new Error('db kaputt'); w.vorgemerkt = true; },
+    unifi: async () => { schritte.push('unifi'); if (unifiFehler) throw new Error('unifi weg'); w.unifiHatAdresse = false; },
+    commit: async () => { schritte.push('COMMIT'); if (commitFehler) throw new Error('commit weg'); if (w.vorgemerkt) w.dbHatReservierung = false; w.offen = false; },
+    rollback: async () => { schritte.push('ROLLBACK'); w.vorgemerkt = false; w.offen = false; if (rollbackFehler) throw new Error('verbindung weg'); },
+    log: { warn: (...a) => w.warn.push(a.join(' ')), error: (...a) => w.error.push(a.join(' ')) },
+  };
+  return w;
+}
+
+test('Lösen: Datenbank in offener Transaktion, dann UniFi, dann COMMIT (N7)', async () => {
+  const w = loeseWelt();
+  assert.strictEqual(await ablauf.loesenInReihenfolge(w.teile), null);
+  assert.deepStrictEqual(w.schritte, ['BEGIN', 'db', 'unifi', 'COMMIT']);
+  assert.deepStrictEqual([w.dbHatReservierung, w.unifiHatAdresse, w.offen], [false, false, false]);
+});
+
+test('Lösen: scheitert UniFi, bleibt alles wie es war (502) – nie Datenbank leer und UniFi voll', async () => {
+  const w = loeseWelt({ unifiFehler: true });
+  const r = await ablauf.loesenInReihenfolge(w.teile);
+  assert.strictEqual(r[0], 502);
+  assert.deepStrictEqual(w.schritte, ['BEGIN', 'db', 'unifi', 'ROLLBACK']);
+  assert.deepStrictEqual([w.dbHatReservierung, w.unifiHatAdresse, w.offen], [true, true, false]);
+  assert.strictEqual(w.warn.length, 1);
+  assert.ok(!JSON.stringify(r[1]).includes('unifi weg'), 'kein interner Fehlertext nach aussen');
+});
+
+test('Lösen: scheitert die Datenbank, wird UniFi gar nicht berührt', async () => {
+  const w = loeseWelt({ dbFehler: true });
+  await assert.rejects(() => ablauf.loesenInReihenfolge(w.teile), /db kaputt/);
+  assert.deepStrictEqual(w.schritte, ['BEGIN', 'db', 'ROLLBACK']);
+  assert.deepStrictEqual([w.dbHatReservierung, w.unifiHatAdresse, w.offen], [true, true, false]);
+});
+
+test('Lösen: scheitert der COMMIT nach UniFi, kennt die Datenbank die Reservierung noch (500, nochmals lösen)', async () => {
+  const w = loeseWelt({ commitFehler: true });
+  const r = await ablauf.loesenInReihenfolge(w.teile);
+  assert.strictEqual(r[0], 500);
+  assert.match(r[1].error, /nochmals lösen/);
+  assert.ok(!JSON.stringify(r[1]).includes('commit weg'));
+  // die sichere Richtung: UniFi hat nichts mehr, die Datenbank weiss es noch -> kein verwaister Eintrag in UniFi
+  assert.deepStrictEqual([w.dbHatReservierung, w.unifiHatAdresse], [true, false]);
+  assert.strictEqual(w.error.length, 1);
+  // zweiter Versuch raeumt auf
+  const z = loeseWelt();
+  z.unifiHatAdresse = false;
+  assert.strictEqual(await ablauf.loesenInReihenfolge(z.teile), null);
+  assert.strictEqual(z.dbHatReservierung, false);
+});
+
+test('Lösen: ein scheiternder ROLLBACK verdeckt den eigentlichen Ausgang nicht', async () => {
+  const w = loeseWelt({ unifiFehler: true, rollbackFehler: true });
+  assert.strictEqual((await ablauf.loesenInReihenfolge(w.teile))[0], 502);
+  const v = loeseWelt({ dbFehler: true, rollbackFehler: true });
+  await assert.rejects(() => ablauf.loesenInReihenfolge(v.teile), /db kaputt/);
+});
+
+test('server.js: reservierungLoesen ruft UniFi nur innerhalb der Reihenfolge', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const fn = src.slice(src.indexOf('async function reservierungLoesen('), src.indexOf("app.post('/api/isp/subscribers/me/:id/reservierungen'"));
+  assert.ok(fn.includes('allgAblauf.loesenInReihenfolge({'));
+  assert.strictEqual(fn.split('unifiSetStaticDhcp(').length - 1, 1, 'genau ein UniFi-Aufruf');
+  assert.ok(fn.indexOf('unifiSetStaticDhcp(') > fn.indexOf('loesenInReihenfolge({'), 'und der steht in der Reihenfolge, nicht davor');
+  assert.ok(/unifi: \(\) => unifiSetStaticDhcp\(r\.rows\[0\]\.mac, null, null\)/.test(fn));
+  assert.ok(/finally \{ db\.release\(\); \}/.test(fn));
+});

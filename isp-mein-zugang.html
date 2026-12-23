@@ -656,7 +656,8 @@
             <select id="pf-umfang" class="w-full border rounded px-2 py-1" onchange="pfUmfangWechsel()">
               <option value="gbt">nur im GBT (Rosenweg-Netz)</option>
               <option value="internet">aus dem Internet (und aus den gewählten Häusern)</option>
-            </select></div>
+            </select>
+            <p id="pf-umfang-info" class="hidden text-xs text-amber-800 mt-0.5">Dieses Gerät hängt an einem allgemeinen Anschluss: Weiterleitungen dorthin gibt es nur im Rosenweg-Netz, nicht aus dem Internet.</p></div>
           <div><label id="pf-haeuser-titel" class="block text-xs font-medium text-gray-700"></label>
             ${pfHaeuserHtml()}
             <p class="text-[11px] text-gray-500 mt-0.5">Gilt für IPv4 und IPv6. Geräte im selben Haus-Netz wie dein Gerät erreichen es direkt, ohne Router dazwischen.</p></div>
@@ -682,6 +683,14 @@
     const [art, id, ip] = wert.split(':');
     const ipZeile = document.getElementById('pf-ip-zeile');
     const v = document.getElementById('pf-ip6-vorschlaege'), info6 = document.getElementById('pf-ip6-info');
+    // Geraet an einem allgemeinen Anschluss: «aus dem Internet» gibt es nicht (der Server lehnt es auch ab).
+    const anschluss = art === 'a' ? pfDaten.anschluesse.find(x => x.id === Number(id)) : null;
+    const allgemein = !!(anschluss && (anschluss.geraete.find(x => x.ip === ip) || {}).allgemein);
+    const umfang = document.getElementById('pf-umfang');
+    umfang.querySelector('option[value="internet"]').disabled = allgemein;
+    if (allgemein && umfang.value === 'internet') umfang.value = 'gbt';
+    document.getElementById('pf-umfang-info').classList.toggle('hidden', !allgemein);
+    pfUmfangWechsel();
     if (art === 'u') {
       const u = pfDaten.usernetze.find(x => x.id === Number(id));
       ipZeile.classList.remove('hidden');
