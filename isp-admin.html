@@ -48,6 +48,11 @@
 
       <!-- Erschliessung -->
       <div id="tab-erschliessung" class="tab-view">
+        <!-- Antraege auf Erschliessung (Objekte ohne Anschluss); getrennt von den Netzwerk-Antraegen -->
+        <div id="erschl-admin" class="hidden mb-4">
+          <h3 class="font-semibold text-sm mb-1">Anträge auf Erschliessung</h3>
+          <div id="erschl-admin-liste" class="space-y-2"></div>
+        </div>
         <div class="flex justify-end mb-2"><button onclick="openSubModal()" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm">+ Anschluss erfassen</button></div>
         <div id="sub-list" class="bg-white rounded-lg shadow overflow-x-auto"></div>
       </div>
@@ -623,6 +628,7 @@
 
   // === Subscribers / Erschliessung ===
   async function loadSubs() {
+    loadErschlAntraege();
     const r = await AuthentikAuth.apiFetch('/api/isp/subscribers');
     if (!r.ok) return;
     subscribers = (await r.json()).subscribers || [];
@@ -652,6 +658,45 @@
     ].filter(Boolean).join(' · ');
     return `<span title="${esc(tip)}" class="block mt-1 text-[11px] ${cls} px-2 py-0.5 rounded">${lbl}</span>`;
   }
+  // Antraege auf Erschliessung (/api/isp/erschliessung): Anschluss anlegen = bestehendes Formular,
+  // danach «Erledigt» (der Server prueft, dass der Anschluss da ist).
+  let erschlAntraege = [];
+  async function loadErschlAntraege() {
+    const box = document.getElementById('erschl-admin');
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/erschliessung');
+      if (!r.ok) { box.classList.add('hidden'); return; }
+      erschlAntraege = (await r.json()).antraege || [];
+    } catch { box.classList.add('hidden'); return; }
+    box.classList.toggle('hidden', erschlAntraege.length === 0);
+    const farbe = { beantragt: 'bg-amber-100 text-amber-800', erledigt: 'bg-green-100 text-green-800', abgelehnt: 'bg-red-100 text-red-800' };
+    document.getElementById('erschl-admin-liste').innerHTML = erschlAntraege.map(a => `
+      <div class="bg-white rounded-lg shadow p-3 text-sm">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <span><span class="font-medium">${esc(a.wohnung_bezeichnung || '?')}</span> <span class="text-xs text-gray-500">#${Number(a.id)} · STWEG ${esc(a.stweg)} · ${esc(a.antragsteller_email)} · ${esc(String(a.created_at || '').slice(0, 10))}</span></span>
+          <span class="text-xs ${farbe[a.status] || 'bg-gray-100 text-gray-700'} px-2 py-0.5 rounded">${esc(a.status)}</span>
+        </div>
+        <div class="text-xs text-gray-600 mt-1">Gewünscht: ${esc(a.art_text)}</div>
+        ${a.bemerkung ? `<div class="text-xs text-gray-600 whitespace-pre-line">${esc(a.bemerkung)}</div>` : ''}
+        ${a.ablehnung_grund ? `<div class="text-xs text-red-700 mt-1">Grund: ${esc(a.ablehnung_grund)}</div>` : ''}
+        ${a.status === 'beantragt' ? `<div class="text-right space-x-3 mt-1">
+          <button onclick="erschlAnschluss(${Number(a.id)})" class="text-xs text-blue-600 hover:underline">Anschluss anlegen …</button>
+          <button onclick="erschlErledigt(${Number(a.id)})" class="text-xs text-green-700 hover:underline">Erledigt</button>
+          <button onclick="erschlAblehnen(${Number(a.id)})" class="text-xs text-red-600 hover:underline">Ablehnen</button></div>` : ''}
+      </div>`).join('');
+  }
+  function erschlAnschluss(id) {
+    const a = erschlAntraege.find(x => x.id === id);
+    if (a) showSubModal({ wohnung_id: a.wohnung_id, anschluss_typ: a.art, status: 'geplant' });
+  }
+  async function erschlSenden(id, was, body) {
+    const r = await AuthentikAuth.apiFetch(`/api/isp/erschliessung/${id}/${was}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); }
+    loadErschlAntraege();
+  }
+  function erschlErledigt(id) { if (confirm('Antrag abschliessen? Geht nur, wenn der Anschluss für das Objekt angelegt ist.')) erschlSenden(id, 'erledigen'); }
+  function erschlAblehnen(id) { const grund = prompt('Grund der Ablehnung (sieht die Person):'); if (grund) erschlSenden(id, 'ablehnen', { grund }); }
+
   function renderSubs() {
     const wrap = document.getElementById('sub-list');
     if (subscribers.length === 0) {
