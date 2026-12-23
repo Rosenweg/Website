@@ -138,3 +138,43 @@ test('server.js: VRF-Wechsel durch Bewohner gibt das Ergebnis nur gekürzt herau
   assert.ok(html.includes(`<select id="s-wohnung" class="w-full border rounded px-2 py-1 disabled:bg-gray-100" \${s.id ? 'disabled title="Das Objekt eines Anschlusses lässt sich nicht ändern"' : ''}>`));
   assert.ok(html.includes('Die Anschlüsse liessen sich nicht laden – Seite neu laden'));
 });
+
+test('provisioningFuerBewohner: auch für Abbau (ohne «ok») und UniFi-Abgleich (Schritte nur als Namen), mit eigenem Text', () => {
+  const { provisioningFuerBewohner, FEHLER_BEWOHNER } = require('../lib/netz-ansicht');
+  const still = () => {};
+  // Abbau: runDeprovisioning meldet kein ok – ohne Fehler gilt es als gelungen
+  assert.deepStrictEqual(
+    provisioningFuerBewohner({ steps: [{ step: 'ppsk', ok: true, detail: { wlan: 'ERFUNDEN' } }, { step: 'unifi_network', ok: true }], errors: [] }, still),
+    { ok: true, steps: [{ step: 'ppsk', ok: true }, { step: 'unifi_network', ok: true }], errors: [] });
+  const abbau = provisioningFuerBewohner({ steps: [], errors: [{ step: 'ppsk', error: 'UniFi 403 ERFUNDEN https://192.0.2.1/api' }] }, still, 'Abbau-Text');
+  assert.deepStrictEqual(abbau, { ok: false, steps: [], errors: [{ step: 'ppsk', error: 'Abbau-Text' }] });
+  // UniFi-Abgleich: Schritte sind Zeichenketten
+  const sync = provisioningFuerBewohner({ ok: false, steps: ['clear_old_port', 'port_config'], errors: [{ step: 'dhcp_reservation', error: 'api.err.ERFUNDEN' }] }, still);
+  assert.deepStrictEqual(sync, {
+    ok: false,
+    steps: [{ step: 'clear_old_port', ok: true }, { step: 'port_config', ok: true }],
+    errors: [{ step: 'dhcp_reservation', error: FEHLER_BEWOHNER }],
+  });
+  for (const x of [abbau, sync]) assert.strictEqual(JSON.stringify(x).includes('ERFUNDEN'), false);
+});
+
+test('server.js: Netz löschen und MAC ändern geben Bewohnern nur das gekürzte Ergebnis; 500er ohne rohen Fehlertext', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const weg = (kopf) => {
+    const a = src.indexOf(kopf);
+    assert.ok(a > 0, kopf);
+    return src.slice(a, src.indexOf('\n});', a));
+  };
+  const del = weg("app.delete('/api/isp/vlan-requests/:id', authMiddleware");
+  assert.match(del, /if \(!admin\) deprovisioning = provisioningFuerBewohner\(deprovisioning, console\.error, '[^']+bei der Technik melden'\);/);
+  assert.match(del, /step: 'deprovision', error: fehlerFuerClient\(e, '[^']+bei der Technik melden'\)/);
+  // gekürzt wird vor der Antwort
+  assert.ok(del.indexOf('provisioningFuerBewohner(deprovisioning') < del.indexOf('res.json({ ok: true, deprovisioning'));
+  const mac = weg("app.put('/api/isp/subscribers/me/:id/mac', authMiddleware");
+  assert.match(mac, /unifi_sync: admin \? sync : provisioningFuerBewohner\(sync, console\.error, '[^']+bei der Technik melden'\)/);
+  for (const [name, teil] of [['löschen', del], ['mac', mac], ['ändern', weg("app.put('/api/isp/vlan-requests/:id', authMiddleware")]]) {
+    assert.ok(!teil.includes('error: err.message'), name);
+    assert.ok(!teil.includes('error: e.message'), name);
+    assert.ok(teil.includes('res.status(500).json({ error: fehlerFuerClient(err) })'), name);
+  }
+});

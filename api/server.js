@@ -25872,8 +25872,9 @@ app.put('/api/isp/subscribers/me/:id/mac', authMiddleware, async (req, res) => {
     // UniFi nachziehen: Port-Bindung und DHCP-Reservierung folgen der MAC.
     const sync = await syncSubscriberToUnifi(alt, r.rows[0]);
     console.log(`[isp] MAC an Anschluss ${id} ${mac ? 'gesetzt' : 'geleert'} durch ${email}${admin ? ' (Admin)' : ''}`);
-    res.json({ ok: true, mac, unifi_sync: sync });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+    // Bewohner sehen nur, ob der Abgleich geklappt hat – rohe UniFi-Texte bleiben bei der Technik.
+    res.json({ ok: true, mac, unifi_sync: admin ? sync : provisioningFuerBewohner(sync, console.error, 'Der Abgleich mit dem Netz ist fehlgeschlagen — bitte bei der Technik melden') });
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
 // Selbst reservieren im eigenen Adressblock (lib/adressblock.js). Anders als
@@ -29095,7 +29096,7 @@ app.get('/api/isp/vlan-requests/:id/suggest', authMiddleware, async (req, res) =
       }
     }
     res.status(409).json({ error: `Keine freie VLAN-ID im RW${hausNr}-Bereich (alle 01-99 belegt)` });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
 app.delete('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
@@ -29143,8 +29144,10 @@ app.delete('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
       try {
         deprovisioning = await runDeprovisioning(v, router);
       } catch (e) {
-        deprovisioning = { ok: false, errors: [{ step: 'deprovision', error: e.message }] };
+        deprovisioning = { ok: false, errors: [{ step: 'deprovision', error: fehlerFuerClient(e, 'Das Abbauen ist fehlgeschlagen — bitte bei der Technik melden') }] };
       }
+      // Das eigene Netz löschen dürfen auch Bewohner: sie sehen nur, ob der Abbau geklappt hat.
+      if (!admin) deprovisioning = provisioningFuerBewohner(deprovisioning, console.error, 'Das Abbauen ist nicht vollständig gelungen — bitte bei der Technik melden');
     }
 
     await pool.query('DELETE FROM isp_vlan_requests WHERE id = $1', [id]);
@@ -29152,7 +29155,7 @@ app.delete('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     // DELETE /vlans ab): UDM auf die verbliebenen aktiven Freigaben bringen.
     pfUdmNachziehen('Netz-Antrag ' + id);
     res.json({ ok: true, deprovisioning, vxlan: usernetzVxlan.abgleichSicht(vxlanAbbau, ispIsAdmin(req)) });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 
 // === Phase 3: Auto-Provisioning (UniFi + Router-LXC + PPSK) ===
