@@ -62,6 +62,20 @@ test('NOC: Ampel grün/rot/grau, rot zuerst, öffentlich ohne Grund', () => {
   assert.equal(o.apps[0].schirmbild, false);
 });
 
+test('Schirmbild als JSON: base64, dieselbe Prüfung wie das Bild', () => {
+  const bild = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const j = ad.schirmbildJson('salz', bild);
+  assert.deepEqual(Object.keys(j), ['kennung', 'typ', 'daten']);
+  assert.equal(j.kennung, 'salz');
+  assert.equal(j.typ, 'image/png');
+  assert.ok(Buffer.from(j.daten, 'base64').equals(bild));
+  const r = fs.readFileSync(path.join(__dirname, '..', 'routes', 'android-dauertest.js'), 'utf8');
+  // erst die Sperre fürs offene Wandbild und 404, dann die Wahl der Form
+  assert.match(r, /if \(req\.nocOffen\) return res\.status\(403\)[\s\S]*kein Schirmbild[\s\S]*req\.query\?\.als === 'json'[\s\S]*no-store[\s\S]*schirmbildJson/);
+  const s = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(s, /app\.get\('\/api\/isp\/noc\/android-dauertest\/:kennung\/schirmbild', authMiddleware, requireTechnikOrPraesident, androidDauertest\.schirmbild\)/);
+});
+
 test('server.js: POST mit eigenem Token, Lesen mit NOC-Token oder Technik', () => {
   const s = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(s, /app\.post\('\/api\/isp\/noc\/android-dauertest', androidDauertest\.annehmen\)/);
