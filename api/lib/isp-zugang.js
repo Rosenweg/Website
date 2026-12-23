@@ -137,6 +137,6 @@ function hausAusVlan(vlan) {
 }
 
 module.exports = {
-  WOHNT_ROLLEN, ART_TEXT, wohntSql, wohntDort, wohnsitzArt, vpnAbgleichPlan, vlanAusNotiz,
+  WOHNT_ROLLEN, ART_TEXT, kontaktGiltSql, wohntSql, wohntDort, wohnsitzArt, vpnAbgleichPlan, vlanAusNotiz,
   wgPublicKeyGueltig, nurMeine, hausAusVlan,
 };

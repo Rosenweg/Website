@@ -669,12 +669,13 @@
       erschlAntraege = (await r.json()).antraege || [];
     } catch { box.classList.add('hidden'); return; }
     box.classList.toggle('hidden', erschlAntraege.length === 0);
-    const farbe = { beantragt: 'bg-amber-100 text-amber-800', erledigt: 'bg-green-100 text-green-800', abgelehnt: 'bg-red-100 text-red-800' };
+    const farbe = { beantragt: 'bg-amber-100 text-amber-800', erledigt: 'bg-green-100 text-green-800', abgelehnt: 'bg-red-100 text-red-800', zurueckgezogen: 'bg-gray-200 text-gray-700' };
+    const name = { zurueckgezogen: 'zurückgezogen' };
     document.getElementById('erschl-admin-liste').innerHTML = erschlAntraege.map(a => `
       <div class="bg-white rounded-lg shadow p-3 text-sm">
         <div class="flex items-center justify-between gap-2 flex-wrap">
-          <span><span class="font-medium">${esc(a.wohnung_bezeichnung || '?')}</span> <span class="text-xs text-gray-500">#${Number(a.id)} · STWEG ${esc(a.stweg)} · ${esc(a.antragsteller_email)} · ${esc(String(a.created_at || '').slice(0, 10))}</span></span>
-          <span class="text-xs ${farbe[a.status] || 'bg-gray-100 text-gray-700'} px-2 py-0.5 rounded">${esc(a.status)}</span>
+          <span><span class="font-medium">${esc(a.wohnung_bezeichnung || '?')}</span> <span class="text-xs text-gray-500">#${Number(a.id)} · STWEG ${esc(a.stweg)} · ${esc(a.antragsteller_email)}${a.rolle_text ? ' (' + esc(a.rolle_text) + ')' : ''} · ${esc(String(a.created_at || '').slice(0, 10))}${a.ausgeblendet_am ? ' · vom Antragsteller ausgeblendet' : ''}</span></span>
+          <span class="text-xs ${farbe[a.status] || 'bg-gray-100 text-gray-700'} px-2 py-0.5 rounded">${esc(name[a.status] || a.status)}</span>
         </div>
         <div class="text-xs text-gray-600 mt-1">Gewünscht: ${esc(a.art_text)}</div>
         ${a.bemerkung ? `<div class="text-xs text-gray-600 whitespace-pre-line">${esc(a.bemerkung)}</div>` : ''}
@@ -694,7 +695,7 @@
     if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); }
     loadErschlAntraege();
   }
-  function erschlErledigt(id) { if (confirm('Antrag abschliessen? Geht nur, wenn der Anschluss für das Objekt angelegt ist.')) erschlSenden(id, 'erledigen'); }
+  function erschlErledigt(id) { if (confirm('Antrag abschliessen? Geht nur, wenn der Anschluss für das Objekt angelegt und aktiv ist.')) erschlSenden(id, 'erledigen'); }
   function erschlAblehnen(id) { const grund = prompt('Grund der Ablehnung (sieht die Person):'); if (grund) erschlSenden(id, 'ablehnen', { grund }); }
 
   function renderSubs() {
