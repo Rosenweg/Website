@@ -19610,9 +19610,13 @@ app.post('/api/mqtt/my-app-passwords', authMiddleware, requireUserLogin, async (
 // loeschen, damit aclcheck offene Verbindungen sofort abweist (die Zeile gilt
 // sonst bis zum Widerruf, siehe mqttUserByUsername). Andere Geraete des
 // Kontos verbinden sich danach neu und pruefen ihr Passwort bei Authentik.
-async function pwLoginVergessen(username) {
-  if (!username) return;
-  await pool.query(`DELETE FROM mqtt_tokens WHERE token_hash LIKE 'pwlogin:%' AND username = $1`, [String(username)]);
+// Nach E-Mail und Authentik-Name: am Broker kann man sich mit beidem anmelden.
+async function pwLoginVergessen(au) {
+  if (!au || (!au.email && !au.username)) throw new Error('Konto fuer Widerruf unbekannt');
+  await pool.query(
+    `DELETE FROM mqtt_tokens WHERE token_hash LIKE 'pwlogin:%'
+       AND (LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($2) OR LOWER(username) = LOWER($1))`,
+    [String(au.email || ''), String(au.username || '')]);
 }
 app.delete('/api/mqtt/my-app-passwords/:id', authMiddleware, requireUserLogin, async (req, res) => {
   try {
@@ -19621,7 +19625,7 @@ app.delete('/api/mqtt/my-app-passwords/:id', authMiddleware, requireUserLogin, a
     const id = String(req.params.id || '');
     if (!id.startsWith(`mqtt-${au.pk}-`)) return res.status(403).json({ error: 'Nicht dein App-Passwort' });
     await authentikAPI('DELETE', `/core/tokens/${encodeURIComponent(id)}/`);
-    await pwLoginVergessen(au.username);
+    await pwLoginVergessen(au);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: fehlerFuerClient(e) }); }
 });
@@ -19657,10 +19661,10 @@ app.delete('/api/mqtt/user-app-passwords/:id', authMiddleware, requireUserLogin,
   try {
     const id = String(req.params.id || '');
     if (!/^mqtt-\d+-/.test(id)) return res.status(400).json({ error: 'Kein MQTT-App-Passwort' });
+    // Konto zuerst aufloesen: schlaegt das fehl, nichts halb widerrufen.
+    const au = await authentikAPI('GET', `/core/users/${encodeURIComponent(id.split('-')[1])}/`);
     await authentikAPI('DELETE', `/core/tokens/${encodeURIComponent(id)}/`);
-    const pk = id.split('-')[1];
-    const au = await authentikAPI('GET', `/core/users/${encodeURIComponent(pk)}/`).catch(() => null);
-    await pwLoginVergessen(au && au.username);
+    await pwLoginVergessen(au);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: fehlerFuerClient(e) }); }
 });
