@@ -5,7 +5,9 @@
 // kommt aus dem Block der eigenen Wohnung; je Port gibt es eine Liste genehmigter MACs.
 //
 // Das gehoert zum ANSCHLUSS, nicht zu den Netzwerk-Antraegen (eigene Tabellen, eigene
-// Endpunkte). Die Sperre am Switch bleibt aus: die Liste wird nur gefuehrt.
+// Endpunkte). Die Sperre am Switch bleibt aus: die Liste wird nur gefuehrt. Die Reservierung
+// eines solchen Geraets traegt das Kennzeichen «allgemein» und zaehlt darum weder fuer die
+// Freigabeliste der WOHNUNGSDOSE (dosenMacs) noch fuer die Technik-Gruppen (lib/technik-freigabe.js).
 //
 // Hier stehen die Regeln ohne Datenbank und ohne UniFi, damit sie testbar sind;
 // api/server.js ruft sie auf.
@@ -14,6 +16,9 @@ const HOECHSTENS_JE_ANSCHLUSS = 5;
 const OFFEN = ['beantragt', 'aktiv'];
 const MAC_MUSTER = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
 const STEUERZEICHEN = /[<>\u0000-\u001F\u007F]/;
+// Der Freitext geht in eine Meldung an die Technik: dort soll nichts anklickbar werden.
+// (Die Meldung entschaerft Punkte zusaetzlich selbst – meldungsText.)
+const LINK = /:\/\/|www\.|[a-z0-9-]\.(ch|com|net|org|de|at|li|fr|it|eu|io|me|info|biz|ru|cn|xyz|top|link|app|dev|ly)\b/i;
 
 const text = (v) => String(v == null ? '' : v).trim();
 
@@ -79,6 +84,7 @@ function antragEingabe(b) {
   } else {
     if (!ort) return { fehler: 'Dose aus der Liste wählen oder den Ort beschreiben' };
     if (ort.length > 200 || STEUERZEICHEN.test(ort)) return { fehler: 'Ort ist ungültig (höchstens 200 Zeichen)' };
+    if (LINK.test(ort)) return { fehler: 'Bitte den Ort ohne Link oder Internet-Adresse beschreiben' };
   }
   const mf = macFehler(b && b.mac);
   if (mf) return { fehler: mf };
@@ -142,7 +148,84 @@ function geraeteJePort(ports, antraege) {
   }));
 }
 
+/**
+ * MACs fuer die Freigabeliste der WOHNUNGSDOSE: alle Reservierungen des Anschlusses ausser
+ * denen an allgemeinen Ports. Ein Geraet im Keller darf die Dose der Wohnung nie auf seine
+ * MAC sperren (Pruefung 23.12.2026, H1).
+ * zeilen: [{ mac, allgemein }]
+ */
+function dosenMacs(zeilen) {
+  return (zeilen || []).filter(z => z && z.mac && z.allgemein !== true).map(z => String(z.mac).toLowerCase());
+}
+
+/**
+ * Wo sieht UniFi das Geraet, und passt das zum gewaehlten allgemeinen Port?
+ *   client:      Eintrag aus UniFi stat/sta zu dieser MAC (oder undefined: nicht gesehen)
+ *   switchNamen: Map Switch-MAC -> Name (klein)
+ *   port:        { switch_name, switch_port } des allgemeinen Ports (beides kann fehlen)
+ *   dosen:       [{ id, switch_name, switch_port }] – die Dosen ALLER Anschluesse
+ *   eigener:     id des Anschlusses, fuer den freigegeben wird
+ *   blockVlan:   VLAN des Adressblocks der Wohnung
+ * Liefert { gesehen, fremd, passt, vlanPasst, text }:
+ *   gesehen:   null | { wlan: true, vlan } | { switch, port, vlan }
+ *   fremd:     haengt per Kabel an der Dose eines ANDEREN Anschlusses -> nie freigeben
+ *   passt:     true = am gewaehlten Port gesehen; false = woanders gesehen; null = nicht pruefbar
+ *   vlanPasst: false = im falschen Netz (die feste Adresse wirkt dort nicht); sonst true/null
+ */
+function gesehenBewerten(client, switchNamen, port, dosen, eigener, blockVlan) {
+  if (!client) return { gesehen: null, fremd: false, passt: null, vlanPasst: null, text: 'UniFi sieht das Gerät gerade nicht.' };
+  const vlan = client.vlan == null || client.vlan === '' || !Number.isFinite(Number(client.vlan)) ? null : Number(client.vlan);
+  const vlanPasst = vlan === null || blockVlan == null ? null : vlan === Number(blockVlan);
+  const vlanText = vlanPasst === false ? ` Es ist im VLAN ${vlan}, die Adresse gehört ins VLAN ${Number(blockVlan)} – dort wirkt die feste Adresse nicht.` : '';
+  if (client.is_wired === false) {
+    return { gesehen: { wlan: true, vlan }, fremd: false, passt: false, vlanPasst, text: 'UniFi sieht das Gerät im WLAN, nicht an einer Dose.' + vlanText };
+  }
+  if (!client.sw_mac || client.sw_port == null) {
+    return { gesehen: null, fremd: false, passt: null, vlanPasst, text: 'UniFi kennt den Switch-Port des Geräts nicht.' + vlanText };
+  }
+  const name = (switchNamen && switchNamen.get(String(client.sw_mac).toLowerCase())) || String(client.sw_mac).toLowerCase();
+  const gleich = (d) => d && d.switch_name && d.switch_port != null && String(d.switch_port) !== ''
+    && String(d.switch_name).trim().toLowerCase() === name && String(d.switch_port) === String(client.sw_port);
+  const dose = (dosen || []).find(gleich);
+  const gesehen = { switch: name, port: String(client.sw_port), vlan };
+  const wo = `${name} Port ${client.sw_port}`;
+  if (dose && dose.id !== eigener) {
+    return { gesehen, fremd: true, passt: false, vlanPasst, text: `UniFi sieht das Gerät an ${wo} – das ist die Dose eines anderen Anschlusses.` };
+  }
+  const portBekannt = !!(port && port.switch_name && port.switch_port != null && String(port.switch_port) !== '');
+  if (!portBekannt) {
+    return { gesehen, fremd: false, passt: null, vlanPasst, text: `UniFi sieht das Gerät an ${wo}. Beim gewählten Port sind Switch und Port nicht erfasst – Vergleich nicht möglich.` + vlanText };
+  }
+  const passt = gleich(port);
+  return { gesehen, fremd: false, passt, vlanPasst,
+    text: (passt ? `UniFi sieht das Gerät am gewählten Port (${wo}).` : `UniFi sieht das Gerät an ${wo}, nicht am gewählten Port (${String(port.switch_name).trim()} Port ${port.switch_port}).`) + vlanText };
+}
+
+/** Braucht die Freigabe eine ausdrueckliche Bestaetigung der Technik? (woanders gesehen oder falsches Netz) */
+function abweichung(g) {
+  return !!g && !g.fremd && (g.passt === false || g.vlanPasst === false);
+}
+
+/** Text fuer eine Meldung an die Technik: keine Formatierzeichen, einzeilig, begrenzt. */
+function meldungsText(t, n = 120) {
+  return String(t == null ? '' : t).replace(/[*_`~]/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
+}
+
+/** Freitext eines Bewohners fuer die Meldung: zusaetzlich nichts Anklickbares («beispiel.ch» -> «beispiel . ch»). */
+function freitext(t, n = 120) {
+  return meldungsText(String(t == null ? '' : t).replace(/:\/\//g, ': ').replace(/([A-Za-z0-9])\.(?=[A-Za-z]{2,})/g, '$1 . '), n);
+}
+
+/** Meldung an die Technik zu einem neuen Antrag (z = Zeile mit port_bezeichnung, wohnung_bezeichnung). */
+function meldung(z, email, seite) {
+  return `🆕 *Gerät an allgemeinem Anschluss beantragt* (#${Number(z.id)})\n` +
+    `${meldungsText(z.wohnung_bezeichnung || 'Anschluss #' + z.subscriber_id, 80)} — von ${meldungsText(email)}\n` +
+    `${z.port_bezeichnung ? meldungsText(z.port_bezeichnung, 120) : 'Ort: ' + freitext(z.ort || '—', 220)}\n` +
+    `Gerät ${freitext(z.bezeichnung, 80)} ${z.ip} (${z.mac})\n${seite}`;
+}
+
 module.exports = {
   HOECHSTENS_JE_ANSCHLUSS, macLesen, macFehler, portEingabe, antragEingabe, antragKonflikt,
   aktionErlaubt, portFuerBewohner, antragFuerBewohner, geraeteJePort,
+  dosenMacs, gesehenBewerten, abweichung, meldungsText, freitext, meldung,
 };

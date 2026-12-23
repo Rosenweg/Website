@@ -50,6 +50,7 @@ const pmgRelaySync = require('./lib/pmg-relay-sync');
 const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
 const allgemeinePorts = require('./lib/allgemeine-ports');
+const allgAblauf = require('./lib/allgemeine-ports-ablauf');
 const usernetzVrf = require('./lib/usernetz-vrf');
 const usernetzRouterosLib = require('./lib/usernetz-routeros');
 const usernetzVxlan = require('./lib/usernetz-vxlan');            // Usernetze mit VXLAN (docs/usernetze-vxlan.md)
@@ -25665,11 +25666,13 @@ async function unifiSetStaticDhcp(mac, fixedIp, networkconfId, name) {
 // an UniFi. Liefert pro Schritt OK/Error zurueck damit der Handler entscheiden
 // kann ob status='aktiv' wirklich gerechtfertigt ist.
 // MACs aus den Selbst-Reservierungen eines Anschlusses (fuer die Freigabeliste
-// des Ports). Ohne die Tabelle (frische DB) einfach keine.
+// des Ports). Ohne die Tabelle (frische DB) einfach keine. Geraete an ALLGEMEINEN
+// Ports (Kennzeichen allgemein) gehoeren nie auf die Liste der Wohnungsdose – sonst
+// sperrte ein Geraet im Keller die Dose der Wohnung (lib/allgemeine-ports.js dosenMacs).
 async function reservierteMacs(subscriberId) {
   try {
-    const r = await pool.query('SELECT LOWER(mac) AS mac FROM isp_adress_reservierungen WHERE subscriber_id = $1', [subscriberId]);
-    return r.rows.map(x => x.mac);
+    const r = await pool.query('SELECT LOWER(mac) AS mac, allgemein FROM isp_adress_reservierungen WHERE subscriber_id = $1', [subscriberId]);
+    return allgemeinePorts.dosenMacs(r.rows);
   } catch (e) { if (e.code === '42P01') return []; throw e; }
 }
 
@@ -25890,7 +25893,10 @@ async function wohnAnschluss(req, id) {
 // Pruefung «Geraet haengt an der eigenen Dose / am AP des Hauses» gilt nur fuer
 // Bewohner (Entscheid Stefan 14.12.2026). Alle anderen Regeln gelten fuer beide.
 // Liefert [HTTP-Status, Antwort].
-async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) {
+// allgemein = { port, abweichungOk }: Geraet an einem allgemeinen Port (lib/allgemeine-ports-ablauf.js).
+// Eigener Weg: an der Wohnungsdose wird NICHTS umgestellt (kein portFreigabeNachziehen),
+// port_freigabe ist fest false, die Reservierung traegt das Kennzeichen «allgemein».
+async function reservierungAnlegen(sub, eingabe, wer, { technik = false, allgemein = null } = {}) {
   let angelegt = null;
   const id = sub.id;
   try {
@@ -25924,13 +25930,27 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) 
     const apHaeuser = adressblock.apHaeuserAusGruppen(apGruppen);
     const client = stas.find(c => String(c.mac || '').toLowerCase() === mac);
     let amPort = adressblock.geraetAmAnschluss(sub, client, switchNamen, apHaeuser, block.haus);
-    // An die Dose gehoert nur, was per Kabel dort haengt (oder noch nicht
-    // gesehen wurde). WLAN-Geraete wuerden sonst die Dose sperren.
-    if (!amPort.ok) {
+    let hinweis = null;
+    if (allgemein) {
+      // Wo haengt die MAC wirklich? An der Dose eines anderen Anschlusses: nie freigeben
+      // (sonst liesse sich ein fremdes Geraet kapern). Woanders als am gewaehlten Port oder
+      // im falschen Netz: nur mit ausdruecklicher Bestaetigung der Technik.
+      const dosen = (await pool.query(
+        'SELECT id, switch_name, switch_port FROM isp_subscribers WHERE switch_name IS NOT NULL AND switch_port IS NOT NULL')).rows;
+      const g = allgemeinePorts.gesehenBewerten(client, switchNamen, allgemein.port, dosen, id, block.vlan);
+      if (g.fremd) return [409, { error: g.text + ' Nicht freigegeben.', gesehen: g.gesehen }];
+      if (allgemeinePorts.abweichung(g) && !allgemein.abweichungOk) {
+        return [409, { error: g.text + ' Port korrigieren oder die Abweichung bestätigen.', abweichung: true, gesehen: g.gesehen }];
+      }
+      hinweis = g.text;
+      amPort = { ok: true, weg: 'keiner' };
+    } else if (!amPort.ok) {
+      // An die Dose gehoert nur, was per Kabel dort haengt (oder noch nicht
+      // gesehen wurde). WLAN-Geraete wuerden sonst die Dose sperren.
       if (!technik) return [409, { error: amPort.grund }];
       amPort = { ok: true, weg: 'keiner' };   // Technik: Geraet steht woanders, keine Dosen-Freigabe
     }
-    const anDose = amPort.weg === 'port' && !(client && client.is_wired === false);
+    const anDose = !allgemein && amPort.weg === 'port' && !(client && client.is_wired === false);
     const belegt = adressblock.belegtDurchAnderes(stas, users, ip, mac);
     if (belegt) return [409, { error: belegt }];
     // Quelle eines VXLANs (docs/usernetze-vxlan.md): nie spaeter als Geraeteadresse reservieren
@@ -25947,8 +25967,8 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) 
     // Erst in der DB sperren (UNIQUE ip), dann UniFi; scheitert UniFi, wird zurueckgenommen.
     try {
       const ins = await pool.query(
-        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [id, ip, mac, bez, wer || null, anDose]);
+        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe, allgemein)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [id, ip, mac, bez, wer || null, anDose, !!allgemein]);
       angelegt = ins.rows[0].id;
     } catch (e) {
       if (e.code === '23505') return [409, { error: 'Die Adresse ist schon reserviert' }];
@@ -25963,8 +25983,9 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) 
       return [502, { error: 'UniFi hat die Reservierung nicht angenommen' }];
     }
     // Jede Reservierung schaltet ihr Geraet am Port des Anschlusses frei
-    // (alle Reservierungen zaehlen, port_freigabe ist nur noch Auskunft).
-    {
+    // (alle Reservierungen zaehlen, port_freigabe ist nur noch Auskunft) –
+    // ausser Geraete an allgemeinen Ports: die Wohnungsdose bleibt, wie sie ist.
+    if (!allgemein) {
       try { await portFreigabeNachziehen(id); }
       catch (e) {
         console.warn('[isp] Port-Freigabe:', e.message);
@@ -25974,18 +25995,21 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false } = {}) 
         return [502, { error: 'UniFi hat die Freigabe an der Netzwerkdose nicht angenommen' }];
       }
     }
-    console.log(`[isp] Adresse ${ip} fuer ${mac} an Anschluss ${id} reserviert durch ${wer}${technik ? ' (Technik)' : ''}`);
+    console.log(`[isp] Adresse ${ip} fuer ${mac} an Anschluss ${id} reserviert durch ${wer}${technik ? ' (Technik)' : ''}${allgemein ? ' (allgemeiner Port)' : ''}`);
     unifiSichtCache.at = 0;
-    return [200, { ok: true, id: angelegt, ip, mac, bezeichnung: bez }];
+    return [200, { ok: true, id: angelegt, ip, mac, bezeichnung: bez, ...(hinweis ? { hinweis } : {}) }];
   } catch (err) {
     if (angelegt) await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [angelegt]).catch(() => {});
     return [500, { error: err.message }];
   }
 }
 
-// Reservierung loesen; wer darf, entscheidet der Aufrufer.
-async function reservierungLoesen(id, rid, wer) {
-  const r = await pool.query('SELECT id, mac, HOST(ip) AS ip FROM isp_adress_reservierungen WHERE id = $1 AND subscriber_id = $2', [rid, id]);
+// Reservierung loesen; wer darf, entscheidet der Aufrufer. Gehoert sie zu einem Geraet an
+// einem allgemeinen Port, endet der Antrag im selben Schritt (sonst bliebe er «aktiv» und
+// die MAC in der Liste des Ports stehen); grund = Text fuer den Bewohner, null = nichts
+// beenden (Ruecknahme einer eben angelegten Reservierung).
+async function reservierungLoesen(id, rid, wer, { grund = 'Reservierung im Adressblock gelöst' } = {}) {
+  const r = await pool.query('SELECT id, mac, HOST(ip) AS ip, allgemein FROM isp_adress_reservierungen WHERE id = $1 AND subscriber_id = $2', [rid, id]);
   if (!r.rows.length) return [404, { error: 'Reservierung nicht gefunden' }];
   // Eine geloeste Adresse kann bald ein anderes Geraet bekommen: Freigaben darauf zuerst loeschen.
   const pfAuf = await pool.query(
@@ -25999,10 +26023,23 @@ async function reservierungLoesen(id, rid, wer) {
   if (v6Auf.rows[0].n > 0) return [409, { error: 'Dieses Gerät hat noch ein IPv6-Präfix für eigenen Router — zuerst durch die Technik entziehen lassen' }];
   try { await unifiSetStaticDhcp(r.rows[0].mac, null, null); }
   catch (e) { console.warn('[isp] Reservierung loesen UniFi:', e.message); return [502, { error: 'UniFi hat das Lösen nicht angenommen' }]; }
-  await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [rid]);
-  // MAC auch von der Freigabeliste der Dose nehmen.
-  try { await portFreigabeNachziehen(id); }
-  catch (e) { console.warn('[isp] Port-Freigabe beim Loesen:', e.message); }
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    if (grund !== null) {
+      await db.query(
+        `UPDATE isp_allgemein_antraege SET status = 'entzogen', ablehnung_grund = $1, reservierung_id = NULL,
+                bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW() WHERE reservierung_id = $3 AND status = 'aktiv'`, [grund, wer || null, rid]);
+    }
+    await db.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [rid]);
+    await db.query('COMMIT');
+  } catch (e) { await db.query('ROLLBACK').catch(() => {}); throw e; }
+  finally { db.release(); }
+  // MAC auch von der Freigabeliste der Dose nehmen – nur wenn sie dort stehen konnte.
+  if (!r.rows[0].allgemein) {
+    try { await portFreigabeNachziehen(id); }
+    catch (e) { console.warn('[isp] Port-Freigabe beim Loesen:', e.message); }
+  }
   console.log(`[isp] Reservierung ${r.rows[0].ip} an Anschluss ${id} geloest durch ${wer}`);
   unifiSichtCache.at = 0;
   return [200, { ok: true }];
@@ -26143,13 +26180,15 @@ app.delete('/api/isp/subscribers/:id/reservierungen/:rid', authMiddleware, async
 });
 
 // === Allgemeine Ports ===
-// Netzwerkdosen, die zu keiner Wohnung gehoeren (lib/allgemeine-ports.js; Entscheide
-// Stefan 19.12.2026 und 23.12.2026). Teil von ANSCHLUSS/Zugang, kein Netzwerk-Antrag.
-// Bewohner beantragen fuer ein eigenes Geraet an so einer Dose eine Adresse aus dem
-// Block ihrer Wohnung, die Technik gibt frei. Die Freigabe legt die Reservierung mit
-// demselben Ablauf an wie die Technik-Reservierung (reservierungAnlegen, technik: true)
-// und fuehrt die MAC in der Liste des Ports. Die Sperre bleibt aus: an den allgemeinen
-// Dosen wird am Switch nichts umgestellt (Beschluss zur Absicherung steht aus).
+// Netzwerkdosen, die zu keiner Wohnung gehoeren (Entscheide Stefan 19.12.2026 und
+// 23.12.2026). Teil von ANSCHLUSS/Zugang, kein Netzwerk-Antrag. Bewohner beantragen fuer
+// ein eigenes Geraet an so einer Dose eine Adresse aus dem Block ihrer Wohnung, die
+// Technik gibt frei.
+//   Regeln:  lib/allgemeine-ports.js
+//   Ablauf:  lib/allgemeine-ports-ablauf.js (Rollen, Reihenfolge, Ruecknahme – mit Tests)
+//   hier:    nur die Datenbank-Schritte (allgDb) und die Anbindung an Express.
+// Am Switch wird nichts umgestellt, weder an der allgemeinen Dose noch an der Wohnungsdose:
+// die Reservierung traegt das Kennzeichen «allgemein» (reservierungAnlegen, reservierteMacs).
 const ALLG_SELECT = `SELECT a.id, a.subscriber_id, a.port_id, a.ort, LOWER(a.mac) AS mac, a.bezeichnung, HOST(a.ip) AS ip,
          a.status, a.ablehnung_grund, a.reservierung_id, a.erstellt_von, a.bearbeitet_von, a.bearbeitet_am, a.created_at,
          p.bezeichnung AS port_bezeichnung, w.bezeichnung AS wohnung_bezeichnung
@@ -26157,236 +26196,153 @@ const ALLG_SELECT = `SELECT a.id, a.subscriber_id, a.port_id, a.ort, LOWER(a.mac
     LEFT JOIN isp_allgemeine_ports p ON p.id = a.port_id
     LEFT JOIN isp_subscribers s ON s.id = a.subscriber_id
     LEFT JOIN wohnungen w ON w.id = s.wohnung_id`;
+// Sperre waehrend einer Freigabe: Zeitstempel statt eigenem Status. Bricht der Server
+// mittendrin ab, ist der Antrag nach 2 Minuten wieder frei.
+const ALLG_FREI = "(a.bearbeitet_am IS NULL OR a.bearbeitet_am < NOW() - INTERVAL '2 minutes')";
 
-function allgGrundPruefen(text) {
-  const grund = String(text || '').trim();
-  if (!grund || grund.length > 500 || /[<>\u0000-\u0009\u000B-\u001F\u007F]/.test(grund)) return null;
-  return grund;
-}
-
-// Reservierung eines aktiven Antrags loesen (zurueckgeben/entziehen). Ist sie schon weg, gilt das als geloest.
-async function allgLoesen(z, wer, grund) {
-  if (z.reservierung_id) {
-    const [status, antwort] = await reservierungLoesen(z.subscriber_id, z.reservierung_id, wer);
-    if (status !== 200 && status !== 404) return [status, antwort];
-  }
-  await pool.query(
+const allgDb = {
+  meineAnschluesse: async (email) => (await pfMeineZiele(email)).subs,
+  anschluss: (id) => technikAnschluss(id),
+  ports: async ({ nurAktive }) => (await pool.query(
+    `SELECT * FROM isp_allgemeine_ports ${nurAktive ? 'WHERE aktiv' : ''} ORDER BY aktiv DESC, haus NULLS LAST, bezeichnung`)).rows,
+  port: async (id) => (await pool.query('SELECT * FROM isp_allgemeine_ports WHERE id = $1', [id])).rows[0] || null,
+  schonReserviert: async (mac, ip) => (await pool.query(
+    `SELECT 1 FROM isp_adress_reservierungen WHERE LOWER(mac) = $1 OR ip = $2::inet
+     UNION SELECT 1 FROM isp_subscribers WHERE LOWER(mac_dot1x) = $1`, [mac, ip])).rows.length > 0,
+  // Pruefen und Einfuegen unter einer Sperre: zwei gleichzeitige Antraege koennen weder die
+  // Begrenzung je Anschluss noch «Adresse schon vorgesehen» umgehen.
+  antragAnlegen: async (neu, wer) => {
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      await db.query("SELECT pg_advisory_xact_lock(hashtext('isp_allgemein_antraege'))");
+      const bestehende = (await db.query(
+        "SELECT subscriber_id, LOWER(mac) AS mac, HOST(ip) AS ip, status FROM isp_allgemein_antraege WHERE status IN ('beantragt','aktiv')")).rows;
+      const konflikt = allgemeinePorts.antragKonflikt(bestehende, neu);
+      if (konflikt) { await db.query('ROLLBACK'); return { konflikt }; }
+      const id = (await db.query(
+        `INSERT INTO isp_allgemein_antraege (subscriber_id, port_id, ort, mac, bezeichnung, ip, erstellt_von)
+         VALUES ($1,$2,$3,$4,$5,$6::inet,$7) RETURNING id`,
+        [neu.subscriber_id, neu.port_id, neu.ort, neu.mac, neu.bezeichnung, neu.ip, wer])).rows[0].id;
+      await db.query('COMMIT');
+      return { id };
+    } catch (err) {
+      await db.query('ROLLBACK').catch(() => {});
+      if (err.code === '23505') return { konflikt: 'Für dieses Gerät gibt es schon einen offenen oder aktiven Antrag' };
+      if (err.code === '23503') return { konflikt: 'Diesen allgemeinen Anschluss gibt es nicht (mehr)' };
+      throw err;
+    } finally { db.release(); }
+  },
+  antrag: async (id) => (await pool.query(`${ALLG_SELECT} WHERE a.id = $1`, [id])).rows[0] || null,
+  antraege: async (ids) => (ids === null
+    ? await pool.query(`${ALLG_SELECT} ORDER BY (a.status = 'beantragt') DESC, a.created_at DESC`)
+    : await pool.query(`${ALLG_SELECT} WHERE a.subscriber_id = ANY($1::int[]) ORDER BY a.created_at DESC`, [ids])).rows,
+  antragSperren: async (id, wer) => (await pool.query(
+    `UPDATE isp_allgemein_antraege a SET bearbeitet_von = $1, bearbeitet_am = NOW(), updated_at = NOW()
+      WHERE a.id = $2 AND a.status = 'beantragt' AND ${ALLG_FREI}`, [wer, id])).rowCount > 0,
+  antragEntsperren: async (id) => {
+    await pool.query("UPDATE isp_allgemein_antraege SET bearbeitet_am = NULL, bearbeitet_von = NULL, updated_at = NOW() WHERE id = $1 AND status = 'beantragt'", [id]);
+  },
+  antragAktivieren: async (id, wer, { portId, ip, reservierungId }) => (await pool.query(
+    `UPDATE isp_allgemein_antraege SET status = 'aktiv', port_id = $1, ip = $2::inet, reservierung_id = $3, ablehnung_grund = NULL,
+            bearbeitet_von = $4, bearbeitet_am = NOW(), updated_at = NOW()
+      WHERE id = $5 AND status = 'beantragt'`, [portId, ip, reservierungId, wer, id])).rowCount > 0,
+  antragAblehnen: async (id, wer, grund) => (await pool.query(
+    `UPDATE isp_allgemein_antraege a SET status = 'abgelehnt', ablehnung_grund = $1, bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW()
+      WHERE a.id = $3 AND a.status = 'beantragt' AND ${ALLG_FREI}`, [grund, wer, id])).rowCount > 0,
+  // nie aktive (die haben eine Reservierung) und nie, waehrend die Technik gerade freigibt
+  antragLoeschen: async (id) => (await pool.query(
+    `DELETE FROM isp_allgemein_antraege a WHERE a.id = $1 AND a.status <> 'aktiv' AND (a.status <> 'beantragt' OR ${ALLG_FREI})`, [id])).rowCount > 0,
+  antragBeenden: async (id, wer, grund) => (await pool.query(
     `UPDATE isp_allgemein_antraege SET status = 'entzogen', ablehnung_grund = $1, reservierung_id = NULL,
-            bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW() WHERE id = $3 AND status = 'aktiv'`, [grund, wer, z.id]);
-  return [200, { ok: true }];
+            bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW() WHERE id = $3 AND status = 'aktiv'`, [grund, wer, id])).rowCount > 0,
+  portAnlegen: async (p, wer) => {
+    try {
+      return (await pool.query(
+        `INSERT INTO isp_allgemeine_ports (bezeichnung, haus, switch_name, switch_port, notiz, aktiv, erstellt_von)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [p.bezeichnung, p.haus, p.switch_name, p.switch_port, p.notiz, p.aktiv, wer])).rows[0];
+    } catch (err) { if (err.code === '23505') return { doppelt: true }; throw err; }
+  },
+  portAendern: async (id, p) => {
+    try {
+      return (await pool.query(
+        `UPDATE isp_allgemeine_ports SET bezeichnung = $1, haus = $2, switch_name = $3, switch_port = $4, notiz = $5, aktiv = $6, updated_at = NOW()
+          WHERE id = $7 RETURNING *`, [p.bezeichnung, p.haus, p.switch_name, p.switch_port, p.notiz, p.aktiv, id])).rows[0] || null;
+    } catch (err) { if (err.code === '23505') return { doppelt: true }; throw err; }
+  },
+  // Ein Statement; kommt genau dazwischen ein Antrag dazu, meldet die Datenbank den Fremdschluessel (23503).
+  portLoeschen: async (id) => {
+    try {
+      const r = await pool.query(
+        'DELETE FROM isp_allgemeine_ports p WHERE p.id = $1 AND NOT EXISTS (SELECT 1 FROM isp_allgemein_antraege a WHERE a.port_id = p.id)', [id]);
+      if (r.rowCount) return 'ok';
+      return (await pool.query('SELECT 1 FROM isp_allgemeine_ports WHERE id = $1', [id])).rows.length ? 'belegt' : 'fehlt';
+    } catch (err) { if (err.code === '23503') return 'belegt'; throw err; }
+  },
+};
+
+const allgDienste = {
+  db: allgDb,
+  reservieren: (sub, eingabe, wer, opt) => reservierungAnlegen(sub, eingabe, wer, opt),
+  loesen: (subscriberId, rid, wer, opt) => reservierungLoesen(subscriberId, rid, wer, opt),
+  limit: (name, schluessel, anzahl, ms) => rateLimitGuard(name, schluessel, anzahl, ms).ok,
+  melden: (text) => notifyTechnik(text, 'isp-allgemeine-ports'),
+  seite: `${SITE_URL}/isp-admin.html#allgemein`,
+  log: console,
+};
+
+// Jeder Weg ruft den Ablauf mit { email, technik } – die Rollenpruefung steht dort (und ist dort getestet).
+function allgWeg(ablauf) {
+  return async (req, res) => {
+    try {
+      const [status, antwort] = await ablauf({ email: req.user.email || '', technik: ispIsAdmin(req) }, req);
+      res.status(status).json(antwort);
+    } catch (err) {
+      console.error('[allgemeine-ports]', err);
+      res.status(500).json({ error: 'Das hat nicht geklappt — bitte später nochmal' });
+    }
+  };
 }
 
 // --- Bewohner ---
-app.get('/api/isp/allgemeine-ports/me', authMiddleware, async (req, res) => {
-  try {
-    const { subs } = await pfMeineZiele((req.user.email || '').toLowerCase());
-    const ids = subs.map(s => s.id);
-    const ports = (await pool.query('SELECT id, bezeichnung, haus FROM isp_allgemeine_ports WHERE aktiv ORDER BY haus NULLS LAST, bezeichnung')).rows;
-    const a = ids.length ? (await pool.query(`${ALLG_SELECT} WHERE a.subscriber_id = ANY($1::int[]) ORDER BY a.created_at DESC`, [ids])).rows : [];
-    res.json({
-      ports: ports.map(allgemeinePorts.portFuerBewohner),
-      antraege: a.map(allgemeinePorts.antragFuerBewohner),
-      anschluesse: subs.map(s => ({ id: s.id, label: s.bezeichnung, haus: s.haus === null ? null : Number(s.haus) })),
-      hoechstens: allgemeinePorts.HOECHSTENS_JE_ANSCHLUSS,
-    });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/isp/allgemeine-ports/me', authMiddleware, async (req, res) => {
-  try {
-    const e = allgemeinePorts.antragEingabe(req.body);
-    if (e.fehler) return res.status(400).json({ error: e.fehler });
-    const neu = e.wert;
-    const { subs } = await pfMeineZiele((req.user.email || '').toLowerCase());
-    if (!subs.some(s => s.id === neu.subscriber_id)) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
-    const sub = await technikAnschluss(neu.subscriber_id);
-    if (!sub) return res.status(404).json({ error: 'Anschluss nicht gefunden' });
-    // Die Adresse muss im Block der eigenen Wohnung liegen (gleiche Regel wie an der Wohnungsdose).
-    const blockFehler = adressblock.reservierungsFehler(adressblock.blockBerechnen(sub.haus, sub.einheit_nr), neu.ip);
-    if (blockFehler) return res.status(400).json({ error: blockFehler });
-    if (neu.port_id) {
-      const p = await pool.query('SELECT 1 FROM isp_allgemeine_ports WHERE id = $1 AND aktiv', [neu.port_id]);
-      if (!p.rows.length) return res.status(400).json({ error: 'Diesen allgemeinen Anschluss gibt es nicht (mehr)' });
-    }
-    const schon = await pool.query(
-      `SELECT 1 FROM isp_adress_reservierungen WHERE LOWER(mac) = $1 OR ip = $2::inet
-       UNION SELECT 1 FROM isp_subscribers WHERE LOWER(mac_dot1x) = $1`, [neu.mac, neu.ip]);
-    if (schon.rows.length) return res.status(409).json({ error: 'Diese MAC oder diese Adresse ist schon reserviert' });
-    const bestehende = (await pool.query(
-      "SELECT subscriber_id, LOWER(mac) AS mac, HOST(ip) AS ip, status FROM isp_allgemein_antraege WHERE status IN ('beantragt','aktiv')")).rows;
-    const konflikt = allgemeinePorts.antragKonflikt(bestehende, neu);
-    if (konflikt) return res.status(409).json({ error: konflikt });
-    let id;
-    try {
-      id = (await pool.query(
-        `INSERT INTO isp_allgemein_antraege (subscriber_id, port_id, ort, mac, bezeichnung, ip, erstellt_von)
-         VALUES ($1,$2,$3,$4,$5,$6::inet,$7) RETURNING id`,
-        [neu.subscriber_id, neu.port_id, neu.ort, neu.mac, neu.bezeichnung, neu.ip, req.user.email])).rows[0].id;
-    } catch (err) {
-      if (err.code === '23505') return res.status(409).json({ error: 'Für dieses Gerät gibt es schon einen offenen oder aktiven Antrag' });
-      throw err;
-    }
-    const z = (await pool.query(`${ALLG_SELECT} WHERE a.id = $1`, [id])).rows[0];
-    const clamp = (t, n = 120) => String(t || '').replace(/[*_`~]/g, '').slice(0, n);
-    notifyTechnik(
-      `🆕 *Gerät an allgemeinem Anschluss beantragt* (#${id})\n` +
-      `${clamp(z.wohnung_bezeichnung || 'Anschluss #' + neu.subscriber_id, 80)} — von ${clamp(req.user.email)}\n` +
-      `${clamp(z.port_bezeichnung || 'Ort: ' + neu.ort, 120)}\nGerät ${clamp(neu.bezeichnung, 60)} ${neu.ip} (${neu.mac})\n${SITE_URL}/isp-admin.html#allgemein`,
-      'isp-allgemeine-ports',
-    ).catch(err => console.warn('[allgemeine-ports notify]', err.message));
-    res.json(allgemeinePorts.antragFuerBewohner(z));
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
+app.get('/api/isp/allgemeine-ports/me', authMiddleware, allgWeg((wer) => allgAblauf.liste(allgDienste, wer)));
+app.post('/api/isp/allgemeine-ports/me', authMiddleware, allgWeg((wer, req) => allgAblauf.beantragen(allgDienste, wer, req.body)));
 // Offenen Antrag zurueckziehen (wird geloescht) oder aktive Freigabe zurueckgeben (Reservierung wird geloest).
-app.delete('/api/isp/allgemeine-ports/me/:id', authMiddleware, async (req, res) => {
+app.delete('/api/isp/allgemeine-ports/me/:id', authMiddleware, allgWeg((wer, req) => allgAblauf.entfernen(allgDienste, wer, req.params.id)));
+
+// --- Technik/Praesident (der Ablauf lehnt alle anderen mit 403 ab) ---
+app.get('/api/isp/allgemeine-ports', authMiddleware, allgWeg((wer) => allgAblauf.technikListe(allgDienste, wer)));
+app.post('/api/isp/allgemeine-ports', authMiddleware, allgWeg((wer, req) => allgAblauf.portSpeichern(allgDienste, wer, null, req.body)));
+app.put('/api/isp/allgemeine-ports/:id', authMiddleware, allgWeg((wer, req) => allgAblauf.portSpeichern(allgDienste, wer, req.params.id, req.body)));
+app.delete('/api/isp/allgemeine-ports/:id', authMiddleware, allgWeg((wer, req) => allgAblauf.portLoeschen(allgDienste, wer, req.params.id)));
+app.post('/api/isp/allgemeine-ports/antraege/:id/freigeben', authMiddleware, allgWeg((wer, req) => allgAblauf.freigeben(allgDienste, wer, req.params.id, req.body)));
+app.post('/api/isp/allgemeine-ports/antraege/:id/ablehnen', authMiddleware, allgWeg((wer, req) => allgAblauf.ablehnen(allgDienste, wer, req.params.id, req.body)));
+app.post('/api/isp/allgemeine-ports/antraege/:id/entziehen', authMiddleware, allgWeg((wer, req) => allgAblauf.entziehen(allgDienste, wer, req.params.id, req.body)));
+
+// Vor dem Freigeben: wo sieht UniFi das Geraet, und passt das zum gewaehlten Port? (nur Auskunft)
+app.get('/api/isp/allgemeine-ports/antraege/:id/gesehen', authMiddleware, async (req, res) => {
   try {
+    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
-    const z = (await pool.query('SELECT id, subscriber_id, status, reservierung_id FROM isp_allgemein_antraege WHERE id = $1', [id])).rows[0];
+    const z = await allgDb.antrag(id);
     if (!z) return res.status(404).json({ error: 'Antrag nicht gefunden' });
-    const { subs } = await pfMeineZiele((req.user.email || '').toLowerCase());
-    if (!subs.some(s => s.id === z.subscriber_id)) return res.status(403).json({ error: 'Das ist nicht dein Antrag' });
-    if (allgemeinePorts.aktionErlaubt(z.status, 'zurueckgeben')) {
-      const [status, antwort] = await allgLoesen(z, req.user.email, 'Vom Bewohner zurückgegeben');
-      return res.status(status).json(antwort);
-    }
-    // offene zurueckziehen; abgelehnte und entzogene darf man aus der eigenen Liste raeumen
-    await pool.query("DELETE FROM isp_allgemein_antraege WHERE id = $1 AND status <> 'aktiv'", [id]);
-    res.json({ ok: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// --- Technik/Praesident ---
-app.get('/api/isp/allgemeine-ports', authMiddleware, async (req, res) => {
-  try {
-    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
-    const ports = (await pool.query('SELECT * FROM isp_allgemeine_ports ORDER BY aktiv DESC, haus NULLS LAST, bezeichnung')).rows;
-    const antraege = (await pool.query(`${ALLG_SELECT} ORDER BY (a.status = 'beantragt') DESC, a.created_at DESC`)).rows;
-    res.json({ ports: allgemeinePorts.geraeteJePort(ports, antraege), antraege });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/isp/allgemeine-ports', authMiddleware, async (req, res) => {
-  try {
-    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
-    const e = allgemeinePorts.portEingabe(req.body);
-    if (e.fehler) return res.status(400).json({ error: e.fehler });
-    const p = e.wert;
-    try {
-      const r = await pool.query(
-        `INSERT INTO isp_allgemeine_ports (bezeichnung, haus, switch_name, switch_port, notiz, aktiv, erstellt_von)
-         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [p.bezeichnung, p.haus, p.switch_name, p.switch_port, p.notiz, p.aktiv, req.user.email]);
-      res.json(r.rows[0]);
-    } catch (err) {
-      if (err.code === '23505') return res.status(409).json({ error: 'Diese Bezeichnung oder dieser Switch-Port ist schon erfasst' });
-      throw err;
-    }
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.put('/api/isp/allgemeine-ports/:id', authMiddleware, async (req, res) => {
-  try {
-    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
-    const id = parseInt(req.params.id, 10);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
-    const e = allgemeinePorts.portEingabe(req.body);
-    if (e.fehler) return res.status(400).json({ error: e.fehler });
-    const p = e.wert;
-    try {
-      const r = await pool.query(
-        `UPDATE isp_allgemeine_ports SET bezeichnung = $1, haus = $2, switch_name = $3, switch_port = $4, notiz = $5, aktiv = $6, updated_at = NOW()
-          WHERE id = $7 RETURNING *`, [p.bezeichnung, p.haus, p.switch_name, p.switch_port, p.notiz, p.aktiv, id]);
-      if (!r.rows.length) return res.status(404).json({ error: 'Port nicht gefunden' });
-      res.json(r.rows[0]);
-    } catch (err) {
-      if (err.code === '23505') return res.status(409).json({ error: 'Diese Bezeichnung oder dieser Switch-Port ist schon erfasst' });
-      throw err;
-    }
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// Loeschen nur ohne Antraege; sonst stilllegen (aktiv = false), damit die Liste der Geraete bleibt.
-app.delete('/api/isp/allgemeine-ports/:id', authMiddleware, async (req, res) => {
-  try {
-    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
-    const id = parseInt(req.params.id, 10);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
-    const n = (await pool.query('SELECT COUNT(*)::int AS n FROM isp_allgemein_antraege WHERE port_id = $1', [id])).rows[0].n;
-    if (n > 0) return res.status(409).json({ error: 'An diesem Port hängen Anträge oder Geräte — stilllegen statt löschen' });
-    const r = await pool.query('DELETE FROM isp_allgemeine_ports WHERE id = $1', [id]);
-    if (!r.rowCount) return res.status(404).json({ error: 'Port nicht gefunden' });
-    res.json({ ok: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// Freigeben: Reservierung im Block der Wohnung anlegen, dann den Antrag aktiv setzen.
-// Die Technik kann Adresse und Port aendern; ein Antrag mit Freitext-Ort braucht einen Port.
-app.post('/api/isp/allgemeine-ports/antraege/:id/freigeben', authMiddleware, async (req, res) => {
-  try {
-    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
-    const id = parseInt(req.params.id, 10);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
-    const z = (await pool.query(`${ALLG_SELECT} WHERE a.id = $1`, [id])).rows[0];
-    if (!z) return res.status(404).json({ error: 'Antrag nicht gefunden' });
-    if (!allgemeinePorts.aktionErlaubt(z.status, 'freigeben')) return res.status(409).json({ error: 'Nur offene Anträge freigeben' });
-    const portId = req.body?.port_id != null && String(req.body.port_id).trim() !== '' ? parseInt(req.body.port_id, 10) : z.port_id;
-    if (!Number.isFinite(portId)) return res.status(400).json({ error: 'Zuerst den allgemeinen Port erfassen und hier wählen' });
-    const port = (await pool.query('SELECT id FROM isp_allgemeine_ports WHERE id = $1 AND aktiv', [portId])).rows[0];
-    if (!port) return res.status(400).json({ error: 'Diesen allgemeinen Port gibt es nicht oder er ist stillgelegt' });
-    const ip = String(req.body?.ip || z.ip || '').trim();
+    const portId = parseInt(req.query.port_id, 10);
+    const port = Number.isFinite(portId) ? await allgDb.port(portId) : (z.port_id ? await allgDb.port(z.port_id) : null);
     const sub = await technikAnschluss(z.subscriber_id);
-    if (!sub) return res.status(404).json({ error: 'Anschluss nicht gefunden' });
-    // Erst den Antrag fuer uns sperren (zwei gleichzeitige Freigaben), dann reservieren.
-    // (Zeitstempel als Sperre, kein eigener Status: bricht der Server mittendrin ab, ist der Antrag nach 2 Minuten wieder frei.)
-    const sperre = await pool.query(
-      `UPDATE isp_allgemein_antraege SET bearbeitet_von = $1, bearbeitet_am = NOW(), updated_at = NOW()
-        WHERE id = $2 AND status = 'beantragt' AND (bearbeitet_am IS NULL OR bearbeitet_am < NOW() - INTERVAL '2 minutes') RETURNING id`,
-      [req.user.email, id]);
-    if (!sperre.rowCount) return res.status(409).json({ error: 'Der Antrag wird gerade bearbeitet' });
-    let status, antwort;
-    try { [status, antwort] = await reservierungAnlegen(sub, { ip, mac: z.mac, bezeichnung: z.bezeichnung }, req.user.email, { technik: true }); }
-    catch (err) { status = 500; antwort = { error: err.message }; }
-    if (status !== 200) {
-      await pool.query("UPDATE isp_allgemein_antraege SET bearbeitet_am = NULL, bearbeitet_von = NULL, updated_at = NOW() WHERE id = $1 AND status = 'beantragt'", [id]);
-      return res.status(status).json(antwort);
-    }
-    await pool.query(
-      `UPDATE isp_allgemein_antraege SET status = 'aktiv', port_id = $1, ip = $2::inet, reservierung_id = $3, ablehnung_grund = NULL, updated_at = NOW()
-        WHERE id = $4`, [portId, ip, antwort.id, id]);
-    console.log(`[isp] Allgemeiner Port ${portId}: ${z.mac} (${ip}) fuer Anschluss ${z.subscriber_id} freigegeben durch ${req.user.email}`);
-    res.json({ ok: true, ip, port_id: portId });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/isp/allgemeine-ports/antraege/:id/ablehnen', authMiddleware, async (req, res) => {
-  try {
-    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
-    const id = parseInt(req.params.id, 10);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
-    const grund = allgGrundPruefen(req.body?.grund);
-    if (!grund) return res.status(400).json({ error: 'Grund fehlt oder ist ungültig (höchstens 500 Zeichen)' });
-    const r = await pool.query(
-      `UPDATE isp_allgemein_antraege SET status = 'abgelehnt', ablehnung_grund = $1, bearbeitet_von = $2, bearbeitet_am = NOW(), updated_at = NOW()
-        WHERE id = $3 AND status = 'beantragt' RETURNING id`, [grund, req.user.email, id]);
-    if (!r.rowCount) return res.status(409).json({ error: 'Nur offene Anträge ablehnen (aktive entziehen)' });
-    res.json({ ok: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/isp/allgemeine-ports/antraege/:id/entziehen', authMiddleware, async (req, res) => {
-  try {
-    if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
-    const id = parseInt(req.params.id, 10);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
-    const grund = allgGrundPruefen(req.body?.grund);
-    if (!grund) return res.status(400).json({ error: 'Grund fehlt oder ist ungültig (höchstens 500 Zeichen)' });
-    const z = (await pool.query('SELECT id, subscriber_id, status, reservierung_id FROM isp_allgemein_antraege WHERE id = $1', [id])).rows[0];
-    if (!z) return res.status(404).json({ error: 'Antrag nicht gefunden' });
-    if (!allgemeinePorts.aktionErlaubt(z.status, 'entziehen')) return res.status(409).json({ error: 'Nur aktive Freigaben entziehen (offene ablehnen)' });
-    const [status, antwort] = await allgLoesen(z, req.user.email, grund);
-    res.status(status).json(antwort);
-  } catch (err) { res.status(500).json({ error: err.message }); }
+    const block = sub ? adressblock.blockBerechnen(sub.haus, sub.einheit_nr) : null;
+    const sicht = await unifiSicht();
+    if (!sicht) return res.json({ text: 'UniFi ist gerade nicht erreichbar – Vergleich nicht möglich.', gesehen: null, fremd: false, passt: null, vlanPasst: null, abweichung: false });
+    const switchNamen = new Map((sicht.devices || []).filter(d => d.mac).map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
+    const client = (sicht.clients || []).find(c => String(c.mac || '').toLowerCase() === z.mac);
+    const dosen = (await pool.query(
+      'SELECT id, switch_name, switch_port FROM isp_subscribers WHERE switch_name IS NOT NULL AND switch_port IS NOT NULL')).rows;
+    const g = allgemeinePorts.gesehenBewerten(client, switchNamen, port, dosen, z.subscriber_id, block && block.vlan);
+    res.json({ ...g, abweichung: allgemeinePorts.abweichung(g), block_vlan: block ? block.vlan : null });
+  } catch (err) {
+    console.error('[allgemeine-ports gesehen]', err);
+    res.status(500).json({ error: 'Das hat nicht geklappt — bitte später nochmal' });
+  }
 });
 // === Ende Allgemeine Ports ===
 
@@ -36851,6 +36807,9 @@ async function initDB() {
       -- Steht das Geraet an der Dose des Anschlusses? Nur dann kommt seine MAC
       -- auf die Freigabeliste des Ports (und schaltet die Sperre ein).
       ALTER TABLE isp_adress_reservierungen ADD COLUMN IF NOT EXISTS port_freigabe BOOLEAN NOT NULL DEFAULT TRUE;
+      -- Geraet an einem ALLGEMEINEN Port: zaehlt weder fuer die Freigabeliste der Wohnungsdose
+      -- noch fuer die Technik-Gruppen (lib/allgemeine-ports.js, lib/technik-freigabe.js).
+      ALTER TABLE isp_adress_reservierungen ADD COLUMN IF NOT EXISTS allgemein BOOLEAN NOT NULL DEFAULT FALSE;
       -- Allgemeine Ports (lib/allgemeine-ports.js, Stefan 19.12./23.12.2026): Dosen, die zu
       -- keiner Wohnung gehoeren, und die Antraege der Bewohner fuer eigene Geraete daran.
       -- Die Sperre am Switch bleibt aus; die Tabellen fuehren nur die Liste.

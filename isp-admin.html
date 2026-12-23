@@ -739,12 +739,14 @@
     const html = `<div data-modal="allgfrei" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">Gerät freigeben</h2>
-        <p class="text-xs text-gray-500 mb-3">${esc(a.bezeichnung)} (${esc(a.mac)}) für ${esc(a.wohnung_bezeichnung || 'Anschluss ' + a.subscriber_id)}. Freigeben reserviert die Adresse im Block der Wohnung (UniFi) und trägt die MAC in die Liste des Ports ein.</p>
+        <p class="text-xs text-gray-500 mb-3">${esc(a.bezeichnung)} (${esc(a.mac)}) für ${esc(a.wohnung_bezeichnung || 'Anschluss ' + a.subscriber_id)}. Freigeben reserviert die Adresse im Block der Wohnung (UniFi) und trägt die MAC in die Liste des Ports ein. Am Switch wird nichts umgestellt – auch nicht an der Dose der Wohnung.</p>
         ${a.port_id ? '' : `<p class="text-xs text-amber-700 mb-2">Ort laut Antrag: ${esc(a.ort || '—')}. Fehlt der Port in der Liste, zuerst unten «+ Port erfassen».</p>`}
         <label class="block text-xs font-medium text-gray-700">Allgemeiner Port</label>
-        <select id="af-port" class="w-full border rounded px-2 py-1 text-sm mb-2">${a.port_id ? '' : '<option value="">– wählen –</option>'}${ports}</select>
+        <select id="af-port" onchange="allgGesehen(${Number(id)})" class="w-full border rounded px-2 py-1 text-sm mb-2">${a.port_id ? '' : '<option value="">– wählen –</option>'}${ports}</select>
         <label class="block text-xs font-medium text-gray-700">Adresse (vom Bewohner gewählt, änderbar)</label>
         <input id="af-ip" value="${esc(a.ip)}" class="w-full border rounded px-2 py-1 text-sm font-mono">
+        <p id="af-gesehen" class="text-xs mt-2 text-gray-600">UniFi wird gefragt, wo das Gerät hängt …</p>
+        <label id="af-abw-zeile" class="hidden items-start gap-2 text-xs mt-1 text-amber-800"><input id="af-abw" type="checkbox" class="mt-0.5"> Trotzdem freigeben – ich habe geprüft, dass das Gerät an diesen Port gehört.</label>
         <p id="af-fehler" class="text-xs mt-2 text-red-600"></p>
         <div class="flex justify-end gap-2 mt-3">
           <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
@@ -752,15 +754,46 @@
         </div>
       </div></div>`;
     document.body.insertAdjacentHTML('beforeend', html);
+    allgGesehen(id);
+  }
+  // Wo sieht UniFi das Gerät, und passt das zum gewählten Port? Nur Auskunft; der Server prüft beim Freigeben selbst nochmals.
+  function allgAbweichungZeigen(an) {
+    const zeile = document.getElementById('af-abw-zeile');
+    if (!zeile) return;
+    zeile.classList.toggle('hidden', !an); zeile.classList.toggle('flex', an);
+    if (!an) document.getElementById('af-abw').checked = false;
+  }
+  async function allgGesehen(id) {
+    const feld = document.getElementById('af-gesehen');
+    if (!feld) return;
+    const port = document.getElementById('af-port').value;
+    feld.className = 'text-xs mt-2 text-gray-600'; feld.textContent = 'UniFi wird gefragt, wo das Gerät hängt …';
+    allgAbweichungZeigen(false);
+    try {
+      const g = await allgSenden(`/api/isp/allgemeine-ports/antraege/${id}/gesehen` + (port ? '?port_id=' + encodeURIComponent(port) : ''), 'GET');
+      if (!document.getElementById('af-gesehen')) return;
+      feld.textContent = g.text || '';
+      feld.className = 'text-xs mt-2 ' + (g.fremd ? 'text-red-700 font-medium' : g.abweichung ? 'text-amber-800' : g.passt ? 'text-green-700' : 'text-gray-600');
+      if (g.fremd) feld.textContent += ' Freigeben ist so nicht möglich.';
+      allgAbweichungZeigen(!!g.abweichung);
+    } catch (e) { feld.textContent = 'Vergleich mit UniFi nicht möglich: ' + e.message; }
   }
   async function allgFreigeben(id) {
     const knopf = document.getElementById('af-ok'); knopf.disabled = true;
+    const fehler = document.getElementById('af-fehler'); fehler.textContent = '';
     try {
-      await allgSenden(`/api/isp/allgemeine-ports/antraege/${id}/freigeben`, 'POST',
-        { port_id: document.getElementById('af-port').value, ip: document.getElementById('af-ip').value.trim() });
+      const r = await AuthentikAuth.apiFetch(`/api/isp/allgemeine-ports/antraege/${id}/freigeben`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port_id: document.getElementById('af-port').value, ip: document.getElementById('af-ip').value.trim(),
+          abweichung_ok: document.getElementById('af-abw').checked === true }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        // Der Server hat beim Freigeben frisch nachgesehen: Abweichung zeigen und bestätigen lassen.
+        if (d.abweichung) allgAbweichungZeigen(true);
+        throw new Error(d.error || `HTTP ${r.status}`);
+      }
       document.querySelector('[data-modal="allgfrei"]')?.remove();
       loadAllgemein();
-    } catch (e) { document.getElementById('af-fehler').textContent = e.message; knopf.disabled = false; }
+    } catch (e) { fehler.textContent = e.message; knopf.disabled = false; }
   }
   async function allgAblehnen(id) {
     const grund = prompt('Grund der Ablehnung (sieht der Bewohner):');
@@ -769,7 +802,7 @@
     loadAllgemein();
   }
   async function allgEntziehen(id) {
-    const grund = prompt('Freigabe entziehen – Grund (sieht der Bewohner). Die Reservierung wird gelöst:');
+    const grund = prompt('Freigabe entziehen – Grund (sieht der Bewohner). Die Reservierung wird gelöst.\nZeigt noch eine Portweiterleitung oder ein IPv6-Präfix auf das Gerät, geht das erst, wenn diese entfernt sind:');
     if (!grund) return;
     try { await allgSenden(`/api/isp/allgemeine-ports/antraege/${id}/entziehen`, 'POST', { grund }); } catch (e) { alert(e.message); }
     loadAllgemein();
