@@ -829,10 +829,14 @@
   async function loadSubs() {
     loadErschlAntraege();
     const r = await AuthentikAuth.apiFetch('/api/isp/subscribers');
-    if (!r.ok) return;
+    if (!r.ok) {
+      // die Knöpfe bleiben aus – aber sie sagen, warum
+      document.querySelectorAll('[data-braucht-anschluesse]').forEach(b => { b.title = 'Die Anschlüsse liessen sich nicht laden – Seite neu laden'; });
+      return;
+    }
     subscribers = (await r.json()).subscribers || [];
     subscribersGeladen = true;
-    document.querySelectorAll('[data-braucht-anschluesse]').forEach(b => { b.disabled = false; });
+    document.querySelectorAll('[data-braucht-anschluesse]').forEach(b => { b.disabled = false; b.title = ''; });
     renderSubs();
   }
   // Live-Zustand eines Anschlusses (aus UniFi): kein Gerät / falsche MAC / keine IP /
@@ -890,7 +894,7 @@
         ${a.ablehnung_grund ? `<div class="text-xs text-red-700 mt-1">Grund: ${esc(a.ablehnung_grund)}</div>` : ''}
         ${a.status === 'beantragt' ? `<div class="text-right space-x-3 mt-1">
           ${a.anschluss
-            ? `<span class="text-xs text-amber-800">Anschluss #${Number(a.anschluss.id)} besteht schon (${esc(a.anschluss.status)})</span> <button onclick="erschlAnschlussOeffnen(${Number(a.anschluss.id)})" data-braucht-anschluesse ${subscribersGeladen ? '' : 'disabled'} class="text-xs text-blue-600 hover:underline disabled:text-gray-400 disabled:no-underline">öffnen und aktiv setzen …</button>`
+            ? `<span class="text-xs text-amber-800">Anschluss #${Number(a.anschluss.id)} besteht schon (${esc(a.anschluss.status)})</span> <button onclick="erschlAnschlussOeffnen(${Number(a.anschluss.id)})" data-braucht-anschluesse ${subscribersGeladen ? '' : 'disabled'} ${subscribersGeladen ? '' : 'title="Die Anschlüsse werden noch geladen …"'} class="text-xs text-blue-600 hover:underline disabled:text-gray-400 disabled:no-underline">öffnen und aktiv setzen …</button>`
             : a.anschluss_aktiv ? '<span class="text-xs text-green-700">Anschluss ist aktiv</span>'
             : `<button onclick="erschlAnschluss(${Number(a.id)})" class="text-xs text-blue-600 hover:underline">Anschluss anlegen …</button>`}
           <button onclick="erschlErledigt(${Number(a.id)})" class="text-xs text-green-700 hover:underline">Erledigt</button>
@@ -992,7 +996,7 @@
         <div class="space-y-2 text-sm">
           <div>
             <label class="block text-xs text-gray-600">Wohnung *</label>
-            <select id="s-wohnung" class="w-full border rounded px-2 py-1">${optsHtml}</select>
+            <select id="s-wohnung" class="w-full border rounded px-2 py-1 disabled:bg-gray-100" ${s.id ? 'disabled title="Das Objekt eines Anschlusses lässt sich nicht ändern"' : ''}>${optsHtml}</select>
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div><label class="block text-xs text-gray-600">Status</label><select id="s-status" class="w-full border rounded px-2 py-1">

@@ -51,7 +51,7 @@ const { relayAnsicht, spaltenSql: mailRelaySpaltenSql } = require('./lib/mail-re
 // Mail-Relays lesen: nie SELECT * – der private DKIM-Schluessel bleibt in der Datenbank.
 const MAIL_RELAY_SPALTEN = mailRelaySpaltenSql();
 const MAIL_RELAY_SPALTEN_R = mailRelaySpaltenSql('r');
-const { netzAnsicht } = require('./lib/netz-ansicht');
+const { netzAnsicht, provisioningFuerBewohner } = require('./lib/netz-ansicht');
 const pmgRelaySync = require('./lib/pmg-relay-sync');
 const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
@@ -26527,12 +26527,12 @@ app.post('/api/isp/subscribers', authMiddleware, async (req, res) => {
       `INSERT INTO isp_subscribers (wohnung_id, status, anschluss_typ, switch_name, switch_port, vlan,
                                      bandbreite_down_mbps, bandbreite_up_mbps, mac_dot1x,
                                      eigenleistung_chf, eigenleistung_datum, notizen,
-                                     port_profile_id, fixed_ip)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+                                     port_profile_id, fixed_ip, gastnetz)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
       [b.wohnung_id, b.status || 'geplant', b.anschluss_typ || null, b.switch_name || null, b.switch_port || null,
        b.vlan || null, b.bandbreite_down_mbps || null, b.bandbreite_up_mbps || null, b.mac_dot1x || null,
        b.eigenleistung_chf || null, b.eigenleistung_datum || null, b.notizen || null,
-       b.port_profile_id || null, b.fixed_ip || null],
+       b.port_profile_id || null, b.fixed_ip || null, b.gastnetz === true],
     );
     let row = r.rows[0];
     const sync = await syncSubscriberToUnifi(null, row);
@@ -26559,6 +26559,11 @@ app.put('/api/isp/subscribers/:id', authMiddleware, async (req, res) => {
     // Router am Anschluss mit aktivem IPv6-/60 (UDM-Route zeigt auf ihn): MAC/feste Adresse
     // nicht still aendern, sonst zeigt die Route bald auf ein fremdes Geraet.
     const alt = oldQ.rows[0];
+    // Das Objekt gehört fest zum Anschluss (Adressblock, Reservierungen, Anträge hängen daran):
+    // ein anderes Objekt wird nicht still übergangen, sondern klar abgelehnt.
+    if (b.wohnung_id != null && b.wohnung_id !== '' && Number(b.wohnung_id) !== Number(alt.wohnung_id)) {
+      return res.status(400).json({ error: 'Das Objekt eines Anschlusses lässt sich nicht ändern — für das andere Objekt einen eigenen Anschluss anlegen' });
+    }
     const geaendert = (k, f = x => String(x ?? '').trim().toLowerCase()) => b[k] !== undefined && f(b[k] === '' ? null : b[k]) !== f(alt[k]);
     if (alt.mac_dot1x && (geaendert('mac_dot1x') || geaendert('fixed_ip'))) {
       const v6 = await pool.query("SELECT COUNT(*)::int AS n FROM isp_ipv6_client_antraege WHERE subscriber_id = $1 AND LOWER(geraet_mac) = LOWER($2) AND status = 'aktiv'", [id, alt.mac_dot1x]);
@@ -29029,6 +29034,8 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     if (vrfGewechselt && ['approved', 'deployed'].includes(updated.status) && (updated.kind || 'vlan') === 'subnet' && updated.assigned_router_id) {
       try { provisioning = await runProvisioning(id); }
       catch (e) { provisioning = { ok: false, errors: [{ step: 'vrf_wechsel', error: fehlerFuerClient(e, 'Das Umstellen des Routers ist fehlgeschlagen — bitte bei der Technik melden') }] }; }
+      // Den VRF wechseln dürfen auch Bewohner am eigenen Netz: sie sehen nur, ob es geklappt hat.
+      if (!admin) provisioning = provisioningFuerBewohner(provisioning);
       return res.json(netzAnsicht({ ...updated, provisioning }));
     }
     res.json(netzAnsicht(artWechsel ? { ...updated, art_wechsel: artWechsel } : updated));
@@ -30382,7 +30389,11 @@ async function runProvisioning(id) {
     try {
       const created = await unifiCreateUserNetwork(v);
       unifiNetId = created._id || created.id || null;
-      if (!unifiNetId) throw new Error('UniFi Response ohne _id: ' + JSON.stringify(created).slice(0, 200));
+      if (!unifiNetId) {
+        // die rohe Antwort gehört ins Protokoll, nicht in die Antwort an den Browser
+        console.error('[isp-provision] UniFi-Antwort ohne _id:', JSON.stringify(created).slice(0, 500));
+        throw new Error('UniFi hat das Netz ohne Kennung (_id) bestätigt — Details im Server-Protokoll');
+      }
       result.steps.push({ step: 'unifi_network', ok: true, unifi_network_id: unifiNetId });
     } catch (err) {
       result.errors.push({ step: 'unifi_network', error: err.message });
