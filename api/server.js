@@ -28143,6 +28143,11 @@ async function vxlanAbgleichenGesperrt(vxlanId, { neu = [], entfernt = [], vorhe
       // Provisionier-Lauf nimmt die VXLAN-Sperre erst NACH der Antragssperre (Abschnitt
       // «vxlan_router»). Wuerde dieser Weg umgekehrt auf die Antragssperre warten, blockierten
       // sich beide gegenseitig fuer immer. Reihenfolge ueberall: Antrag -> VXLAN.
+      // Nicht hinter die Freigabe der VXLAN-Sperre verschieben: ein zweiter Abgleich saehe das
+      // VLAN dann noch als ueberzaehlig und koennte es nach dem Wieder-Routen entfernen.
+      // Bekannte Grenze (wie vor der Antragssperre): ein gleichzeitig von Hand ausgeloester
+      // Lauf desselben Antrags ist hier nicht ausgeschlossen; die Schreibzugriffe am Router
+      // laufen trotzdem nacheinander (usernetzRouterosSeriell bzw. Auftraege der router-api).
       const p = await runProvisioningLauf(n.id);
       ergebnis.steps.push({ step: 'usernetz_zurueck', ok: p.ok, antrag: n.id });
       if (!p.ok) ergebnis.errors.push({ step: 'usernetz_zurueck', antrag: n.id, error: (p.errors || []).map(e => e.error).join('; ') });
