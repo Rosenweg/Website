@@ -92,6 +92,13 @@ test('Ersatzskript mit IPv6: sysctl-Reihenfolge, RA, Zustand, UDM-Hinweis', () =
   assert.match(vrf, /ip -6 neigh show "\$k" dev eth0 \| grep -qF "lladdr \$UDMMAC"/);
   assert.match(vrf, /ip -6 route replace table 1009 default via \$R6 dev eth0/);
   assert.match(vrf, /^dhcp-option=option6:dns-server$/m);
+  // IPv6-DNS (24.12.2026): ohne VRF das eigene Gateway, im VRF nur ein mitgegebener dns6
+  assert.match(alt, /^dhcp-option=option6:dns-server,\[2a02:16a:1400:f090::1\]$/m);
+  const vrfDns = routerLxcSkript({ ...BASIS, einheit: 9, ausgang: '100.64.99.90', ...v6, dns6: '2a02:16a:1400:15::1' });
+  assert.match(vrfDns, /^dhcp-option=option6:dns-server,\[2a02:16a:1400:15::1\]$/m);
+  const boese = routerLxcSkript({ ...BASIS, einheit: 9, ausgang: '100.64.99.90', ...v6, dns6: '2a02:16a:1400:15::1]; reboot #' });
+  assert.doesNotMatch(boese, /reboot/);
+  assert.match(boese, /^dhcp-option=option6:dns-server$/m);
   assert.match(routerLxcSkript(BASIS), /IPv6: +FEHLT/);
 });
 

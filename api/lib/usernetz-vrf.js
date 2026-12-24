@@ -179,6 +179,10 @@ function routerLxcSkript(p) {
     : { vlan: Number(v), gateway: p.gateway, mask: p.mask, dhcp_from: p.dhcp_from, dhcp_to: p.dhcp_to, ...v6 });
   const zeile = (b) => (b.pruef ? `{ ${b.pruef}; } >/dev/null 2>&1 || ${b.cmd}` : b.cmd);
   const ra = p.prefix6 ? `enable-ra\ndhcp-range=::,constructor:${iface},ra-only,64,12h\n` : '';
+  // DNS im RA (Entscheid Stefan 24.12.2026): ohne VRF der Router selbst (<Praefix>::1),
+  // im VRF die UDM im Hausnetz (p.dns6 von der Kern-API); ohne dns6 dort keiner.
+  const gw6 = p.prefix6 ? String(p.prefix6).replace(/::\/64$/, '::1') : null;
+  const dns6 = p.prefix6 && p.dns6 && /^[0-9a-f:]{3,39}$/.test(String(p.dns6)) ? String(p.dns6) : null;
   const v6Teil = p.prefix6 ? `# IPv6 ${p.prefix6}: Gateway ::1, kein NAT, rein nur established (+ ICMPv6)
 ${v6SkriptBefehle(p).map(zeile).join('\n')}
 ` : '';
@@ -264,7 +268,7 @@ dhcp-option=3,${p.gateway}
 dhcp-option=6,$HGW
 dhcp-leasefile=/var/lib/misc/dnsmasq-usernetz-${v}.leases
 pid-file=/run/dnsmasq-usernetz-${v}.pid
-${ra}${p.prefix6 ? 'dhcp-option=option6:dns-server\n' : ''}EOF
+${ra}${p.prefix6 ? `dhcp-option=option6:dns-server${dns6 ? `,[${dns6}]` : ''}\n` : ''}EOF
 systemctl restart dnsmasq-usernetz@${v}.service
 `;
   } else {
@@ -280,7 +284,7 @@ bind-interfaces
 dhcp-range=${p.dhcp_from},${p.dhcp_to},12h
 dhcp-option=tag:${iface},3,${p.gateway}
 dhcp-option=tag:${iface},6,${p.gateway}
-${ra}EOF
+${ra}${p.prefix6 ? `dhcp-option=option6:dns-server,[${gw6}]\n` : ''}EOF
 echo 'server=/ad.rosenweg4303.ch/100.64.2.30' > /etc/dnsmasq.d/00-forward.conf
 systemctl restart dnsmasq
 # nftables: Usernetz -> Hausnetz (eth0), nur IPv4 aus dem eigenen Subnetz, masquerade nur IPv4

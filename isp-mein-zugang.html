@@ -1109,6 +1109,7 @@
             ['VLAN', v.einstellungen.vlan],
             ['IPv6-Netz', v.einstellungen.ipv6_praefix],
             ['IPv6-Gateway', v.einstellungen.ipv6_gateway],
+            ['IPv6-DNS', (v.einstellungen.ipv6_dns || []).join(', ')],
           ], 'Das sind die Werte deines Netzes. Per DHCP (IPv4) und SLAAC (IPv6) bekommen die Geräte sie automatisch.') : ''}
           ${v.ablehnung_grund ? ` · <span class="text-red-700">Ablehnung: ${esc(v.ablehnung_grund)}</span>` : ''}
         </div>

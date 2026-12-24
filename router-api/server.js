@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Rosenweg Router-LXC API
 // Lauscht auf eth1 (VLAN 3, RK-Technik) und verwaltet User-VLANs auf eth0.
-//   POST   /vlans          -> {vlan, gateway, mask, dhcp_from, dhcp_to[, einheit, ausgang][, prefix6]}
+//   POST   /vlans          -> {vlan, gateway, mask, dhcp_from, dhcp_to[, einheit, ausgang][, prefix6][, dns6]}
+//                             dns6 (nur mit einheit + prefix6): IPv6-DNS, den das RA nennt – die
+//                             Adresse der UDM im Hausnetz (wie bei IPv4, wo DHCP das Haus-Gateway nennt).
+//                             Ohne Einheit macht der Router selbst DNS: das RA nennt <prefix6>::1.
 //                             Mit einheit (1-25) und ausgang (.n0 im eth0-Netz):
 //                             VRF vrf-e<n>, snat auf ausgang (siehe «VRF je Einheit»).
 //                             Mit prefix6 (/64 aus 2a02:16a:1400:f000::/52):
@@ -169,6 +172,7 @@ function eingabenPruefen(j) {
   const p = { vlan, gateway: j.gateway, mask, dhcp_from: j.dhcp_from, dhcp_to: j.dhcp_to };
   if (leer(j.einheit)) {
     if (!leer(j.ausgang)) throw new Error('ausgang nur zusammen mit einheit');
+    if (!leer(j.dns6)) throw new Error('dns6 nur zusammen mit einheit (ohne Einheit ist der Router selbst der DNS)');
     return { ...p, ...v6 };
   }
   const einheit = Number(j.einheit);
@@ -182,7 +186,8 @@ function eingabenPruefen(j) {
   const gz = ipZuZahl(p.gateway);
   if (gz === un.start || gz === un.ende) throw new Error('gateway ist Netz- oder Broadcastadresse');
   if (!imNetz(p.dhcp_from, un) || !imNetz(p.dhcp_to, un)) throw new Error('DHCP-Bereich liegt nicht im Usernetz');
-  return { ...p, einheit, ausgang: j.ausgang, ...v6 };
+  if (!leer(j.dns6) && !v6.prefix6) throw new Error('dns6 nur zusammen mit prefix6');
+  return { ...p, einheit, ausgang: j.ausgang, ...v6, ...(leer(j.dns6) ? {} : { dns6: dns6Pruefen(j.dns6) }) };
 }
 
 // eth0 auslesen: primaere Adresse (nicht secondary) und Default-Gateway auf eth0.
@@ -251,6 +256,27 @@ function prefix6Pruefen(text) {
   return `2a02:16a:1400:${h[3].toString(16)}::/64`;
 }
 function gateway6(prefix6) { return prefix6.replace(/::\/64$/, '::1'); }
+
+// IPv6-DNS fuer das RA eines Usernetzes im VRF: globale Adresse im Rosenweg-/48,
+// nicht aus dem Usernetz-Bereich (dort antwortet im VRF niemand auf DNS). Nur
+// Hex-Ziffern und Doppelpunkte: der Wert kommt in die dnsmasq-Konfiguration.
+function dns6Pruefen(text) {
+  const a = String(text || '').trim().toLowerCase();
+  if (!/^[0-9a-f:]{3,39}$/.test(a) || !net.isIPv6(a)) throw new Error('dns6 ist keine IPv6-Adresse');
+  const h = v6Hextets(a);
+  if (!h || h[0] !== 0x2a02 || h[1] !== 0x016a || h[2] !== 0x1400) throw new Error('dns6 liegt nicht im Rosenweg-Netz 2a02:16a:1400::/48');
+  if ((h[3] & 0xf000) === 0xf000) throw new Error(`dns6 liegt im Usernetz-Bereich ${V6_BEREICH}`);
+  if (h.slice(4).every(x => x === 0)) throw new Error('dns6 ist eine Netzadresse');
+  return a;
+}
+
+// Welchen IPv6-DNS das RA eines Usernetzes nennt (null = keinen). Reine Funktion,
+// damit Antwort und Konfiguration nie auseinanderlaufen.
+function angekuendigterDns6(p) {
+  if (!p || !p.prefix6) return null;
+  if (p.einheit === undefined || p.einheit === null) return gateway6(p.prefix6);
+  return p.dns6 || null;
+}
 
 function v6Hextets(a) {
   const s = String(a || '').toLowerCase();
@@ -431,13 +457,18 @@ function v6AbbauBefehle(alt) {
 
 // RA/SLAAC im Usernetz ueber dieselbe dnsmasq-Instanz. constructor: Praefix aus
 // der ::1/64 auf eth0.<vlan>. ra-only: nur SLAAC, kein DHCPv6.
+// DNS im RA (Entscheid Stefan 24.12.2026, Dual Stack wie bei IPv4):
+//   ohne VRF  der Router macht selbst DNS -> ausdruecklich <prefix6>::1 (sonst nennt
+//             dnsmasq seine Link-Local-Adresse, die niemand von Hand eintragen kann)
+//   im VRF    die Instanz hat kein DNS (port=0) -> dns6 der Kern-API (UDM im Hausnetz);
+//             ohne dns6 bleibt die Option leer (kein RDNSS, Clients nutzen DNS aus DHCPv4).
 function dnsmasqRaZeilen(p, { ohneDns = false } = {}) {
   if (!p.prefix6) return [];
+  const dns = ohneDns ? (p.dns6 || null) : gateway6(p.prefix6);
   return [
     'enable-ra',
     `dhcp-range=::,constructor:eth0.${p.vlan},ra-only,64,12h`,
-    // VRF-Instanz hat kein DNS (port=0): kein RDNSS, Clients nutzen das DNS aus DHCPv4.
-    ...(ohneDns ? ['dhcp-option=option6:dns-server'] : []),
+    dns ? `dhcp-option=option6:dns-server,[${dns}]` : 'dhcp-option=option6:dns-server',
   ];
 }
 
@@ -624,6 +655,7 @@ function alleZustaende() {
   try { dateien = fs.readdirSync(ZUSTAND_DIR).filter(f => /^\d+\.json$/.test(f)); } catch {}
   return dateien.map(f => zustandLesen(Number(f.replace('.json', '')))).filter(Boolean);
 }
+function dateiGleich(pfad, soll) { try { return fs.readFileSync(pfad, 'utf8') === soll; } catch { return false; } }
 function hatEinheit(z) { return !!z && z.einheit !== undefined && z.einheit !== null; }
 function vlansDerEinheit(einheit, ohneVlan) {
   return alleZustaende().filter(z => hatEinheit(z) && Number(z.einheit) === Number(einheit) && Number(z.vlan) !== Number(ohneVlan));
@@ -991,6 +1023,7 @@ function addVlan(json, { ohneZustand = false } = {}) {
   if (hatEinheit(alt) && Number(alt.einheit) !== p.einheit) vrfVlanAbbauen(p.vlan, alt, steps);
   const r = p.einheit !== undefined ? addVlanVrf(p, steps, umg6) : addVlanAlt(p, steps, umg6);
   if (p.prefix6) r.gateway6 = gateway6(p.prefix6);
+  r.dns6_angekuendigt = angekuendigterDns6(p);
   if (!ohneZustand) zustandSchreiben(p);
   // Portfreigaben (nur VRF): nach dem VLAN, weil sie Interface/Zone/.n0 brauchen.
   // Auch ohne Einheit aufrufen: dann werden alte Freigaben verworfen.
@@ -1686,6 +1719,7 @@ const server = http.createServer((req, res) => {
         const z = zustandLesen(vlan);
         const fertig = istVxlan(p) ? vxlanVollstaendig(p) : istVxlan(z) ? false : p.einheit === undefined
           ? (vlanFullyConfigured(vlan) && !hatEinheit(z) && ((z && z.prefix6) || null) === (p.prefix6 || null)
+             && dateiGleich(`/etc/dnsmasq.d/vlan-${vlan}.conf`, dnsmasqAltConf(p))
              && altRegeln(p).every(([c, r]) => shTry(`nft list chain inet rosenweg ${c} | grep -qF '${r}'`).ok)
              && (!p.prefix6 || shTry(`nft list chain inet rosenweg raw_pre | grep -qF 'comment "un-${vlan}-quelle6"'`).ok)
              && (!p.prefix6 || shTry(`ip -6 -o addr show dev eth0.${vlan} | grep -qF ' inet6 ${gateway6(p.prefix6)}/64 '`).ok))
@@ -1695,7 +1729,7 @@ const server = http.createServer((req, res) => {
           try { zustandSchreiben(p); } catch {}
           weiterleitungEin();
           return res.end(JSON.stringify({
-            ok: true, vlan, applied: false, skipped: 'already_configured',
+            ok: true, vlan, applied: false, skipped: 'already_configured', dns6_angekuendigt: angekuendigterDns6(p),
           }));
         }
         // Schritt 2: Job-Coalescing — wenn fuer dieses VLAN schon ein Job
@@ -1770,7 +1804,7 @@ if (ALS_DIENST) {
 module.exports = {
   eingabenPruefen, eth0Parsen, vrfPruefen, vrfNamen, vrfBefehle, vrfAbbauBefehle,
   dnsmasqVrfConf, dnsmasqAltConf, altRegeln, altRegelnVeraltet, regelnFinden, vlanSuchtexte, einheitSuchtexte, netzVon,
-  prefix6Pruefen, gateway6, eth0V6Parsen, v6Befehle, v6AbbauBefehle, v6Suchtexte, dnsmasqRaZeilen, SYSCTL_INHALT,
+  prefix6Pruefen, gateway6, dns6Pruefen, angekuendigterDns6, eth0V6Parsen, v6Befehle, v6AbbauBefehle, v6Suchtexte, dnsmasqRaZeilen, SYSCTL_INHALT,
   macParsen, macPruefen, eui64LinkLocal, raSchutzBefehle, raSchutzTag,
   portfreigabenPruefen, pfQuellen4, pfQuellen6, pfRegeln, pfSkript, pfSuchtexte, pfTag, pfBindung, pfBindungGleich,
   vxlanEingabenPruefen, vxlanNamen, vxlanUmgebungPruefen, vxlanVids, vxlanBrueckeSoll, bridgeVlansParsen, bridgeVlanAbgleichBefehle,
