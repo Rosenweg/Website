@@ -15,15 +15,17 @@ function erstelleLaufSperre() {
     offen() { return belegt.size; },
   };
 }
-// Express-Einstieg je :id – nach der Anmeldung einhängen. Besetzt -> sofort 409 mit meldung,
-// der Handler läuft nicht. Der Handler ruft im finally frei(req).
+// Express-Einstieg je :id. Im Handler aufrufen, NACHDEM die Berechtigung geprüft ist (wer den
+// Antrag nicht ändern darf, bekommt 403/404, berührt die Sperre nie und erfährt nicht, ob
+// gerade ein Lauf unterwegs ist). Besetzt -> antwortet 409 mit meldung und gibt false zurück.
+// Der Handler ruft im finally frei(req).
 function erstelleEinstieg(sperre, meldung) {
   return {
-    mw(req, res, next) {
+    nehmen(req, res) {
       const k = String(parseInt(req.params.id, 10));
-      if (!sperre.nehmen(k)) return res.status(409).json({ error: meldung });
+      if (!sperre.nehmen(k)) { res.status(409).json({ error: meldung }); return false; }
       req.laufSperreSchluessel = k;
-      next();
+      return true;
     },
     // nur freigeben, was diese Anfrage selbst genommen hat (ein abgewiesener Aufruf gibt nichts frei)
     frei(req) { if (req && req.laufSperreSchluessel !== undefined) { sperre.freigeben(req.laufSperreSchluessel); delete req.laufSperreSchluessel; } },
