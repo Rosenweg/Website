@@ -24769,17 +24769,20 @@ async function unifiNetze() {
 
 // Netz-Tabelle der UDM selbst (stat/device, network_table): nur dort stehen das
 // IPv6-/64 je Netz und die Adressen der UDM darin (lib/netz-ipv6-angaben.js).
-// Fuenf Minuten Cache; bei einem Fehler bleibt der letzte bekannte Stand (das
-// /48 ist fest, die Zuteilung je Netz aendert sich nicht von selbst).
-const unifiGwNetzeCache = { at: 0, data: [] };
+// Fuenf Minuten Cache; bei einem Fehler bleibt der letzte bekannte Stand, aber
+// hoechstens eine Stunde seit dem letzten erfolgreichen Abruf — danach lieber
+// keine IPv6-Angaben als veraltete (netzV6.gueltigerStand).
+const unifiGwNetzeCache = { at: 0, erfolg: 0, data: [] };
 async function unifiGatewayNetze() {
-  if (Date.now() - unifiGwNetzeCache.at < 300000) return unifiGwNetzeCache.data;
-  try {
-    const t = netzV6.gatewayTabelle((await unifiGet('stat/device', 8000)).data || []);
-    if (t.length) unifiGwNetzeCache.data = t;
-  } catch (e) { console.warn('[isp] unifiGatewayNetze:', e.message); }
-  unifiGwNetzeCache.at = Date.now();
-  return unifiGwNetzeCache.data;
+  const c = unifiGwNetzeCache;
+  if (Date.now() - c.at >= 300000) {
+    try {
+      const t = netzV6.gatewayTabelle((await unifiGet('stat/device', 8000)).data || []);
+      if (t.length) { c.data = t; c.erfolg = Date.now(); }
+    } catch (e) { console.warn('[isp] unifiGatewayNetze:', e.message); }
+    c.at = Date.now();
+  }
+  return netzV6.gueltigerStand(c.data, c.erfolg, Date.now());
 }
 
 // Kurz gecachte UniFi-Sicht, damit die Bewohnerseite die UDM nicht bei jedem
@@ -30672,7 +30675,11 @@ app.get('/api/isp/ipv6-client/me', authMiddleware, async (req, res) => {
     // WAN-Angaben (Hausnetz) nur holen, wenn es einen aktiven Antrag gibt.
     const sicht = a.some(z => z.status === 'aktiv') ? await unifiSicht() : null;
     res.json({ antraege: a.map(z => v6cAntwort(z, { sicht })), anschluesse });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) {
+    // Nach aussen neutral: err.message kann Namen von Tabellen oder Hosts enthalten.
+    console.error('[isp] ipv6-client/me:', err.message);
+    res.status(500).json({ error: 'Die IPv6-Präfixe konnten gerade nicht geladen werden.' });
+  }
 });
 
 app.post('/api/isp/ipv6-client/me', authMiddleware, async (req, res) => {
