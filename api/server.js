@@ -28958,22 +28958,30 @@ app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
 
 // Doppelklick-Schutz an den HTTP-Einstiegen (Entscheid Stefan 24.12.2026: «zweiter Klick wird
 // abgewiesen»): solange für einen Antrag ein PUT oder POST /provision unterwegs ist, bekommt
-// die nächste Anfrage sofort 409. Bewusst NICHT in runProvisioning: der VXLAN-Rückbau ruft es
+// die nächste Anfrage sofort 409 – genommen wird erst nach der Berechtigungsprüfung im
+// Handler. Bewusst NICHT in runProvisioning: der VXLAN-Rückbau ruft es
 // unter der VXLAN-Sperre, eine Sperre dort könnte sich mit ihr gegenseitig blockieren.
 // Der Handler gibt im finally frei (provisionierSperre.frei(req)).
 const laufSperreLib = require('./lib/lauf-sperre');
 const provisionierSperre = laufSperreLib.erstelleEinstieg(laufSperreLib.erstelleLaufSperre(), 'Provisionierung läuft bereits – bitte warten, bis sie fertig ist.');
-const provisionierEinstieg = provisionierSperre.mw;
-app.put('/api/isp/vlan-requests/:id', authMiddleware, provisionierEinstieg, async (req, res) => {
+app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const existing = await pool.query('SELECT * FROM isp_vlan_requests WHERE id = $1', [id]);
     if (existing.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
-    const v = existing.rows[0];
     const admin = ispIsAdmin(req);
     const email = (req.user.email || '').toLowerCase();
-    const isOwner = (v.antragsteller_email || '').toLowerCase() === email;
-    const isMitnutzer = (v.mitnutzer_emails || []).map(x => String(x).toLowerCase()).includes(email);
+    const darf = z => ({ isOwner: (z.antragsteller_email || '').toLowerCase() === email,
+      isMitnutzer: (z.mitnutzer_emails || []).map(x => String(x).toLowerCase()).includes(email) });
+    const vorab = darf(existing.rows[0]);
+    if (!admin && !vorab.isOwner && !vorab.isMitnutzer) return res.status(403).json({ error: 'Nur Antragsteller, Mitnutzer oder Admin' });
+    if (!provisionierSperre.nehmen(req, res)) return; // 409: für diesen Antrag läuft schon eine Anfrage
+    // Unter der Sperre neu lesen: die Zeile von oben kann von der Anfrage stammen, die eben
+    // noch lief (Status, Mitnutzer, VRF) – alle weiteren Prüfungen gelten dem frischen Stand.
+    const frisch = await pool.query('SELECT * FROM isp_vlan_requests WHERE id = $1', [id]);
+    if (frisch.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden' });
+    const v = frisch.rows[0];
+    const { isOwner, isMitnutzer } = darf(v);
     if (!admin && !isOwner && !isMitnutzer) return res.status(403).json({ error: 'Nur Antragsteller, Mitnutzer oder Admin' });
     // Mitnutzer-Felder dürfen nur Owner editieren; ansonsten User-Felder während pending
     const b = req.body || {};
@@ -30593,9 +30601,10 @@ async function runProvisioning(id) {
 }
 
 // Tatsaechliches Provisioning: UniFi + PPSK live anlegen, Router-LXC-Script generieren.
-app.post('/api/isp/vlan-requests/:id/provision', authMiddleware, provisionierEinstieg, async (req, res) => {
+app.post('/api/isp/vlan-requests/:id/provision', authMiddleware, async (req, res) => {
   try {
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Admin' });
+    if (!provisionierSperre.nehmen(req, res)) return; // 409: für diesen Antrag läuft schon eine Anfrage
     const id = parseInt(req.params.id, 10);
     const r = await runProvisioning(id);
     res.json(netzAnsicht(r));
