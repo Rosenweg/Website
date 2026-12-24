@@ -51,6 +51,31 @@ test('Nichts geraten: ohne IPv6 im Netz, ohne Tabelle oder ohne Treffer gibt es 
   assert.strictEqual(n6.ipv6Angaben({}, { ipv6_subnets: ['2a02:16a:1400:15::1/64'], ipv6_ra_enabled: false }).automatisch, false);
 });
 
+test('Lieber nichts als falsch: mehrere /64, unbelegter DNS, alter Stand', () => {
+  // zwei verschiedene globale /64 im selben Netz: nicht «das erste», sondern nichts
+  assert.strictEqual(n6.ipv6Angaben({ dhcpdv6_dns_auto: true }, { ipv6_subnets: ['2a02:16a:1400:15::1/64', '2a02:16a:1400:16::1/64'] }), null);
+  // dasselbe /64 doppelt (oder daneben Link-Local) ist eindeutig
+  assert.strictEqual(n6.ipv6Angaben({ dhcpdv6_dns_auto: true }, { ipv6_subnets: ['fe80::1/64', '2a02:16a:1400:15::1/64', '2a02:16a:1400:15::1/64'] }).gateway, '2a02:16a:1400:15::1');
+  // DNS «automatisch» nur, wenn es ausdrücklich gesetzt ist
+  assert.deepStrictEqual(n6.ipv6Angaben({}, { ipv6_subnets: ['2a02:16a:1400:15::1/64'] }).dns, []);
+  assert.deepStrictEqual(n6.ipv6Angaben({ dhcpdv6_dns_auto: 'true' }, { ipv6_subnets: ['2a02:16a:1400:15::1/64'] }).dns, []);
+  assert.deepStrictEqual(n6.ipv6Angaben({ dhcpdv6_dns_auto: true }, { ipv6_subnets: ['2a02:16a:1400:15::1/64'] }).dns, ['2a02:16a:1400:15::1']);
+  // alter Stand der UDM: höchstens eine Stunde seit dem letzten erfolgreichen Abruf
+  const h = n6.STAND_HOECHSTENS_MS;
+  assert.strictEqual(h, 3600000);
+  assert.deepStrictEqual(n6.gueltigerStand(TABELLE, 1000, 1000 + h), TABELLE);
+  assert.deepStrictEqual(n6.gueltigerStand(TABELLE, 1000, 1001 + h), []);
+  assert.deepStrictEqual(n6.gueltigerStand(TABELLE, 0, 5), []);   // nie erfolgreich
+});
+
+test('server.js: alter Stand wird verworfen, Fehler nach aussen neutral', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /return netzV6\.gueltigerStand\(c\.data, c\.erfolg, Date\.now\(\)\)/);
+  const i = src.indexOf("app.get('/api/isp/ipv6-client/me'");
+  const stueck = src.slice(i, src.indexOf("app.post('/api/isp/ipv6-client/me'", i));
+  assert.ok(i > 0 && !/error: err\.message/.test(stueck));
+});
+
 test('gatewayTabelle nimmt das Gerät mit network_table', () => {
   assert.deepStrictEqual(n6.gatewayTabelle([{ type: 'usw' }, { type: 'udm', network_table: TABELLE }]), TABELLE);
   assert.deepStrictEqual(n6.gatewayTabelle([{ type: 'usw' }]), []);
@@ -67,7 +92,7 @@ test('Adressen lesen und kanonisch schreiben', () => {
 });
 
 test('Eigener Router: WAN-Angaben des Hausnetzes und die geroutete Adresse', () => {
-  const wan = n6.ipv6FuerNetz(TABELLE, { vlan: 99 });
+  const wan = n6.ipv6FuerNetz(TABELLE, { vlan: 99, dhcpdv6_dns_auto: true });
   const e = c.einrichtungsHinweis('2a02:16a:1400:f900::/60', { wan, wanAdresse: '2a02:16a:1400:15:0211:22ff:fe33:4455' });
   assert.strictEqual(e.praefixlaenge, 60);
   assert.deepStrictEqual(e.wan, {

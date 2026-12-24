@@ -74,22 +74,30 @@ function eintragFuer(tabelle, netz) {
 //   eintrag: Zeile aus network_table des Gateways (eintragFuer)
 function ipv6Angaben(netz, eintrag) {
   if (!eintrag) return null;
+  // Genau ein globales /64 muss es sein. Stehen im Netz mehrere verschiedene, ist nicht
+  // klar, welches die Geraete benutzen sollen: dann lieber nichts als ein falsches Gateway.
   let gw = null;
+  const netze = new Set();
   for (const s of eintrag.ipv6_subnets || []) {
     const m = /^([0-9a-f:]+)\/64$/i.exec(String(s).trim());
     const h = m ? hextets(m[1]) : null;
-    if (h && istGlobal(h)) { gw = h; break; }
+    if (!h || !istGlobal(h)) continue;
+    netze.add(h.slice(0, 4).join(':'));
+    if (!gw) gw = h;
   }
-  if (!gw) return null;
+  if (!gw || netze.size !== 1) return null;
   const ll = hextets(eintrag.ipv6_link_local_address);
   const quelle = netz || eintrag;
   const gateway = text(gw);
-  // DNS: «automatisch» = die UDM nennt im RA ihre eigene globale Adresse im Netz
-  // (gemessen, siehe oben). Sonst die im Netz eingetragenen Server.
-  const dns = quelle.dhcpdv6_dns_auto === false
-    ? [quelle.dhcpdv6_dns_1, quelle.dhcpdv6_dns_2, quelle.dhcpdv6_dns_3, quelle.dhcpdv6_dns_4]
-        .map(x => hextets(x)).filter(Boolean).map(text)
-    : [gateway];
+  // DNS: «automatisch» (ausdruecklich gesetzt) = die UDM nennt im RA ihre eigene globale
+  // Adresse im Netz (gemessen, siehe oben). Ausdruecklich aus = die im Netz eingetragenen
+  // Server. Fehlt die Einstellung, ist nichts belegt: dann kein DNS.
+  let dns = [];
+  if (quelle.dhcpdv6_dns_auto === true) dns = [gateway];
+  else if (quelle.dhcpdv6_dns_auto === false) {
+    dns = [quelle.dhcpdv6_dns_1, quelle.dhcpdv6_dns_2, quelle.dhcpdv6_dns_3, quelle.dhcpdv6_dns_4]
+      .map(x => hextets(x)).filter(Boolean).map(text);
+  }
   return {
     praefix: `${text([...gw.slice(0, 4), 0, 0, 0, 0])}/64`,
     praefixlaenge: 64,
@@ -103,4 +111,13 @@ function ipv6Angaben(netz, eintrag) {
 
 function ipv6FuerNetz(tabelle, netz) { return ipv6Angaben(netz, eintragFuer(tabelle, netz)); }
 
-module.exports = { hextets, text, gatewayTabelle, eintragFuer, ipv6Angaben, ipv6FuerNetz };
+// Wie lange ein alter Stand der Gateway-Tabelle noch gilt, wenn die UDM nicht antwortet.
+const STAND_HOECHSTENS_MS = 60 * 60 * 1000;
+// Die gemerkte Tabelle, solange der letzte erfolgreiche Abruf nicht zu alt ist; sonst leer
+// (dann zeigt die Seite keine IPv6-Angaben statt veralteter).
+function gueltigerStand(tabelle, letzterErfolgMs, jetztMs, hoechstensMs = STAND_HOECHSTENS_MS) {
+  if (!letzterErfolgMs || jetztMs - letzterErfolgMs > hoechstensMs) return [];
+  return tabelle || [];
+}
+
+module.exports = { hextets, text, gatewayTabelle, eintragFuer, ipv6Angaben, ipv6FuerNetz, gueltigerStand, STAND_HOECHSTENS_MS };
