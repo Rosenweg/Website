@@ -30438,7 +30438,11 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
 });
 
 // Provisioning-Kern, wiederverwendbar von POST /provision und vom PUT auto-deploy.
-async function runProvisioning(id) {
+// Je Antrag nur ein Lauf gleichzeitig (Doppelklick, VRF-Wechsel waehrend eines Laufs): der
+// zweite beginnt nach dem ersten und sieht dessen Ergebnis am Geraet.
+const provisioningSeriell = require('./lib/seriell').erstelleSeriell();
+function runProvisioning(id) { return provisioningSeriell(String(id), () => runProvisioningLauf(id)); }
+async function runProvisioningLauf(id) {
   const ex = await pool.query(`
     SELECT v.*, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch,
            cr.bezeichnung AS router_bezeichnung, cr.ipv6_praefix AS router_ipv6_praefix,

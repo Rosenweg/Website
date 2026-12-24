@@ -169,10 +169,14 @@ function erstelleUsernetzRouteros({ anfrage, warte = ms => new Promise(r => setT
     }
     return false;
   }
+  // Wiederholt wird NUR, wenn das Geraet den Befehl abgelehnt hat (art 'trap': nichts
+  // angelegt). Nach Zeitlimit oder Verbindungsabbruch ist offen, ob die Regel schon steht -
+  // ein zweiter Versuch koennte sie doppelt anlegen; dann bricht der Lauf ab, und der
+  // naechste Lauf liest den Bestand neu.
   async function geduldig(fn, versuche = 4) {
     for (let i = 1; ; i++) {
       try { return await fn(); }
-      catch (e) { if (i >= versuche) throw e; await warte(1500); }
+      catch (e) { if (i >= versuche || !e || e.art !== 'trap') throw e; await warte(1500); }
     }
   }
   async function filterAbgleich(pfad, liste, comment, soll, schluss, s) {

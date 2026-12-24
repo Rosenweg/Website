@@ -69,13 +69,16 @@ const KOMMENTAR_PREFIX = 'rosenweg:';
 const STANDARD_SECRET = '/run/secrets/routeros_password';
 
 class RouterosFehler extends Error {
-  constructor(message, { status, detail, pfad, kategorie } = {}) {
+  constructor(message, { status, detail, pfad, kategorie, art } = {}) {
     super(message);
     this.name = 'RouterosFehler';
     this.status = status;
     this.detail = detail;
     this.pfad = pfad;
     this.kategorie = kategorie; // !trap-Kategorie der RouterOS-API, falls geliefert
+    // Art aus routeros-apissl.js: 'trap' = das Gerät hat den Befehl abgelehnt (nichts geändert);
+    // 'zeit'/'verbindung' = unklar, ob der Befehl noch ausgeführt wurde.
+    this.art = art || null;
   }
 }
 
@@ -152,7 +155,7 @@ async function anfrage(sw, methode, pfad, body, { timeoutMs, env = process.env, 
     return await apissl.restAnfrage(ziel, methode, pfad, body, { timeoutMs: zeit, ...(pool ? { pool } : {}) });
   } catch (e) {
     throw new RouterosFehler(`RouterOS ${sw.name} ${methode} ${pfad}: ${e.message}`,
-      { detail: e.detail || null, kategorie: e.kategorie, pfad });
+      { detail: e.detail || null, kategorie: e.kategorie, pfad, art: e.art });
   }
 }
 
