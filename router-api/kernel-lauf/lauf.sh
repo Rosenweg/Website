@@ -15,7 +15,7 @@ export PATH=$W/bin:/usr/sbin:/sbin:$PATH
 mount -t tmpfs tmpfs /etc; mkdir -p /etc/rosenweg-router-api /etc/dnsmasq.d /etc/sysctl.d /etc/systemd/system; echo labtoken > /etc/rosenweg-router-api/token
 mkdir -p bin; printf '#!/bin/sh\necho "$@" >> %s/systemctl.log\nexit 0\n' "$W" > bin/systemctl; chmod +x bin/systemctl; : > systemctl.log
 ns() { unshare -n sleep 300 >/dev/null 2>&1 & echo $!; }
-HP=$(ns); P1=$(ns); P2=$(ns); P3=$(ns); P4=$(ns); sleep 0.3
+HP=$(ns); P1=$(ns); P2=$(ns); P3=$(ns); P4=$(ns); XP=$(ns); sleep 0.3
 H() { nsenter -t $HP -n "$@"; }
 C() { local p=$1; shift; nsenter -t $p -n "$@"; }
 ip link set lo up
@@ -27,6 +27,11 @@ ip -6 addr add 2a02:16a:1400:5::9/64 dev eth0 nodad; sleep 1.5
 ULL=$(H ip -6 -o addr show dev h0 scope link | grep -oE 'fe80:[0-9a-f:]+')
 ip -6 route add default via $ULL dev eth0 proto ra; ping -6 -c1 -W1 $ULL%eth0 >/dev/null; ping -c1 -W1 100.64.169.1 >/dev/null
 H ip -6 route add 2a02:16a:1400:f160::/60 via 2a02:16a:1400:5::9
+# «Internet» hinter der UDM ueber eine Strecke mit MTU 1300 (fuer den PMTU-Test)
+H ip link add x0 type veth peer name x1 netns $XP; H ip link set x0 mtu 1300 up; H ip -6 addr add 2001:db8:ffff::1/64 dev x0 nodad
+nsenter -t $XP -n ip link set lo up; nsenter -t $XP -n ip link set x1 mtu 1300 up; nsenter -t $XP -n ip -6 addr add 2001:db8:ffff::2/64 dev x1 nodad
+nsenter -t $XP -n ip -6 addr add 2001:db8:1::1/128 dev lo nodad; nsenter -t $XP -n ip -6 route add default via 2001:db8:ffff::1
+H ip -6 route add 2001:db8:1::1/128 via 2001:db8:ffff::2
 i=0; for pv in "$P1 1691 241 0" "$P2 1692 242 1" "$P3 1693 243 2" "$P4 1694 241 3"; do set -- $pv
   H ip link add link h0 name c$2 type vlan id $2; H ip link set c$2 netns $1
   C $1 ip link set lo up; C $1 ip addr add 192.168.$3.2/29 dev c$2; C $1 ip link set c$2 up; C $1 ip route add default via 192.168.$3.1
@@ -54,7 +59,11 @@ matrix() {
   t GEHT "IPv6 1692 -> 2001:db8::1" C $P2 $P6 2001:db8::1
   t GEHT "IPv6 1693 -> 2001:db8::1" C $P3 $P6 2001:db8::1
   t GEHT "IPv6 1694 -> 2001:db8::1" C $P4 $P6 2001:db8::1
-  t GEHT "IPv6 UDM -> 1691 (Echo von aussen erlaubt)" H $P6 2a02:16a:1400:f160::2
+  # Entscheid Stefan 24.12.2026: Ping von aussen in Usernetze zu (wie bei IPv4)
+  t ZU   "IPv6-Ping UDM -> 1691 (von aussen)" H $P6 2a02:16a:1400:f160::2
+  t ZU   "IPv6-Ping 1694 (andere Wohnung) -> 1691" C $P4 $P6 2a02:16a:1400:f160::2
+  t ZU   "IPv6-Ping 1691 -> 1694 (andere Wohnung)" C $P1 $P6 2a02:16a:1400:f163::2
+  t GEHT "IPv6-Ping 1691 -> eigenes Gateway ::1" C $P1 $P6 2a02:16a:1400:f160::1
   t ZU   "1692 -> Gateway von 1691" C $P2 $P 192.168.241.1
   t ZU   "UDM -> 1691 direkt ohne Verbindung" H sh -c "ip route add 192.168.241.0/29 via 100.64.169.9; $P 192.168.241.2; r=\$?; ip route del 192.168.241.0/29; exit \$r"
 }
@@ -90,6 +99,13 @@ t GEHT "1691 -> 1693 (gleiches VRF)" C $P1 $P 192.168.243.2
 t GEHT "1693 -> 1691 (gleiches VRF)" C $P3 $P 192.168.241.2
 t GEHT "IPv6 1691 -> 1693 (gleiches VRF)" C $P1 $P6 2a02:16a:1400:f162::2
 t ZU   "1691 -> 1692 (anderes VRF, gleiche Wohnung)" C $P1 $P 192.168.242.2
+t ZU   "IPv6-Ping 1691 -> 1692 (anderes VRF, gleiche Wohnung)" C $P1 $P6 2a02:16a:1400:f161::2
+t ZU   "IPv6-Ping 1692 -> 1693 (anderes VRF)" C $P2 $P6 2a02:16a:1400:f162::2
+# PMTU: hinter der UDM liegt ein Ziel hinter einer Strecke mit MTU 1300; die Fehlermeldung
+# «packet too big» der UDM muss beim Geraet ankommen (sonst haengen grosse Uebertragungen).
+C $P1 ping -6 -c2 -W1 -i0.2 -s 1400 2001:db8:1::1 >/dev/null 2>&1
+erw "PMTU: packet-too-big kommt bei 1691 an" "mtu 1300" "$(C $P1 ip -6 route get 2001:db8:1::1 | grep -o 'mtu [0-9]*')"
+t GEHT "IPv6 1691 -> Ziel hinter MTU 1300 mit 1400 Byte (nach PMTU)" C $P1 ping -6 -c2 -W1 -i0.2 -s 1400 2001:db8:1::1
 t ZU   "1692 -> 1691" C $P2 $P 192.168.241.2
 echo "--- Zaehler UDM"; H nft list table inet z | grep counter | sed 's/^\s*/  /'
 echo "=== 3 Portfreigaben (je eine in v9002 und a9001)"
@@ -164,15 +180,19 @@ echo "=== 9 Stand ohne VRF-Namen (aeltere Kern-API): vrf-e24, alte Marke je Einh
 RA DELETE /vlans/1691 | cut -c1-60
 nft 'add chain inet rosenweg mangle_pre { type filter hook prerouting priority mangle; policy accept; }'
 nft 'add rule inet rosenweg mangle_pre ct zone 24 ct mark set 24 meta mark set 24 comment "e24-mark"'
+# fruehere Regel «ICMPv6 mit Echo von aussen» nachstellen: muss beim Einrichten verschwinden
+nft 'add rule inet rosenweg forward iifname "eth0" oifname "eth0.1691" ip6 daddr 2a02:16a:1400:f160::/64 icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept comment "un-1691-fwd6-icmp"'
 RA POST /vlans "$(n 1691 241 '"mask":29,"einheit":24,"ausgang":"100.64.169.240"' 0)" | cut -c1-200
 RA POST /vlans "$(n 1692 242 '"mask":29,"einheit":24,"ausgang":"100.64.169.240","vrf":"v9002"' 1)" | cut -c1-90
 echo "  alte Marke uebrig: $(nft list table inet rosenweg | grep -c 'comment "e24-mark"'); $(ip rule show | grep -E '^(890|924):' | tr '\n' ';')"
+erw "alte ICMPv6-Regel mit Echo weg (Anzahl)" "0" "$(nft list table inet rosenweg | grep -c 'comment "un-1691-fwd6-icmp"')"
+t ZU   "IPv6-Ping UDM -> 1691 nach Umstellung der alten Regel" H $P6 2a02:16a:1400:f160::2
 t GEHT "vrf-e24: 1691 -> 1.1.1.1" C $P1 $P 1.1.1.1
 t GEHT "v9002 neben vrf-e24: 1692 -> 1.1.1.1" C $P2 $P 1.1.1.1
 t ZU   "vrf-e24 1691 -> v9002 1692" C $P1 $P 192.168.242.2
 RA DELETE /vlans/1691 | cut -c1-60; RA DELETE /vlans/1692 | cut -c1-60
 echo "  danach: VRFs $(ip -br link show type vrf | wc -l), Regeln: $(ip rule show | grep -cE '^(890|924):'), .240: $(ip -4 -o addr show dev eth0 | grep -c 169.240)"
 [ -n "$FALSCH" ] && echo "=== ERGEBNIS: ES GIBT ABWEICHUNGEN" || echo "=== ERGEBNIS: alle Erwartungen erfuellt"
-kill $SP $HP $P1 $P2 $P3 $P4 $(jobs -p) 2>/dev/null
+kill $SP $HP $P1 $P2 $P3 $P4 $XP $(jobs -p) 2>/dev/null
 rm -rf "$W"
 [ -z "$FALSCH" ]

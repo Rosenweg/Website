@@ -223,9 +223,15 @@ aus `f000`–`f18f`).
     `raw_pre`: `iifname "eth0" ip6 daddr <p>/64 ct zone set n`, sonst findet
     Conntrack die Antwort nicht.
   - nft (`inet rosenweg`): raus `ip6 saddr <p>/64 accept`; rein nur
-    `ct state established,related` und ICMPv6 echo-request,
+    `ct state established,related` und die ICMPv6-Fehlermeldungen
     destination-unreachable, packet-too-big, time-exceeded, parameter-problem
-    (Abbild der UDM «rein nur established»). `nat_post` beginnt mit
+    (Kommentar `un-<vlan>-fwd6-fehler`; Abbild der UDM «rein nur established»).
+    **Kein Echo-Request von aussen** (Entscheid Stefan 24.12.2026: Ping in
+    Usernetze zu wie bei IPv4 – auch aus einem anderen VRF derselben Wohnung
+    und von der UDM). Ping hinaus, im selben VRF und aufs eigene Gateway geht.
+    Die frühere Regel mit Echo (`un-<vlan>-fwd6-icmp`) räumt die router-api
+    beim Einrichten und beim Start weg. Auf der CRS309 entsprechend vier
+    Regeln `protocol=icmpv6 icmp-options=<1–4>:0-255` statt «alles ICMPv6». `nat_post` beginnt mit
     `ip6 saddr 2a02:16a:1400:f000::/52 accept` (Kommentar `usernetz6-kein-nat`),
     weil `masquerade` in der inet-Tabelle auch IPv6 übersetzen würde.
   - Zustand je VLAN enthält `prefix6`; Neustart stellt IPv6 mit her, `DELETE`
@@ -238,6 +244,43 @@ aus `f000`–`f18f`).
 - **CRS309-Umzug Haus 9 (erledigt 17.12.2026):** `f090::/60` ist mitgewandert.
   Die UDM-Route heisst jetzt `rosenweg: usernetze r9-wohnungen` und zeigt auf
   die SLAAC-Adresse der CRS309 in RW9-Clients.
+
+### Probelauf eines Usernetz-Routers (LXC)
+
+Vor dem ersten echten Netz nach einer Änderung an `router-api`: zuerst der
+Kernel-Lauf (`unshare -rnm bash router-api/kernel-lauf/lauf.sh`, ohne root),
+dann im echten CT ohne Usernetz. Stand 24.12.2026: CT 516 (`rw16`, pve1,
+eth0 `100.64.169.9/24`), Test-Einheit 24 mit `.240` – vorher gegen Ping, den
+DHCP-Bereich des Hausnetzes und die Client-Liste der UDM prüfen; Test-VLANs
+(z. B. 1691–1693) dürfen nirgends vergeben sein.
+
+- Aufrufe im CT über `node` (kein curl): `POST /vlans` mit `einheit`,
+  `ausgang`, `vrf` wie im Kernel-Lauf (zwei VLANs in `a9001`, eines in `v9002`).
+- Testgeräte als Netz-Namensräume auf pve1 mit **festen Adressen**. Kein
+  `dhclient` ohne `-sf /bin/true` (er schriebe sonst `/etc/resolv.conf` von pve1
+  um); DHCP per `tcpdump` belegen. `vmbr1` filtert VLANs: je Test-VLAN
+  `bridge vlan add dev vmbr1 vid <v> self` (am Schluss `del`). `net0` des CT hat
+  kein `trunks=`: bestehende Zeile sichern, mit `trunks=` setzen, am Schluss
+  genau die alte Zeile zurück.
+- Erwartet: Geräte `vrf-a9001`/`vrf-v9002`, `ip rule` `890: … fwmark 0xbebe529
+  lookup 200009001` und `… 0x5f6042a lookup 100009002`, `.240` als
+  Zusatzadresse (`noprefixroute`), Quelle nach aussen `.240`, gleiches VRF
+  erreichbar, anderes VRF nicht.
+- Portfreigabe testen **ohne freie Adresse im Hausnetz**: pve1 erreicht die
+  `.240` über die UDM mit Quelle `100.64.2.20` (`ip route get`, gelesen
+  24.12.2026). Freigabe mit `"umfang":"gbt","quellen_v4":["100.64.2.20/32"]`,
+  dann von pve1 `curl 100.64.169.240:<Port>`. Ob die UDM diesen Weg
+  durchlässt, ist nicht geprüft – scheitert es, mit `tcpdump -ni veth516i0`
+  nachsehen, ob das Paket den CT erreicht.
+- VRF-Wechsel (gleicher POST mit anderem `vrf`), Neustart
+  (`systemctl restart rosenweg-router-api`, Journal «wiederhergestellt»).
+- Abbau: `DELETE /vlans/<v>` je VLAN. Ein VRF verschwindet erst, wenn kein
+  VLAN mehr darin liegt – **nach einem VRF-Wechsel also in der neuen
+  Zuordnung** (ist 1693 nach `v9002` gewechselt, geht `vrf-a9001` schon mit
+  1691). Die `.240` geht mit dem letzten VLAN der Einheit. Danach: kein
+  VRF-Gerät, `ip rule` nur `0`, `32766`, `32767` und `1000 … [l3mdev-table]`
+  (bleibt), nft-Tabelle nur noch RA-Schutz und `usernetz6-kein-nat`, keine
+  Zustandsdateien.
 
 ### IPv6 für eigene Client-Router
 
