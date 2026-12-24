@@ -314,8 +314,10 @@
                 <dt class="text-gray-500 font-sans">Gateway</dt><dd>${esc(st.gateway || '')}</dd>
                 <dt class="text-gray-500 font-sans">DNS</dt><dd>${esc((st.dns || []).join(', '))}</dd>
                 ${st.domain ? `<dt class="text-gray-500 font-sans">Domäne</dt><dd>${esc(st.domain)}</dd>` : ''}
+                ${v6Zeilen(st.ipv6).filter(([, w]) => w).map(([k, w]) => `<dt class="text-gray-500 font-sans">${esc(k)}</dt><dd class="break-all">${esc(w)}</dd>`).join('')}
               </dl>
               <p class="text-gray-500 mt-2 font-sans">Per DHCP bekommst du dieselbe Adresse automatisch — von Hand ist nur nötig, wenn das Gerät kein DHCP kann.</p>
+              ${v6Zeilen(st.ipv6).length ? `<p class="text-gray-500 mt-1 font-sans">${esc(V6_HINWEIS)}</p>` : ''}
             </div>
           </details>` : ''}
         </dd>` : '';
@@ -371,8 +373,9 @@
       // Eigene Reservierung: die Angaben fuer eine feste Einrichtung gleich dazu.
       const angaben = x.eigene_reservierung_id && b.angaben ? ' ' + einstellungenHtml([['IP-Adresse', x.ip],
           ['Subnetzmaske', b.angaben.maske ? b.angaben.maske + ' (/' + b.angaben.praefix + ')' : null],
-          ['Gateway', b.angaben.gateway], ['DNS', (b.angaben.dns || []).join(', ')]],
-        'Wer sein Gerät von Hand einrichtet statt per DHCP, trägt das hier ein. Per DHCP bekommt das Gerät diese Adresse automatisch.') : '';
+          ['Gateway', b.angaben.gateway], ['DNS', (b.angaben.dns || []).join(', ')], ...v6Zeilen(b.angaben.ipv6)],
+        'Wer sein Gerät von Hand einrichtet statt per DHCP, trägt das hier ein. Per DHCP bekommt das Gerät diese Adresse automatisch.'
+          + (v6Zeilen(b.angaben.ipv6).length ? ' ' + V6_HINWEIS : '')) : '';
       return `<tr class="border-t">
         <td class="py-1 pr-3 font-mono">${esc(x.ip)}</td>
         <td class="py-1 pr-3">${status}</td>
@@ -871,6 +874,13 @@
       const e = a.einrichtung;
       const details = e ? `<div class="mt-2 text-xs">
           <p>Dein Präfix: <span class="font-mono font-semibold">${esc(e.praefix)}</span></p>
+          ${e.wan ? `<div class="mt-2 p-2 bg-white border rounded">
+            <p class="font-medium text-gray-700">WAN deines Routers (Hausnetz)</p>
+            <dl class="grid grid-cols-[9rem_1fr] gap-x-3 gap-y-0.5 font-mono mt-1">
+              ${[['Adresse des Routers', e.wan.adresse], ...v6Zeilen(e.wan)].filter(([, w]) => w).map(([k, w]) => `<dt class="text-gray-500 font-sans">${esc(k)}</dt><dd class="break-all">${esc(w)}</dd>`).join('')}
+            </dl>
+            <p class="text-gray-500 mt-1">${e.wan.adresse ? 'An die «Adresse des Routers» ist dein Präfix geroutet – sie muss so bleiben. ' : ''}${e.wan.gateway ? 'Per SLAAC kommen Gateway und DNS von selbst; eintragen musst du sie nur bei einem von Hand eingerichteten WAN.' : ''}</p>
+          </div>` : ''}
           <details class="mt-1"><summary class="cursor-pointer text-indigo-700">Die 16 Netze (/64) daraus</summary>
             <ul class="font-mono grid sm:grid-cols-2 gap-x-4 mt-1">${e.praefixe64.map(p => `<li>${esc(p)}</li>`).join('')}</ul></details>
           <ul class="list-disc ml-4 mt-2 text-gray-700 space-y-0.5">${e.hinweise.map(h => `<li>${esc(h)}</li>`).join('')}</ul>
@@ -1093,7 +1103,7 @@
             ['Gateway', v.einstellungen.gateway],
             ['DNS', (v.einstellungen.dns || []).join(', ')],
             ['VLAN', v.einstellungen.vlan],
-            ['IPv6-Präfix', v.einstellungen.ipv6_praefix],
+            ['IPv6-Netz', v.einstellungen.ipv6_praefix],
             ['IPv6-Gateway', v.einstellungen.ipv6_gateway],
           ], 'Das sind die Werte deines Netzes. Per DHCP (IPv4) und SLAAC (IPv6) bekommen die Geräte sie automatisch.') : ''}
           ${v.ablehnung_grund ? ` · <span class="text-red-700">Ablehnung: ${esc(v.ablehnung_grund)}</span>` : ''}
@@ -1212,6 +1222,19 @@
   // (i)-Aufklapper wie beim Anschluss. Zeilen ohne Wert fallen weg: es steht
   // nur da, was es wirklich gibt — nichts wird geraten. Ohne jede Zeile
   // erscheint gar kein Aufklapper.
+  // IPv6-Angaben eines Netzes (Server: statisch.ipv6, adressblock.angaben.ipv6,
+  // einrichtung.wan) als Zeilen fuer die Angaben-Kaesten. Leer, wenn der Server nichts kennt.
+  const V6_HINWEIS = 'IPv6 richtet sich von selbst ein (SLAAC): Adresse, Gateway und DNS kommen automatisch. Eintragen musst du die IPv6-Werte nur, wenn dein Gerät das nicht kann. Als Gateway geht jede der beiden Adressen.';
+  function v6Zeilen(v6) {
+    if (!v6 || !v6.gateway) return [];
+    return [
+      ['IPv6-Netz', v6.praefix],
+      ['IPv6-Präfixlänge', v6.praefixlaenge ? '/' + v6.praefixlaenge : null],
+      ['IPv6-Gateway', v6.gateway],
+      ['IPv6-Gateway (Link-Local)', v6.gateway_link_local],
+      ['IPv6-DNS', (v6.dns || []).join(', ')],
+    ];
+  }
   function einstellungenHtml(zeilen, hinweis) {
     const echt = (zeilen || []).filter(([, w]) => w !== null && w !== undefined && String(w) !== '');
     if (!echt.length) return '';
