@@ -243,7 +243,7 @@ test('VRF einer anderen Einheit wird nicht gemischt', async () => {
 
 // ---------------- IPv6-DNS im Router Advertisement (24.12.2026) -------------
 const DNS6 = '2a02:16a:1400:15::1';
-const ndUn = a => a.z['/ipv6/nd'].filter(e => e.comment === 'rosenweg: un-901');
+const ndUn = a => a.z['/ipv6/nd'].filter(e => e.interface === 'un-901');
 
 test('IPv6-DNS: ohne dns6 kein ND-Eintrag und nichts gemeldet', async () => {
   const a = attrappe();
@@ -320,8 +320,30 @@ test('IPv6-DNS: der eigene ND-Eintrag übernimmt die Werte von «all» (ohne «u
   await u.einrichten({ ...UN901, dns6: DNS6 });
   const { '.id': id, ...e } = ndUn(a)[0];
   assert.deepEqual(e, { 'ra-interval': '3m20s-10m', 'ra-delay': '3s', 'ra-lifetime': '30m', 'ra-preference': 'medium', 'advertise-mac-address': 'true',
-    'managed-address-configuration': 'false', 'other-configuration': 'false', interface: 'un-901', 'advertise-dns': 'yes', dns: DNS6, comment: 'rosenweg: un-901' });
+    'managed-address-configuration': 'false', 'other-configuration': 'false', interface: 'un-901', 'advertise-dns': 'yes', dns: DNS6 });
   assert.equal(JSON.stringify(a.z['/ipv6/nd'][0]), vorher, '«all» bleibt unberührt');
   const r2 = await u.einrichten({ ...UN901, dns6: DNS6 });
   assert.deepEqual(r2.schritte, []);
+});
+
+test('IPv6-DNS: vorhandener ND-Eintrag ohne Kommentar (Stand CRS309 nach dem 24.12.2026) wird erkannt, kein zweites Anlegen', async () => {
+  const a = attrappe();
+  // so liegt der Eintrag nach dem ersten Lauf auf dem Switch: ohne comment
+  a.z['/ipv6/nd'].push({ '.id': '*2', interface: 'un-901', 'advertise-dns': 'yes', dns: DNS6, default: 'false', disabled: 'false' });
+  // wie RouterOS: je Schnittstelle nur ein Eintrag
+  const roh = a.anfrage;
+  a.anfrage = async (m, p, b) => {
+    if (m === 'PUT' && p === '/ipv6/nd' && a.z['/ipv6/nd'].some(e => e.interface === b.interface)) throw new Error('failure: configuration for this interface already exists');
+    return roh(m, p, b);
+  };
+  const u = erstelleUsernetzRouteros(a);
+  const r = await u.einrichten({ ...UN901, dns6: DNS6 });
+  assert.equal(r.dns6_angekuendigt, DNS6);
+  assert.ok(!r.schritte.some(x => x.includes('/ipv6/nd')), r.schritte.join('; '));
+  assert.equal(ndUn(a).length, 1);
+  const r2 = await u.einrichten({ ...UN901, dns6: '2a02:16a:1400:15::53' });
+  assert.ok(r2.schritte.includes('geändert /ipv6/nd un-901'));
+  assert.equal(ndUn(a)[0].dns, '2a02:16a:1400:15::53');
+  await u.abbauen(901);
+  assert.deepEqual(ndUn(a), []);
 });
