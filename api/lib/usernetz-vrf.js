@@ -109,6 +109,7 @@ function vrfSkriptBefehle(p) {
     regel('mangle_pre', `iifname "eth0" ct zone ${n} meta mark set ct mark`, `e${n}-markein`),
     regel('forward', `iifname { "${iface}", "${vrf}" } oifname "eth0" ip saddr ${netz} accept`, `un-${v}-fwd-aus`),
     regel('forward', `iifname "eth0" oifname "${iface}" ct zone ${n} ct state established,related accept`, `un-${v}-fwd-ein`),
+    regel('forward', `iifname != "eth0" oifname "${iface}" ct mark ${mark} accept`, `un-${v}-fwd-vrf`),
     regel('nat_post', `oifname "eth0" ct zone ${n} snat ip to ${p.ausgang}`, `e${n}-snat`, true),
   ];
 }

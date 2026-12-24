@@ -177,6 +177,11 @@ test('zwei VRFs einer Wohnung: eigenes Geraet, Tabelle, Marke und Regel; gemeins
     `nft 'add rule inet rosenweg mangle_pre iifname "eth0" ct zone 9 meta mark set ct mark comment "e9-markein"'`,
     `nft 'insert rule inet rosenweg nat_post oifname "eth0" ct zone 9 snat ip to 100.64.99.90 comment "e9-snat"'`,
   ]) { assert.ok(ca.includes(gemeinsam), gemeinsam); assert.ok(cb.includes(gemeinsam), gemeinsam); }
+  // Netze im selben VRF erreichen sich: was aus einem VLAN des VRF kommt (Marke in der
+  // Verbindung), darf in jedes VLAN desselben VRF - nie von eth0 (Portfreigaben haben eigene Regeln)
+  assert.ok(ca.includes(`nft 'add rule inet rosenweg forward iifname != "eth0" oifname "eth0.901" ct mark 200000004 accept comment "un-901-fwd-vrf"'`));
+  assert.ok(cb.includes(`nft 'add rule inet rosenweg forward iifname != "eth0" oifname "eth0.902" ct mark 100000012 accept comment "un-902-fwd-vrf"'`));
+  assert.deepEqual(r.FAEHIGKEITEN, ['vrf-je-zuteilung', 'dns6']);
   // kein direkter Weg zwischen den VRFs: jede Tabelle hat nur Default (UDM) und unreachable
   assert.ok(!ca.some(c => c.includes('192.168.50.')) && !cb.some(c => c.includes('192.168.99.')));
 });

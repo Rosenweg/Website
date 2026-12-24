@@ -29650,6 +29650,12 @@ async function pveProvisionRouterLxc(v, router, v6) {
   if (!health || !health.ipv6_eth0) {
     throw new Error(`CT ${router.lxc_id}: keine globale IPv6 auf eth0 (router-api zu alt oder kein SLAAC/RA der UDM)`);
   }
+  // VRF je Zuteilung: eine router-api vor dem 24.12.2026 kennt «vrf» nicht und haengte
+  // das Netz ins VRF der Einheit um. Darum VOR jeder Aenderung fragen, ob sie es kann.
+  if (usernetzVrf.usernetzEinheit({ haus: v.wohnung_haus, einheit_nr: v.wohnung_einheit_nr }, router.client_vlan_id)
+      && !(Array.isArray(health.faehigkeiten) && health.faehigkeiten.includes('vrf-je-zuteilung'))) {
+    throw new Error(`router-api im CT ${router.lxc_id} ist zu alt (kein VRF je Zuteilung) — zuerst router-api ausrollen`);
+  }
   const udmRoute = await udmUsernetzRoute(router, v6.praefix60, health.ipv6_eth0);
   // Welcher Node hostet den CT? Brauchen wir für die Trunk-Config.
   const resources = await pveAPI('GET', '/cluster/resources?type=vm');
@@ -29698,8 +29704,7 @@ async function pveProvisionRouterLxc(v, router, v6) {
   if (initial.job_id) {
     result = await pollRouterJob(router.lxc_id, initial.job_id);
   }
-  // Eine router-api vor dem 24.12.2026 kennt «vrf» nicht und legt das Netz ins VRF der
-  // Einheit: das waere ein anderes Netz als bestellt (kein eigenes VRF) -> sichtbar scheitern.
+  // Gegenprobe zur Vorabfrage (faehigkeiten in /health): der CT muss das verlangte VRF melden.
   if (einheit && (!result || result.vrf !== `vrf-${usernetzVrfName(v)}`)) {
     throw new Error(`router-api im CT ${router.lxc_id} ist zu alt (kein VRF je Zuteilung) — zuerst router-api ausrollen`);
   }

@@ -101,9 +101,18 @@ Je Haus ein CT: `eth0` = Hausnetz ungetaggt (z. B. 100.64.99.9/24, Gateway
     je Einheit: alle VRFs einer Wohnung gehen über dieselbe `.n0` hinaus, und die
     Netze einer Wohnung dürfen sich auch über VRFs hinweg nicht überschneiden
     (prüfen Kern-API und `vrfPruefen`). Ein VRF-Name gehört genau einer Einheit.
+    Im selben VRF lässt `forward` VLAN↔VLAN zu (`iifname != "eth0" oifname
+    "eth0.<vlan>" ct mark <Marke> accept`, Kommentar `un-<vlan>-fwd-vrf`, IPv4
+    und IPv6); von `eth0` her gelten nur «established» und die Portfreigaben.
     Ohne `vrf` (ältere Kern-API, alter Zustand) gilt wie zuvor `vrf-e<n>`,
-    Tabelle `1000+n`, `pref 900+n fwmark n`. Antwortet der CT nicht mit dem
-    verlangten VRF, bricht die Kern-API ab («router-api im CT ist zu alt»).
+    Tabelle `1000+n`, `pref 900+n fwmark n`. Die Kern-API fragt vor jeder
+    Änderung über `GET /health` (`faehigkeiten` enthält `vrf-je-zuteilung`), ob
+    der CT das kann, und bricht sonst ab («router-api im CT ist zu alt»).
+    Wechselt ein Netz das VRF, prüft die router-api das Ziel, bevor sie das alte
+    abbaut. Kernel-Lauf in privaten Namensräumen (ohne root, nicht in der CI):
+    `unshare -rnm bash router-api/kernel-lauf/lauf.sh` – VRFs, Marken, snat,
+    Trennung, gleiches VRF, IPv6, Portfreigaben, Neustart mit Bestand,
+    VRF-Wechsel, Umzug aus dem Altbestand, Abbau (dnsmasq selbst nicht).
   - Hinweg: VRF-Tabelle `default via <Haus-Gateway> dev eth0 onlink`, `snat` auf
     die `.n0` der Einheit. Die `.n0` ist nur Zusatzadresse auf `eth0`
     (`noprefixroute`); die `.9` bleibt primär und Quelle des CT.
@@ -345,7 +354,7 @@ Haus-Client-Netz wie ein direktes Gerät erreichen es immer (Layer 2, ohne UDM).
   Regeln ebenfalls entfernt (fail-closed). `DELETE /vlans/<vlan>` räumt mit ab.
   Das Ersatzskript (`buildRouterLxcProvisionScript`) setzt keine Freigaben;
   router-api holt sie beim nächsten Start nach, sonst «Abgleich» in isp-admin.
-- Vor dem Umbau auf VRF je Zuteilung (24.12.2026) getestet in Netz-Namensräumen (UDM, CT mit VRF aus `vrfBefehle`/`v6Befehle`,
+- Getestet in Netz-Namensräumen (seit 24.12.2026 `router-api/kernel-lauf/lauf.sh`; UDM, CT mit VRF aus `vrfBefehle`/`v6Befehle`,
   Gerät): GBT-Quelle auf `.n0:9001` → Gerät `:80` mit erhaltener Quelladresse;
   Internet-Quelle auf eine gbt-Freigabe blockiert; internet-Freigabe TCP und UDP
   offen; IPv6 gbt nur aus dem /48, internet von überall; nicht freigegebene Ports

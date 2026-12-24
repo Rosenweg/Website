@@ -151,6 +151,9 @@ const REGEL_PREF_BASIS = 900;   // ip rule fwmark n: Prioritaet 900+n (vor main 
 // eigenes (a<antrag>) - gleiche Namen wie auf der CRS309 (api/lib/usernetz-routeros.js).
 // Alle VRFs einer Wohnung gehen ueber dieselbe .n0 hinaus. Tabelle und Marke je VRF
 // liegen ueber dem Bereich der VXLAN-Tabellen (2000 + VNI, VNI bis 16777215).
+// Was diese router-api kann; die Kern-API fragt es ueber GET /health ab, BEVOR sie etwas
+// aendert (eine aeltere router-api wuerde unbekannte Felder still uebergehen).
+const FAEHIGKEITEN = ['vrf-je-zuteilung', 'dns6'];
 const VRF_NAME_RE = /^([va])([1-9]\d{0,7})$/;
 const VRF_TABELLE_V = 100000000;   // v<id>  -> 100000000 + id
 const VRF_TABELLE_A = 200000000;   // a<nr>  -> 200000000 + nr
@@ -583,6 +586,11 @@ function vrfBefehle(p, umg) {
     // forward: Eingangsgeraet ist je nach Hook das VLAN oder das VRF-Geraet
     nftRegel('nft_fwd_aus', 'forward', `iifname { "${iface}", "${vrf}" } oifname "eth0" ip saddr ${un.cidr} accept`, `un-${v}-fwd-aus`),
     nftRegel('nft_fwd_ein', 'forward', `iifname "eth0" oifname "${iface}" ct zone ${zone} ct state established,related accept`, `un-${v}-fwd-ein`),
+    // Netze im selben VRF erreichen sich (Entscheid Stefan 16.12.2026): was aus einem VLAN
+    // dieses VRF kommt, traegt dessen Marke in der Verbindung. Nicht von eth0 (dort traegt
+    // auch eine Portfreigabe die Marke; fuer sie gelten nur die pf-Regeln mit Quellenpruefung).
+    // Andere VRFs haben eine andere Marke und keine Route hierher. Gilt fuer IPv4 und IPv6.
+    nftRegel('nft_fwd_vrf', 'forward', `iifname != "eth0" oifname "${iface}" ct mark ${mark} accept`, `un-${v}-fwd-vrf`),
     // snat vor einer allfaelligen masquerade-Regel des Altbestands (insert = oben)
     nftRegel('nft_snat', 'nat_post', `oifname "eth0" ct zone ${zone} snat ip to ${p.ausgang}`, `${tag}-snat`, { einfuegen: true }),
   ];
@@ -1092,6 +1100,13 @@ function addVlan(json, { ohneZustand = false } = {}) {
     portfreigabenWiederherstellen(p.vlan, r.steps, p);
     return r;
   }
+  // Vor jedem Abbau pruefen, ob das Ziel-VRF ueberhaupt geht (Name frei, ausgang,
+  // Ueberschneidung) - sonst stuende das Netz nach dem Abbau des alten ohne alles da.
+  if (p.einheit !== undefined) {
+    const fremd = vrfFremdeEinheit(alleZustaende(), p);
+    if (fremd !== null) throw new Error(`VRF ${p.vrf} gehoert schon zur Einheit ${fremd}`);
+    vrfPruefen(p, { ...umgebungErmitteln(), vlansDerEinheit: vlansDerEinheit(p.einheit, p.vlan) });
+  }
   // Aus einem VXLAN zurueck ins geroutete Usernetz: zuerst aus der Bruecke
   if (istVxlan(alt)) vxlanVlanAbbauen(p.vlan, alt, steps, { schluesselWeg: true });
   // Einheit gewechselt oder zurueck ohne Einheit: alte VRF-Teile zuerst weg
@@ -1103,16 +1118,12 @@ function addVlan(json, { ohneZustand = false } = {}) {
   // prefix6 entfernt/geaendert oder Einheit gewechselt: altes IPv6 zuerst weg
   const vrfGleich = hatEinheit(alt) && p.einheit !== undefined && Number(alt.einheit) === p.einheit
     && vrfNamen(alt.einheit, alt.vrf).name === vrfNamen(p.einheit, p.vrf).name;
-  if (p.einheit !== undefined) {
-    const fremd = vrfFremdeEinheit(alleZustaende(), p);
-    if (fremd !== null) throw new Error(`VRF ${p.vrf} gehoert schon zur Einheit ${fremd}`);
-  }
   if (alt && alt.prefix6 && (alt.prefix6 !== p.prefix6 || String(alt.einheit ?? '') !== String(p.einheit ?? '') || (hatEinheit(alt) && !vrfGleich))) {
     befehleAusfuehren(v6AbbauBefehle(alt), steps);
     steps.push({ step: 'nftables_v6_rm', ok: true, removed: regelnLoeschen(v6Suchtexte(p.vlan)) });
   }
   // Einheit oder VRF gewechselt: alte VRF-Teile zuerst weg (.n0 bleibt beim Wechsel
-  // innerhalb derselben Einheit stehen)
+  // innerhalb derselben Einheit stehen).
   if (hatEinheit(alt) && !vrfGleich) vrfVlanAbbauen(p.vlan, alt, steps, { einheitBleibt: p.einheit !== undefined && Number(alt.einheit) === p.einheit });
   const r = p.einheit !== undefined ? addVlanVrf(p, steps, umg6) : addVlanAlt(p, steps, umg6);
   if (p.prefix6) r.gateway6 = gateway6(p.prefix6);
@@ -1801,7 +1812,7 @@ const server = http.createServer((req, res) => {
       if (req.method === 'GET' && path === '/health') {
         const v6 = umgebungV6();
         return res.end(JSON.stringify({ ok: true, hostname: os.hostname(), vlans: listVlans(), uptime_s: Math.floor(os.uptime()),
-          ipv6_eth0: v6.adresse, ipv6_router: v6.router, ra_schutz: udmMacLesen(), vxlans: vxlanUebersicht(alleZustaende(), wgOeffentlich) }));
+          ipv6_eth0: v6.adresse, ipv6_router: v6.router, ra_schutz: udmMacLesen(), faehigkeiten: FAEHIGKEITEN, vxlans: vxlanUebersicht(alleZustaende(), wgOeffentlich) }));
       }
       if (req.method === 'GET' && path === '/vlans') {
         return res.end(JSON.stringify({ vlans: listVlans() }));
@@ -1904,7 +1915,7 @@ if (ALS_DIENST) {
 module.exports = {
   eingabenPruefen, eth0Parsen, vrfPruefen, vrfNamen, vrfBefehle, vrfAbbauBefehle,
   dnsmasqVrfConf, dnsmasqAltConf, altRegeln, altRegelnVeraltet, regelnFinden, vlanSuchtexte, einheitSuchtexte, netzVon,
-  vrfRegel, einheitAbbauBefehle, vrfNochGebraucht, vrfFremdeEinheit, dns6Hinweis,
+  FAEHIGKEITEN, vrfRegel, einheitAbbauBefehle, vrfNochGebraucht, vrfFremdeEinheit, dns6Hinweis,
   prefix6Pruefen, gateway6, dns6Pruefen, angekuendigterDns6, eth0V6Parsen, v6Befehle, v6AbbauBefehle, v6Suchtexte, dnsmasqRaZeilen, SYSCTL_INHALT,
   macParsen, macPruefen, eui64LinkLocal, raSchutzBefehle, raSchutzTag,
   portfreigabenPruefen, pfQuellen4, pfQuellen6, pfRegeln, pfSkript, pfSuchtexte, pfTag, pfBindung, pfBindungGleich,
