@@ -28089,8 +28089,25 @@ async function vxlanSchluesselMerken(id, s) {
 // Je VXLAN nacheinander (Kette im Prozess + pg_advisory_lock ueber Prozesse): sonst
 // ueberholt ein aelterer Abgleich einen neueren, und der Router behaelt einen alten
 // Stand (z. B. einen abgelehnten Peer). Der Stand wird erst unter der Sperre gelesen.
-function vxlanAbgleichen(vxlanId, opt = {}) {
-  return usernetzVxlan.serialisiert(pool, Number(vxlanId), db => vxlanAbgleichenGesperrt(Number(vxlanId), opt, db));
+// Sperrreihenfolge ueberall: Antrag -> VXLAN, nie umgekehrt und nie verschachtelt.
+// Usernetze, die das VXLAN verlassen (opt.entfernt), werden darum erst NACH der Freigabe der
+// VXLAN-Sperre wieder geroutet, je unter ihrer Antragssperre (runProvisioning). Ein
+// Provisionier-Lauf ruft vxlanAbgleichen stets OHNE opt.entfernt, haelt hier also nie eine
+// Antragssperre, waehrend auf eine andere gewartet wird.
+async function vxlanAbgleichen(vxlanId, opt = {}) {
+  const ergebnis = await usernetzVxlan.serialisiert(pool, Number(vxlanId), db => vxlanAbgleichenGesperrt(Number(vxlanId), opt, db));
+  const wiederRouten = ergebnis.wiederRouten || [];
+  delete ergebnis.wiederRouten;
+  // Geroutete Usernetze, die das VXLAN verlassen: wieder einrichten (CT baut die Bruecke dabei selbst ab)
+  for (const n of wiederRouten) {
+    try {
+      const p = await runProvisioning(n.id);
+      ergebnis.steps.push({ step: 'usernetz_zurueck', ok: p.ok, antrag: n.id });
+      if (!p.ok) ergebnis.errors.push({ step: 'usernetz_zurueck', antrag: n.id, error: (p.errors || []).map(e => e.error).join('; ') });
+    } catch (e) { ergebnis.errors.push({ step: 'usernetz_zurueck', antrag: n.id, error: e.message }); }
+  }
+  ergebnis.ok = ergebnis.errors.length === 0;
+  return ergebnis;
 }
 async function vxlanAbgleichenGesperrt(vxlanId, { neu = [], entfernt = [], vorherVni = null } = {}, db = pool) {
   const ergebnis = { steps: [], errors: [] };
@@ -28136,18 +28153,8 @@ async function vxlanAbgleichenGesperrt(vxlanId, { neu = [], entfernt = [], vorhe
       await routerVlanEntfernen(router, vlan, ergebnis);
     }
   }
-  // Geroutete Usernetze, die das VXLAN verlassen: wieder einrichten (CT baut die Bruecke dabei selbst ab)
-  for (const n of wiederRouten) {
-    try {
-      // Bewusst der Lauf OHNE die Sperre je Antrag: hier gilt schon die VXLAN-Sperre, und ein
-      // Provisionier-Lauf nimmt die VXLAN-Sperre erst NACH der Antragssperre (Abschnitt
-      // «vxlan_router»). Wuerde dieser Weg umgekehrt auf die Antragssperre warten, blockierten
-      // sich beide gegenseitig fuer immer. Reihenfolge ueberall: Antrag -> VXLAN.
-      const p = await runProvisioningLauf(n.id);
-      ergebnis.steps.push({ step: 'usernetz_zurueck', ok: p.ok, antrag: n.id });
-      if (!p.ok) ergebnis.errors.push({ step: 'usernetz_zurueck', antrag: n.id, error: (p.errors || []).map(e => e.error).join('; ') });
-    } catch (e) { ergebnis.errors.push({ step: 'usernetz_zurueck', antrag: n.id, error: e.message }); }
-  }
+  // Wieder zu routende Usernetze uebernimmt vxlanAbgleichen nach Freigabe der VXLAN-Sperre
+  ergebnis.wiederRouten = wiederRouten.map(n => ({ id: n.id }));
   ergebnis.ok = ergebnis.errors.length === 0;
   ergebnis.netze = netze.map(n => n.vlan);
   return ergebnis;
@@ -30444,8 +30451,8 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
 // Provisioning-Kern, wiederverwendbar von POST /provision und vom PUT auto-deploy.
 // Je Antrag nur ein Lauf gleichzeitig (Doppelklick, VRF-Wechsel waehrend eines Laufs): der
 // zweite beginnt nach dem ersten und sieht dessen Ergebnis am Geraet.
-// Sperrreihenfolge: Antrag -> VXLAN. Code, der die VXLAN-Sperre haelt (vxlanAbgleichenGesperrt),
-// ruft darum runProvisioningLauf direkt und nie runProvisioning.
+// Sperrreihenfolge: Antrag -> VXLAN. Unter der VXLAN-Sperre (vxlanAbgleichenGesperrt) wird
+// nie provisioniert; siehe vxlanAbgleichen.
 const provisioningSeriell = require('./lib/seriell').erstelleSeriell();
 function runProvisioning(id) { return provisioningSeriell(String(id), () => runProvisioningLauf(id)); }
 async function runProvisioningLauf(id) {

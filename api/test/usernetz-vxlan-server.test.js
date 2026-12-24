@@ -220,7 +220,8 @@ test('Formular: geroutete Netze mit Hinweis, Unterlage, Schlüssel je Gegenstell
 });
 
 test('N3: Abgleich je VXLAN serialisiert, Stand erst unter der Sperre gelesen', () => {
-  assert.match(server, /function vxlanAbgleichen\(vxlanId, opt = \{\}\) \{\n\s+return usernetzVxlan\.serialisiert\(pool, Number\(vxlanId\), db => vxlanAbgleichenGesperrt\(Number\(vxlanId\), opt, db\)\);/);
+  // (seit 24.12.2026 async: das Wieder-Routen folgt nach Freigabe der Sperre, siehe seriell.test.js)
+  assert.match(server, /async function vxlanAbgleichen\(vxlanId, opt = \{\}\) \{\n\s+const ergebnis = await usernetzVxlan\.serialisiert\(pool, Number\(vxlanId\), db => vxlanAbgleichenGesperrt\(Number\(vxlanId\), opt, db\)\);/);
   const g = funktion('vxlanAbgleichenGesperrt');
   assert.match(g, /const x = await vxlanLaden\(vxlanId, db\)/);
   assert.match(g, /await vxlanNetze\(vxlanId, db\)/);

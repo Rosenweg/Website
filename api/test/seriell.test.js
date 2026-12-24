@@ -26,14 +26,18 @@ test('verschiedene Schlüssel laufen gleichzeitig; ein Fehler hält den nächste
   assert.deepEqual(spur, ['a-an', 'b-an', 'a-ab', 'c-an']);
 });
 
-// Sperrreihenfolge Antrag -> VXLAN (server.js): wer die VXLAN-Sperre hält, darf nie auf die
-// Antragssperre warten, sonst blockieren sich Provisionieren und VXLAN-Rückbau gegenseitig.
-test('server.js: unter der VXLAN-Sperre wird runProvisioningLauf direkt gerufen, nie runProvisioning', () => {
+// Sperrreihenfolge Antrag -> VXLAN (server.js): unter der VXLAN-Sperre wird nie provisioniert
+// (weder mit noch ohne Antragssperre); das Wieder-Routen folgt nach deren Freigabe.
+test('server.js: vxlanAbgleichenGesperrt provisioniert nicht selbst, vxlanAbgleichen danach unter der Antragssperre', () => {
   const quelle = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'server.js'), 'utf8');
-  const von = quelle.indexOf('async function vxlanAbgleichenGesperrt(');
-  const bis = quelle.indexOf('\n}\n', von);
-  const rumpf = quelle.slice(von, bis);
-  assert.ok(von > 0 && bis > von);
-  assert.match(rumpf, /runProvisioningLauf\(n\.id\)/);
-  assert.doesNotMatch(rumpf, /runProvisioning\(/);
+  const stueck = name => { const von = quelle.indexOf(name); const bis = quelle.indexOf('\n}\n', von); assert.ok(von > 0 && bis > von, name); return quelle.slice(von, bis); };
+  const gesperrt = stueck('async function vxlanAbgleichenGesperrt(');
+  assert.doesNotMatch(gesperrt, /runProvisioning/);
+  assert.match(gesperrt, /ergebnis\.wiederRouten = /);
+  const aussen = stueck('async function vxlanAbgleichen(');
+  assert.ok(aussen.indexOf('serialisiert(') < aussen.indexOf('runProvisioning(n.id)'));
+  assert.doesNotMatch(aussen, /runProvisioningLauf/);
+  // ein Provisionier-Lauf gibt nie «entfernt» mit (sonst waere die Reihenfolge verletzt)
+  const lauf = stueck('async function runProvisioningLauf(');
+  for (const m of lauf.matchAll(/vxlanAbgleichen\(([^)]*)\)/g)) assert.doesNotMatch(m[1], /,/, m[0]);
 });
