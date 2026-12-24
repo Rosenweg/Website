@@ -55,7 +55,9 @@ function ip4(v, name) {
 }
 
 // Eingaben prüfen und alle abgeleiteten Namen/Werte rechnen.
-// p: { vlan, gateway, mask, dhcp_from, dhcp_to, einheit, ausgang, client_vlan, vrf, prefix6? }
+// p: { vlan, gateway, mask, dhcp_from, dhcp_to, einheit, ausgang, client_vlan, vrf, prefix6?, dns6? }
+// dns6: IPv6-DNS fuers Router Advertisement (UDM im Hausnetz, wie bei IPv4 hausGw).
+// Der Switch macht selbst kein DNS (Dienste bleiben Winbox, api-ssl, SSH).
 // vrf: Name auf dem Router (Kern-API: v<id> fuer gewaehlte, a<antrag> fuer eigene)
 function plan(p) {
   const vlan = ganz(p.vlan, 2, 4094, 'VLAN');
@@ -75,6 +77,7 @@ function plan(p) {
     dhcp_from: ip4(p.dhcp_from, 'DHCP von'), dhcp_to: ip4(p.dhcp_to, 'DHCP bis'),
     iface: `un-${vlan}`, vrf, hausGw: `100.64.${cv}.1`, dns: `100.64.${cv}.1`,
     prefix6, gw6: prefix6 ? v6Lib.gateway64(prefix6) : null,
+    dns6: prefix6 && p.dns6 ? dns6Pruefen(p.dns6) : null,
   };
 }
 
@@ -83,6 +86,15 @@ function unListe(comment) {
   const s = String(comment || '');
   if (!s.startsWith(K)) return null;
   return s.slice(K.length).trim().split(',').map(x => x.trim()).filter(x => /^un-\d+$/.test(x));
+}
+
+// IPv6-DNS fuers RA: globale Adresse im Rosenweg-/48, nicht aus dem Usernetz-Bereich.
+function dns6Pruefen(adresse) {
+  let a;
+  try { a = v6Lib.nexthopPruefen(String(adresse || '')); }
+  catch (e) { throw new UsernetzRouterosFehler(`IPv6-DNS ungültig: ${e.message}`); }
+  if (!/^[0-9a-f:]{3,39}$/.test(a)) throw new UsernetzRouterosFehler(`IPv6-DNS ungültig: ${adresse}`);
+  return a;
 }
 
 function erstelleUsernetzRouteros({ anfrage }) {
@@ -251,11 +263,21 @@ function erstelleUsernetzRouteros({ anfrage }) {
       const gw6 = String(def6.gateway || '');
       await sicher('/ipv6/route', routen6, kV(x.vrf), { 'dst-address': '::/0', gateway: gw6.includes('@') ? gw6 : `${gw6}@main`, 'routing-table': x.vrf }, ['dst-address', 'routing-table'], s);
       await sicher('/ipv6/route', routen6, kUn(x.vlan), { 'dst-address': x.prefix6, gateway: `${x.iface}@${x.vrf}` }, ['dst-address'], s);
+      // DNS im Router Advertisement (Entscheid Stefan 24.12.2026): eigener ND-Eintrag
+      // fuer diese Schnittstelle, der die UDM im Hausnetz nennt. Ohne dns6 kein Eintrag
+      // (ein frueherer wird entfernt): dann gilt wieder der Eintrag «all» des Switches.
+      const nd = await get('/ipv6/nd');
+      if (x.dns6) {
+        await sicher('/ipv6/nd', nd, kUn(x.vlan), { interface: x.iface, 'advertise-dns': 'yes', dns: x.dns6 }, ['interface'], s);
+      } else {
+        for (const e of nd) if (e.comment === kUn(x.vlan)) { await weg('/ipv6/nd', e); s.push(`weg /ipv6/nd ${kUn(x.vlan)}`); }
+      }
     }
 
     // 7) einschalten
     if (istWahr(vl.disabled)) { await patch('/interface/vlan', vl, { disabled: 'false' }); s.push(`${x.iface} ein`); }
-    return { ok: true, interface: x.iface, vrf: x.vrf, ausgang: x.ausgang, haus_interface: haus, prefix6: x.prefix6, nexthop6, schritte: s };
+    return { ok: true, interface: x.iface, vrf: x.vrf, ausgang: x.ausgang, haus_interface: haus, prefix6: x.prefix6, nexthop6,
+      dns6_angekuendigt: x.prefix6 ? x.dns6 : null, schritte: s };
   }
 
   // Usernetz abbauen; VRF-Einträge, wenn das VRF leer wird; .n0, wenn die
@@ -263,7 +285,7 @@ function erstelleUsernetzRouteros({ anfrage }) {
   async function abbauen(vlanRoh) {
     const vlan = ganz(vlanRoh, 2, 4094, 'VLAN');
     const iface = `un-${vlan}`, c = kUn(vlan), s = [];
-    const pfade = ['/ipv6/route', '/ipv6/address', '/ipv6/firewall/filter', '/ip/firewall/mangle', '/ip/dhcp-server',
+    const pfade = ['/ipv6/nd', '/ipv6/route', '/ipv6/address', '/ipv6/firewall/filter', '/ip/firewall/mangle', '/ip/dhcp-server',
       '/ip/pool', '/ip/address', '/ip/firewall/filter'];
     for (const p of pfade) for (const e of await get(p)) if (e.comment === c) { await weg(p, e); s.push(`weg ${p}`); }
     for (const e of await get('/ip/dhcp-server/network')) {

@@ -27642,6 +27642,8 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
           // IPv6 (SLAAC): Praefix des Usernetzes, Gateway ::1 im Router-CT
           ipv6_praefix: v.subnet_v6 || null,
           ipv6_gateway: v.subnet_v6 ? usernetzV6.gateway64(String(v.subnet_v6)) : null,
+          // nur was der Router nach dem Einrichten als angekuendigt gemeldet hat (dns_v6), nie auf Vorrat
+          ipv6_dns: v.subnet_v6 && v.dns_v6 ? [String(v.dns_v6).split('/')[0]] : null,
         };
       }
       return { ...v, ...pw, einstellungen, has_wlan_password: !!v.wlan_password, is_owner: isOwner, is_mitnutzer: isMitnutzer };
@@ -29517,6 +29519,18 @@ async function routerVlanEntfernen(router, vlan, ergebnis) {
 }
 // VRF-Name auf dem Router: gewaehltes Bewohner-VRF v<id>, sonst eigenes a<antrag>.
 function usernetzVrfName(v) { return v.vrf_id ? `v${Number(v.vrf_id)}` : `a${Number(v.id)}`; }
+// IPv6-DNS fuer Usernetze, in denen die UDM im Hausnetz der DNS ist (CRS309, LXC im VRF):
+// ihre globale Adresse im Hausnetz des Routers, gelesen aus der UDM (lib/netz-ipv6-angaben.js).
+// null, wenn gerade nicht bekannt — dann kuendigt der Router keinen IPv6-DNS an, und es
+// wird auch keiner angezeigt (Entscheid Stefan 24.12.2026: «die UDM, wie bei IPv4»).
+async function usernetzDns6(router) {
+  try {
+    const sicht = await unifiSicht();
+    const netz = ((sicht && sicht.networks) || []).find(n => Number(n.vlan) === Number(router.client_vlan_id));
+    const a = netz ? netzV6.ipv6FuerNetz((sicht && sicht.gwNetze) || [], netz) : null;
+    return a ? a.gateway : null;
+  } catch (e) { console.warn('[isp] usernetzDns6:', e.message); return null; }
+}
 // Einrichten auf RouterOS: nur mit Einheit (Ausgang .n0), IPv6 Pflicht wie im CT.
 async function routerosProvisionUsernetz(v, router, v6) {
   if (!v6 || !v6.prefix6) throw new Error('IPv6-Präfix fehlt');
@@ -29528,11 +29542,11 @@ async function routerosProvisionUsernetz(v, router, v6) {
     vlan: Number(v.vlan_id), gateway: v.dhcp_gateway, mask: cidr.mask,
     dhcp_from: v.dhcp_range_from, dhcp_to: v.dhcp_range_to,
     einheit: einheit.einheit, ausgang: einheit.ausgang, client_vlan: router.client_vlan_id, prefix6: v6.prefix6,
-    vrf: usernetzVrfName(v),
+    vrf: usernetzVrfName(v), dns6: await usernetzDns6(router),
   });
   const udmRoute = await udmUsernetzRoute(router, v6.praefix60, r.nexthop6);
   return { node: router.routeros_switch, lxc_id: null, user_vlan: Number(v.vlan_id), einheit: einheit.einheit, vrf: r.vrf,
-    prefix6: v6.prefix6, udm_route: udmRoute, routeros: r };
+    prefix6: v6.prefix6, udm_route: udmRoute, routeros: r, dns6: r.dns6_angekuendigt || null };
 }
 
 // PPSK für eine bestimmte networkconf_id wieder aus der Rosenweg-WLAN raus.
@@ -29666,6 +29680,7 @@ async function pveProvisionRouterLxc(v, router, v6) {
   // Mit Einheit (Wohnung hat haus/einheit_nr im Hausnetz dieses Routers): VRF
   // je Einheit, Ausgang ueber deren .n0 (lib/usernetz-vrf.js). Sonst Altbestand.
   const einheit = usernetzVrf.usernetzEinheit({ haus: v.wohnung_haus, einheit_nr: v.wohnung_einheit_nr }, router.client_vlan_id);
+  const dns6 = einheit ? await usernetzDns6(router) : null;
   const initial = await routerApiCall(router.lxc_id, 'POST', '/vlans', {
     vlan: userVlan,
     gateway: v.dhcp_gateway,
@@ -29674,13 +29689,16 @@ async function pveProvisionRouterLxc(v, router, v6) {
     dhcp_to: v.dhcp_range_to,
     ...(einheit ? { einheit: einheit.einheit, ausgang: einheit.ausgang } : {}),
     prefix6: v6.prefix6,
+    // im VRF macht der CT kein DNS: das RA nennt die UDM im Hausnetz (ohne VRF den Router selbst)
+    ...(einheit && dns6 ? { dns6 } : {}),
   });
   let result = initial;
   if (initial.job_id) {
     result = await pollRouterJob(router.lxc_id, initial.job_id);
   }
+  // Was der Router wirklich ankuendigt, sagt er selbst; eine aeltere router-api sagt nichts (-> null).
   return { node: ct.node, lxc_id: router.lxc_id, user_vlan: userVlan, einheit: einheit ? einheit.einheit : null,
-    prefix6: v6.prefix6, udm_route: udmRoute, router_api: result };
+    prefix6: v6.prefix6, udm_route: udmRoute, router_api: result, dns6: (result && result.dns6_angekuendigt) || null };
 }
 
 // ------------------- IPv6 fuer Usernetze (lib/usernetz-ipv6.js) ---------------
@@ -30424,6 +30442,7 @@ async function runProvisioning(id) {
     bezeichnung: v.router_bezeichnung, ipv6_praefix: v.router_ipv6_praefix,
   } : null;
   const result = { steps: [], errors: [] };
+  let dnsV6Stand;   // undefined = Router-Schritt lief nicht; null = Router kuendigt keinen IPv6-DNS an
 
   // 1) UniFi Network anlegen (falls noch nicht passiert). Eine gespeicherte,
   // aber veraltete ID wird ueber das VLAN aufgeloest, damit kein zweites
@@ -30507,7 +30526,8 @@ async function runProvisioning(id) {
     try {
       if (!v6) throw new Error('ohne IPv6-Präfix nicht provisioniert (IPv6 Pflicht)');
       const rlxc = await pveProvisionRouterLxc(v, router, v6);
-      result.steps.push({ step: istRouterosRouter(router) ? 'router_routeros' : 'router_lxc', ok: true, node: rlxc.node, lxc_id: rlxc.lxc_id, einheit: rlxc.einheit, prefix6: rlxc.prefix6 });
+      result.steps.push({ step: istRouterosRouter(router) ? 'router_routeros' : 'router_lxc', ok: true, node: rlxc.node, lxc_id: rlxc.lxc_id, einheit: rlxc.einheit, prefix6: rlxc.prefix6, dns6: rlxc.dns6 || null });
+      dnsV6Stand = rlxc.dns6 || null;
       if (rlxc.udm_route) result.steps.push({ step: 'udm_route_v6', ok: true, ...rlxc.udm_route });
     } catch (err) {
       result.errors.push({ step: istRouterosRouter(router) ? 'router_routeros' : 'router_lxc', error: err.message });
@@ -30522,6 +30542,8 @@ async function runProvisioning(id) {
   const updates = []; const params = [];
   const push = (col, val) => { params.push(val); updates.push(`${col} = $${params.length}`); };
   if (unifiNetId && unifiNetId !== v.unifi_network_id) push('unifi_network_id', unifiNetId);
+  // IPv6-DNS: nur nach einem gelungenen Router-Schritt nachfuehren (auch auf «keiner»).
+  if (dnsV6Stand !== undefined && String(v.dns_v6 || '').split('/')[0] !== String(dnsV6Stand || '')) push('dns_v6', dnsV6Stand);
   if (wlanPw && wlanPw !== v.wlan_password) push('wlan_password', wlanPw);
   if (result.errors.length === 0 && v.status === 'approved') {
     push('status', 'deployed');
@@ -37266,6 +37288,8 @@ async function initDB() {
         UNIQUE (wohnung_id, name)
       );
       ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS vrf_id INTEGER REFERENCES isp_usernetz_vrfs(id) ON DELETE RESTRICT;
+      -- IPv6-DNS, den der Router im Usernetz wirklich ankuendigt (nach dem Einrichten gemeldet); NULL = keiner/unbekannt
+      ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS dns_v6 INET;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_vlanreq_subnet_v6 ON isp_vlan_requests(subnet_v6)
         WHERE subnet_v6 IS NOT NULL AND status IN ('approved','deployed');
       -- Usernetze mit VXLAN (docs/usernetze-vxlan.md, Entscheide Stefan 18.12.2026):

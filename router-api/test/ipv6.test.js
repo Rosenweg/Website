@@ -90,16 +90,38 @@ test('IPv6-Abbau und Suchtexte', () => {
   assert.deepEqual(r.regelnFinden(listing, r.vlanSuchtexte(901)).map(x => x.handle), [4, 6]);
 });
 
-test('dnsmasq: RA/SLAAC; Altbestand mit RDNSS (DNS im CT), VRF-Instanz ohne', () => {
+test('dnsmasq: RA/SLAAC; ohne VRF RDNSS = eigenes Gateway, VRF-Instanz nur mit dns6', () => {
   const alt = r.dnsmasqAltConf(r.eingabenPruefen({ ...BASIS, prefix6: P6 }));
   assert.match(alt, /^enable-ra$/m);
   assert.match(alt, /^dhcp-range=::,constructor:eth0\.901,ra-only,64,12h$/m);
-  assert.doesNotMatch(alt, /option6:dns-server/);
+  // ausdruecklich die globale Adresse des Routers, nicht mehr die Link-Local-Vorgabe von dnsmasq
+  assert.match(alt, /^dhcp-option=option6:dns-server,\[2a02:16a:1400:f090::1\]$/m);
   const umg = { adresse: '100.64.99.9', maske: 24, netz: '100.64.99.0/24', gateway: '100.64.99.1' };
   const vrf = r.dnsmasqVrfConf(r.eingabenPruefen({ ...VRF, prefix6: P6 }), umg);
   assert.match(vrf, /^dhcp-range=::,constructor:eth0\.901,ra-only,64,12h$/m);
   assert.match(vrf, /^dhcp-option=option6:dns-server$/m);
-  assert.doesNotMatch(r.dnsmasqAltConf(r.eingabenPruefen(BASIS)), /enable-ra/);
+  const vrfDns = r.dnsmasqVrfConf(r.eingabenPruefen({ ...VRF, prefix6: P6, dns6: '2a02:16a:1400:15::1' }), umg);
+  assert.match(vrfDns, /^dhcp-option=option6:dns-server,\[2a02:16a:1400:15::1\]$/m);
+  assert.doesNotMatch(vrfDns, /^dhcp-option=option6:dns-server$/m);
+  assert.doesNotMatch(r.dnsmasqAltConf(r.eingabenPruefen(BASIS)), /enable-ra|option6/);
+});
+
+test('dns6: nur im VRF, nur mit prefix6, nur globale Adresse aus dem /48 ausserhalb der Usernetze', () => {
+  assert.equal(r.eingabenPruefen({ ...VRF, prefix6: P6, dns6: '2A02:16A:1400:15::1' }).dns6, '2a02:16a:1400:15::1');
+  assert.equal(r.eingabenPruefen({ ...VRF, prefix6: P6 }).dns6, undefined);
+  assert.throws(() => r.eingabenPruefen({ ...BASIS, prefix6: P6, dns6: '2a02:16a:1400:15::1' }), /dns6/);
+  assert.throws(() => r.eingabenPruefen({ ...VRF, dns6: '2a02:16a:1400:15::1' }), /dns6/);
+  for (const d of ['fe80::1', '2001:db8::1', '2a02:16a:1400:f090::1', '2a02:16a:1400:15::', '::1', 'x', '2a02:16a:1400:15::1]\nserver=1.1.1.1', 5])
+    assert.throws(() => r.eingabenPruefen({ ...VRF, prefix6: P6, dns6: d }), /dns6/, String(d));
+});
+
+test('dns6_angekuendigt: ohne VRF das eigene Gateway, im VRF nur ein gesetzter dns6, ohne IPv6 nichts', () => {
+  assert.equal(r.angekuendigterDns6(r.eingabenPruefen({ ...BASIS, prefix6: P6 })), '2a02:16a:1400:f090::1');
+  assert.equal(r.angekuendigterDns6(r.eingabenPruefen({ ...VRF, prefix6: P6 })), null);
+  assert.equal(r.angekuendigterDns6(r.eingabenPruefen({ ...VRF, prefix6: P6, dns6: '2a02:16a:1400:15::1' })), '2a02:16a:1400:15::1');
+  assert.equal(r.angekuendigterDns6(r.eingabenPruefen(BASIS)), null);
+  assert.equal(r.angekuendigterDns6(r.eingabenPruefen(VRF)), null);
+  assert.equal(r.angekuendigterDns6(null), null);
 });
 
 // ---------------- Sicherheitspruefung 14.12.2026 ---------------------------

@@ -21,6 +21,7 @@ function attrappe({ arpN0 = null, ohneV6 = false } = {}) {
       { '.id': '*v2', address: 'fe80::1/64', interface: 'RW9-Clients' }],
     '/ipv6/route': ohneV6 ? [] : [{ '.id': '*w1', 'dst-address': '::/0', gateway: 'fe80::aa%RW9-Clients', 'routing-table': 'main', active: 'true', dynamic: 'true' }],
     '/ipv6/firewall/filter': [],
+    '/ipv6/nd': [{ '.id': '*n0', interface: 'all', 'advertise-dns': 'no', default: 'true' }],
     '/ip/arp': [{ '.id': '*q1', address: '100.64.99.1', 'mac-address': '74:AC:B9:00:00:01', interface: 'RW9-Clients', status: 'reachable' },
       ...(arpN0 ? [{ '.id': '*q2', address: '100.64.99.90', 'mac-address': arpN0, interface: 'RW9-Clients', status: 'stale' }] : [])],
   };
@@ -238,4 +239,55 @@ test('VRF einer anderen Einheit wird nicht gemischt', async () => {
   const u = erstelleUsernetzRouteros(a);
   await u.einrichten({ ...UN901, prefix6: null });
   await assert.rejects(u.einrichten({ ...UN901, vlan: 902, einheit: 3, ausgang: '100.64.99.30', prefix6: null, gateway: '192.168.97.1', dhcp_from: '192.168.97.2', dhcp_to: '192.168.97.6' }), /geht über 100.64.99.90 hinaus/);
+});
+
+// ---------------- IPv6-DNS im Router Advertisement (24.12.2026) -------------
+const DNS6 = '2a02:16a:1400:15::1';
+const ndUn = a => a.z['/ipv6/nd'].filter(e => e.comment === 'rosenweg: un-901');
+
+test('IPv6-DNS: ohne dns6 kein ND-Eintrag und nichts gemeldet', async () => {
+  const a = attrappe();
+  const r = await erstelleUsernetzRouteros(a).einrichten(UN901);
+  assert.equal(r.dns6_angekuendigt, null);
+  assert.deepEqual(ndUn(a), []);
+  assert.equal(a.z['/ipv6/nd'].length, 1); // Standardeintrag unberuehrt
+});
+
+test('IPv6-DNS: dns6 legt ND-Eintrag der Schnittstelle an, idempotent, Wechsel und Wegfall werden nachgeführt', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  const r = await u.einrichten({ ...UN901, dns6: DNS6 });
+  assert.equal(r.dns6_angekuendigt, DNS6);
+  assert.deepEqual(ndUn(a).map(e => [e.interface, e['advertise-dns'], e.dns]), [['un-901', 'yes', DNS6]]);
+  assert.deepEqual(a.z['/ipv6/nd'][0], { '.id': '*n0', interface: 'all', 'advertise-dns': 'no', default: 'true' });
+  const r2 = await u.einrichten({ ...UN901, dns6: DNS6 });
+  assert.deepEqual(r2.schritte, []);
+  const r3 = await u.einrichten({ ...UN901, dns6: '2a02:16a:1400:15::53' });
+  assert.equal(r3.dns6_angekuendigt, '2a02:16a:1400:15::53');
+  assert.deepEqual(ndUn(a).map(e => e.dns), ['2a02:16a:1400:15::53']);
+  const r4 = await u.einrichten(UN901);
+  assert.equal(r4.dns6_angekuendigt, null);
+  assert.deepEqual(ndUn(a), []);
+  assert.equal(a.z['/ipv6/nd'].length, 1);
+});
+
+test('IPv6-DNS: ohne prefix6 wird dns6 nicht angekündigt; Abbau räumt den ND-Eintrag weg', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  const r = await u.einrichten({ ...UN901, prefix6: null, dns6: DNS6 });
+  assert.equal(r.dns6_angekuendigt, null);
+  assert.deepEqual(ndUn(a), []);
+  await u.einrichten({ ...UN901, dns6: DNS6 });
+  assert.equal(ndUn(a).length, 1);
+  await u.abbauen(901);
+  assert.deepEqual(ndUn(a), []);
+  assert.equal(a.z['/ipv6/nd'].length, 1);
+});
+
+test('IPv6-DNS: ungültige oder fremde Adresse wird abgelehnt, nichts geschrieben', async () => {
+  for (const dns6 of ['fe80::1', '2001:db8::1', '2a02:16a:1400:f090::1', 'kein', '2a02:16a:1400:15::1;x']) {
+    const a = attrappe();
+    await assert.rejects(erstelleUsernetzRouteros(a).einrichten({ ...UN901, dns6 }), UsernetzRouterosFehler, dns6);
+    assert.equal(a.log.filter(l => l.methode !== 'GET').length, 0, dns6);
+  }
 });

@@ -174,10 +174,15 @@ aus `f000`–`f18f`).
     denen mit `accept_ra=2`.
   - RA/SLAAC über die vorhandene dnsmasq-Instanz: `enable-ra`,
     `dhcp-range=::,constructor:eth0.<vlan>,ra-only,64,12h`.
-    **RDNSS:** Altbestand ja (der Haupt-dnsmasq macht DNS, er kündigt sich selbst
-    an); VRF-Instanzen nein (`port=0`, kein DNS im VRF; die globale Adresse der UDM
-    ist nicht zuverlässig bekannt). Die Geräte nehmen dort das DNS aus DHCPv4 —
-    jedes Usernetz ist Dual-Stack.
+    **RDNSS** (Entscheid 24.12.2026, «die UDM, wie bei IPv4»): ohne VRF
+    ausdrücklich `<Präfix>::1` (der Haupt-dnsmasq macht DNS; vorher kündigte
+    dnsmasq seine Link-Local-Adresse an). Im VRF (`port=0`, kein DNS im CT) die
+    IPv6-Adresse der UDM im Hausnetz, die die Kern-API als `dns6` mitgibt (aus
+    `stat/device`, `lib/netz-ipv6-angaben.js`); ohne `dns6` keiner. Auf der
+    CRS309 dasselbe über einen eigenen `/ipv6/nd`-Eintrag je `un-<vlan>`
+    (`advertise-dns=yes dns=<UDM>`), kein DNS-Dienst am Switch.
+    Der Router meldet `dns6_angekuendigt`; nur das steht in
+    `isp_vlan_requests.dns_v6` und wird als «IPv6-DNS» angezeigt.
   - Ohne Einheit liegt das /64 in `main`. Mit Einheit: VRF-Tabelle `1000+n` bekommt
     `default via <RA-Router fe80::…> dev eth0` (aus `ip -6 route show default`)
     und `unreachable default`; Rückweg `ip -6 rule pref 900+n iif eth0 to <p>/64
