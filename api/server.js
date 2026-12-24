@@ -28139,7 +28139,11 @@ async function vxlanAbgleichenGesperrt(vxlanId, { neu = [], entfernt = [], vorhe
   // Geroutete Usernetze, die das VXLAN verlassen: wieder einrichten (CT baut die Bruecke dabei selbst ab)
   for (const n of wiederRouten) {
     try {
-      const p = await runProvisioning(n.id);
+      // Bewusst der Lauf OHNE die Sperre je Antrag: hier gilt schon die VXLAN-Sperre, und ein
+      // Provisionier-Lauf nimmt die VXLAN-Sperre erst NACH der Antragssperre (Abschnitt
+      // «vxlan_router»). Wuerde dieser Weg umgekehrt auf die Antragssperre warten, blockierten
+      // sich beide gegenseitig fuer immer. Reihenfolge ueberall: Antrag -> VXLAN.
+      const p = await runProvisioningLauf(n.id);
       ergebnis.steps.push({ step: 'usernetz_zurueck', ok: p.ok, antrag: n.id });
       if (!p.ok) ergebnis.errors.push({ step: 'usernetz_zurueck', antrag: n.id, error: (p.errors || []).map(e => e.error).join('; ') });
     } catch (e) { ergebnis.errors.push({ step: 'usernetz_zurueck', antrag: n.id, error: e.message }); }
@@ -30440,6 +30444,8 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
 // Provisioning-Kern, wiederverwendbar von POST /provision und vom PUT auto-deploy.
 // Je Antrag nur ein Lauf gleichzeitig (Doppelklick, VRF-Wechsel waehrend eines Laufs): der
 // zweite beginnt nach dem ersten und sieht dessen Ergebnis am Geraet.
+// Sperrreihenfolge: Antrag -> VXLAN. Code, der die VXLAN-Sperre haelt (vxlanAbgleichenGesperrt),
+// ruft darum runProvisioningLauf direkt und nie runProvisioning.
 const provisioningSeriell = require('./lib/seriell').erstelleSeriell();
 function runProvisioning(id) { return provisioningSeriell(String(id), () => runProvisioningLauf(id)); }
 async function runProvisioningLauf(id) {

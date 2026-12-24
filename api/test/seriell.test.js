@@ -25,3 +25,15 @@ test('verschiedene Schlüssel laufen gleichzeitig; ein Fehler hält den nächste
   assert.equal(await c, 'ok');
   assert.deepEqual(spur, ['a-an', 'b-an', 'a-ab', 'c-an']);
 });
+
+// Sperrreihenfolge Antrag -> VXLAN (server.js): wer die VXLAN-Sperre hält, darf nie auf die
+// Antragssperre warten, sonst blockieren sich Provisionieren und VXLAN-Rückbau gegenseitig.
+test('server.js: unter der VXLAN-Sperre wird runProvisioningLauf direkt gerufen, nie runProvisioning', () => {
+  const quelle = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'server.js'), 'utf8');
+  const von = quelle.indexOf('async function vxlanAbgleichenGesperrt(');
+  const bis = quelle.indexOf('\n}\n', von);
+  const rumpf = quelle.slice(von, bis);
+  assert.ok(von > 0 && bis > von);
+  assert.match(rumpf, /runProvisioningLauf\(n\.id\)/);
+  assert.doesNotMatch(rumpf, /runProvisioning\(/);
+});
