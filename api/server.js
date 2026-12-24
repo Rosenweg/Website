@@ -28345,12 +28345,15 @@ app.get('/api/isp/vxlans/zustimmungen', authMiddleware, async (req, res) => {
 // Angaben fuers Formular: eigene Netze (Tabelle), freie Quellen, Vorschlaege fuer Gegenstellen
 app.get('/api/isp/vxlans/formular', authMiddleware, async (req, res) => {
   try {
-    const wid = parseInt(req.query.wohnung_id, 10);
-    if (!Number.isInteger(wid)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
-    if (!(await vrfWohnungErlaubt(req, wid))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    // Ohne Wohnung: nur die Technik (als_technik) fuer ein bestehendes VXLAN der Technik
+    const ohneWohnung = (req.query.wohnung_id === undefined || req.query.wohnung_id === '') && vxlanAlsTechnik(req);
+    const wid = ohneWohnung ? null : parseInt(req.query.wohnung_id, 10);
+    if (!ohneWohnung && !Number.isInteger(wid)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
+    if (!ohneWohnung && !(await vrfWohnungErlaubt(req, wid))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
     if (req.query.vxlan_id && !/^\d+$/.test(String(req.query.vxlan_id))) return res.status(400).json({ error: 'vxlan_id ungültig' });
     const x = req.query.vxlan_id ? await vxlanLaden(parseInt(req.query.vxlan_id, 10)) : null;
     if (req.query.vxlan_id && !x) return res.status(404).json({ error: 'VXLAN nicht gefunden' });
+    if (ohneWohnung && !usernetzVxlan.ohneWohnungErlaubt(true, x)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
     // Reservierungen fremder Hausbloecke nur fuer Beteiligte (Besitzerin, angenommene Wohnungen, Technik)
     if (x && !ispIsAdmin(req) && !vxlanIstDabei(x, wid)) return res.status(403).json({ error: 'Diese Wohnung ist nicht (oder noch nicht angenommen) im VXLAN' });
     const besitzer = x ? (x.besitz === 'wohnung' ? x.besitzer_wohnung_id : wid) : wid;
@@ -28365,7 +28368,7 @@ app.get('/api/isp/vxlans/formular', authMiddleware, async (req, res) => {
       if (bw.block) bloecke.push({ wohnung_id: Number(w), bezeichnung: bw.wohnung ? bw.wohnung.bezeichnung : null, praefix: bw.block.praefix, von: bw.block.von, bis: bw.block.bis, besitzerin: Number(w) === Number(besitzer) && (!x || x.besitz === 'wohnung') });
     }
     const router = x ? x.router : (b.block ? await vxlanRouterFuerBlock(b.block) : null);
-    const netze = (await vxlanEigeneNetze(wid)).map(n => ({ ...n, anderes_vxlan: n.vxlan_id && (!x || Number(n.vxlan_id) !== Number(x.id)) ? { id: n.vxlan_id, name: n.vxlan_name, vni: n.vxlan_vni } : null }));
+    const netze = (ohneWohnung ? [] : await vxlanEigeneNetze(wid)).map(n => ({ ...n, anderes_vxlan: n.vxlan_id && (!x || Number(n.vxlan_id) !== Number(x.id)) ? { id: n.vxlan_id, name: n.vxlan_name, vni: n.vxlan_vni } : null }));
     const belegteInnen = x ? (await vxlanNetze(x.id)).filter(n => Number(n.wohnung_id) !== wid).map(n => ({ innen: n.vxlan_innen, wohnung_bezeichnung: n.wohnung_bezeichnung })) : [];
     const aufRouter = router ? bestehende.filter(r => Number(r.router_id) === Number(router.id) && (!x || Number(r.id) !== Number(x.id))) : [];
     let quellen = usernetzVxlan.quellenOptionen(b.block, b.belegung);
@@ -28381,7 +28384,7 @@ app.get('/api/isp/vxlans/formular', authMiddleware, async (req, res) => {
       bloecke, einheit_bereich: [adressblock.EINHEIT_MIN * 10, adressblock.EINHEIT_MAX * 10 + 9],
       besitz: x ? x.besitz : 'wohnung',
       router: router ? { id: router.id, bezeichnung: router.bezeichnung, art: router.art, client_vlan_id: router.client_vlan_id } : null,
-      hinweis: !b.block ? 'Diese Wohnung hat keinen Hausblock (haus/einheit_nr) — VXLAN nur mit Einheit' : (!router && !x ? 'Für dieses Haus ist kein Usernetz-Router eingetragen' : null),
+      hinweis: ohneWohnung ? null : !b.block ? 'Diese Wohnung hat keinen Hausblock (haus/einheit_nr) — VXLAN nur mit Einheit' : (!router && !x ? 'Für dieses Haus ist kein Usernetz-Router eingetragen' : null),
       vorgaben: usernetzVxlan.VORGABEN, offene_fragen: usernetzVxlan.OFFENE_FRAGEN, schleife_hinweis: VXLAN_SCHLEIFE_HINWEIS,
     });
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
@@ -28474,6 +28477,13 @@ app.put('/api/isp/vxlans/:id', authMiddleware, async (req, res) => {
     const r = await vxlanAendern(id, felder, { req, technik, vorher: async (c, xs) => {
       if (!(await vxlanRolle(req, xs, technik)).besitzer) throw vxlanAblehnung('Nur die Besitzerin ändert das VXLAN', 403);
     } });
+    // VXLAN der Technik: keine Wohnung, die einen Vermerk saehe - das Admin-Protokoll nennt die Person
+    if (technik && x.besitz === 'technik') {
+      try {
+        await adminProtokoll.eintragen(pool, null, req, { bereich: 'isp', aktion: 'vxlan-geaendert',
+          ziel: `VXLAN #${id} «${x.name || 'VXLAN'}» (VNI ${x.vni}, Besitz Technik)`, detail: `Geändert: ${Object.keys(felder).join(', ') || '—'}` });
+      } catch (e) { console.error('[isp-protokoll]', e.message); }
+    }
     const neu = await vxlanLaden(id);
     res.json({ ...vxlanAnsicht(neu, await vxlanNetze(id), await vxlanRolle(req, neu, technik)), ...r, abgleich: vxlanAbgleichFuer(rolle, r.abgleich) });
   } catch (err) { vxlanFehlerAntwort(res, err); }

@@ -158,6 +158,25 @@ test('Formular-Vorschläge nur aus Besitzerin und angenommenen Wohnungen', () =>
   assert.match(f, /!vxlanIstDabei\(x, wid\)/, 'offene Einladung sieht keine fremden Reservierungen');
 });
 
+test('Technik bearbeitet ein VXLAN der Technik ohne Wohnung: im eigenen Namen, mit Protokoll', () => {
+  const f = route('get', '/api/isp/vxlans/formular');
+  // ohne wohnung_id nur im ausdrücklichen Technik-Weg, sonst wie bisher 400
+  assert.match(f, /const ohneWohnung = \(req\.query\.wohnung_id === undefined \|\| req\.query\.wohnung_id === ''\) && vxlanAlsTechnik\(req\)/);
+  assert.match(f, /if \(!ohneWohnung && !Number\.isInteger\(wid\)\) return res\.status\(400\)/);
+  assert.match(f, /if \(!ohneWohnung && !\(await vrfWohnungErlaubt\(req, wid\)\)\) return res\.status\(403\)/);
+  assert.match(f, /if \(ohneWohnung && !usernetzVxlan\.ohneWohnungErlaubt\(true, x\)\) return res\.status\(400\)/);
+  assert.match(f, /ohneWohnung \? \[\] : await vxlanEigeneNetze\(wid\)/, 'ohne Wohnung keine Netze');
+  // Protokoll nennt die Person (adminProtokoll schreibt E-Mail und Name aus der Sitzung)
+  const put = route('put', '/api/isp/vxlans/:id');
+  assert.match(put, /if \(technik && x\.besitz === 'technik'\) \{\s+try \{\s+await adminProtokoll\.eintragen\(pool, null, req, \{ bereich: 'isp', aktion: 'vxlan-geaendert'/);
+  // Netze setzt weiterhin nur eine Wohnung
+  assert.match(route('put', '/api/isp/vxlans/:id/netze'), /const wid = parseInt\(b\.wohnung_id, 10\)/);
+  // Web: Knopf nur im ISP-Admin, nur Besitz Technik, nur solange keine Wohnung dabei ist
+  assert.match(formular, /zustand\.admin && x\.besitz === 'technik' && !dabei\.length \? `<button onclick="RosenwegVxlan\.dialog\(\{ wohnungId: null, vxlanId:/);
+  assert.match(formular, /const wen = wohnungId == null \? 'als_technik=1' : `wohnung_id=\$\{Number\(wohnungId\)\}`/);
+  assert.match(formular, /if \(f\.wohnungId != null\) \{\s+d = await antwort\(await api\(`\/api\/isp\/vxlans\/\$\{f\.x\.id\}\/netze`/);
+});
+
 test('Einladung: Bewohner nur per Bezeichnung, knappe Antwort', () => {
   const e = route('post', '/api/isp/vxlans/:id/einladungen');
   assert.match(e, /rolle\.admin && \/\^\\d\+\$\/\.test\(roh\)/);

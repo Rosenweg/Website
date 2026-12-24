@@ -521,6 +521,13 @@ function anhaltenNachUebernahme(x, { clientVlan, routerEigene = [], belegtImHaus
 
 // Handelt die Person als Technik? Nur ausdrücklich im ISP-Admin (als_technik im
 // Body oder ?als_technik=1), nie still, wenn ein Admin in «Mein Zugang» als Bewohner handelt.
+// Formular und Änderung ohne Wohnung: nur die Technik im ausdrücklichen ISP-Admin-Weg,
+// und nur für ein bestehendes VXLAN der Technik (Entscheid Stefan 24.12.2026: sie handelt
+// dann im eigenen Namen; das Protokoll nennt die Person). Netze hängt weiterhin nur eine
+// Wohnung an – ohne Wohnung gibt es keine.
+function ohneWohnungErlaubt(technik, x) {
+  return technik === true && !!x && x.besitz === 'technik';
+}
 function alsTechnik(admin, body, query) {
   const b = body || {}, q = query || {};
   return !!admin && (b.als_technik === true || q.als_technik === '1' || q.als_technik === 'true');
@@ -670,7 +677,7 @@ module.exports = {
   innenPruefen, innenText, gegenstellenPruefen, quellePruefen, quelleTechnikPruefen, quellenOptionen, gegenstellenVorschlaege, beteiligteWohnungen,
   vxlanPruefen, vniKonflikt, portKonflikt, naechsterFreierPort, ueberzaehligeVlans, transfernetzVergeben, transferRouter, transferZuteilen,
   blockVonAdresse, zustimmungenBestimmen, naechsteFreieVni,
-  besitzwechselGegenstellen, austrittGegenstellen, entscheidFehler, abgleichSicht, eindeutigMeldung, alsTechnik, sperren,
+  besitzwechselGegenstellen, austrittGegenstellen, entscheidFehler, abgleichSicht, eindeutigMeldung, alsTechnik, ohneWohnungErlaubt, sperren,
   GESPERRTE_PORTS, portGesperrt, mehrereSperren, quelleNachBlockwechsel, anhaltenNachUebernahme, AENDERUNGEN_MAX, gegenstellenImBlock, wohnungWegGegenstellen, zustimmungenNeuBewerten, serialisiert,
   routerAdressen, zuordnungPruefen, aktiveNetze, brueckenVids, freigegebeneGegenstellen, routerApiEingabe, routerosEingabe,
   ip4, imHausnetz,

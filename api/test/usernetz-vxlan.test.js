@@ -394,6 +394,16 @@ test('Punkt 1: sperren - FOR UPDATE, Stand in der Transaktion, zwei gleichzeitig
   await assert.rejects(vx.sperren(pool, NaN, laden, async () => 1), e => e.status === 404);
 });
 
+test('Ohne Wohnung: nur die Technik (ausdrücklich) und nur ein VXLAN der Technik', () => {
+  assert.equal(vx.ohneWohnungErlaubt(true, { besitz: 'technik' }), true);
+  assert.equal(vx.ohneWohnungErlaubt(true, { besitz: 'wohnung', besitzer_wohnung_id: 56 }), false, 'VXLAN einer Wohnung: immer mit Wohnung');
+  assert.equal(vx.ohneWohnungErlaubt(true, { besitz: 'wohnung', besitzer_wohnung_id: null }), false, 'verwaist: zuerst übernimmt jemand');
+  assert.equal(vx.ohneWohnungErlaubt(true, null), false, 'neues VXLAN braucht die Wohnung (Block, Router)');
+  assert.equal(vx.ohneWohnungErlaubt(false, { besitz: 'technik' }), false);
+  assert.equal(vx.ohneWohnungErlaubt(undefined, { besitz: 'technik' }), false);
+  assert.equal(vx.ohneWohnungErlaubt('1', { besitz: 'technik' }), false, 'nur echtes true');
+});
+
 test('Punkt 3: Technik nur ausdrücklich (als_technik) und nur für Admins', () => {
   assert.equal(vx.alsTechnik(true, { als_technik: true }, {}), true);
   assert.equal(vx.alsTechnik(true, {}, { als_technik: '1' }), true);
