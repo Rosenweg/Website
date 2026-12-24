@@ -87,24 +87,44 @@ Je Haus ein CT: `eth0` = Hausnetz ungetaggt (z. B. 100.64.99.9/24, Gateway
 - **Ohne Einheit** (Altbestand): Haupttabelle, dnsmasq (DHCP + DNS auf dem
   Gateway), `masquerade` auf die eigene `.9`.
 - **Mit Einheit** `n` (Wohnung hat `haus`/`einheit_nr`, Entscheid Stefan
-  14.12.2026): eigenes VRF `vrf-e<n>` (Tabelle `1000+n`), damit Usernetze
-  verschiedener Einheiten sich überschneiden dürfen. Kollision prüft die
-  Kern-API nur noch innerhalb derselben Einheit.
+  14.12.2026): das Netz liegt in einem VRF, damit Usernetze verschiedener
+  Einheiten sich überschneiden dürfen. Kollision prüft die Kern-API nur noch
+  innerhalb derselben Einheit.
+  - **VRF je Zuteilung** (Entscheid Stefan 16.12.2026, in den CTs seit
+    24.12.2026): die Kern-API schickt `vrf` mit – `v<id>` für ein von den
+    Bewohnern gewähltes VRF, sonst `a<antrag>` für ein eigenes (gleiche Namen wie
+    auf der CRS309). Gerät `vrf-<name>`, Tabelle und Marke `100000000+id` bzw.
+    `200000000+antrag` (über dem Bereich der VXLAN-Tabellen), `ip rule pref 890
+    fwmark <Marke> lookup <Tabelle>`. Netze in verschiedenen VRFs derselben
+    Wohnung erreichen sich nicht direkt (jede Tabelle hat nur die Default-Route
+    zur UDM); Netze im selben VRF schon. `.n0`, `snat` und Conntrack-Zone bleiben
+    je Einheit: alle VRFs einer Wohnung gehen über dieselbe `.n0` hinaus, und die
+    Netze einer Wohnung dürfen sich auch über VRFs hinweg nicht überschneiden
+    (prüfen Kern-API und `vrfPruefen`). Ein VRF-Name gehört genau einer Einheit.
+    Ohne `vrf` (ältere Kern-API, alter Zustand) gilt wie zuvor `vrf-e<n>`,
+    Tabelle `1000+n`, `pref 900+n fwmark n`. Antwortet der CT nicht mit dem
+    verlangten VRF, bricht die Kern-API ab («router-api im CT ist zu alt»).
   - Hinweg: VRF-Tabelle `default via <Haus-Gateway> dev eth0 onlink`, `snat` auf
     die `.n0` der Einheit. Die `.n0` ist nur Zusatzadresse auf `eth0`
     (`noprefixroute`); die `.9` bleibt primär und Quelle des CT.
   - Rückweg (nft-Tabelle `inet rosenweg`): `raw_pre` setzt `ct zone n` (Eingang
     `eth0.<vlan>` bzw. Ziel `.n0`), Conntrack findet die Verbindung in Zone `n`,
-    `mangle_pre` setzt `meta mark n`, `nat_pre` übersetzt zurück, `ip rule pref
-    900+n fwmark n lookup 1000+n` führt ins VRF. `raw_out` hält Antworten des CT
-    von `.n0` in derselben Zone.
+    `mangle_pre` holt die Marke des VRF aus der Verbindung (`iifname "eth0" ct
+    zone n meta mark set ct mark`, Kommentar `e<n>-markein`; der Hinweg hat sie
+    mit `iifname "eth0.<vlan>" ct mark set <Marke>` hineingeschrieben, Kommentar
+    `un-<vlan>-vrfmark-<name>`), `nat_pre` übersetzt zurück, `ip rule … fwmark
+    <Marke>` führt in die Tabelle des VRF. `raw_out` hält Antworten des CT von
+    `.n0` in derselben Zone. Die frühere Marke je Einheit (`e<n>-mark`) räumt
+    die router-api beim Einrichten weg.
   - DHCP: je VLAN eine eigene dnsmasq-Instanz `dnsmasq-usernetz@<vlan>` nur für
     DHCP (`port=0`, an `eth0.<vlan>` gebunden). DNS (Option 6) ist das
     Haus-Gateway. Der Haupt-dnsmasq kann im VRF nicht lauschen, weil dieselbe
     Gateway-Adresse in mehreren VRFs vorkommt.
   - Regeln tragen Kommentare `un-<vlan>-…` (je VLAN) und `e<n>-…` (je Einheit).
-    `DELETE /vlans/<vlan>` räumt VRF, `.n0`, `ip rule` und Einheit-Regeln erst ab,
-    wenn kein VLAN der Einheit mehr übrig ist.
+    `DELETE /vlans/<vlan>` räumt das VRF (Gerät, Tabelle, `ip rule`) ab, wenn
+    kein VLAN mehr darin liegt, und `.n0` samt Einheit-Regeln erst, wenn kein
+    VLAN der Einheit mehr übrig ist. Wechselt ein VLAN das VRF innerhalb der
+    Einheit, bleibt die `.n0` stehen.
 - **Art vxlan** ([`usernetze-vxlan.md`](usernetze-vxlan.md), Entscheide Stefan
   18.12.2026): das VLAN wird nicht geroutet, sondern auf die Brücke `br-vx<vni>`
   (VLAN-fähig, ohne STP, `vlan_default_pvid 0`) zu einem VXLAN `vx<vni>` gelegt,
@@ -181,9 +201,13 @@ aus `f000`–`f18f`).
     `stat/device`, `lib/netz-ipv6-angaben.js`); ohne `dns6` keiner. Auf der
     CRS309 dasselbe über einen eigenen `/ipv6/nd`-Eintrag je `un-<vlan>`
     (`advertise-dns=yes dns=<UDM>`), kein DNS-Dienst am Switch.
+    Der Eintrag übernimmt die Werte des Eintrags «all» (RA-Intervall, Lebensdauer
+    usw.), weil er «all» für die Schnittstelle ablöst. Ein fehlender oder
+    unpassender `dns6` bricht das Einrichten nicht ab: das Netz kommt ohne
+    IPv6-DNS, die Antwort nennt den Grund (`dns6_hinweis`).
     Der Router meldet `dns6_angekuendigt`; nur das steht in
     `isp_vlan_requests.dns_v6` und wird als «IPv6-DNS» angezeigt.
-  - Ohne Einheit liegt das /64 in `main`. Mit Einheit: VRF-Tabelle `1000+n` bekommt
+  - Ohne Einheit liegt das /64 in `main`. Mit Einheit: die Tabelle des VRF (`1000+n` bzw. je Zuteilung, siehe oben) bekommt
     `default via <RA-Router fe80::…> dev eth0` (aus `ip -6 route show default`)
     und `unreachable default`; Rückweg `ip -6 rule pref 900+n iif eth0 to <p>/64
     lookup 1000+n` (`iif eth0`, damit andere VRFs nicht direkt hineinkommen) und
@@ -297,9 +321,10 @@ Haus-Client-Netz wie ein direktes Gerät erreichen es immer (Layer 2, ohne UDM).
 
 **Usernetz (im Router-CT, nft-Tabelle `inet rosenweg`, Kommentare `pf-<vlan>-<id>-…`):**
 
-- `nat_pre`: `iifname "eth0" ip daddr <.n0> <proto> dport <öff.> dnat ip to <Gerät>:<Port>`.
-  `raw_pre` setzt für Ziel `.n0` schon `ct zone n`, `mangle_pre` die Marke `n`,
-  damit führt das Routing in die VRF-Tabelle `1000+n`.
+- `nat_pre`: `iifname "eth0" ip daddr <.n0> <proto> dport <öff.> meta mark set <Marke> ct mark set <Marke> dnat ip to <Gerät>:<Port>`.
+  `raw_pre` setzt für Ziel `.n0` schon `ct zone n`; die Marke des Ziel-VRF setzt
+  die Regel selbst (eine neue Verbindung von aussen hat noch keine), damit führt
+  das Routing in die Tabelle des VRF.
 - `forward`: `ct zone n ct status dnat ct state new ip saddr { <Quellnetze> } ip daddr <Gerät> <proto> dport <Port> accept`
   (Tag `fwd-haus-<proto>`); bei `internet` zusätzlich `ip saddr != 100.64.0.0/10 …` (Tag `fwd-<proto>`).
 - IPv6 (ohne NAT): `forward … ct state new ip6 saddr { <Quellnetze v6> } ip6 daddr <Gerät-IPv6> <proto> dport <Port> accept`,
@@ -320,7 +345,7 @@ Haus-Client-Netz wie ein direktes Gerät erreichen es immer (Layer 2, ohne UDM).
   Regeln ebenfalls entfernt (fail-closed). `DELETE /vlans/<vlan>` räumt mit ab.
   Das Ersatzskript (`buildRouterLxcProvisionScript`) setzt keine Freigaben;
   router-api holt sie beim nächsten Start nach, sonst «Abgleich» in isp-admin.
-- Getestet in Netz-Namensräumen (UDM, CT mit VRF aus `vrfBefehle`/`v6Befehle`,
+- Vor dem Umbau auf VRF je Zuteilung (24.12.2026) getestet in Netz-Namensräumen (UDM, CT mit VRF aus `vrfBefehle`/`v6Befehle`,
   Gerät): GBT-Quelle auf `.n0:9001` → Gerät `:80` mit erhaltener Quelladresse;
   Internet-Quelle auf eine gbt-Freigabe blockiert; internet-Freigabe TCP und UDP
   offen; IPv6 gbt nur aus dem /48, internet von überall; nicht freigegebene Ports
