@@ -7,7 +7,7 @@ const { erstelleUsernetzRouteros, plan, unListe, UsernetzRouterosFehler } = requ
 
 const UPLINK = 'sfp8-GBT-Uplink';
 
-function attrappe({ arpN0 = null, ohneV6 = false, vrfSpaet = 0, filterAblehnen = 0 } = {}) {
+function attrappe({ arpN0 = null, ohneV6 = false, vrfSpaet = 0, filterAblehnen = 0, ablehnArt = 'trap', ablehnText = 'input does not match any value of interface' } = {}) {
   let nr = 100;
   const z = {
     '/interface': [],
@@ -36,7 +36,7 @@ function attrappe({ arpN0 = null, ohneV6 = false, vrfSpaet = 0, filterAblehnen =
     // Schnittstellenliste: VRFs erscheinen dort (auf Wunsch erst nach einigen Abfragen)
     if (basis === '/interface' && methode === 'GET') return vrfSpaet-- > 0 ? [] : z['/ip/vrf'].filter(v => v.name !== 'main').map(v => ({ name: v.name, type: 'vrf' }));
     // frisch angelegtes VRF: die Firewall lehnt die Regel zuerst ab
-    if (basis === '/ip/firewall/filter' && methode === 'PUT' && filterAblehnen-- > 0) throw new Error('input does not match any value of interface');
+    if (basis === '/ip/firewall/filter' && methode === 'PUT' && filterAblehnen-- > 0) throw Object.assign(new Error(ablehnText), { art: ablehnArt });
     if (methode === 'GET') return liste.map(e => ({ ...e }));
     if (methode === 'PUT') {
       const { 'place-before': vor, ...rest } = body;
@@ -559,4 +559,13 @@ test('neues VRF: bleibt die Regel abgelehnt, bricht der Lauf ab und das Usernetz
   const r = await erstelleUsernetzRouteros({ ...a2, warte: async () => {} }).einrichten(UN901);
   assert.equal(r.schritte.at(-1), 'un-901 ein');
   assert.equal(a2.z['/ip/firewall/filter'].filter(e => e['in-interface'] === 'v1').length, 3);
+});
+
+test('Zeitlimit beim Anlegen einer Regel: KEIN zweiter Versuch (die Regel könnte schon stehen) – Abbruch, Netz bleibt aus', async () => {
+  const a = attrappe({ filterAblehnen: 1, ablehnArt: 'zeit', ablehnText: 'Zeitlimit 8000 ms überschritten' });
+  const pausen = [];
+  await assert.rejects(() => erstelleUsernetzRouteros({ ...a, warte: async ms => { pausen.push(ms); } }).einrichten(UN901), /Zeitlimit/);
+  assert.deepEqual(pausen, []);
+  assert.equal(a.log.filter(l => l.methode === 'PUT' && l.pfad === '/ip/firewall/filter').length, 1);
+  assert.equal(a.z['/interface/vlan'].find(e => e.name === 'un-901').disabled, 'true');
 });
