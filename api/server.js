@@ -30546,6 +30546,9 @@ async function runProvisioning(id) {
       dnsV6Stand = rlxc.dns6 || null;
       if (rlxc.udm_route) result.steps.push({ step: 'udm_route_v6', ok: true, ...rlxc.udm_route });
     } catch (err) {
+      // Der Fehlertext steht sonst nur in der HTTP-Antwort (24.12.2026: VRF-Wechsel brach ab,
+      // der Text war danach nirgends nachzulesen) -> ins Log des Containers.
+      console.error(`[isp] Usernetz-Provisionierung Antrag ${v.id} (VLAN ${v.vlan_id}) fehlgeschlagen:`, err.message);
       result.errors.push({ step: istRouterosRouter(router) ? 'router_routeros' : 'router_lxc', error: err.message });
       // Fallback-Script für manuelle Ausführung (nur Router-CT)
       if (!istRouterosRouter(router)) script = buildRouterLxcProvisionScript(v, router, await usernetzDns6(router));

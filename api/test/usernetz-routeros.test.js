@@ -7,9 +7,10 @@ const { erstelleUsernetzRouteros, plan, unListe, UsernetzRouterosFehler } = requ
 
 const UPLINK = 'sfp8-GBT-Uplink';
 
-function attrappe({ arpN0 = null, ohneV6 = false } = {}) {
+function attrappe({ arpN0 = null, ohneV6 = false, vrfSpaet = 0, filterAblehnen = 0 } = {}) {
   let nr = 100;
   const z = {
+    '/interface': [],
     '/interface/vlan': [{ '.id': '*u99', name: 'SFP8-RW9-Clients', interface: UPLINK, 'vlan-id': '99', comment: 'rosenweg: VLAN 99' }],
     '/ip/vrf': [{ '.id': '*0', name: 'main', builtin: 'true', interfaces: 'all' }],
     '/ip/address': [{ '.id': '*a1', address: '100.64.99.2/24', interface: 'RW9-Clients', comment: 'CRS309 auf VLAN 99' },
@@ -32,6 +33,10 @@ function attrappe({ arpN0 = null, ohneV6 = false } = {}) {
     if (!basis) throw new Error(`no such command ${pfad}`);
     const liste = z[basis];
     const idTeil = pfad.length > basis.length ? decodeURIComponent(pfad.slice(basis.length + 1)) : null;
+    // Schnittstellenliste: VRFs erscheinen dort (auf Wunsch erst nach einigen Abfragen)
+    if (basis === '/interface' && methode === 'GET') return vrfSpaet-- > 0 ? [] : z['/ip/vrf'].filter(v => v.name !== 'main').map(v => ({ name: v.name, type: 'vrf' }));
+    // frisch angelegtes VRF: die Firewall lehnt die Regel zuerst ab
+    if (basis === '/ip/firewall/filter' && methode === 'PUT' && filterAblehnen-- > 0) throw new Error('input does not match any value of interface');
     if (methode === 'GET') return liste.map(e => ({ ...e }));
     if (methode === 'PUT') {
       const { 'place-before': vor, ...rest } = body;
@@ -526,4 +531,32 @@ test('VRF-Wechsel: Filterregeln und Adressliste ziehen mit, nichts nennt mehr da
   assert.equal(urteil6(a, { ein: 'un-901', aus: 'un-904', src: QA }), 'drop');
   assert.equal(urteil6(a, { ein: 'un-904', aus: 'RW9-Clients', src: QB }), 'accept');
   for (const n of [UN_A, { ...UN_B, vrf: 'v5' }]) assert.deepEqual((await u.einrichten(n)).schritte, []);
+});
+
+
+// ---------------- frisch angelegtes VRF (Abbruch am CRS309, 24.12.2026) ----
+test('neues VRF: wartet, bis /interface es zeigt, und wiederholt eine abgelehnte Regel – Netz kommt hoch', async () => {
+  const a = attrappe({ vrfSpaet: 3, filterAblehnen: 2 });
+  const pausen = [];
+  const r = await erstelleUsernetzRouteros({ ...a, warte: async ms => { pausen.push(ms); } }).einrichten(UN901);
+  assert.equal(r.ok, true);
+  assert.deepEqual(pausen, [500, 500, 500, 1500, 1500]);
+  assert.equal(a.z['/ip/firewall/filter'].filter(e => e['in-interface'] === 'v1').length, 3);
+  assert.equal(a.z['/interface/vlan'].find(e => e.name === 'un-901').disabled, 'false');
+  // erst nach dem Erscheinen des VRF wird die erste Regel geschrieben
+  const i = a.log.findIndex(l => l.methode === 'PUT' && l.pfad === '/ip/vrf');
+  const j = a.log.findIndex(l => l.methode === 'PUT' && l.pfad === '/ip/firewall/filter');
+  assert.equal(a.log.slice(i, j).filter(l => l.pfad === '/interface').length, 4);
+});
+
+test('neues VRF: bleibt die Regel abgelehnt, bricht der Lauf ab und das Usernetz bleibt aus; der nächste Lauf holt alles nach', async () => {
+  const a = attrappe({ filterAblehnen: 99 });
+  const u = erstelleUsernetzRouteros({ ...a, warte: async () => {} });
+  await assert.rejects(() => u.einrichten(UN901), /does not match/);
+  assert.equal(a.z['/interface/vlan'].find(e => e.name === 'un-901').disabled, 'true');
+  // «Gerät nimmt die Regel jetzt an»: gleicher Zustand, neuer Lauf
+  const a2 = attrappe(); Object.assign(a2.z, a.z);
+  const r = await erstelleUsernetzRouteros({ ...a2, warte: async () => {} }).einrichten(UN901);
+  assert.equal(r.schritte.at(-1), 'un-901 ein');
+  assert.equal(a2.z['/ip/firewall/filter'].filter(e => e['in-interface'] === 'v1').length, 3);
 });
