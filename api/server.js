@@ -29544,6 +29544,7 @@ async function routerosProvisionUsernetz(v, router, v6) {
     einheit: einheit.einheit, ausgang: einheit.ausgang, client_vlan: router.client_vlan_id, prefix6: v6.prefix6,
     vrf: usernetzVrfName(v), dns6: await usernetzDns6(router),
   });
+  if (r.dns6_hinweis) console.warn(`[isp] Usernetz VLAN ${Number(v.vlan_id)}: ${r.dns6_hinweis}`);
   const udmRoute = await udmUsernetzRoute(router, v6.praefix60, r.nexthop6);
   return { node: router.routeros_switch, lxc_id: null, user_vlan: Number(v.vlan_id), einheit: einheit.einheit, vrf: r.vrf,
     prefix6: v6.prefix6, udm_route: udmRoute, routeros: r, dns6: r.dns6_angekuendigt || null };
@@ -29677,8 +29678,9 @@ async function pveProvisionRouterLxc(v, router, v6) {
   // 2) Router-LXC API anfunken: legt ip-link / dnsmasq.d / nft-Regeln idempotent an.
   //    Router-API antwortet entweder mit applied:false (Idempotenz-Hit) oder
   //    {job_id, status:'pending'}. In letzterem Fall pollen wir bis done/failed.
-  // Mit Einheit (Wohnung hat haus/einheit_nr im Hausnetz dieses Routers): VRF
-  // je Einheit, Ausgang ueber deren .n0 (lib/usernetz-vrf.js). Sonst Altbestand.
+  // Mit Einheit (Wohnung hat haus/einheit_nr im Hausnetz dieses Routers): VRF je
+  // Zuteilung (gewaehltes VRF der Wohnung v<id>, sonst eigenes a<antrag> - wie auf
+  // der CRS309), Ausgang ueber die .n0 der Einheit (lib/usernetz-vrf.js). Sonst Altbestand.
   const einheit = usernetzVrf.usernetzEinheit({ haus: v.wohnung_haus, einheit_nr: v.wohnung_einheit_nr }, router.client_vlan_id);
   const dns6 = einheit ? await usernetzDns6(router) : null;
   const initial = await routerApiCall(router.lxc_id, 'POST', '/vlans', {
@@ -29687,7 +29689,7 @@ async function pveProvisionRouterLxc(v, router, v6) {
     mask: cidr.mask,
     dhcp_from: v.dhcp_range_from,
     dhcp_to: v.dhcp_range_to,
-    ...(einheit ? { einheit: einheit.einheit, ausgang: einheit.ausgang } : {}),
+    ...(einheit ? { einheit: einheit.einheit, ausgang: einheit.ausgang, vrf: usernetzVrfName(v) } : {}),
     prefix6: v6.prefix6,
     // im VRF macht der CT kein DNS: das RA nennt die UDM im Hausnetz (ohne VRF den Router selbst)
     ...(einheit && dns6 ? { dns6 } : {}),
@@ -29696,8 +29698,15 @@ async function pveProvisionRouterLxc(v, router, v6) {
   if (initial.job_id) {
     result = await pollRouterJob(router.lxc_id, initial.job_id);
   }
+  // Eine router-api vor dem 24.12.2026 kennt «vrf» nicht und legt das Netz ins VRF der
+  // Einheit: das waere ein anderes Netz als bestellt (kein eigenes VRF) -> sichtbar scheitern.
+  if (einheit && (!result || result.vrf !== `vrf-${usernetzVrfName(v)}`)) {
+    throw new Error(`router-api im CT ${router.lxc_id} ist zu alt (kein VRF je Zuteilung) — zuerst router-api ausrollen`);
+  }
+  if (result && result.dns6_hinweis) console.warn(`[isp] Usernetz VLAN ${userVlan}: ${result.dns6_hinweis}`);
   // Was der Router wirklich ankuendigt, sagt er selbst; eine aeltere router-api sagt nichts (-> null).
   return { node: ct.node, lxc_id: router.lxc_id, user_vlan: userVlan, einheit: einheit ? einheit.einheit : null,
+    vrf: einheit ? usernetzVrfName(v) : null, dns6_hinweis: (result && result.dns6_hinweis) || null,
     prefix6: v6.prefix6, udm_route: udmRoute, router_api: result, dns6: (result && result.dns6_angekuendigt) || null };
 }
 
@@ -30348,7 +30357,7 @@ async function pollRouterJob(lxcId, jobId, { timeoutMs = 90_000, intervalMs = 15
 // Bash-Skript für manuelles Provisioning auf dem Router-LXC (lib/usernetz-vrf.js).
 // Wird vom Admin auf einem PVE-Host ausgefuehrt (er hat root + pct).
 // Das Hausnetz liegt ungetaggt auf eth0 (nicht eth0.<client_vlan>).
-function buildRouterLxcProvisionScript(v, router) {
+function buildRouterLxcProvisionScript(v, router, dns6 = null) {
   // Das Skript laeuft als root auf einem PVE-Host: jeden Wert, der hineinkommt,
   // nochmals streng pruefen (auch Altbestand aus der Zeit vor der Eingabepruefung).
   // Ungueltiges wird zu einem Platzhalter, an dem das Skript sichtbar scheitert.
@@ -30375,8 +30384,10 @@ function buildRouterLxcProvisionScript(v, router) {
     dhcp_from: nurIp(v.dhcp_range_from),
     dhcp_to: nurIp(v.dhcp_range_to),
     lxc: nurZahl(router && router.lxc_id, '<LXC>'),
-    ...(e ? { einheit: e.einheit, ausgang: e.ausgang } : {}),
+    ...(e ? { einheit: e.einheit, ausgang: e.ausgang, vrf: usernetzVrfName(v) } : {}),
     ...(prefix6 ? { prefix6, praefix60 } : {}),
+    // im VRF nennt das RA die UDM im Hausnetz (wie die router-api); null = nicht bekannt
+    ...(e && prefix6 && dns6 ? { dns6 } : {}),
   });
 }
 
@@ -30409,7 +30420,7 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
     if (v.kind === 'subnet' && !v.dhcp_range_to) issues.push('dhcp_range_to fehlt');
     if (v.kind === 'subnet' && !v.dhcp_gateway) issues.push('dhcp_gateway fehlt');
     if (v.kind === 'subnet' && !v.assigned_router_id) issues.push('assigned_router_id fehlt (Tab "Router zuweisen")');
-    const script = (v.kind === 'subnet' && router && !istRouterosRouter(router)) ? buildRouterLxcProvisionScript(v, router) : null;
+    const script = (v.kind === 'subnet' && router && !istRouterosRouter(router)) ? buildRouterLxcProvisionScript(v, router, await usernetzDns6(router)) : null;
     res.json({
       request: v,
       router,
@@ -30532,10 +30543,10 @@ async function runProvisioning(id) {
     } catch (err) {
       result.errors.push({ step: istRouterosRouter(router) ? 'router_routeros' : 'router_lxc', error: err.message });
       // Fallback-Script für manuelle Ausführung (nur Router-CT)
-      if (!istRouterosRouter(router)) script = buildRouterLxcProvisionScript(v, router);
+      if (!istRouterosRouter(router)) script = buildRouterLxcProvisionScript(v, router, await usernetzDns6(router));
     }
   } else if (v.kind === 'subnet' && router && !istRouterosRouter(router)) {
-    script = buildRouterLxcProvisionScript(v, router);
+    script = buildRouterLxcProvisionScript(v, router, await usernetzDns6(router));
   }
 
   // 4) DB updaten

@@ -77,7 +77,7 @@ function plan(p) {
     dhcp_from: ip4(p.dhcp_from, 'DHCP von'), dhcp_to: ip4(p.dhcp_to, 'DHCP bis'),
     iface: `un-${vlan}`, vrf, hausGw: `100.64.${cv}.1`, dns: `100.64.${cv}.1`,
     prefix6, gw6: prefix6 ? v6Lib.gateway64(prefix6) : null,
-    dns6: prefix6 && p.dns6 ? dns6Pruefen(p.dns6) : null,
+    ...dns6Plan(prefix6, p.dns6),
   };
 }
 
@@ -88,6 +88,14 @@ function unListe(comment) {
   return s.slice(K.length).trim().split(',').map(x => x.trim()).filter(x => /^un-\d+$/.test(x));
 }
 
+// dns6 ist eine Zugabe: ein fehlender oder unpassender Wert bricht das Einrichten nicht
+// ab; das Netz kommt dann ohne IPv6-DNS, dns6_hinweis sagt warum.
+function dns6Plan(prefix6, roh) {
+  if (roh === undefined || roh === null || roh === '') return { dns6: null, dns6_hinweis: null };
+  if (!prefix6) return { dns6: null, dns6_hinweis: 'dns6 übergangen: Usernetz ohne IPv6' };
+  try { return { dns6: dns6Pruefen(roh), dns6_hinweis: null }; }
+  catch (e) { return { dns6: null, dns6_hinweis: `dns6 übergangen: ${e.message}` }; }
+}
 // IPv6-DNS fuers RA: globale Adresse im Rosenweg-/48, nicht aus dem Usernetz-Bereich.
 function dns6Pruefen(adresse) {
   let a;
@@ -95,6 +103,27 @@ function dns6Pruefen(adresse) {
   catch (e) { throw new UsernetzRouterosFehler(`IPv6-DNS ungültig: ${e.message}`); }
   if (!/^[0-9a-f:]{3,39}$/.test(a)) throw new UsernetzRouterosFehler(`IPv6-DNS ungültig: ${adresse}`);
   return a;
+}
+
+// RouterOS gibt Ja/Nein-Werte je nach Feld und Weg als yes/no oder true/false zurueck:
+// fuer den Vergleich Soll/Ist gleichsetzen (sonst wuerde jeder Lauf «geaendert» melden).
+function wertNorm(w) {
+  const t = String(w);
+  return t === 'yes' ? 'true' : t === 'no' ? 'false' : t;
+}
+// Werte des ND-Eintrags «all», die ein eigener Eintrag je Schnittstelle uebernimmt: der
+// eigene Eintrag loest «all» fuer diese Schnittstelle ab, angepasste Werte gingen sonst verloren.
+const ND_UEBERNEHMEN = ['ra-interval', 'ra-delay', 'ra-lifetime', 'ra-preference', 'advertise-mac-address',
+  'managed-address-configuration', 'other-configuration', 'mtu', 'reachable-time', 'retransmit-interval', 'hop-limit'];
+function ndVonAll(nd) {
+  const all = (nd || []).find(e => e.interface === 'all');
+  const r = {};
+  if (!all) return r;
+  for (const f of ND_UEBERNEHMEN) {
+    const w = all[f];
+    if (w !== undefined && w !== null && w !== '' && String(w) !== 'unspecified' && /^[A-Za-z0-9:.,-]{1,40}$/.test(String(w))) r[f] = String(w);
+  }
+  return r;
 }
 
 function erstelleUsernetzRouteros({ anfrage }) {
@@ -116,7 +145,7 @@ function erstelleUsernetzRouteros({ anfrage }) {
       return;
     }
     const anders = {};
-    for (const [f, w] of Object.entries(body)) if (String(da[f]) !== String(w)) anders[f] = w;
+    for (const [f, w] of Object.entries(body)) if (wertNorm(da[f]) !== wertNorm(w)) anders[f] = w;
     if (Object.keys(anders).length) { await patch(pfad, da, anders); schritte.push(`geändert ${pfad} ${comment}`); }
   }
 
@@ -268,7 +297,7 @@ function erstelleUsernetzRouteros({ anfrage }) {
       // (ein frueherer wird entfernt): dann gilt wieder der Eintrag «all» des Switches.
       const nd = await get('/ipv6/nd');
       if (x.dns6) {
-        await sicher('/ipv6/nd', nd, kUn(x.vlan), { interface: x.iface, 'advertise-dns': 'yes', dns: x.dns6 }, ['interface'], s);
+        await sicher('/ipv6/nd', nd, kUn(x.vlan), { ...ndVonAll(nd), interface: x.iface, 'advertise-dns': 'yes', dns: x.dns6 }, ['interface'], s);
       } else {
         for (const e of nd) if (e.comment === kUn(x.vlan)) { await weg('/ipv6/nd', e); s.push(`weg /ipv6/nd ${kUn(x.vlan)}`); }
       }
@@ -277,7 +306,7 @@ function erstelleUsernetzRouteros({ anfrage }) {
     // 7) einschalten
     if (istWahr(vl.disabled)) { await patch('/interface/vlan', vl, { disabled: 'false' }); s.push(`${x.iface} ein`); }
     return { ok: true, interface: x.iface, vrf: x.vrf, ausgang: x.ausgang, haus_interface: haus, prefix6: x.prefix6, nexthop6,
-      dns6_angekuendigt: x.prefix6 ? x.dns6 : null, schritte: s };
+      dns6_angekuendigt: x.prefix6 ? x.dns6 : null, ...(x.dns6_hinweis ? { dns6_hinweis: x.dns6_hinweis } : {}), schritte: s };
   }
 
   // Usernetz abbauen; VRF-Einträge, wenn das VRF leer wird; .n0, wenn die

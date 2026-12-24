@@ -56,7 +56,7 @@ test('IPv6-Befehle mit Einheit: VRF-Default ueber RA-Router, unreachable, Rueckw
   assert.ok(cmd.includes('ip -6 route replace table 1003 default via fe80::e638:83ff:fe4d:2e5 dev eth0'));
   assert.ok(cmd.includes('ip -6 route replace table 1003 unreachable default metric 4278198272'));
   assert.ok(cmd.includes(`ip -6 rule add pref 903 iif eth0 to ${P6} lookup 1003`));
-  assert.equal(b.find(x => x.schritt === 'ip6_rule').pruef, `ip -6 rule show pref 903 | grep -qF 'to ${P6} iif eth0 lookup 1003'`);
+  assert.equal(b.find(x => x.schritt === 'ip6_rule').pruef, `ip -6 rule show pref 903 | grep -qE 'to ${P6} iif eth0 lookup 1003( |$)'`);
   assert.ok(cmd.includes(`nft 'add rule inet rosenweg raw_pre iifname "eth0" ip6 daddr ${P6} ct zone set 3 comment "un-901-zone6"'`));
   assert.ok(cmd.some(c => c.includes(`iifname { "eth0.901", "vrf-e3" } oifname "eth0" ip6 saddr ${P6} accept`)));
   assert.throws(() => r.v6Befehle(r.eingabenPruefen({ ...VRF, prefix6: P6 }), { router: null }), /RA/);
@@ -109,10 +109,28 @@ test('dnsmasq: RA/SLAAC; ohne VRF RDNSS = eigenes Gateway, VRF-Instanz nur mit d
 test('dns6: nur im VRF, nur mit prefix6, nur globale Adresse aus dem /48 ausserhalb der Usernetze', () => {
   assert.equal(r.eingabenPruefen({ ...VRF, prefix6: P6, dns6: '2A02:16A:1400:15::1' }).dns6, '2a02:16a:1400:15::1');
   assert.equal(r.eingabenPruefen({ ...VRF, prefix6: P6 }).dns6, undefined);
-  assert.throws(() => r.eingabenPruefen({ ...BASIS, prefix6: P6, dns6: '2a02:16a:1400:15::1' }), /dns6/);
-  assert.throws(() => r.eingabenPruefen({ ...VRF, dns6: '2a02:16a:1400:15::1' }), /dns6/);
-  for (const d of ['fe80::1', '2001:db8::1', '2a02:16a:1400:f090::1', '2a02:16a:1400:15::', '::1', 'x', '2a02:16a:1400:15::1]\nserver=1.1.1.1', 5])
-    assert.throws(() => r.eingabenPruefen({ ...VRF, prefix6: P6, dns6: d }), /dns6/, String(d));
+  // Ein unpassender dns6 bricht das Einrichten nicht ab: er wird uebergangen, mit Hinweis.
+  const ohne = (j) => { const p = r.eingabenPruefen(j); assert.equal(p.dns6, undefined, JSON.stringify(j.dns6)); return r.dns6Hinweis(j, p); };
+  assert.match(ohne({ ...BASIS, prefix6: P6, dns6: '2a02:16a:1400:15::1' }), /ohne Einheit/);
+  assert.match(ohne({ ...VRF, dns6: '2a02:16a:1400:15::1' }), /ohne IPv6/);
+  for (const d of ['fe80::1', '2001:db8::1', '2a02:16a:1400:f090::1', '2a02:16a:1400:15::', '::1', 'x', '2a02:16a:1400:15::1]\nserver=1.1.1.1', 5]) {
+    assert.match(ohne({ ...VRF, prefix6: P6, dns6: d }), /^dns6 uebergangen: /, String(d));
+    assert.throws(() => r.dns6Pruefen(d), /dns6/, String(d));
+  }
+  const gut = { ...VRF, prefix6: P6, dns6: '2a02:16a:1400:15::1' };
+  assert.equal(r.dns6Hinweis(gut, r.eingabenPruefen(gut)), null);
+  assert.equal(r.dns6Hinweis({ ...VRF, prefix6: P6 }, r.eingabenPruefen({ ...VRF, prefix6: P6 })), null);
+});
+
+test('IPv6 im VRF je Zuteilung: Tabelle und Regel des VRF, Zone der Einheit', () => {
+  const p = r.eingabenPruefen({ ...VRF, vrf: 'a4', prefix6: P6 });
+  const b = r.v6Befehle(p, UMG6);
+  const cmd = b.map(x => x.cmd);
+  assert.ok(cmd.includes('ip -6 route replace table 200000004 default via fe80::e638:83ff:fe4d:2e5 dev eth0'));
+  assert.ok(cmd.includes(`ip -6 rule add pref 890 iif eth0 to ${P6} lookup 200000004`));
+  assert.ok(cmd.includes(`nft 'add rule inet rosenweg raw_pre iifname "eth0" ip6 daddr ${P6} ct zone set 3 comment "un-901-zone6"'`));
+  assert.ok(cmd.some(c => c.includes(`iifname { "eth0.901", "vrf-a4" } oifname "eth0" ip6 saddr ${P6} accept`)));
+  assert.deepEqual(r.v6AbbauBefehle(p).map(x => x.cmd).slice(1), [`ip -6 rule del pref 890 iif eth0 to ${P6} lookup 200000004`]);
 });
 
 test('dns6_angekuendigt: ohne VRF das eigene Gateway, im VRF nur ein gesetzter dns6, ohne IPv6 nichts', () => {

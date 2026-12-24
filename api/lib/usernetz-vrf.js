@@ -64,8 +64,24 @@ function subnetzKollision(cidr, rows, eigene, routerClientVlan) {
 // Befehle im CT fuer ein VLAN im VRF seiner Einheit. Muss mit
 // router-api/server.js vrfBefehle uebereinstimmen (Test prueft das); Haus-
 // Gateway und eth0-Maske ermittelt das Skript erst im CT ($HGW, $M0).
+// Namen und Nummern eines VRF wie router-api/server.js vrfNamen: mit p.vrf
+// (v<id> gewaehltes VRF der Wohnung, a<antrag> eigenes VRF des Antrags) je
+// Zuteilung, ohne das VRF der Einheit wie vor dem 24.12.2026.
+const VRF_NAME_RE = /^([va])([1-9]\d{0,7})$/;
+function vrfNamen(einheit, vrfName) {
+  const n = Number(einheit);
+  const m = vrfName === undefined || vrfName === null || vrfName === '' ? null : VRF_NAME_RE.exec(String(vrfName));
+  if (!m) {
+    if (vrfName !== undefined && vrfName !== null && vrfName !== '') throw new Error('vrf muss v<Nummer> oder a<Nummer> sein');
+    return { name: `e${n}`, vrf: `vrf-e${n}`, tabelle: 1000 + n, pref: 900 + n, mark: n };
+  }
+  const nr = (m[1] === 'v' ? 100000000 : 200000000) + Number(m[2]);
+  return { name: m[0], vrf: `vrf-${m[0]}`, tabelle: nr, pref: 890, mark: nr };
+}
+
 function vrfSkriptBefehle(p) {
-  const v = p.vlan, n = p.einheit, iface = `eth0.${v}`, vrf = `vrf-e${n}`, t = 1000 + n, pref = 900 + n;
+  const v = p.vlan, n = p.einheit, iface = `eth0.${v}`;
+  const { name, vrf, tabelle: t, pref, mark } = vrfNamen(n, p.vrf);
   const netz = (() => { const b = cidrBereich(`${p.gateway}/${p.mask}`); return b ? `${[24, 16, 8, 0].map(s => Math.floor(b.start / 2 ** s) % 256).join('.')}/${p.mask}` : ''; })();
   const regel = (chain, r, tag, einf) => ({
     pruef: `nft list chain inet rosenweg ${chain} | grep -qF 'comment "${tag}"'`,
@@ -81,7 +97,7 @@ function vrfSkriptBefehle(p) {
     { cmd: `ip route replace table ${t} unreachable default metric 4278198272` },
     { cmd: `ip route replace table ${t} default via $HGW dev eth0 onlink` },
     { pruef: `ip -4 -o addr show dev eth0 | grep -qF ' inet ${p.ausgang}/'`, cmd: `ip addr add ${p.ausgang}/$M0 dev eth0 noprefixroute` },
-    { pruef: `ip rule show | grep -qE '^${pref}:.*lookup ${t}( |$)'`, cmd: `ip rule add pref ${pref} fwmark ${n} lookup ${t}` },
+    { pruef: `ip rule show | grep -qE '^${pref}:.*fwmark 0x${mark.toString(16)} .*lookup ${t}( |$)'`, cmd: `ip rule add pref ${pref} fwmark ${mark} lookup ${t}` },
     { cmd: `nft 'add chain inet rosenweg raw_pre { type filter hook prerouting priority raw; policy accept; }'` },
     { cmd: `nft 'add chain inet rosenweg raw_out { type filter hook output priority raw; policy accept; }'` },
     { cmd: `nft 'add chain inet rosenweg mangle_pre { type filter hook prerouting priority mangle; policy accept; }'` },
@@ -89,7 +105,8 @@ function vrfSkriptBefehle(p) {
     regel('raw_pre', `iifname "${iface}" ct zone set ${n}`, `un-${v}-zone`),
     regel('raw_pre', `iifname "eth0" ip daddr ${p.ausgang} ct zone set ${n}`, `e${n}-zone-ein`),
     regel('raw_out', `oifname "eth0" ip saddr ${p.ausgang} ct zone set ${n}`, `e${n}-zone-aus`),
-    regel('mangle_pre', `ct zone ${n} ct mark set ${n} meta mark set ${n}`, `e${n}-mark`),
+    regel('mangle_pre', `iifname "${iface}" ct mark set ${mark}`, `un-${v}-vrfmark-${name}`),
+    regel('mangle_pre', `iifname "eth0" ct zone ${n} meta mark set ct mark`, `e${n}-markein`),
     regel('forward', `iifname { "${iface}", "${vrf}" } oifname "eth0" ip saddr ${netz} accept`, `un-${v}-fwd-aus`),
     regel('forward', `iifname "eth0" oifname "${iface}" ct zone ${n} ct state established,related accept`, `un-${v}-fwd-ein`),
     regel('nat_post', `oifname "eth0" ct zone ${n} snat ip to ${p.ausgang}`, `e${n}-snat`, true),
@@ -116,12 +133,13 @@ function v6SkriptBefehle(p) {
   ];
   let ein = `iifname "${iface}"`;
   if (mitVrf) {
-    const n = Number(p.einheit), t = 1000 + n, pref = 900 + n;
-    ein = `iifname { "${iface}", "vrf-e${n}" }`;
+    const n = Number(p.einheit);
+    const { vrf, tabelle: t, pref } = vrfNamen(n, p.vrf);
+    ein = `iifname { "${iface}", "${vrf}" }`;
     b.push(
       { cmd: `ip -6 route replace table ${t} unreachable default metric 4278198272` },
       { cmd: `ip -6 route replace table ${t} default via $R6 dev eth0` },
-      { pruef: `ip -6 rule show pref ${pref} | grep -qF 'to ${p.prefix6} iif eth0 lookup ${t}'`, cmd: `ip -6 rule add pref ${pref} iif eth0 to ${p.prefix6} lookup ${t}` },
+      { pruef: `ip -6 rule show pref ${pref} | grep -qE 'to ${p.prefix6} iif eth0 lookup ${t}( |$)'`, cmd: `ip -6 rule add pref ${pref} iif eth0 to ${p.prefix6} lookup ${t}` },
       regel('raw_pre', `iifname "eth0" ip6 daddr ${p.prefix6} ct zone set ${n}`, `un-${v}-zone6`),
     );
   }
@@ -174,15 +192,16 @@ function routerLxcSkript(p) {
   const v = p.vlan, iface = `eth0.${v}`;
   const vrf = p.einheit !== undefined && p.einheit !== null;
   const v6 = p.prefix6 ? { prefix6: p.prefix6 } : {};
+  // im VRF die UDM im Hausnetz (p.dns6 von der Kern-API); ohne dns6 dort keiner.
+  const dns6 = vrf && p.prefix6 && p.dns6 && /^[0-9a-f:]{3,39}$/.test(String(p.dns6)) ? String(p.dns6) : null;
   const zustand = JSON.stringify(vrf
-    ? { vlan: Number(v), gateway: p.gateway, mask: p.mask, dhcp_from: p.dhcp_from, dhcp_to: p.dhcp_to, einheit: p.einheit, ausgang: p.ausgang, ...v6 }
+    ? { vlan: Number(v), gateway: p.gateway, mask: p.mask, dhcp_from: p.dhcp_from, dhcp_to: p.dhcp_to, einheit: p.einheit, ausgang: p.ausgang, ...(p.vrf ? { vrf: p.vrf } : {}), ...v6, ...(dns6 ? { dns6 } : {}) }
     : { vlan: Number(v), gateway: p.gateway, mask: p.mask, dhcp_from: p.dhcp_from, dhcp_to: p.dhcp_to, ...v6 });
   const zeile = (b) => (b.pruef ? `{ ${b.pruef}; } >/dev/null 2>&1 || ${b.cmd}` : b.cmd);
   const ra = p.prefix6 ? `enable-ra\ndhcp-range=::,constructor:${iface},ra-only,64,12h\n` : '';
   // DNS im RA (Entscheid Stefan 24.12.2026): ohne VRF der Router selbst (<Praefix>::1),
   // im VRF die UDM im Hausnetz (p.dns6 von der Kern-API); ohne dns6 dort keiner.
   const gw6 = p.prefix6 ? String(p.prefix6).replace(/::\/64$/, '::1') : null;
-  const dns6 = p.prefix6 && p.dns6 && /^[0-9a-f:]{3,39}$/.test(String(p.dns6)) ? String(p.dns6) : null;
   const v6Teil = p.prefix6 ? `# IPv6 ${p.prefix6}: Gateway ::1, kein NAT, rein nur established (+ ICMPv6)
 ${v6SkriptBefehle(p).map(zeile).join('\n')}
 ` : '';
@@ -242,6 +261,8 @@ done
 [ -n "$R6" ] || { echo "eth0 ohne IPv6-Default-Route der UDM (RA der UDM fehlt)" >&2; exit 1; }
 ` : ''}# Altbestand dieses VLANs (ohne VRF) aus dem Haupt-dnsmasq nehmen
 if [ -f /etc/dnsmasq.d/vlan-${v}.conf ]; then rm -f /etc/dnsmasq.d/vlan-${v}.conf; systemctl restart dnsmasq; fi
+# Marke je Einheit (Stand vor dem 24.12.2026) weg: sie würde die Marke je VRF überschreiben
+for h in $(nft -a list chain inet rosenweg mangle_pre 2>/dev/null | grep -F 'comment "e${Number(p.einheit)}-mark"' | grep -oE 'handle [0-9]+$' | awk '{print $2}'); do nft delete rule inet rosenweg mangle_pre handle "$h"; done
 # VRF, VLAN, Routen, .n0 (nur Zusatzadresse), Regeln
 ${vrfSkriptBefehle(p).map(zeile).join('\n')}
 ${v6Teil}# DHCP im VRF: eigene dnsmasq-Instanz nur für dieses VLAN, DNS = Haus-Gateway
@@ -259,7 +280,7 @@ RestartSec=5
 EOF
 systemctl daemon-reload
 cat > /etc/dnsmasq-usernetz/${v}.conf <<EOF
-# router-api: Usernetz VLAN ${v}, Einheit ${p.einheit} (VRF vrf-e${p.einheit}), nur DHCP
+# router-api: Usernetz VLAN ${v}, Einheit ${p.einheit} (VRF ${vrfNamen(p.einheit, p.vrf).vrf}), nur DHCP
 port=0
 bind-interfaces
 interface=${iface}
@@ -308,4 +329,4 @@ echo "     (UniFi Network-API rest/routing, Name «rosenweg: usernetze CT ${p.lx
 ` : ''}`;
 }
 
-module.exports = { usernetzEinheit, belegteSubnetze, subnetzKollision, vrfSkriptBefehle, v6SkriptBefehle, raSchutzSkriptBefehle, altSkriptRegeln, altSkriptVeraltet, routerLxcSkript, cidrBereich };
+module.exports = { vrfNamen, usernetzEinheit, belegteSubnetze, subnetzKollision, vrfSkriptBefehle, v6SkriptBefehle, raSchutzSkriptBefehle, altSkriptRegeln, altSkriptVeraltet, routerLxcSkript, cidrBereich };
