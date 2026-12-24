@@ -129,6 +129,10 @@ const ADMIN_STANDARD = [
   'ch.rosenweg4303.sicherungen',
   'ch.rosenweg4303.zutritt',
   'ch.rosenweg4303.meintelefon',
+  // Rosenweg ISP: der Bereich «Technik» der App (alles aus isp-admin.html, Entscheid Stefan 23.12.2026:
+  // «alles wie im Web», Technik «wie am eigenen Gerät»). Ohne den Eintrag sah eine Technik-Person am
+  // eigenen Handy über die Rosenweg Anmeldung nur die Bewohner-Sicht (Meldung Stefan 24.12.2026).
+  'ch.rosenweg4303.internet',
 ];
 
 /** Config (JSON-Text oder Liste) -> Pakete; ungueltig oder leer -> ADMIN_STANDARD. */

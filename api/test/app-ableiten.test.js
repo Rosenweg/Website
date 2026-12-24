@@ -435,6 +435,9 @@ test('Befund 2: Kind-Token ist nie Admin (Rolle, Gruppen), /auth/me nennt Art un
 test('APP_ADMIN (Entscheid 20.12.2026): Admin-Apps behalten die Gruppen der Person, nie mehr', async () => {
   assert.equal(ap.adminErlaubt('ch.rosenweg4303.salz'), true);
   assert.equal(ap.adminErlaubt('ch.rosenweg4303.energie'), false);
+  // Rosenweg ISP: der Technik-Bereich der App braucht die Gruppen der Person (Meldung 24.12.2026)
+  assert.equal(ap.adminErlaubt('ch.rosenweg4303.internet'), true);
+  assert.equal(ap.adminErlaubt('ch.rosenweg4303.internet', '[]'), false, 'APP_ADMIN ersetzt die Standardliste');
   assert.equal(ap.adminErlaubt('ch.rosenweg4303.energie', '["ch.rosenweg4303.energie"]'), true);
   assert.equal(ap.adminErlaubt('ch.rosenweg4303.salz', '[]'), false, 'leere Liste: keine');
   assert.equal(ap.adminErlaubt('ch.rosenweg4303.salz', 'kaputt'), true, 'kaputte Config: Standard');
