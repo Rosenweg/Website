@@ -156,14 +156,26 @@ function routenZumLoeschen(vorhanden, praefix60) {
 }
 
 // Text fuer den Bewohner (aktiv): was im eigenen Router einzutragen ist.
-function einrichtungsHinweis(praefix60) {
+// Was der Bewohner im Router eintraegt. wan: IPv6-Angaben des Hausnetzes
+// (lib/netz-ipv6-angaben.js ipv6Angaben) oder null, wenn gerade nicht bekannt;
+// wanAdresse: die Adresse, an die das /60 geroutet ist (Next Hop auf der UDM).
+function einrichtungsHinweis(praefix60, { wan = null, wanAdresse = null } = {}) {
+  const gw = wan && (wan.gateway_link_local || wan.gateway);
   return {
     praefix: praefix60,
+    praefixlaenge: 60,
     praefixe64: praefixe64(praefix60),
+    wan: wan ? {
+      adresse: wanAdresse || null,
+      praefix: wan.praefix, praefixlaenge: wan.praefixlaenge,
+      gateway: wan.gateway, gateway_link_local: wan.gateway_link_local, dns: wan.dns,
+    } : (wanAdresse ? { adresse: wanAdresse } : null),
     hinweise: [
       'Im Router als statische IPv6-Präfixe eintragen (je Netz ein /64 aus der Liste), kein NAT/NPTv6.',
       'Eingehende Verbindungen sperrt dein Router selbst (Firewall), die UDM Rosenweg leitet alles an ihn weiter.',
-      'WAN des Routers: IPv6 per SLAAC im Hausnetz; Gateway ist die Link-Local-Adresse der UDM Rosenweg (kommt per Router Advertisement).',
+      gw
+        ? `WAN des Routers: IPv6 per SLAAC im Hausnetz – Gateway und DNS kommen dann von selbst. Nur wer das WAN von Hand einrichtet, trägt die Angaben oben ein (Gateway ${gw}).`
+        : 'WAN des Routers: IPv6 per SLAAC im Hausnetz; Gateway ist die Link-Local-Adresse der UDM Rosenweg (kommt per Router Advertisement).',
       'Die WAN-Adresse muss fest bleiben (EUI-64 oder fest eingestellt, keine Privacy-Adresse): an sie ist das /60 geroutet.',
     ],
   };

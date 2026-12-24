@@ -62,6 +62,7 @@ const usernetzRouterosLib = require('./lib/usernetz-routeros');
 const usernetzVxlan = require('./lib/usernetz-vxlan');            // Usernetze mit VXLAN (docs/usernetze-vxlan.md)
 const usernetzVxlanRouterosLib = require('./lib/usernetz-vxlan-routeros');
 const usernetzV6 = require('./lib/usernetz-ipv6');
+const netzV6 = require('./lib/netz-ipv6-angaben');
 const clientRouterV6 = require('./lib/client-router-ipv6');
 const portfreigaben = require('./lib/portfreigaben');
 const ispStoerung = require('./lib/isp-stoerung');
@@ -24653,7 +24654,9 @@ function maskeAusPraefix(p) {
 // Ein Helfer fuer Anschluss, Hausnetz-Reservierung und Netzwerk-Antraege, damit
 // ueberall dieselben Werte stehen. Ohne eigenen DNS im Netz verteilt UniFi den
 // Gateway — dann steht der hier auch. null, wenn es das Netz nicht gibt.
-function netzAngaben(netz, ip) {
+// gwNetze: network_table der UDM (unifiGatewayNetze) — daraus die IPv6-Angaben
+// (Praefix, Gateway, DNS); ohne sie oder ohne IPv6 im Netz ist ipv6 null.
+function netzAngaben(netz, ip, gwNetze) {
   if (!netz || !netz.ip_subnet) return null;
   const [gw, pr] = String(netz.ip_subnet).split('/');
   const dns = netz.dhcpd_dns_enabled
@@ -24663,6 +24666,7 @@ function netzAngaben(netz, ip) {
     ip: ip || null, praefix: parseInt(pr, 10) || null,
     maske: maskeAusPraefix(parseInt(pr, 10)), gateway: gw, dns,
     domain: netz.domain_name || null, netz: netz.name,
+    ipv6: gwNetze ? netzV6.ipv6FuerNetz(gwNetze, netz) : null,
   };
 }
 
@@ -24680,7 +24684,7 @@ function adressblockFuer(sub, sicht, opt) {
   return {
     adressblock: {
       haus: block.haus, einheit_nr: block.einheit_nr, vlan: block.vlan, netz: block.netz,
-      angaben: netzAngaben(hausNetz, null),
+      angaben: netzAngaben(hausNetz, null, sicht && sicht.gwNetze),
       adressen: adressblock.belegungBerechnen(block, sicht && sicht.clients, sicht && sicht.users, eigene),
     },
   };
@@ -24713,7 +24717,7 @@ function bewerteAnschluesse(subs, sicht, opt) {
     const netz = sub.vlan ? netzeNachVlan.get(Number(sub.vlan)) : null;
     // Was man braucht, um das Geraet von Hand einzurichten. Ohne eigenen
     // DNS im Netz verteilt UniFi den Gateway — dann steht der hier auch.
-    const statischeAngaben = netzAngaben(netz, sub.fixed_ip);
+    const statischeAngaben = netzAngaben(netz, sub.fixed_ip, sicht && sicht.gwNetze);
     const meins = mac ? vonMac.get(mac) : null;
     const aufIp = sub.fixed_ip ? vonIp.get(String(sub.fixed_ip)) : null;
     let zustand, grund;
@@ -24763,6 +24767,21 @@ async function unifiNetze() {
   return unifiNetzeCache.data;
 }
 
+// Netz-Tabelle der UDM selbst (stat/device, network_table): nur dort stehen das
+// IPv6-/64 je Netz und die Adressen der UDM darin (lib/netz-ipv6-angaben.js).
+// Fuenf Minuten Cache; bei einem Fehler bleibt der letzte bekannte Stand (das
+// /48 ist fest, die Zuteilung je Netz aendert sich nicht von selbst).
+const unifiGwNetzeCache = { at: 0, data: [] };
+async function unifiGatewayNetze() {
+  if (Date.now() - unifiGwNetzeCache.at < 300000) return unifiGwNetzeCache.data;
+  try {
+    const t = netzV6.gatewayTabelle((await unifiGet('stat/device', 8000)).data || []);
+    if (t.length) unifiGwNetzeCache.data = t;
+  } catch (e) { console.warn('[isp] unifiGatewayNetze:', e.message); }
+  unifiGwNetzeCache.at = Date.now();
+  return unifiGwNetzeCache.data;
+}
+
 // Kurz gecachte UniFi-Sicht, damit die Bewohnerseite die UDM nicht bei jedem
 // Aufruf erneut befragt — das NOC bringt seine eigene Sicht ohnehin mit.
 const unifiSichtCache = { at: 0, data: { clients: [], devices: [] } };
@@ -24771,13 +24790,14 @@ async function unifiSicht() {
   try {
     // rest/user: die bekannten Geraete samt DHCP-Reservierungen (use_fixedip) —
     // belegt ist eine Adresse auch, wenn ihr Geraet gerade aus ist.
-    const [c, d, n, u] = await Promise.all([
+    const [c, d, n, u, g] = await Promise.all([
       unifiGet('stat/sta'),
       unifiGet('stat/device-basic').catch(() => unifiGet('stat/device')),
       unifiNetze(),
       unifiGet('rest/user', 8000).catch(() => ({ data: [] })),
+      unifiGatewayNetze(),
     ]);
-    unifiSichtCache.data = { clients: c.data || [], devices: d.data || [], networks: n, users: u.data || [] };
+    unifiSichtCache.data = { clients: c.data || [], devices: d.data || [], networks: n, users: u.data || [], gwNetze: g };
   } catch (e) { console.warn('[isp] unifiSicht:', e.message); }
   unifiSichtCache.at = Date.now();
   return unifiSichtCache.data;
@@ -30563,14 +30583,25 @@ const V6C_SELECT = `SELECT a.id, a.subscriber_id, LOWER(a.geraet_mac) AS geraet_
   JOIN isp_subscribers s ON s.id = a.subscriber_id
   LEFT JOIN wohnungen w ON w.id = s.wohnung_id`;
 
-function v6cAntwort(z, { technik = false } = {}) {
+// IPv6-Angaben des Haus-Client-Netzes (dort haengt das WAN eines Client-Routers).
+function hausNetzV6(sicht, haus) {
+  const vlan = adressblock.hausVlan(haus);
+  const netz = ((sicht && sicht.networks) || []).find(n => Number(n.vlan) === vlan);
+  return netz ? netzV6.ipv6FuerNetz((sicht && sicht.gwNetze) || [], netz) : null;
+}
+
+// sicht (unifiSicht): nur fuer die WAN-Angaben eines aktiven Antrags noetig.
+function v6cAntwort(z, { technik = false, sicht = null } = {}) {
   const aus = {
     id: z.id, subscriber_id: z.subscriber_id, geraet_mac: z.geraet_mac, geraet_bezeichnung: z.geraet_bezeichnung,
     geraet_ip: z.geraet_ip || null, status: z.status, praefix: z.status === 'aktiv' ? z.praefix : null,
     wohnung_bezeichnung: z.wohnung_bezeichnung || null, haus: z.haus === null || z.haus === undefined ? null : Number(z.haus),
     ablehnung_grund: z.ablehnung_grund || null, created_at: z.created_at, bearbeitet_am: z.bearbeitet_am || null,
   };
-  if (z.status === 'aktiv' && z.praefix) aus.einrichtung = clientRouterV6.einrichtungsHinweis(z.praefix);
+  if (z.status === 'aktiv' && z.praefix) {
+    aus.einrichtung = clientRouterV6.einrichtungsHinweis(z.praefix, {
+      wan: sicht ? hausNetzV6(sicht, z.haus) : null, wanAdresse: z.next_hop || null });
+  }
   if (technik) {
     Object.assign(aus, { next_hop: z.next_hop || null, erstellt_von: z.erstellt_von || null, bearbeitet_von: z.bearbeitet_von || null,
       praefix_historie: z.praefix || null, anschluss_status: z.anschluss_status || null });
@@ -30638,7 +30669,9 @@ app.get('/api/isp/ipv6-client/me', authMiddleware, async (req, res) => {
       anschluesse.push({ id: s.id, label: s.bezeichnung, haus: s.haus === null ? null : Number(s.haus), geraete: r });
     }
     const a = ids.length ? (await pool.query(`${V6C_SELECT} WHERE a.subscriber_id = ANY($1::int[]) ORDER BY a.created_at DESC`, [ids])).rows : [];
-    res.json({ antraege: a.map(z => v6cAntwort(z)), anschluesse });
+    // WAN-Angaben (Hausnetz) nur holen, wenn es einen aktiven Antrag gibt.
+    const sicht = a.some(z => z.status === 'aktiv') ? await unifiSicht() : null;
+    res.json({ antraege: a.map(z => v6cAntwort(z, { sicht })), anschluesse });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
