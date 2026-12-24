@@ -87,6 +87,11 @@ sammeln() {
   while IFS= read -r unit; do
     [ -n "$unit" ] || continue
     uninteressant "$unit" && continue
+    # Geraete-Units starten nichts: "activating (tentative)" heisst nur, dass
+    # systemd das Geraet aus einem Mount kennt, udev es aber nicht meldet. So
+    # steht dev-fuse.device auf jedem PVE-Knoten dauerhaft (etc-pve.mount ist
+    # FUSE) – am 24.12.2026 drei von 19 Befunden, an denen nichts zu beheben ist.
+    case "$unit" in *.device) continue ;; esac
     local seit_txt seit alter
     # Wanduhr statt Monotonic: im LXC liefert /proc/uptime (lxcfs) die Laufzeit
     # des Containers, InactiveExitTimestampMonotonic aber die des Hosts — das
