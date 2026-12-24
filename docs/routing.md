@@ -231,7 +231,19 @@ aus `f000`–`f18f`).
     und von der UDM). Ping hinaus, im selben VRF und aufs eigene Gateway geht.
     Die frühere Regel mit Echo (`un-<vlan>-fwd6-icmp`) räumt die router-api
     beim Einrichten und beim Start weg. Auf der CRS309 entsprechend vier
-    Regeln `protocol=icmpv6 icmp-options=<1–4>:0-255` statt «alles ICMPv6». `nat_post` beginnt mit
+    Regeln `protocol=icmpv6 icmp-options=<1–4>:0-255` statt «alles ICMPv6».
+    **CRS309, Filter im VRF:** Verkehr *aus* einem Usernetz erkennt RouterOS
+    nur an der VRF-Schnittstelle (`in-interface=<vrf>`), nicht an `un-<vlan>`
+    (IPv4-Regel mit dem Mitglied ist «invalid», IPv6-Regel zählte 0 Pakete –
+    gelesen am Gerät 24.12.2026); Verkehr *ins* Usernetz trägt
+    `out-interface=un-<vlan>`. Darum je Usernetz: Adressliste
+    `rosenweg-<vrf>` mit seinem Präfix, `drop in-interface=<vrf>
+    src-address-list=!rosenweg-<vrf>` (Quellprüfung), `accept
+    in-interface=<vrf> out-interface=un-<vlan> src-address-list=rosenweg-<vrf>`
+    vor dem `drop out-interface=un-<vlan>` – so erreichen sich Netze im
+    selben VRF in beide Richtungen, egal in welcher Reihenfolge sie angelegt
+    wurden. input-Regeln (IPv4 und IPv6) nennen ebenfalls das VRF. Der
+    Abgleich ersetzt ältere Regeln beim nächsten Provisionieren. `nat_post` beginnt mit
     `ip6 saddr 2a02:16a:1400:f000::/52 accept` (Kommentar `usernetz6-kein-nat`),
     weil `masquerade` in der inet-Tabelle auch IPv6 übersetzen würde.
   - Zustand je VLAN enthält `prefix6`; Neustart stellt IPv6 mit her, `DELETE`

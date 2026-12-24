@@ -20,7 +20,7 @@ function attrappe({ arpN0 = null, ohneV6 = false } = {}) {
     '/ipv6/address': ohneV6 ? [] : [{ '.id': '*v1', address: '2a02:16a:1400:15::2/64', interface: 'RW9-Clients', dynamic: 'true' },
       { '.id': '*v2', address: 'fe80::1/64', interface: 'RW9-Clients' }],
     '/ipv6/route': ohneV6 ? [] : [{ '.id': '*w1', 'dst-address': '::/0', gateway: 'fe80::aa%RW9-Clients', 'routing-table': 'main', active: 'true', dynamic: 'true' }],
-    '/ipv6/firewall/filter': [],
+    '/ipv6/firewall/filter': [], '/ipv6/firewall/address-list': [],
     '/ipv6/nd': [{ '.id': '*n0', interface: 'all', 'advertise-dns': 'no', default: 'true' }],
     '/ip/arp': [{ '.id': '*q1', address: '100.64.99.1', 'mac-address': '74:AC:B9:00:00:01', interface: 'RW9-Clients', status: 'reachable' },
       ...(arpN0 ? [{ '.id': '*q2', address: '100.64.99.90', 'mac-address': arpN0, interface: 'RW9-Clients', status: 'stale' }] : [])],
@@ -101,7 +101,10 @@ test('einrichten legt alles an, VLAN erst am Ende ein', async () => {
   assert.deepEqual(inp.map(e => e.action), ['accept', 'accept', 'drop']);
   // IPv6: Quellpruefung zuerst, rein nur established
   const f6 = a.z['/ipv6/firewall/filter'];
-  assert.equal(f6[0]['src-address'], '!2a02:16a:1400:f090::/64');
+  assert.equal(f6[0]['in-interface'], 'v1'); assert.equal(f6[0]['src-address-list'], '!rosenweg-v1');
+  assert.deepEqual(a.z['/ipv6/firewall/address-list'].map(e => [e.list, e.address, e.comment]), [['rosenweg-v1', '2a02:16a:1400:f090::/64', 'rosenweg: un-901']]);
+  // Regeln nennen die VRF-Schnittstelle, nie das Mitglied un-901 als in-interface (IPv4: ungültig)
+  assert.ok(inp.every(e => e['in-interface'] === 'v1'));
   assert.ok(f6.some(e => e.action === 'drop' && e['out-interface'] === 'un-901' && !e['connection-state']));
   assert.ok(a.z['/ipv6/address'].some(e => e.address === '2a02:16a:1400:f090::1/64' && e.advertise === 'yes'));
   assert.ok(a.z['/ipv6/route'].some(e => e['dst-address'] === '::/0' && e['routing-table'] === 'v1' && e.gateway === 'fe80::aa%RW9-Clients@main'));
@@ -374,7 +377,7 @@ test('IPv6: Bestand mit «alles ICMPv6» wird umgestellt – Fehlerregeln vor da
   liste.splice(erste, 0, { '.id': '*alt', chain: 'forward', action: 'accept', 'out-interface': 'un-901', protocol: 'icmpv6', comment: 'rosenweg: un-901' });
   const r = await u.einrichten(UN901);
   assert.equal(r.schritte.filter(x => x.startsWith('neu /ipv6/firewall/filter')).length, 4);
-  assert.ok(r.schritte.some(x => x.includes('ICMPv6 mit Echo')));
+  assert.ok(r.schritte.some(x => x.includes('(veraltet)')));
   assert.deepEqual(icmpEin(a).map(e => e['icmp-options']), ['1:0-255', '2:0-255', '3:0-255', '4:0-255']);
   const drop = liste.findIndex(e => e.chain === 'forward' && e.action === 'drop' && e['out-interface'] === 'un-901' && e.comment === 'rosenweg: un-901');
   for (const e of icmpEin(a)) assert.ok(liste.indexOf(e) < drop, 'vor dem drop');
@@ -390,4 +393,137 @@ test('IPv6: RouterOS gibt icmp-options anders zurück (nur Typ) – keine zweite
   assert.deepEqual((await u.einrichten(UN901)).schritte, []);
   assert.equal(a.log.filter(l => l.methode !== 'GET').length, 0);
   assert.equal(icmpEin(a).length, 4);
+});
+
+
+// ---------------- Filter im VRF: Regeln greifen nur über die VRF-Schnittstelle ----
+// Auswertung wie am CRS309 gemessen (24.12.2026): erste passende Regel gilt, ohne Treffer
+// accept. in-interface sieht bei Verkehr aus einem VRF-Mitglied die VRF-Schnittstelle (eine
+// Regel mit in-interface=un-<vlan> trifft in forward nie), out-interface das Mitglied.
+function urteil6(a, { ein, aus, src, zustand = 'new', protocol = 'tcp', typ = null }) {
+  const vrf = a.z['/ip/vrf'].find(v => v.name !== 'main' && String(v.interfaces).split(',').includes(ein));
+  const einSicht = vrf ? vrf.name : ein;
+  const inListe = l => a.z['/ipv6/firewall/address-list'].some(e => e.list === l && src.startsWith(e.address.replace(/::\/64$/, ':')));
+  for (const r of a.z['/ipv6/firewall/filter']) {
+    if (r.chain !== 'forward') continue;
+    if (r['in-interface'] && r['in-interface'] !== einSicht) continue;
+    if (r['out-interface'] && r['out-interface'] !== aus) continue;
+    if (r['connection-state'] && !r['connection-state'].split(',').includes(zustand)) continue;
+    if (r.protocol && r.protocol !== protocol) continue;
+    if (r['icmp-options'] && r['icmp-options'].split(':')[0] !== String(typ)) continue;
+    if (r['src-address']) { const neg = r['src-address'].startsWith('!'); const pr = r['src-address'].replace('!', '').replace(/::\/64$/, ':'); if (src.startsWith(pr) === neg) continue; }
+    if (r['src-address-list']) { const neg = r['src-address-list'].startsWith('!'); if (inListe(r['src-address-list'].replace('!', '')) === neg) continue; }
+    return r.action;
+  }
+  return 'accept';
+}
+const UN_A = UN901; // zuerst angelegt
+const UN_B = { ...UN901, vlan: 904, gateway: '192.168.98.1', dhcp_from: '192.168.98.2', dhcp_to: '192.168.98.6', prefix6: '2a02:16a:1400:f091::/64' };
+const UN_C = { ...UN901, vlan: 905, vrf: 'a7', gateway: '192.168.97.1', dhcp_from: '192.168.97.2', dhcp_to: '192.168.97.6', prefix6: '2a02:16a:1400:f092::/64' };
+const QA = '2a02:16a:1400:f090::10', QB = '2a02:16a:1400:f091::10', QC = '2a02:16a:1400:f092::10';
+
+test('gleiches VRF, A vor B angelegt: IPv6 geht in BEIDE Richtungen; anderes VRF und aussen bleiben zu', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten(UN_A); await u.einrichten(UN_B); await u.einrichten(UN_C);
+  assert.equal(urteil6(a, { ein: 'un-901', aus: 'un-904', src: QA }), 'accept', 'A -> B');
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'un-901', src: QB }), 'accept', 'B -> A (Satz von A steht davor)');
+  // anderes VRF: kommt über die UDM vom Hausnetz zurück -> wie von aussen
+  assert.equal(urteil6(a, { ein: 'RW9-Clients', aus: 'un-901', src: QC }), 'drop');
+  assert.equal(urteil6(a, { ein: 'RW9-Clients', aus: 'un-904', src: '2001:db8::1' }), 'drop');
+  // direkt aus dem anderen VRF (falls je eine Route entstünde): ebenfalls zu
+  assert.equal(urteil6(a, { ein: 'un-905', aus: 'un-901', src: QC }), 'drop');
+  assert.equal(urteil6(a, { ein: 'un-901', aus: 'un-905', src: QA }), 'drop');
+  // Rückweg und ICMPv6-Fehler von aussen gehen, Echo nicht
+  assert.equal(urteil6(a, { ein: 'RW9-Clients', aus: 'un-901', src: '2001:db8::1', zustand: 'established' }), 'accept');
+  assert.equal(urteil6(a, { ein: 'RW9-Clients', aus: 'un-901', src: '2001:db8::1', protocol: 'icmpv6', typ: 2 }), 'accept');
+  assert.equal(urteil6(a, { ein: 'RW9-Clients', aus: 'un-901', src: '2001:db8::1', protocol: 'icmpv6', typ: 128 }), 'drop');
+  // hinaus geht es
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'RW9-Clients', src: QB }), 'accept');
+  // fremde Quelladresse aus dem VRF: nie weiter, auch nicht ins Nachbarnetz desselben VRF
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'RW9-Clients', src: QC }), 'drop');
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'un-901', src: '2001:db8::1' }), 'drop');
+  // zweiter Lauf ändert nichts
+  for (const n of [UN_A, UN_B, UN_C]) assert.deepEqual((await u.einrichten(n)).schritte, []);
+});
+
+test('gleiches VRF: umgekehrte Reihenfolge (B vor A) verhält sich gleich; Abbau von A lässt B geschützt', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten(UN_B); await u.einrichten(UN_A);
+  assert.equal(urteil6(a, { ein: 'un-901', aus: 'un-904', src: QA }), 'accept');
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'un-901', src: QB }), 'accept');
+  await u.abbauen(901);
+  assert.deepEqual(nurUnsere(a.z, 'rosenweg: un-901'), {});
+  assert.deepEqual(a.z['/ipv6/firewall/address-list'].map(e => e.address), ['2a02:16a:1400:f091::/64']);
+  assert.equal(urteil6(a, { ein: 'RW9-Clients', aus: 'un-904', src: QA }), 'drop');
+  assert.equal(a.z['/ip/firewall/filter'].filter(e => e.chain === 'input' && e['in-interface'] === 'v1').map(e => e.action).join(), 'accept,accept,drop');
+});
+
+test('Bestand vom CRS309 (Regeln mit in-interface=un-901, IPv4 ungültig): wird auf die VRF-Schnittstelle umgestellt, danach idempotent', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten(UN_A); await u.einrichten(UN_B);
+  // Stand 24.12.2026 nachstellen (gelesen am Gerät): Sätze beider Netze mit un-<vlan>
+  const c = v => `rosenweg: un-${v}`;
+  a.z['/ipv6/firewall/address-list'].length = 0;
+  a.z['/ip/firewall/filter'] = [901, 904].flatMap(v => [
+    { chain: 'input', action: 'accept', protocol: 'udp', 'in-interface': `un-${v}`, 'dst-port': '67' },
+    { chain: 'input', action: 'accept', protocol: 'icmp', 'in-interface': `un-${v}` },
+    { chain: 'input', action: 'drop', 'in-interface': `un-${v}` }].map((r, i) => ({ '.id': `*b4${v}${i}`, ...r, comment: c(v) })));
+  a.z['/ipv6/firewall/filter'] = [[901, 'f090'], [904, 'f091']].flatMap(([v, n]) => [
+    { chain: 'forward', action: 'drop', 'src-address': `!2a02:16a:1400:${n}::/64`, 'in-interface': `un-${v}` },
+    { chain: 'forward', action: 'accept', 'connection-state': 'established,related', 'out-interface': `un-${v}` },
+    { chain: 'forward', action: 'accept', protocol: 'icmpv6', 'out-interface': `un-${v}` },
+    { chain: 'forward', action: 'accept', 'in-interface': `un-${v}` },
+    { chain: 'forward', action: 'drop', 'out-interface': `un-${v}` },
+    { chain: 'input', action: 'accept', protocol: 'icmpv6', 'in-interface': `un-${v}` },
+    { chain: 'input', action: 'drop', 'in-interface': `un-${v}` }].map((r, i) => ({ '.id': `*b6${v}${i}`, ...r, comment: c(v) })));
+  // so war es: zwischen den Netzen desselben VRF ging nichts, die Quellprüfung griff nicht
+  assert.equal(urteil6(a, { ein: 'un-901', aus: 'un-904', src: QA }), 'drop');
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'un-901', src: QB }), 'drop');
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'RW9-Clients', src: QC }), 'accept');
+  await u.einrichten(UN_A);
+  // schon nach dem Lauf für A allein: B bleibt am Netz (sein Präfix steht in der Liste) und
+  // erreicht A; A erreicht B erst nach dem Lauf für B (dessen Satz ist noch alt)
+  assert.deepEqual(a.z['/ipv6/firewall/address-list'].map(e => [e.list, e.address, e.comment]).sort(),
+    [['rosenweg-v1', '2a02:16a:1400:f090::/64', c(901)], ['rosenweg-v1', '2a02:16a:1400:f091::/64', c(904)]]);
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'RW9-Clients', src: QB }), 'accept', 'B geht weiter hinaus');
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'un-901', src: QB }), 'accept');
+  assert.equal(urteil6(a, { ein: 'un-901', aus: 'un-904', src: QA }), 'drop');
+  await u.einrichten(UN_B);
+  assert.equal(urteil6(a, { ein: 'un-901', aus: 'un-904', src: QA }), 'accept');
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'un-901', src: QB }), 'accept');
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'RW9-Clients', src: QC }), 'drop');
+  assert.equal(urteil6(a, { ein: 'RW9-Clients', aus: 'un-901', src: '2001:db8::1' }), 'drop');
+  // keine Regel nennt mehr un-<vlan> als in-interface in forward oder in IPv4
+  assert.ok(!a.z['/ip/firewall/filter'].some(e => /^un-/.test(e['in-interface'] || '')));
+  assert.ok(!a.z['/ipv6/firewall/filter'].some(e => e.chain === 'forward' && /^un-/.test(e['in-interface'] || '')));
+  // das abschliessende drop steht je Satz hinter allen accept-Regeln des Satzes
+  for (const v of [901, 904]) {
+    const satz = a.z['/ipv6/firewall/filter'].filter(e => e.comment === c(v) && e.chain === 'forward');
+    assert.equal(satz.at(-1).action, 'drop'); assert.equal(satz.at(-1)['in-interface'], undefined);
+  }
+  for (const n of [UN_A, UN_B]) assert.deepEqual((await u.einrichten(n)).schritte, []);
+});
+
+test('VRF-Wechsel: Filterregeln und Adressliste ziehen mit, nichts nennt mehr das alte VRF', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten(UN_A); await u.einrichten(UN_B);
+  a.log.length = 0;
+  const rw = await u.einrichten({ ...UN_B, vrf: 'v5' });
+  // fail-closed: zuerst das Usernetz aus, zuletzt wieder ein (Abbruch dazwischen = Netz aus, nicht offen)
+  const schreib = a.log.filter(l => l.methode !== 'GET');
+  assert.deepEqual(schreib[0].body, { disabled: 'true' }); assert.ok(schreib[0].pfad.startsWith('/interface/vlan/'));
+  assert.deepEqual(schreib.at(-1).body, { disabled: 'false' });
+  assert.equal(rw.schritte[0], 'un-904 aus (VRF-Wechsel)'); assert.equal(rw.schritte.at(-1), 'un-904 ein');
+  const alle = [...a.z['/ip/firewall/filter'], ...a.z['/ipv6/firewall/filter']];
+  assert.ok(!alle.some(e => e.comment === 'rosenweg: un-904' && (e['in-interface'] === 'v1' || String(e['src-address-list'] || '').includes('rosenweg-v1'))));
+  assert.deepEqual(a.z['/ipv6/firewall/address-list'].map(e => [e.list, e.comment]).sort(), [['rosenweg-v1', 'rosenweg: un-901'], ['rosenweg-v5', 'rosenweg: un-904']]);
+  // jetzt getrennte VRFs: gegenseitig zu
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'un-901', src: QB }), 'drop');
+  assert.equal(urteil6(a, { ein: 'un-901', aus: 'un-904', src: QA }), 'drop');
+  assert.equal(urteil6(a, { ein: 'un-904', aus: 'RW9-Clients', src: QB }), 'accept');
+  for (const n of [UN_A, { ...UN_B, vrf: 'v5' }]) assert.deepEqual((await u.einrichten(n)).schritte, []);
 });

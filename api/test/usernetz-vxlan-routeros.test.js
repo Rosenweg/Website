@@ -22,7 +22,7 @@ function attrappe({ arp = [], extra = {} } = {}) {
     '/ip/arp': [{ '.id': '*q1', address: '100.64.99.1', 'mac-address': '74:AC:B9:00:00:01', interface: 'RW9-Clients', status: 'reachable' }, ...arp],
     // für das geroutete Usernetz (lib/usernetz-routeros.js)
     '/ip/pool': [], '/ip/dhcp-server': [], '/ip/dhcp-server/network': [], '/ip/firewall/mangle': [], '/ip/firewall/nat': [],
-    '/ip/route': [], '/ipv6/address': [], '/ipv6/route': [], '/ipv6/firewall/filter': [], '/ipv6/nd': [],
+    '/ip/route': [], '/ipv6/address': [], '/ipv6/route': [], '/ipv6/firewall/filter': [], '/ipv6/firewall/address-list': [], '/ipv6/nd': [],
     '/interface/wireguard': [], '/interface/wireguard/peers': [],
     '/ip/service': [{ '.id': '*s1', name: 'ssh', port: '22', disabled: 'false' }, { '.id': '*s2', name: 'api', port: '8728', disabled: 'false' },
       { '.id': '*s3', name: 'www', port: '80', disabled: 'true' }, { '.id': '*s4', name: 'winbox', port: '8291', disabled: 'false' }],
