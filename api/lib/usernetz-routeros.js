@@ -149,6 +149,28 @@ function erstelleUsernetzRouteros({ anfrage }) {
     if (Object.keys(anders).length) { await patch(pfad, da, anders); schritte.push(`geändert ${pfad} ${comment}`); }
   }
 
+  // Filterregeln eines Usernetzes (alle mit demselben Kommentar) auf den Soll-Satz bringen:
+  // fehlende anlegen (forward-Regeln VOR das abschliessende drop des Satzes, anhaengen
+  // wuerde sie wirkungslos machen), eigene Regeln, die nicht mehr zum Soll gehoeren, loeschen.
+  // RouterOS kann icmp-options anders zurueckgeben, als es gesetzt wurde -> nur den Typ
+  // vergleichen (sonst kaeme bei jedem Lauf eine weitere Regel dazu).
+  const F_FELDER = ['chain', 'action', 'in-interface', 'out-interface', 'protocol', 'dst-port', 'src-address',
+    'src-address-list', 'connection-state', 'icmp-options'];
+  const fTyp = w => (w === undefined || w === null ? '' : String(w).split(':')[0]);
+  const fGleich = (e, r) => F_FELDER.every(f => (f === 'icmp-options' ? fTyp(e[f]) === fTyp(r[f]) : String(e[f]) === String(r[f])));
+  async function filterAbgleich(pfad, liste, comment, soll, schluss, s) {
+    for (const r of soll) {
+      if (liste.some(e => e.comment === comment && fGleich(e, r))) continue;
+      const vor = schluss && r.chain === 'forward' ? liste.find(e => e.comment === comment && fGleich(e, schluss)) : null;
+      const neuE = await neu(pfad, { ...r, comment, ...(vor ? { 'place-before': vor['.id'] } : {}) });
+      liste.push({ ...r, comment, '.id': neuE && neuE['.id'] });
+      s.push(`neu ${pfad} ${comment}`);
+    }
+    for (const e of liste.filter(e => e.comment === comment && !soll.some(r => fGleich(e, r)))) {
+      await weg(pfad, e); liste.splice(liste.indexOf(e), 1); s.push(`weg ${pfad} ${comment} (veraltet)`);
+    }
+  }
+
   // Interface des Hausnetzes: trägt die eigene Adresse in 100.64.<cv>.0/24
   function hausIface(adressen, cv, ausgang) {
     const a = adressen.find(x => String(x.address || '').startsWith(`100.64.${cv}.`)
@@ -230,23 +252,40 @@ function erstelleUsernetzRouteros({ anfrage }) {
     }
 
     // 2) VRF: aus einem anderen VRF zuerst heraus (VRF-Wechsel), dann ins gewählte
-    for (const v of vrfs) if (unserVrf(v) && v.name !== x.vrf && ifListe(v).includes(x.iface)) await ausVrf(v, x.iface, s, { n0Behalten: true });
+    for (const v of vrfs) {
+      if (!unserVrf(v) || v.name === x.vrf || !ifListe(v).includes(x.iface)) continue;
+      // Filterregeln dieses Usernetzes nennen die VRF-Schnittstelle: vor dem VRF weg
+      for (const p of ['/ip/firewall/filter', '/ipv6/firewall/filter']) {
+        const l = p === '/ip/firewall/filter' ? filter : await get(p);
+        for (const e of l.filter(e => e.comment === kUn(x.vlan) && e['in-interface'] === v.name)) {
+          await weg(p, e); l.splice(l.indexOf(e), 1); s.push(`weg ${p} ${kUn(x.vlan)} (VRF ${v.name})`);
+        }
+      }
+      await ausVrf(v, x.iface, s, { n0Behalten: true });
+    }
     const vrf = vrfs.find(v => v.name === x.vrf);
     if (!vrf) { await neu('/ip/vrf', { name: x.vrf, interfaces: x.iface, comment: kV(x.vrf) }); s.push(`neu VRF ${x.vrf}`); }
     else if (!ifListe(vrf).includes(x.iface)) { await patch('/ip/vrf', vrf, { interfaces: [...ifListe(vrf), x.iface].join(',') }); s.push(`VRF ${x.vrf} + ${x.iface}`); }
 
     // 3) Filter vor jedem Verkehr: der Router selbst ist aus dem Usernetz nur
-    //    fuer DHCP und ICMP erreichbar. IPv4-Forward braucht keine Regel: das
-    //    VRF hat nur die Default-Route zur UDM, von aussen gibt es wegen NAT und
-    //    sich ueberschneidender Netze keinen Weg hinein. Kein fasttrack: der
-    //    wuerde die Rueckweg-Markierung (mark-routing) ueberspringen.
-    const fKey = ['chain', 'action', 'in-interface', 'out-interface', 'protocol', 'dst-port', 'connection-state'];
+    //    fuer DHCP und ICMP erreichbar. Die Regeln nennen die VRF-Schnittstelle:
+    //    mit einem Mitglied des VRF (un-<vlan>) in in-interface ist eine Regel
+    //    auf RouterOS UNGUELTIG und greift nie («in/out-interface matcher not
+    //    possible when interface (un-901) belongs to vrf - use 'a3' interface
+    //    instead», gelesen am CRS309 24.12.2026). Mehrere Usernetze im selben
+    //    VRF haben darum gleiche Regeln (je Kommentar ein Satz) - gewollt, so
+    //    bleibt der Schutz, wenn eines abgebaut wird.
+    //    IPv4-Forward braucht keine Regel: das VRF hat nur die Default-Route
+    //    zur UDM, von aussen gibt es wegen NAT und sich ueberschneidender Netze
+    //    keinen Weg hinein; Netze im selben VRF erreichen sich in beide
+    //    Richtungen (Entscheid Stefan 16.12.2026). Kein fasttrack: der wuerde
+    //    die Rueckweg-Markierung (mark-routing) ueberspringen.
     const regeln4 = [
-      { chain: 'input', action: 'accept', 'in-interface': x.iface, protocol: 'udp', 'dst-port': '67' },
-      { chain: 'input', action: 'accept', 'in-interface': x.iface, protocol: 'icmp' },
-      { chain: 'input', action: 'drop', 'in-interface': x.iface },
+      { chain: 'input', action: 'accept', 'in-interface': x.vrf, protocol: 'udp', 'dst-port': '67' },
+      { chain: 'input', action: 'accept', 'in-interface': x.vrf, protocol: 'icmp' },
+      { chain: 'input', action: 'drop', 'in-interface': x.vrf },
     ];
-    for (const r of regeln4) await sicher('/ip/firewall/filter', filter, kUn(x.vlan), r, fKey, s);
+    await filterAbgleich('/ip/firewall/filter', filter, kUn(x.vlan), regeln4, null, s);
 
     // 4) Adresse, Pool, DHCP
     await sicher('/ip/address', adr, kUn(x.vlan), { address: `${x.gateway}/${x.mask}`, interface: x.iface }, ['interface'], s);
@@ -277,38 +316,47 @@ function erstelleUsernetzRouteros({ anfrage }) {
       const glob = adr6.find(a => a.interface === haus && !String(a.address).toLowerCase().startsWith('fe80') && !istWahr(a.disabled));
       if (!glob) throw new UsernetzRouterosFehler(`Router hat keine globale IPv6-Adresse auf ${haus}`);
       nexthop6 = String(glob.address).split('/')[0];
-      const f6Key = ['chain', 'action', 'in-interface', 'out-interface', 'protocol', 'src-address', 'connection-state', 'icmp-options'];
+      // Verkehr AUS dem Usernetz erkennt der Filter an der VRF-Schnittstelle, nicht an
+      // un-<vlan> (am CRS309 gemessen 24.12.2026: in-interface=un-901 zaehlte in forward
+      // 0 Pakete, waehrend der Rueckweg ueber out-interface=un-901 zaehlte). Verkehr INS
+      // Usernetz traegt un-<vlan> als out-interface. Welche Quellen zum VRF gehoeren,
+      // steht in der Adressliste rosenweg-<vrf> (ein Eintrag je Usernetz).
+      const liste6 = `rosenweg-${x.vrf}`;
+      const adrListe = await get('/ipv6/firewall/address-list');
+      await sicher('/ipv6/firewall/address-list', adrListe, kUn(x.vlan), { list: liste6, address: x.prefix6 }, [], s);
+      // Die anderen Usernetze desselben VRF gleich mit eintragen (Praefix aus ihrer Route):
+      // sonst wuerde die Quellpruefung unten ihren Verkehr sperren, bis sie selbst neu
+      // provisioniert sind (Bestand von vor dem 24.12.2026 hat noch keine Listeneintraege).
+      const vrfJetzt = (await get('/ip/vrf')).find(v => v.name === x.vrf);
+      for (const i of ifListe(vrfJetzt).filter(i => i !== x.iface && /^un-\d+$/.test(i))) {
+        const c = kUn(i.slice(3));
+        const route = routen6.find(r => r.comment === c && /^[0-9a-f:]+\/64$/.test(String(r['dst-address'])));
+        if (route) await sicher('/ipv6/firewall/address-list', adrListe, c, { list: liste6, address: route['dst-address'] }, [], s);
+      }
+      const schluss6 = { chain: 'forward', action: 'drop', 'out-interface': x.iface };
       const regeln6 = [
-        { chain: 'forward', action: 'drop', 'in-interface': x.iface, 'src-address': `!${x.prefix6}` },
+        // fremde Quelladressen aus dem VRF nie weiterleiten
+        { chain: 'forward', action: 'drop', 'in-interface': x.vrf, 'src-address-list': `!${liste6}` },
         { chain: 'forward', action: 'accept', 'out-interface': x.iface, 'connection-state': 'established,related' },
         // Von aussen nur die ICMPv6-Fehlermeldungen, die IPv6 braucht (1 unreachable, 2 packet
         // too big, 3 time exceeded, 4 parameter problem). Kein Echo-Request (Entscheid Stefan
         // 24.12.2026: Ping von aussen in Usernetze zu, wie bei IPv4).
         ...[1, 2, 3, 4].map(t => ({ chain: 'forward', action: 'accept', 'out-interface': x.iface, protocol: 'icmpv6', 'icmp-options': `${t}:0-255` })),
-        { chain: 'forward', action: 'accept', 'in-interface': x.iface },
-        { chain: 'forward', action: 'drop', 'out-interface': x.iface },
+        // Netze im selben VRF erreichen sich (Entscheid Stefan 16.12.2026) - in BEIDE
+        // Richtungen, egal welches zuerst angelegt wurde: jeder Satz laesst sein VRF selbst
+        // herein, bevor sein drop kommt (Entscheid Stefan 24.12.2026 «Ja, jetzt beheben»).
+        { chain: 'forward', action: 'accept', 'in-interface': x.vrf, 'out-interface': x.iface, 'src-address-list': liste6 },
+        schluss6,
+        // Router selbst: nur ICMPv6. Je einmal fuer die VRF-Schnittstelle und fuer un-<vlan>
+        // (link-lokaler Verkehr wie die Nachbarsuche zaehlt am CRS309 auf un-<vlan>).
+        { chain: 'input', action: 'accept', 'in-interface': x.vrf, protocol: 'icmpv6' },
         { chain: 'input', action: 'accept', 'in-interface': x.iface, protocol: 'icmpv6' },
+        { chain: 'input', action: 'drop', 'in-interface': x.vrf },
         { chain: 'input', action: 'drop', 'in-interface': x.iface },
       ];
-      // Eigener Abgleich statt sicher(): (a) RouterOS kann icmp-options anders zurueckgeben,
-      // als es gesetzt wurde -> nur den Typ vergleichen (sonst kaeme bei jedem Lauf eine
-      // weitere Regel dazu); (b) fehlt eine Regel in einem bestehenden Satz, muss sie VOR
-      // das abschliessende drop (anhaengen wuerde sie wirkungslos machen).
-      const c6 = kUn(x.vlan);
-      const typ = w => (w === undefined || w === null ? '' : String(w).split(':')[0]);
-      const gleich6 = (e, r) => e.comment === c6 && f6Key.every(f => (f === 'icmp-options' ? typ(e[f]) === typ(r[f]) : String(e[f]) === String(r[f])));
-      const istSchluss = e => e.comment === c6 && e.chain === 'forward' && e.action === 'drop' && e['out-interface'] === x.iface && e['src-address'] === undefined;
-      for (const r of regeln6) {
-        if (filter6.some(e => gleich6(e, r))) continue;
-        const schluss = filter6.find(istSchluss);
-        const neuE = await neu('/ipv6/firewall/filter', { ...r, comment: c6, ...(schluss && r.chain === 'forward' ? { 'place-before': schluss['.id'] } : {}) });
-        filter6.push({ ...r, comment: c6, '.id': neuE && neuE['.id'] });
-        s.push(`neu /ipv6/firewall/filter ${c6}`);
-      }
-      // fruehere Regel «alles ICMPv6 von aussen» (mit Echo) weg
-      for (const e of filter6.filter(e => e.comment === c6 && e.chain === 'forward' && e.action === 'accept' && e['out-interface'] === x.iface && e.protocol === 'icmpv6' && typ(e['icmp-options']) === '')) {
-        await weg('/ipv6/firewall/filter', e); filter6.splice(filter6.indexOf(e), 1); s.push(`weg /ipv6/firewall/filter ${c6} (ICMPv6 mit Echo)`);
-      }
+      // Der Abgleich entfernt auch fruehere Regeln dieses Usernetzes: «alles ICMPv6 von
+      // aussen» (mit Echo) und die wirkungslosen forward-Regeln mit in-interface=un-<vlan>.
+      await filterAbgleich('/ipv6/firewall/filter', filter6, kUn(x.vlan), regeln6, schluss6, s);
       await sicher('/ipv6/address', adr6, kUn(x.vlan), { address: `${x.gw6}/64`, interface: x.iface, advertise: 'yes' }, ['interface'], s);
       const gw6 = String(def6.gateway || '');
       await sicher('/ipv6/route', routen6, kV(x.vrf), { 'dst-address': '::/0', gateway: gw6.includes('@') ? gw6 : `${gw6}@main`, 'routing-table': x.vrf }, ['dst-address', 'routing-table'], s);
@@ -347,7 +395,7 @@ function erstelleUsernetzRouteros({ anfrage }) {
     const iface = `un-${vlan}`, c = kUn(vlan), s = [];
     // ND-Eintrag: ohne Kommentar, ueber die Schnittstelle (siehe einrichten)
     for (const e of await get('/ipv6/nd')) if (e.interface === iface) { await weg('/ipv6/nd', e); s.push('weg /ipv6/nd'); }
-    const pfade = ['/ipv6/route', '/ipv6/address', '/ipv6/firewall/filter', '/ip/firewall/mangle', '/ip/dhcp-server',
+    const pfade = ['/ipv6/route', '/ipv6/address', '/ipv6/firewall/filter', '/ipv6/firewall/address-list', '/ip/firewall/mangle', '/ip/dhcp-server',
       '/ip/pool', '/ip/address', '/ip/firewall/filter'];
     for (const p of pfade) for (const e of await get(p)) if (e.comment === c) { await weg(p, e); s.push(`weg ${p}`); }
     for (const e of await get('/ip/dhcp-server/network')) {
