@@ -78,6 +78,7 @@
         <div class="flex flex-wrap gap-3 text-xs">
           ${x.meine_wohnungen.filter(w => Number(w) === Number(x.besitzer_wohnung_id) || dabei.includes(w)).map(w =>
             `<button onclick="RosenwegVxlan.dialog({ wohnungId: ${Number(w)}, vxlanId: ${Number(x.id)} })" class="text-blue-600 hover:underline">bearbeiten${x.meine_wohnungen.length > 1 ? ' (' + esc(wohnungName(x, w)) + ')' : ''}</button>`).join('')}
+          ${zustand.admin && x.besitz === 'technik' && !dabei.length ? `<button onclick="RosenwegVxlan.dialog({ wohnungId: null, vxlanId: ${Number(x.id)} })" class="text-blue-600 hover:underline" title="Noch keine Wohnung dabei: die Technik ändert die Einstellungen im eigenen Namen (steht im Protokoll)">bearbeiten (Technik)</button>` : ''}
           ${offen.map(w => `<button onclick="RosenwegVxlan.annehmen(${Number(x.id)}, ${Number(w.wohnung_id)})" class="text-green-700 hover:underline">Einladung für ${esc(w.bezeichnung)} annehmen</button>`).join('')}
           ${dabei.map(w => `<button onclick="RosenwegVxlan.austreten(${Number(x.id)}, ${Number(w)})" class="text-red-600 hover:underline">${esc(wohnungName(x, w))} austreten</button>`).join('')}
           ${besitz ? `<button onclick="RosenwegVxlan.loeschen(${Number(x.id)})" class="text-red-600 hover:underline">löschen</button>` : ''}
@@ -145,12 +146,14 @@
     document.querySelectorAll('[data-modal="vxlan"]').forEach(e => e.remove());
     let daten, x = null;
     try {
-      daten = await antwort(await api(`/api/isp/vxlans/formular?wohnung_id=${Number(wohnungId)}${vxlanId ? '&vxlan_id=' + Number(vxlanId) : ''}`));
+      // ohne Wohnung: nur die Technik für ein VXLAN der Technik (im eigenen Namen)
+      const wen = wohnungId == null ? 'als_technik=1' : `wohnung_id=${Number(wohnungId)}`;
+      daten = await antwort(await api(`/api/isp/vxlans/formular?${wen}${vxlanId ? '&vxlan_id=' + Number(vxlanId) : ''}`));
       if (vxlanId) x = zustand.vxlans.find(v => v.id === vxlanId) || (await antwort(await api('/api/isp/vxlans' + (admin ? '' : '?nur=meine')))).vxlans.find(v => v.id === vxlanId);
     } catch (e) { alert('Fehler: ' + e.message); return; }
     const besitz = !x || x.ist_besitzer;
-    f = { wohnungId: Number(wohnungId), x, daten, admin, nachher, besitz };
-    const eigeneImVx = new Map((x ? x.netze.filter(n => n.eigen && Number(n.wohnung_id) === Number(wohnungId)) : []).map(n => [n.id, n]));
+    f = { wohnungId: wohnungId == null ? null : Number(wohnungId), x, daten, admin, nachher, besitz };
+    const eigeneImVx = new Map((x ? x.netze.filter(n => wohnungId != null && n.eigen && Number(n.wohnung_id) === Number(wohnungId)) : []).map(n => [n.id, n]));
     const zeilen = daten.netze.map(n => {
       const im = eigeneImVx.get(n.id);
       const anders = n.anderes_vxlan;
@@ -182,7 +185,7 @@
         <div>
           <label class="block text-xs font-medium text-gray-700">Netze im VXLAN</label>
           <table class="w-full text-xs border mt-1"><thead class="bg-gray-50 text-left"><tr><th class="p-1">im VXLAN</th><th class="p-1">Name</th><th class="p-1">Rosenweg-VLAN</th><th class="p-1">Port/WLAN</th><th class="p-1">Lage innen</th></tr></thead>
-            <tbody>${zeilen || '<tr><td colspan="5" class="p-2 text-gray-400 italic">Diese Wohnung hat noch keine Netze — zuerst ein Netz beantragen.</td></tr>'}</tbody></table>
+            <tbody>${zeilen || `<tr><td colspan="5" class="p-2 text-gray-400 italic">${wohnungId == null ? 'Ohne Wohnung: Netze hängt jede eingeladene Wohnung nach der Annahme selbst an.' : 'Diese Wohnung hat noch keine Netze — zuerst ein Netz beantragen.'}</td></tr>`}</tbody></table>
           ${daten.belegte_innen.length ? `<p class="text-[11px] text-gray-500 mt-1">Schon belegt durch andere Wohnungen: ${daten.belegte_innen.map(b => esc(b.innen === 'untagged' ? 'ungetaggt' : 'tag ' + b.innen) + ' (' + esc(b.wohnung_bezeichnung || '') + ')').join(', ')}</p>` : ''}
           <p id="vx-netze-fehler" class="text-xs text-red-600 mt-1"></p>
         </div>
@@ -346,11 +349,14 @@
       if (!f.x) d = await antwort(await api('/api/isp/vxlans', json('POST', { ...felder, wohnung_id: f.wohnungId, netze, ...(document.getElementById('vx-technik')?.checked ? { besitz: 'technik' } : {}) })));
       else {
         // Besitzerin: sofort; Teilnehmerin: nur wenn sie an den Einstellungen etwas ändert, als Antrag
-        if (f.besitz || felderGeaendert(felder)) d = await antwort(await api(`/api/isp/vxlans/${f.x.id}`, json('PUT', { ...felder, wohnung_id: f.wohnungId })));
+        if (f.besitz || felderGeaendert(felder)) d = await antwort(await api(`/api/isp/vxlans/${f.x.id}`, json('PUT', { ...felder, ...(f.wohnungId == null ? {} : { wohnung_id: f.wohnungId }) })));
         if (d && d.wartet) hinweis = 'Die Änderung der Einstellungen ist als Antrag an die Besitzerin gegangen.';
         const t0 = abgleichText(d);
-        d = await antwort(await api(`/api/isp/vxlans/${f.x.id}/netze`, json('PUT', { wohnung_id: f.wohnungId, netze })));
-        if (t0 && !abgleichText(d)) d = { abgleich: { ok: false, errors: [{ error: t0 }] } };
+        // ohne Wohnung (Technik im eigenen Namen) gibt es keine Netze zu setzen
+        if (f.wohnungId != null) {
+          d = await antwort(await api(`/api/isp/vxlans/${f.x.id}/netze`, json('PUT', { wohnung_id: f.wohnungId, netze })));
+          if (t0 && !abgleichText(d)) d = { abgleich: { ok: false, errors: [{ error: t0 }] } };
+        }
       }
       const t = [abgleichText(d), hinweis, d && d.technik_uebernommen ? 'Die Technik hat eine Gegenstelle ausserhalb der Wohnungsblöcke bewilligt und ist jetzt Besitzerin.' : ''].filter(Boolean).join('\n');
       document.querySelector('[data-modal="vxlan"]')?.remove();
