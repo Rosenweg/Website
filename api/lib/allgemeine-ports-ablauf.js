@@ -58,9 +58,18 @@ async function liste(d, wer) {
   if (!subs.length) return [200, { ports: [], antraege: [], anschluesse: [], hoechstens: regeln.HOECHSTENS_JE_ANSCHLUSS }];
   const ports = await d.db.ports({ nurAktive: true });
   const a = await d.db.antraege(subs.map(s => s.id));
+  // Angaben fuers Einrichten von Hand (Entscheid Stefan 24.12.2026: «wie die anderen»): nur
+  // fuer aktive Geraete, aus dem Hausnetz der eigenen Wohnung – dorthin gehoert die Adresse.
+  // d.einrichtung() liefert (haus, ip) -> Angaben | null; ohne den Dienst gibt es keine.
+  const fuer = d.einrichtung && a.some(x => x.status === 'aktiv') ? await d.einrichtung() : null;
+  const hausVon = new Map(subs.map(s => [s.id, s.haus]));
   return [200, {
     ports: ports.map(regeln.portFuerBewohner),
-    antraege: a.map(regeln.antragFuerBewohner),
+    antraege: a.map(x => {
+      const aus = regeln.antragFuerBewohner(x);
+      if (fuer && x.status === 'aktiv') aus.angaben = fuer(hausVon.get(x.subscriber_id), x.ip) || null;
+      return aus;
+    }),
     anschluesse: subs.map(s => ({ id: s.id, label: s.bezeichnung, haus: s.haus == null ? null : Number(s.haus) })),
     hoechstens: regeln.HOECHSTENS_JE_ANSCHLUSS,
   }];

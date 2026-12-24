@@ -507,3 +507,27 @@ test('server.js: reservierungLoesen ruft UniFi nur innerhalb der Reihenfolge', (
   assert.ok(/unifi: \(\) => unifiSetStaticDhcp\(r\.rows\[0\]\.mac, null, null\)/.test(fn));
   assert.ok(/finally \{ db\.release\(\); \}/.test(fn));
 });
+
+// --- Angaben fuers Einrichten von Hand (Entscheid Stefan 24.12.2026) ---
+test('Bewohner: aktives Gerät bekommt die Angaben des Hausnetzes der Wohnung, ein offener Antrag nicht', async () => {
+  const w = welt();
+  const [, a] = await ablauf.beantragen(w.d, ERIKA, antrag());
+  const gefragt = [];
+  let geholt = 0;
+  w.d.einrichtung = async () => { geholt++; return (haus, ip) => { gefragt.push([haus, ip]); return { ip, gateway: 'gw', ipv6: null }; }; };
+  // offen: keine Angaben, und die UniFi-Sicht wird gar nicht erst geholt
+  let [, l] = await ablauf.liste(w.d, ERIKA);
+  assert.strictEqual('angaben' in l.antraege[0], false);
+  assert.strictEqual(geholt, 0);
+  assert.strictEqual((await ablauf.freigeben(w.d, TECHNIK, a.id, {}))[0], 200);
+  [, l] = await ablauf.liste(w.d, ERIKA);
+  assert.deepStrictEqual(l.antraege[0].angaben, { ip: l.antraege[0].ip, gateway: 'gw', ipv6: null });
+  assert.strictEqual(gefragt.length, 1);
+  assert.strictEqual(Number(gefragt[0][0]), 9);          // Haus der WOHNUNG, nicht des Ports (13)
+  assert.strictEqual(gefragt[0][1], l.antraege[0].ip);
+  // Netz unbekannt: null statt etwas Geratenem; ohne den Dienst: kein Feld
+  w.d.einrichtung = async () => () => undefined;
+  assert.strictEqual((await ablauf.liste(w.d, ERIKA))[1].antraege[0].angaben, null);
+  delete w.d.einrichtung;
+  assert.strictEqual('angaben' in (await ablauf.liste(w.d, ERIKA))[1].antraege[0], false);
+});

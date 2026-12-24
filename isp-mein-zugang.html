@@ -975,7 +975,11 @@
           <span class="text-xs ${cls} px-2 py-0.5 rounded">${lbl}</span>
         </div>
         <div class="text-xs text-gray-600 mt-1">${wo}</div>
-        <div class="text-xs text-gray-600 font-mono">${esc(a.ip)} · ${esc(a.mac)}</div>
+        <div class="text-xs text-gray-600"><span class="font-mono">${esc(a.ip)} · ${esc(a.mac)}</span>${a.angaben ? ' ' + einstellungenHtml([['IP-Adresse', a.ip],
+            ['Subnetzmaske', a.angaben.maske ? a.angaben.maske + ' (/' + a.angaben.praefix + ')' : null],
+            ['Gateway', a.angaben.gateway], ['DNS', (a.angaben.dns || []).join(', ')], ...v6Zeilen(a.angaben.ipv6)],
+          'Wer sein Gerät von Hand einrichtet statt per DHCP, trägt das hier ein. Per DHCP bekommt das Gerät diese Adresse automatisch.'
+            + (v6Zeilen(a.angaben.ipv6).length ? ' ' + V6_HINWEIS : '')) : ''}</div>
         ${a.ablehnung_grund ? `<div class="text-xs text-red-700 mt-1">Grund: ${esc(a.ablehnung_grund)}</div>` : ''}
         <div class="text-right mt-1"><button onclick="allgWeg(${Number(a.id)}, '${a.status === 'aktiv' ? 'aktiv' : a.status === 'beantragt' ? 'offen' : 'alt'}')" class="text-xs text-red-600 hover:underline">${knopf}</button></div>
       </div>`;

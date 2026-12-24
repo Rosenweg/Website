@@ -26328,6 +26328,16 @@ const allgDienste = {
   melden: (text) => notifyTechnik(text, 'isp-allgemeine-ports'),
   seite: `${SITE_URL}/isp-admin.html#allgemein`,
   log: console,
+  // Maske, Gateway, DNS (IPv4 und IPv6) des Hausnetzes der Wohnung – dieselben
+  // Angaben wie bei einer Reservierung an der Wohnungsdose (netzAngaben).
+  einrichtung: async () => {
+    const sicht = await unifiSicht();
+    return (haus, ip) => {
+      const vlan = adressblock.hausVlan(haus);
+      const netz = vlan === null ? null : ((sicht && sicht.networks) || []).find(n => Number(n.vlan) === vlan);
+      return netzAngaben(netz, ip, sicht && sicht.gwNetze);
+    };
+  },
 };
 
 // Jeder Weg ruft den Ablauf mit { email, technik } – die Rollenpruefung steht dort (und ist dort getestet).
