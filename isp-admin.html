@@ -1430,8 +1430,14 @@
       method: 'PUT', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ mitnutzer_emails: list }),
     });
-    if (!r.ok) { alert('Fehler: ' + await r.text()); return; }
+    if (!r.ok) { alert('Fehler: ' + await antwortFehler(r)); return; }
     await loadVlans();
+  }
+  // Fehlertext einer Antwort lesbar machen (Feld error statt rohem JSON, z. B. 409 «Provisionierung läuft bereits»)
+  async function antwortFehler(r) {
+    const t = await r.text().catch(() => '');
+    try { const d = JSON.parse(t); if (d && typeof d.error === 'string' && d.error) return d.error; } catch (e) { /* kein JSON */ }
+    return t || `HTTP ${r.status}`;
   }
   async function vlanApprove(id) {
     // Alle Vorbefüllungen vom Backend holen: VLAN-ID-Vorschlag, Router-Auto-Pick, Subnet-Allokation
@@ -1524,7 +1530,7 @@
       method: 'PUT', headers: {'Content-Type':'application/json'},
       body: JSON.stringify(body),
     });
-    if (!r.ok) { alert('Fehler: ' + await r.text()); btn.disabled = false; btn.textContent = t0; return; }
+    if (!r.ok) { alert('Fehler: ' + await antwortFehler(r)); btn.disabled = false; btn.textContent = t0; return; }
     const data = await r.json();
     dialogSchliessen('ap-vlan');
     await loadVlans();
@@ -1558,17 +1564,19 @@
   async function vlanReject(id) {
     const reason = prompt('Ablehnungsgrund:');
     if (reason === null) return;
-    await AuthentikAuth.apiFetch('/api/isp/vlan-requests/' + id, {
+    const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests/' + id, {
       method: 'PUT', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ status: 'rejected', ablehnung_grund: reason }),
     });
+    if (!r.ok) { alert('Fehler: ' + await antwortFehler(r)); return; }
     await loadVlans();
   }
   async function vlanDeploy(id) {
-    await AuthentikAuth.apiFetch('/api/isp/vlan-requests/' + id, {
+    const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests/' + id, {
       method: 'PUT', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ status: 'deployed', deployed_at: new Date().toISOString() }),
     });
+    if (!r.ok) { alert('Fehler: ' + await antwortFehler(r)); return; }
     await loadVlans();
   }
   async function vlanAssignRouter(id) {
@@ -1592,7 +1600,7 @@
       method: 'PUT', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ assigned_router_id: routerId }),
     });
-    if (!r.ok) { alert('Fehler: ' + await r.text()); return; }
+    if (!r.ok) { alert('Fehler: ' + await antwortFehler(r)); return; }
     await loadVlans();
   }
   async function vlanProvision(id) {
@@ -1634,6 +1642,8 @@
     btn.disabled = true; btn.textContent = '⏳ läuft...';
     try {
       const r = await AuthentikAuth.apiFetch(`/api/isp/vlan-requests/${id}/provision`, { method: 'POST' });
+      // abgewiesen (z. B. 409 «Provisionierung läuft bereits») ist kein «teilweise erfolgreich»
+      if (!r.ok) throw new Error(await antwortFehler(r));
       const data = await r.json();
       const resultEl = document.getElementById('provision-result');
       const stepsHtml = (data.steps || []).map(s => {
