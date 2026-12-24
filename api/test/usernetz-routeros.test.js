@@ -347,3 +347,47 @@ test('IPv6-DNS: vorhandener ND-Eintrag ohne Kommentar (Stand CRS309 nach dem 24.
   await u.abbauen(901);
   assert.deepEqual(ndUn(a), []);
 });
+
+// ---------------- IPv6: Ping von aussen zu (Entscheid Stefan 24.12.2026) -----
+const f6 = a => a.z['/ipv6/firewall/filter'].filter(e => e.comment === 'rosenweg: un-901');
+const icmpEin = a => f6(a).filter(e => e.chain === 'forward' && e['out-interface'] === 'un-901' && e.protocol === 'icmpv6');
+
+test('IPv6: von aussen nur ICMPv6-Fehlermeldungen (Typ 1-4), kein Echo; Reihenfolge vor dem drop', async () => {
+  const a = attrappe();
+  await erstelleUsernetzRouteros(a).einrichten(UN901);
+  assert.deepEqual(icmpEin(a).map(e => e['icmp-options']), ['1:0-255', '2:0-255', '3:0-255', '4:0-255']);
+  const alle = a.z['/ipv6/firewall/filter'];
+  const drop = alle.findIndex(e => e.chain === 'forward' && e.action === 'drop' && e['out-interface'] === 'un-901');
+  for (const e of icmpEin(a)) assert.ok(alle.indexOf(e) < drop);
+  // der Router selbst bleibt per ICMPv6 erreichbar (Nachbarsuche, Ping aufs Gateway)
+  assert.ok(f6(a).some(e => e.chain === 'input' && e.action === 'accept' && e.protocol === 'icmpv6' && e['icmp-options'] === undefined));
+});
+
+test('IPv6: Bestand mit «alles ICMPv6» wird umgestellt – Fehlerregeln vor das drop, alte Regel weg, danach idempotent', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten(UN901);
+  // Stand vor dem 24.12.2026 nachstellen: eine Regel ohne icmp-options statt der vier
+  const liste = a.z['/ipv6/firewall/filter'];
+  const erste = liste.indexOf(icmpEin(a)[0]);
+  for (const e of icmpEin(a)) liste.splice(liste.indexOf(e), 1);
+  liste.splice(erste, 0, { '.id': '*alt', chain: 'forward', action: 'accept', 'out-interface': 'un-901', protocol: 'icmpv6', comment: 'rosenweg: un-901' });
+  const r = await u.einrichten(UN901);
+  assert.equal(r.schritte.filter(x => x.startsWith('neu /ipv6/firewall/filter')).length, 4);
+  assert.ok(r.schritte.some(x => x.includes('ICMPv6 mit Echo')));
+  assert.deepEqual(icmpEin(a).map(e => e['icmp-options']), ['1:0-255', '2:0-255', '3:0-255', '4:0-255']);
+  const drop = liste.findIndex(e => e.chain === 'forward' && e.action === 'drop' && e['out-interface'] === 'un-901' && e.comment === 'rosenweg: un-901');
+  for (const e of icmpEin(a)) assert.ok(liste.indexOf(e) < drop, 'vor dem drop');
+  assert.deepEqual((await u.einrichten(UN901)).schritte, []);
+});
+
+test('IPv6: RouterOS gibt icmp-options anders zurück (nur Typ) – keine zweite Regel', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten(UN901);
+  for (const e of icmpEin(a)) e['icmp-options'] = e['icmp-options'].split(':')[0];
+  a.log.length = 0;
+  assert.deepEqual((await u.einrichten(UN901)).schritte, []);
+  assert.equal(a.log.filter(l => l.methode !== 'GET').length, 0);
+  assert.equal(icmpEin(a).length, 4);
+});

@@ -273,7 +273,7 @@ function vrfPruefen(p, umg) {
 //   Kein NAT: Rueckweg kommt ueber eth0 an. Ohne Einheit liegt das /64 in main;
 //   mit Einheit im VRF -> `ip -6 rule iif eth0 to <p>/64 lookup 1000+n`, die
 //   VRF-Tabelle hat default via <RA-Router fe80::> dev eth0 + unreachable.
-//   nft: raus erlaubt, rein nur established/related + ICMPv6-Fehler/Echo
+//   nft: raus erlaubt, rein nur established/related + ICMPv6-Fehlermeldungen (kein Echo)
 //   (Abbild der UDM: «rein nur established»). nat_post nimmt IPv6 aus
 //   f000::/52 vor jedem masquerade aus (masquerade in inet gilt auch fuer IPv6).
 const V6_BEREICH = '2a02:16a:1400:f000::/52';
@@ -475,7 +475,12 @@ function v6Befehle(p, umg6) {
   b.push(
     nftRegel('nft_fwd6_aus', 'forward', `${ein} oifname "eth0" ip6 saddr ${p.prefix6} accept`, `un-${v}-fwd6-aus`),
     nftRegel('nft_fwd6_ein', 'forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} ct state established,related accept`, `un-${v}-fwd6-ein`),
-    nftRegel('nft_fwd6_icmp', 'forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept`, `un-${v}-fwd6-icmp`),
+    // Von aussen nur die ICMPv6-Fehlermeldungen, die IPv6 braucht (PMTU usw.). Kein Echo-
+    // Request (Entscheid Stefan 24.12.2026: Ping von aussen in Usernetze zu, wie bei IPv4).
+    // Die fruehere Regel mit Echo (Kommentar un-<vlan>-fwd6-icmp) wird weggeraeumt.
+    nftRegel('nft_fwd6_fehler', 'forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept`, `un-${v}-fwd6-fehler`),
+    { schritt: 'nft_fwd6_icmp_rm', pruef: `! nft list chain inet rosenweg forward | grep -qF 'comment "un-${v}-fwd6-icmp"'`,
+      cmd: `for h in $(nft -a list chain inet rosenweg forward | sed -n 's/.*comment "un-${v}-fwd6-icmp" # handle \\([0-9]*\\)$/\\1/p'); do nft delete rule inet rosenweg forward handle $h; done` },
   );
   return b;
 }

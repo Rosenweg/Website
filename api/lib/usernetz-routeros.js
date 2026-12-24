@@ -281,13 +281,34 @@ function erstelleUsernetzRouteros({ anfrage }) {
       const regeln6 = [
         { chain: 'forward', action: 'drop', 'in-interface': x.iface, 'src-address': `!${x.prefix6}` },
         { chain: 'forward', action: 'accept', 'out-interface': x.iface, 'connection-state': 'established,related' },
-        { chain: 'forward', action: 'accept', 'out-interface': x.iface, protocol: 'icmpv6' },
+        // Von aussen nur die ICMPv6-Fehlermeldungen, die IPv6 braucht (1 unreachable, 2 packet
+        // too big, 3 time exceeded, 4 parameter problem). Kein Echo-Request (Entscheid Stefan
+        // 24.12.2026: Ping von aussen in Usernetze zu, wie bei IPv4).
+        ...[1, 2, 3, 4].map(t => ({ chain: 'forward', action: 'accept', 'out-interface': x.iface, protocol: 'icmpv6', 'icmp-options': `${t}:0-255` })),
         { chain: 'forward', action: 'accept', 'in-interface': x.iface },
         { chain: 'forward', action: 'drop', 'out-interface': x.iface },
         { chain: 'input', action: 'accept', 'in-interface': x.iface, protocol: 'icmpv6' },
         { chain: 'input', action: 'drop', 'in-interface': x.iface },
       ];
-      for (const r of regeln6) await sicher('/ipv6/firewall/filter', filter6, kUn(x.vlan), r, f6Key, s);
+      // Eigener Abgleich statt sicher(): (a) RouterOS kann icmp-options anders zurueckgeben,
+      // als es gesetzt wurde -> nur den Typ vergleichen (sonst kaeme bei jedem Lauf eine
+      // weitere Regel dazu); (b) fehlt eine Regel in einem bestehenden Satz, muss sie VOR
+      // das abschliessende drop (anhaengen wuerde sie wirkungslos machen).
+      const c6 = kUn(x.vlan);
+      const typ = w => (w === undefined || w === null ? '' : String(w).split(':')[0]);
+      const gleich6 = (e, r) => e.comment === c6 && f6Key.every(f => (f === 'icmp-options' ? typ(e[f]) === typ(r[f]) : String(e[f]) === String(r[f])));
+      const istSchluss = e => e.comment === c6 && e.chain === 'forward' && e.action === 'drop' && e['out-interface'] === x.iface && e['src-address'] === undefined;
+      for (const r of regeln6) {
+        if (filter6.some(e => gleich6(e, r))) continue;
+        const schluss = filter6.find(istSchluss);
+        const neuE = await neu('/ipv6/firewall/filter', { ...r, comment: c6, ...(schluss && r.chain === 'forward' ? { 'place-before': schluss['.id'] } : {}) });
+        filter6.push({ ...r, comment: c6, '.id': neuE && neuE['.id'] });
+        s.push(`neu /ipv6/firewall/filter ${c6}`);
+      }
+      // fruehere Regel «alles ICMPv6 von aussen» (mit Echo) weg
+      for (const e of filter6.filter(e => e.comment === c6 && e.chain === 'forward' && e.action === 'accept' && e['out-interface'] === x.iface && e.protocol === 'icmpv6' && typ(e['icmp-options']) === '')) {
+        await weg('/ipv6/firewall/filter', e); filter6.splice(filter6.indexOf(e), 1); s.push(`weg /ipv6/firewall/filter ${c6} (ICMPv6 mit Echo)`);
+      }
       await sicher('/ipv6/address', adr6, kUn(x.vlan), { address: `${x.gw6}/64`, interface: x.iface, advertise: 'yes' }, ['interface'], s);
       const gw6 = String(def6.gateway || '');
       await sicher('/ipv6/route', routen6, kV(x.vrf), { 'dst-address': '::/0', gateway: gw6.includes('@') ? gw6 : `${gw6}@main`, 'routing-table': x.vrf }, ['dst-address', 'routing-table'], s);

@@ -147,7 +147,9 @@ function v6SkriptBefehle(p) {
   b.push(
     regel('forward', `${ein} oifname "eth0" ip6 saddr ${p.prefix6} accept`, `un-${v}-fwd6-aus`),
     regel('forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} ct state established,related accept`, `un-${v}-fwd6-ein`),
-    regel('forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept`, `un-${v}-fwd6-icmp`),
+    regel('forward', `iifname "eth0" oifname "${iface}" ip6 daddr ${p.prefix6} icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept`, `un-${v}-fwd6-fehler`),
+    { pruef: `! nft list chain inet rosenweg forward | grep -qF 'comment "un-${v}-fwd6-icmp"'`,
+      cmd: `for h in $(nft -a list chain inet rosenweg forward | sed -n 's/.*comment "un-${v}-fwd6-icmp" # handle \\([0-9]*\\)$/\\1/p'); do nft delete rule inet rosenweg forward handle $h; done` },
   );
   return b;
 }

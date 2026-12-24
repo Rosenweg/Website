@@ -45,7 +45,9 @@ test('IPv6-Befehle ohne Einheit: Adresse, kein NAT, raus erlaubt, rein nur estab
   assert.ok(cmd.includes(`nft 'insert rule inet rosenweg nat_post oifname "eth0" ip6 saddr 2a02:16a:1400:f000::/52 accept comment "usernetz6-kein-nat"'`));
   assert.ok(cmd.includes(`nft 'add rule inet rosenweg forward iifname "eth0.901" oifname "eth0" ip6 saddr ${P6} accept comment "un-901-fwd6-aus"'`));
   assert.ok(cmd.includes(`nft 'add rule inet rosenweg forward iifname "eth0" oifname "eth0.901" ip6 daddr ${P6} ct state established,related accept comment "un-901-fwd6-ein"'`));
-  assert.ok(cmd.some(c => /icmpv6 type \{ echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem \} accept comment "un-901-fwd6-icmp"/.test(c)));
+  assert.ok(!cmd.some(c => /nft '(add|insert) rule.*echo-request/.test(c)), 'kein Echo-Request von aussen');
+  assert.ok(cmd.includes(`nft 'add rule inet rosenweg forward iifname "eth0" oifname "eth0.901" ip6 daddr ${P6} icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept comment "un-901-fwd6-fehler"'`));
+  assert.ok(cmd.some(c => c.includes(`comment "un-901-fwd6-icmp" # handle`) && c.includes('nft delete rule inet rosenweg forward handle $h')), 'alte Regel mit Echo wird entfernt');
   assert.ok(!cmd.some(c => /ip -6 rule|table 10/.test(c)), 'Altbestand: main, keine Regel');
   assert.deepEqual(r.v6Befehle(r.eingabenPruefen(BASIS), {}), []);
 });
