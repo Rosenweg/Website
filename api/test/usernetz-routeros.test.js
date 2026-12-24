@@ -243,7 +243,7 @@ test('VRF einer anderen Einheit wird nicht gemischt', async () => {
 
 // ---------------- IPv6-DNS im Router Advertisement (24.12.2026) -------------
 const DNS6 = '2a02:16a:1400:15::1';
-const ndUn = a => a.z['/ipv6/nd'].filter(e => e.comment === 'rosenweg: un-901');
+const ndUn = a => a.z['/ipv6/nd'].filter(e => e.interface === 'un-901');
 
 test('IPv6-DNS: ohne dns6 kein ND-Eintrag und nichts gemeldet', async () => {
   const a = attrappe();
@@ -284,10 +284,66 @@ test('IPv6-DNS: ohne prefix6 wird dns6 nicht angekündigt; Abbau räumt den ND-E
   assert.equal(a.z['/ipv6/nd'].length, 1);
 });
 
-test('IPv6-DNS: ungültige oder fremde Adresse wird abgelehnt, nichts geschrieben', async () => {
+test('IPv6-DNS: ungültige oder fremde Adresse bricht das Einrichten nicht ab – Netz ohne IPv6-DNS, mit Hinweis', async () => {
   for (const dns6 of ['fe80::1', '2001:db8::1', '2a02:16a:1400:f090::1', 'kein', '2a02:16a:1400:15::1;x']) {
     const a = attrappe();
-    await assert.rejects(erstelleUsernetzRouteros(a).einrichten({ ...UN901, dns6 }), UsernetzRouterosFehler, dns6);
-    assert.equal(a.log.filter(l => l.methode !== 'GET').length, 0, dns6);
+    const r = await erstelleUsernetzRouteros(a).einrichten({ ...UN901, dns6 });
+    assert.equal(r.ok, true, dns6);
+    assert.equal(r.dns6_angekuendigt, null, dns6);
+    assert.match(r.dns6_hinweis, /^dns6 übergangen: /, dns6);
+    assert.deepEqual(ndUn(a), [], dns6);
+    assert.ok(a.z['/interface/vlan'].some(e => e.name === 'un-901' && e.disabled === 'false'), dns6);
   }
+  const ok = await erstelleUsernetzRouteros(attrappe()).einrichten({ ...UN901, dns6: DNS6 });
+  assert.equal(ok.dns6_hinweis, undefined);
+});
+
+test('IPv6-DNS: RouterOS meldet advertise-dns als true statt yes – kein zweiter Schreibzugriff', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten({ ...UN901, dns6: DNS6 });
+  ndUn(a)[0]['advertise-dns'] = 'true';
+  a.log.length = 0;
+  const r = await u.einrichten({ ...UN901, dns6: DNS6 });
+  assert.deepEqual(r.schritte, []);
+  assert.equal(a.log.filter(l => l.methode !== 'GET').length, 0);
+});
+
+test('IPv6-DNS: der eigene ND-Eintrag übernimmt die Werte von «all» (ohne «unspecified»)', async () => {
+  const a = attrappe();
+  // Stand der CRS309 r9-wohnungen am 24.12.2026 (gelesen, nur GET)
+  a.z['/ipv6/nd'][0] = { '.id': '*1', interface: 'all', 'ra-interval': '3m20s-10m', 'ra-delay': '3s', mtu: 'unspecified', 'reachable-time': 'unspecified',
+    'retransmit-interval': 'unspecified', 'ra-lifetime': '30m', 'ra-preference': 'medium', 'hop-limit': 'unspecified', 'advertise-mac-address': 'true',
+    'advertise-dns': 'no', 'managed-address-configuration': 'false', 'other-configuration': 'false', invalid: 'false', default: 'true', disabled: 'false' };
+  const vorher = JSON.stringify(a.z['/ipv6/nd'][0]);
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten({ ...UN901, dns6: DNS6 });
+  const { '.id': id, ...e } = ndUn(a)[0];
+  assert.deepEqual(e, { 'ra-interval': '3m20s-10m', 'ra-delay': '3s', 'ra-lifetime': '30m', 'ra-preference': 'medium', 'advertise-mac-address': 'true',
+    'managed-address-configuration': 'false', 'other-configuration': 'false', interface: 'un-901', 'advertise-dns': 'yes', dns: DNS6 });
+  assert.equal(JSON.stringify(a.z['/ipv6/nd'][0]), vorher, '«all» bleibt unberührt');
+  const r2 = await u.einrichten({ ...UN901, dns6: DNS6 });
+  assert.deepEqual(r2.schritte, []);
+});
+
+test('IPv6-DNS: vorhandener ND-Eintrag ohne Kommentar (Stand CRS309 nach dem 24.12.2026) wird erkannt, kein zweites Anlegen', async () => {
+  const a = attrappe();
+  // so liegt der Eintrag nach dem ersten Lauf auf dem Switch: ohne comment
+  a.z['/ipv6/nd'].push({ '.id': '*2', interface: 'un-901', 'advertise-dns': 'yes', dns: DNS6, default: 'false', disabled: 'false' });
+  // wie RouterOS: je Schnittstelle nur ein Eintrag
+  const roh = a.anfrage;
+  a.anfrage = async (m, p, b) => {
+    if (m === 'PUT' && p === '/ipv6/nd' && a.z['/ipv6/nd'].some(e => e.interface === b.interface)) throw new Error('failure: configuration for this interface already exists');
+    return roh(m, p, b);
+  };
+  const u = erstelleUsernetzRouteros(a);
+  const r = await u.einrichten({ ...UN901, dns6: DNS6 });
+  assert.equal(r.dns6_angekuendigt, DNS6);
+  assert.ok(!r.schritte.some(x => x.includes('/ipv6/nd')), r.schritte.join('; '));
+  assert.equal(ndUn(a).length, 1);
+  const r2 = await u.einrichten({ ...UN901, dns6: '2a02:16a:1400:15::53' });
+  assert.ok(r2.schritte.includes('geändert /ipv6/nd un-901'));
+  assert.equal(ndUn(a)[0].dns, '2a02:16a:1400:15::53');
+  await u.abbauen(901);
+  assert.deepEqual(ndUn(a), []);
 });

@@ -40,7 +40,7 @@ test('nft-Regeln: DNAT auf der .n0, forward je Umfang, IPv6 ohne NAT', () => {
     protokoll: 'beide', umfang: 'internet', ziel_ip6: '2a02:16a:1400:f090::6' }], Z);
   const regeln = r.pfRegeln(Z, soll);
   const t = (tag) => regeln.find(x => x[2] === tag);
-  assert.deepEqual(t('pf-901-7-dnat-tcp'), ['nat_pre', 'iifname "eth0" ip daddr 100.64.99.90 tcp dport 9001 dnat ip to 192.168.99.5:80', 'pf-901-7-dnat-tcp']);
+  assert.deepEqual(t('pf-901-7-dnat-tcp'), ['nat_pre', 'iifname "eth0" ip daddr 100.64.99.90 tcp dport 9001 meta mark set 9 ct mark set 9 dnat ip to 192.168.99.5:80', 'pf-901-7-dnat-tcp']);
   assert.equal(t('pf-901-7-fwd-tcp')[1], 'iifname "eth0" oifname "eth0.901" ct zone 9 ct status dnat ct state new ip saddr 100.64.0.0/10 ip daddr 192.168.99.5 tcp dport 80 accept');
   assert.equal(t('pf-901-7-fwd6-tcp'), undefined, 'ohne IPv6-Adresse keine IPv6-Regel');
   // internet: ohne Quellenbeschraenkung, beide Protokolle, IPv6 auf den echten Port
@@ -73,7 +73,7 @@ test('nft-Skript: alte Regeln weg, neue rein, eine Transaktion', () => {
   assert.ok(zeilen.includes('delete rule inet rosenweg nat_pre handle 41'));
   assert.ok(zeilen.includes('delete rule inet rosenweg forward handle 43'));
   assert.ok(zeilen.indexOf('delete rule inet rosenweg forward handle 43') < zeilen.findIndex(z => z.startsWith('add rule')), 'erst loeschen, dann setzen');
-  assert.ok(zeilen.includes('add rule inet rosenweg nat_pre iifname "eth0" ip daddr 100.64.99.90 tcp dport 9001 dnat ip to 192.168.99.5:80 comment "pf-901-7-dnat-tcp"'));
+  assert.ok(zeilen.includes('add rule inet rosenweg nat_pre iifname "eth0" ip daddr 100.64.99.90 tcp dport 9001 meta mark set 9 ct mark set 9 dnat ip to 192.168.99.5:80 comment "pf-901-7-dnat-tcp"'));
   // leere Liste: nur abbauen
   const leer = r.pfSkript(Z, [], alt);
   assert.ok(!leer.includes('add rule'));

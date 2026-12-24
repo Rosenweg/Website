@@ -42,6 +42,31 @@ test('Ersatzskript-Befehle entsprechen router-api vrfBefehle', () => {
   assert.deepEqual(skript, api);
 });
 
+test('Ersatzskript VRF je Zuteilung: Befehle wie router-api (v<id>, a<antrag>), Namen gleich, Zustand mit vrf und dns6', () => {
+  const r = require('../../router-api/server.js');
+  const { vrfNamen, v6SkriptBefehle } = require('../lib/usernetz-vrf');
+  const umg = { adresse: '100.64.99.9', maske: 24, netz: '100.64.99.0/24', gateway: '100.64.99.1' };
+  for (const vrf of ['a4', 'v12']) {
+    const p = r.eingabenPruefen({ vlan: 901, gateway: '192.168.99.1', mask: 29, dhcp_from: '192.168.99.2', dhcp_to: '192.168.99.6', einheit: 9, ausgang: '100.64.99.90', vrf, prefix6: '2a02:16a:1400:f090::/64' });
+    assert.deepEqual(vrfSkriptBefehle(p).map(b => [b.pruef || null, b.cmd.replace('$HGW', '100.64.99.1').replace('$M0', '24')]), r.vrfBefehle(p, umg).map(b => [b.pruef || null, b.cmd]));
+    assert.deepEqual(v6SkriptBefehle(p).map(b => [b.pruef || null, b.cmd.replace('$R6', 'fe80::1')]), r.v6Befehle(p, { router: 'fe80::1' }).map(b => [b.pruef || null, b.cmd]));
+    const { zone, tag, ...namen } = r.vrfNamen(9, vrf);
+    assert.deepEqual(vrfNamen(9, vrf), namen);
+  }
+  const { zone, tag, ...alt } = r.vrfNamen(9);
+  assert.deepEqual(vrfNamen(9), alt);
+  assert.throws(() => vrfNamen(9, 'x; reboot'), /vrf/);
+  const s = routerLxcSkript({ id: 4, name: 'Test', vlan: '901', subnet: '192.168.99.0/29', gateway: '192.168.99.1', mask: 29, dhcp_from: '192.168.99.2', dhcp_to: '192.168.99.6', lxc: '513',
+    einheit: 9, ausgang: '100.64.99.90', vrf: 'a4', prefix6: '2a02:16a:1400:f090::/64', dns6: '2a02:16a:1400:15::1' });
+  assert.match(s, /\(VRF vrf-a4\), nur DHCP/);
+  assert.match(s, /"einheit":9,"ausgang":"100\.64\.99\.90","vrf":"a4","prefix6":"2a02:16a:1400:f090::\/64","dns6":"2a02:16a:1400:15::1"\}/);
+  assert.match(s, /grep -F 'comment "e9-mark"'/);
+  // der Zustand des Skripts ist genau das, was die router-api beim naechsten POST erwartet (sonst baut sie neu)
+  const z = JSON.parse(/echo '(\{[^']+\})' > \/etc\/rosenweg-router-api\/vlans\/901\.json/.exec(s)[1]);
+  assert.deepEqual(z, r.eingabenPruefen({ ...z }));
+  assert.equal(JSON.stringify(z), JSON.stringify(r.eingabenPruefen({ ...z })));
+});
+
 const BASIS = { id: 3, name: 'Test', vlan: '901', subnet: '192.168.99.0/29', gateway: '192.168.99.1', mask: 29, dhcp_from: '192.168.99.2', dhcp_to: '192.168.99.6', lxc: '509' };
 
 test('Ersatzskript ohne Einheit: eth0 statt eth0.<client_vlan>, ip_forward, Zustand', () => {
