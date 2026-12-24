@@ -28956,7 +28956,15 @@ app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
   }
 });
 
-app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
+// Doppelklick-Schutz an den HTTP-Einstiegen (Entscheid Stefan 24.12.2026: «zweiter Klick wird
+// abgewiesen»): solange für einen Antrag ein PUT oder POST /provision unterwegs ist, bekommt
+// die nächste Anfrage sofort 409. Bewusst NICHT in runProvisioning: der VXLAN-Rückbau ruft es
+// unter der VXLAN-Sperre, eine Sperre dort könnte sich mit ihr gegenseitig blockieren.
+// Der Handler gibt im finally frei (provisionierSperre.frei(req)).
+const laufSperreLib = require('./lib/lauf-sperre');
+const provisionierSperre = laufSperreLib.erstelleEinstieg(laufSperreLib.erstelleLaufSperre(), 'Provisionierung läuft bereits – bitte warten, bis sie fertig ist.');
+const provisionierEinstieg = provisionierSperre.mw;
+app.put('/api/isp/vlan-requests/:id', authMiddleware, provisionierEinstieg, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const existing = await pool.query('SELECT * FROM isp_vlan_requests WHERE id = $1', [id]);
@@ -29086,6 +29094,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     }
     res.json(netzAnsicht(artWechsel ? { ...updated, art_wechsel: artWechsel } : updated));
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
+  finally { provisionierSperre.frei(req); }
 });
 
 // Vorschlag für nächste freie VLAN-ID nach Schema <HausNr><NN>
@@ -30438,11 +30447,7 @@ app.get('/api/isp/vlan-requests/:id/provision-plan', authMiddleware, async (req,
 });
 
 // Provisioning-Kern, wiederverwendbar von POST /provision und vom PUT auto-deploy.
-// Je Antrag nur ein Lauf gleichzeitig (Doppelklick, VRF-Wechsel waehrend eines Laufs): der
-// zweite beginnt nach dem ersten und sieht dessen Ergebnis am Geraet.
-const provisioningSeriell = require('./lib/seriell').erstelleSeriell();
-function runProvisioning(id) { return provisioningSeriell(String(id), () => runProvisioningLauf(id)); }
-async function runProvisioningLauf(id) {
+async function runProvisioning(id) {
   const ex = await pool.query(`
     SELECT v.*, cr.client_vlan_id AS router_client_vlan_id, cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch,
            cr.bezeichnung AS router_bezeichnung, cr.ipv6_praefix AS router_ipv6_praefix,
@@ -30588,13 +30593,14 @@ async function runProvisioningLauf(id) {
 }
 
 // Tatsaechliches Provisioning: UniFi + PPSK live anlegen, Router-LXC-Script generieren.
-app.post('/api/isp/vlan-requests/:id/provision', authMiddleware, async (req, res) => {
+app.post('/api/isp/vlan-requests/:id/provision', authMiddleware, provisionierEinstieg, async (req, res) => {
   try {
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Admin' });
     const id = parseInt(req.params.id, 10);
     const r = await runProvisioning(id);
     res.json(netzAnsicht(r));
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
+  finally { provisionierSperre.frei(req); }
 });
 
 // Verzeichnis 2a02:16a:1400:f000::/52 (lib/usernetz-ipv6.js): nur lesen.
