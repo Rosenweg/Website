@@ -511,7 +511,13 @@ test('VRF-Wechsel: Filterregeln und Adressliste ziehen mit, nichts nennt mehr da
   const a = attrappe();
   const u = erstelleUsernetzRouteros(a);
   await u.einrichten(UN_A); await u.einrichten(UN_B);
-  await u.einrichten({ ...UN_B, vrf: 'v5' });
+  a.log.length = 0;
+  const rw = await u.einrichten({ ...UN_B, vrf: 'v5' });
+  // fail-closed: zuerst das Usernetz aus, zuletzt wieder ein (Abbruch dazwischen = Netz aus, nicht offen)
+  const schreib = a.log.filter(l => l.methode !== 'GET');
+  assert.deepEqual(schreib[0].body, { disabled: 'true' }); assert.ok(schreib[0].pfad.startsWith('/interface/vlan/'));
+  assert.deepEqual(schreib.at(-1).body, { disabled: 'false' });
+  assert.equal(rw.schritte[0], 'un-904 aus (VRF-Wechsel)'); assert.equal(rw.schritte.at(-1), 'un-904 ein');
   const alle = [...a.z['/ip/firewall/filter'], ...a.z['/ipv6/firewall/filter']];
   assert.ok(!alle.some(e => e.comment === 'rosenweg: un-904' && (e['in-interface'] === 'v1' || String(e['src-address-list'] || '').includes('rosenweg-v1'))));
   assert.deepEqual(a.z['/ipv6/firewall/address-list'].map(e => [e.list, e.comment]).sort(), [['rosenweg-v1', 'rosenweg: un-901'], ['rosenweg-v5', 'rosenweg: un-904']]);

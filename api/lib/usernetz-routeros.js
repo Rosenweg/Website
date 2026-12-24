@@ -254,6 +254,10 @@ function erstelleUsernetzRouteros({ anfrage }) {
     // 2) VRF: aus einem anderen VRF zuerst heraus (VRF-Wechsel), dann ins gewählte
     for (const v of vrfs) {
       if (!unserVrf(v) || v.name === x.vrf || !ifListe(v).includes(x.iface)) continue;
+      // Erst das Usernetz ausschalten: waehrend des Wechsels fehlen seine Filterregeln.
+      // Bricht ein Schritt ab, bleibt das Netz aus statt ungeschuetzt; Schritt 7 schaltet
+      // es erst wieder ein, wenn alle Regeln des neuen VRF stehen.
+      if (!istWahr(vl.disabled)) { await patch('/interface/vlan', vl, { disabled: 'true' }); vl = { ...vl, disabled: 'true' }; s.push(`${x.iface} aus (VRF-Wechsel)`); }
       // Filterregeln dieses Usernetzes nennen die VRF-Schnittstelle: vor dem VRF weg
       for (const p of ['/ip/firewall/filter', '/ipv6/firewall/filter']) {
         const l = p === '/ip/firewall/filter' ? filter : await get(p);
