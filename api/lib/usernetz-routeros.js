@@ -126,7 +126,7 @@ function ndVonAll(nd) {
   return r;
 }
 
-function erstelleUsernetzRouteros({ anfrage }) {
+function erstelleUsernetzRouteros({ anfrage, warte = ms => new Promise(r => setTimeout(r, ms)) }) {
   // anfrage(methode, pfad, body) -> JSON (lib/routeros.js, Switch schon gewählt)
   const get = async pfad => (await anfrage('GET', pfad)) || [];
   const id = x => encodeURIComponent(x['.id']);
@@ -158,11 +158,28 @@ function erstelleUsernetzRouteros({ anfrage }) {
     'src-address-list', 'connection-state', 'icmp-options'];
   const fTyp = w => (w === undefined || w === null ? '' : String(w).split(':')[0]);
   const fGleich = (e, r) => F_FELDER.every(f => (f === 'icmp-options' ? fTyp(e[f]) === fTyp(r[f]) : String(e[f]) === String(r[f])));
+  // Ein frisch angelegtes VRF ist fuer die Firewall nicht sofort als Schnittstelle bekannt
+  // (CRS309 24.12.2026: erste Regel mit in-interface=v1 direkt nach «/ip vrf add» abgelehnt,
+  // Usernetz blieb aus). Darum (a) nach dem Anlegen warten, bis /interface das VRF zeigt,
+  // (b) eine abgelehnte Regel einige Male wiederholen, bevor der Lauf abbricht.
+  async function vrfAbwarten(name) {
+    for (let i = 0; i < 20; i++) {
+      if ((await get('/interface')).some(e => e.name === name && e.type === 'vrf')) return true;
+      await warte(500);
+    }
+    return false;
+  }
+  async function geduldig(fn, versuche = 4) {
+    for (let i = 1; ; i++) {
+      try { return await fn(); }
+      catch (e) { if (i >= versuche) throw e; await warte(1500); }
+    }
+  }
   async function filterAbgleich(pfad, liste, comment, soll, schluss, s) {
     for (const r of soll) {
       if (liste.some(e => e.comment === comment && fGleich(e, r))) continue;
       const vor = schluss && r.chain === 'forward' ? liste.find(e => e.comment === comment && fGleich(e, schluss)) : null;
-      const neuE = await neu(pfad, { ...r, comment, ...(vor ? { 'place-before': vor['.id'] } : {}) });
+      const neuE = await geduldig(() => neu(pfad, { ...r, comment, ...(vor ? { 'place-before': vor['.id'] } : {}) }));
       liste.push({ ...r, comment, '.id': neuE && neuE['.id'] });
       s.push(`neu ${pfad} ${comment}`);
     }
@@ -268,7 +285,10 @@ function erstelleUsernetzRouteros({ anfrage }) {
       await ausVrf(v, x.iface, s, { n0Behalten: true });
     }
     const vrf = vrfs.find(v => v.name === x.vrf);
-    if (!vrf) { await neu('/ip/vrf', { name: x.vrf, interfaces: x.iface, comment: kV(x.vrf) }); s.push(`neu VRF ${x.vrf}`); }
+    if (!vrf) {
+      await neu('/ip/vrf', { name: x.vrf, interfaces: x.iface, comment: kV(x.vrf) }); s.push(`neu VRF ${x.vrf}`);
+      if (!await vrfAbwarten(x.vrf)) s.push(`VRF ${x.vrf} erscheint nicht unter /interface – weiter mit Wiederholen`);
+    }
     else if (!ifListe(vrf).includes(x.iface)) { await patch('/ip/vrf', vrf, { interfaces: [...ifListe(vrf), x.iface].join(',') }); s.push(`VRF ${x.vrf} + ${x.iface}`); }
 
     // 3) Filter vor jedem Verkehr: der Router selbst ist aus dem Usernetz nur

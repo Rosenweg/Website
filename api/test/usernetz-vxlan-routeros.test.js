@@ -13,6 +13,7 @@ const UPLINK = 'sfp8-GBT-Uplink';
 function attrappe({ arp = [], extra = {} } = {}) {
   let nr = 100;
   const z = {
+    '/interface': [],
     '/interface/vlan': [{ '.id': '*u99', name: 'SFP8-RW9-Clients', interface: UPLINK, 'vlan-id': '99', comment: 'rosenweg: VLAN 99' }],
     '/interface/vxlan': [], '/interface/vxlan/vteps': [], '/interface/bridge': [], '/interface/bridge/port': [],
     '/interface/bridge/vlan': [], '/interface/bridge/filter': [],
@@ -39,6 +40,7 @@ function attrappe({ arp = [], extra = {} } = {}) {
     if (!basis) throw new Error(`no such command ${pfad}`);
     const liste = z[basis];
     const idTeil = pfad.length > basis.length ? decodeURIComponent(pfad.slice(basis.length + 1)) : null;
+    if (basis === '/interface' && methode === 'GET') return z['/ip/vrf'].filter(v => v.name !== 'main').map(v => ({ name: v.name, type: 'vrf' }));
     if (methode === 'GET') return liste.map(e => proplist ? Object.fromEntries(Object.entries(e).filter(([k]) => proplist.includes(k))) : { ...e });
     if (methode === 'PUT') {
       const { 'place-before': vor, ...rest } = body;
