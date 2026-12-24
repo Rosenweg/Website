@@ -40,6 +40,9 @@ const RosenwegNav = {
               <a href="/dmarc.html" data-perm-any="technik,praesident" class="${a('dmarc')} px-3 py-2 text-sm">DMARC</a>
               <a href="/accesspoints.html" data-perm-any="technik" class="${a('accesspoints')} px-3 py-2 text-sm">Access Points</a>
               <a href="/isp-admin.html" data-perm-any="technik,praesident" class="${a('isp-admin')} px-3 py-2 text-sm">ISP-Admin</a>
+              <!-- Parallelbetrieb (Stefan 24.12.2026): die Flutter-Web-App unter /app/isp/ (Rosenweg/rosenweg-isp,
+                   ausgerollt mit rw-web-ausrollen.sh --app isp). Die Seiten hier bleiben der Rueckweg. -->
+              <a href="/app/isp/" class="${a('app-isp')} px-3 py-2 text-sm" title="Dieselben Funktionen in der neuen Ansicht – im Test, die bisherigen Seiten bleiben">Neue Ansicht (Test)</a>
             </div>
 
             <!-- Auth + Mobile-Toggle -->
@@ -65,6 +68,7 @@ const RosenwegNav = {
             <a href="/dmarc.html" data-perm-any="technik,praesident" class="${aMobile('dmarc')}">🛡 DMARC</a>
             <a href="/accesspoints.html" data-perm-any="technik" class="${aMobile('accesspoints')}">📡 Access Points</a>
             <a href="/isp-admin.html" data-perm-any="technik,praesident" class="${aMobile('isp-admin')}">⚙ ISP-Admin</a>
+            <a href="/app/isp/" class="${aMobile('app-isp')}">✨ Neue Ansicht (Test)</a>
             <hr class="my-2 border-white/10">
             <a href="https://www.rosenweg4303.ch/" class="block px-3 py-2 text-sm text-slate-400 hover:text-white">↗ Hauptseite Rosenweg</a>
             <div class="px-3 py-2 mt-2 border-t border-white/10">
