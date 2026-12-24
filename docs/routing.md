@@ -243,7 +243,24 @@ aus `f000`–`f18f`).
     vor dem `drop out-interface=un-<vlan>` – so erreichen sich Netze im
     selben VRF in beide Richtungen, egal in welcher Reihenfolge sie angelegt
     wurden. input-Regeln (IPv4 und IPv6) nennen ebenfalls das VRF. Der
-    Abgleich ersetzt ältere Regeln beim nächsten Provisionieren. `nat_post` beginnt mit
+    Abgleich ersetzt ältere Regeln beim nächsten Provisionieren.
+    Am Gerät belegt 24.12.2026 (Antrag 3, `un-901`/`a3`): keine Regel mehr
+    «invalid», die Zähler der `<vrf>`-Regeln steigen (Ping aufs Gateway,
+    TCP auf den Switch gesperrt, Ping von aussen gesperrt). Noch ohne
+    Treffer: ICMPv6-Fehlerregeln, Quellprüfung, «gleiches VRF».
+    **Verwaltung des Switch über seine Hausnetz-Adresse** (100.64.99.2 bzw.
+    seine SLAAC-Adresse in RW9-Clients) ist aus dem Usernetz nicht
+    erreichbar – gemessen 24.12.2026 aus VLAN 901 (Ping und TCP 22/8291/8729,
+    IPv4 und IPv6: Zeitüberschreitung). Dieser Schutz ist **nicht durch eine
+    eigene Regel erzwungen**: für das Hausnetz gibt es keine input-Regel.
+    Er beruht auf dem Zusammenspiel von (a) Diensten ssh/winbox/api-ssl auf
+    `vrf=main` mit Adressliste 100.64.2.0/24, 100.64.9.0/24, 100.64.99.0/24
+    und (b) dem Weg: das VRF kennt nur die Default-Route zur UDM, der
+    Verkehr käme also über die UDM zurück – bei IPv4 mit der eigenen
+    `.n0`-Adresse des Switch als Quelle (die in der erlaubten Liste läge).
+    Welcher Teil genau sperrt, ist nicht untersucht. Nach Änderungen an den
+    Diensten, der Adressliste, den Routen des VRF oder der UDM-Firewall
+    erneut messen. `nat_post` beginnt mit
     `ip6 saddr 2a02:16a:1400:f000::/52 accept` (Kommentar `usernetz6-kein-nat`),
     weil `masquerade` in der inet-Tabelle auch IPv6 übersetzen würde.
   - Zustand je VLAN enthält `prefix6`; Neustart stellt IPv6 mit her, `DELETE`
