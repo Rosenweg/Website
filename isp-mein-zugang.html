@@ -26,7 +26,7 @@
         <p class="text-sm text-gray-600">VPN-Konten, eigene Netzwerk-Anträge und Reverse-Proxy-Routen.</p>
       </div>
 
-      <!-- Mein Anschluss: der Zustand, den auch das NOC sieht, auf die eigenen
+      <!-- Anschluss (mit dem Namen der Erschliessung): der Zustand, den auch das NOC sieht, auf die eigenen
            Anschluesse verengt (/api/isp/subscribers/me). -->
       <!-- Antrag auf Erschliessung: fuer eigene Objekte ohne Anschluss. Dosen legt die Technik an (isp-admin).
            Gehoert zum Anschluss, kein Netzwerk-Antrag. -->
@@ -41,7 +41,7 @@
 
       <section id="anschluss-box" class="bg-white rounded-lg shadow p-5 hidden">
         <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-          <h2 class="text-lg font-semibold">🔌 Mein Anschluss</h2>
+          <h2 id="anschluss-titel" class="text-lg font-semibold">🔌 Anschluss</h2>
           <div class="flex items-center gap-3">
             <button onclick="ladeAnschluss()" class="text-xs text-blue-600 hover:underline">aktualisieren</button>
             <button id="anschluss-reservieren" onclick="adresseReservierenDialog()" class="text-sm bg-indigo-600 text-white px-3 py-1.5 rounded disabled:opacity-40">+ Adresse reservieren</button>
@@ -280,6 +280,9 @@
     meineAnschluesse = subs;
     if (subs.length === 0) { box.classList.add('hidden'); return; }
     box.classList.remove('hidden');
+    // Stefan 24.12.2026: nie «Mein Anschluss» – die Überschrift nennt die Erschliessung beim Namen.
+    const titel = document.getElementById('anschluss-titel');
+    if (titel) titel.textContent = '🔌 ' + (subs.length === 1 ? 'Anschluss ' + (subs[0].label || subs[0].wohnung_bezeichnung || '') : 'Anschlüsse').trim();
     // Reservieren geht nur mit zugeteiltem Adressblock; ohne ihn bleibt der
     // Knopf sichtbar, aber gesperrt, mit dem Grund daneben.
     const mitBlock = subs.some(a => a.adressblock);
@@ -685,7 +688,7 @@
     box.classList.remove('hidden');
     document.getElementById('pf-neu').disabled = !ziele;
     const hinweis = document.getElementById('pf-hinweis');
-    hinweis.textContent = ziele ? '' : 'Zuerst unter «Mein Anschluss» eine Adresse für das Gerät reservieren oder ein Usernetz einrichten lassen.';
+    hinweis.textContent = ziele ? '' : 'Zuerst beim Anschluss deiner Wohnung eine Adresse für das Gerät reservieren oder ein Usernetz einrichten lassen.';
     hinweis.classList.toggle('hidden', ziele);
     const liste = document.getElementById('pf-liste');
     if (!pfDaten.portfreigaben.length) { liste.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Portweiterleitungen.</p>'; return; }
@@ -865,7 +868,7 @@
     const geraete = v6cDaten.anschluesse.some(a => a.geraete.length);
     document.getElementById('v6c-neu').disabled = !geraete;
     const hinweis = document.getElementById('v6c-hinweis');
-    hinweis.textContent = geraete ? '' : 'Zuerst unter «Mein Anschluss» eine Adresse für den Router reservieren (MAC des WAN-Anschlusses).';
+    hinweis.textContent = geraete ? '' : 'Zuerst beim Anschluss deiner Wohnung eine Adresse für den Router reservieren (MAC des WAN-Anschlusses).';
     hinweis.classList.toggle('hidden', geraete);
     const liste = document.getElementById('v6c-liste');
     if (!v6cDaten.antraege.length) { liste.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Anträge.</p>'; return; }
@@ -1019,7 +1022,7 @@
     const ort = document.getElementById('allg-ort');
     if (ort) ort.classList.toggle('hidden', document.getElementById('allg-port').value !== '');
   }
-  // Freie Adressen des gewaehlten Anschlusses (aus «Mein Anschluss»), ohne die in offenen Antraegen vorgesehenen.
+  // Freie Adressen des gewaehlten Anschlusses (aus dem Abschnitt «Anschluss»), ohne die in offenen Antraegen vorgesehenen.
   function allgAdressen() {
     const sel = document.getElementById('allg-anschluss'), ip = document.getElementById('allg-ip');
     if (!sel || !ip) return;
@@ -1287,7 +1290,7 @@
     const html = `<div data-modal="vlan-antrag" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Netz beantragen</h2>
-        <p class="text-xs text-gray-500 mb-3">Eine einzelne Adresse für ein Gerät reservierst du oben unter «Mein Anschluss».</p>
+        <p class="text-xs text-gray-500 mb-3">Eine einzelne Adresse für ein Gerät reservierst du oben beim Anschluss deiner Wohnung.</p>
         <div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs">
           <p class="font-semibold text-blue-900 mb-1">📋 Numerierungs-Schema</p>
           <p class="text-blue-800">User-VLANs nach <code class="bg-white px-1 rounded">&lt;HausNr&gt;&lt;NN&gt;</code>:</p>
@@ -1470,7 +1473,7 @@
     const tag = document.querySelector('[data-modal="vlan-antrag"] input[name="vl-lage"]:checked')?.value !== 'untagged';
     document.getElementById('vl-innen').disabled = !tag;
   }
-  // Eigener Dialog "Adresse reservieren" unter "Mein Anschluss". Derselbe
+  // Eigener Dialog "Adresse reservieren" im Abschnitt "Anschluss". Derselbe
   // Server-Weg wie der Link im Adressblock, gleiche Pruefungen, sofort
   // wirksam (kein Freigabeschritt).
   function adresseReservierenDialog() {

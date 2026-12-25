@@ -356,7 +356,7 @@ Tests `api/test/portfreigaben.test.js`), Routen in `api/server.js`
 (`/api/isp/portfreigaben…`), im CT `router-api` (`PUT /vlans/<vlan>/portfreigaben`,
 Tests `router-api/test/portfreigaben.test.js`). Tabelle `isp_portfreigaben`.
 
-**Ablauf:** Bewohner beantragt in «Mein Anschluss» (`isp-mein-zugang.html`,
+**Ablauf:** Bewohner beantragt beim Anschluss seiner Wohnung (`isp-mein-zugang.html`,
 Abschnitt «Portweiterleitungen») → Status `beantragt`, die Technik bekommt eine
 WhatsApp-Meldung, eingerichtet wird **nichts**. Technik/Präsident bewilligt im
 Tab «Portweiterleitungen» von `isp-admin.html` (dann Router-CT und UDM, Status
