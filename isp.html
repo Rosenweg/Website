@@ -75,12 +75,12 @@
 <main class="max-w-7xl mx-auto px-6 lg:px-8 py-12 space-y-16">
 
     <!-- ════════════════════════════════════════════════════ -->
-    <!-- SEKTION 1: Mein Anschluss (personalisiert)            -->
+    <!-- SEKTION 1: Anschluss mit Namen (personalisiert)       -->
     <!-- ════════════════════════════════════════════════════ -->
     <section id="sec-meinanschluss" class="hidden">
         <div class="flex items-baseline justify-between flex-wrap gap-2 mb-4">
             <div>
-                <h2 class="text-2xl font-bold tracking-tight">🏠 Mein Anschluss</h2>
+                <h2 id="mein-anschluss-titel" class="text-2xl font-bold tracking-tight">🏠 Anschluss</h2>
                 <p class="text-sm text-slate-500 mt-1">Dein persönlicher Glasfaser-Anschluss und alles was dazu gehört.</p>
             </div>
             <a href="/isp-mein-zugang.html" class="text-sm text-indigo-600 hover:text-indigo-800 font-medium">Alle meine Zugänge →</a>
@@ -495,6 +495,9 @@ async function loadMeinAnschluss(user) {
         document.getElementById('sec-meinanschluss').classList.remove('hidden');
         document.getElementById('subscriber-card').classList.remove('hidden');
         const body = document.getElementById('mein-anschluss-body');
+        // Stefan 24.12.2026: nie «Mein Anschluss» – die Überschrift nennt die Erschliessung beim Namen.
+        const titel = document.getElementById('mein-anschluss-titel');
+        if (titel) titel.textContent = '🏠 ' + (subscribers.length === 1 ? 'Anschluss ' + (subscribers[0].label || subscribers[0].wohnung_bezeichnung || '') : 'Anschlüsse').trim();
         body.innerHTML = subscribers.map(s => `
             <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-3 ${subscribers.length > 1 ? 'border-b border-white/10 pb-4 mb-4 last:border-0 last:pb-0 last:mb-0' : ''}">
                 <div>
@@ -523,7 +526,7 @@ async function loadMeinAnschluss(user) {
                     ${s.switch_name ? `<div class="text-xs text-slate-400 mt-0.5">${esc(s.switch_name)} Port ${esc(s.switch_port || '?')}</div>` : ''}
                 </div>` : '<div></div>'}
             </div>`).join('');
-    } catch (err) { console.warn('Mein Anschluss:', err.message); }
+    } catch (err) { console.warn('Anschluss:', err.message); }
 }
 
 async function runHealthChecks() {

@@ -29806,7 +29806,7 @@ async function udmUsernetzRoute(router, praefix60, nexthop) {
 }
 
 // ===================== Portweiterleitungen (lib/portfreigaben.js) =====================
-// Entscheid Stefan 14.12.2026: Bewohner beantragen in «Mein Anschluss» eine
+// Entscheid Stefan 14.12.2026: Bewohner beantragen beim Anschluss ihrer Wohnung eine
 // Portweiterleitung (Geraet mit Reservierung am Anschluss oder Geraet im
 // Usernetz). Es wird NICHTS eingerichtet, bis Technik/Praesident bewilligt; dann
 // Router-CT (Usernetz) und UDM (Network-API), fail-closed. Loeschen durch den
@@ -30761,7 +30761,7 @@ app.post('/api/isp/ipv6-client/me', authMiddleware, async (req, res) => {
     const { subs } = await pfMeineZiele(email);
     if (!subs.some(s => s.id === sid)) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
     const r = (await v6cGeraete(sid)).find(g => g.mac === mac);
-    if (!r) return res.status(400).json({ error: 'Das Gerät hat keine Reservierung an diesem Anschluss — zuerst unter «Mein Anschluss» eine Adresse reservieren' });
+    if (!r) return res.status(400).json({ error: 'Das Gerät hat keine Reservierung an diesem Anschluss — zuerst beim Anschluss deiner Wohnung eine Adresse für das Gerät reservieren' });
     let neu;
     try {
       neu = (await pool.query(
@@ -36955,7 +36955,7 @@ async function initDB() {
       -- ───── ISP / Anschluss-Verwaltung ─────
       -- Pro Wohnung ein Anschluss-Datensatz (Status, Switch-Port, Bandbreite,
       -- VLAN, Erschliessungs-Kosten). Sichtbar für Bewohner als
-      -- 'Mein Anschluss', voll editierbar für technik/praesident.
+      -- Anschluss-Ansicht der Bewohner, voll editierbar für technik/praesident.
       -- Wartungen / Stoerungen (geplant + spontan).
       -- scope JSONB: { all: bool, houses: [9,13], vlans: [99,139] }
       -- auto_source: 'manual' | 'unifi_device_update' (automatisch erkannt)
