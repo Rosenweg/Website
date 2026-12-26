@@ -573,6 +573,8 @@ test('server.js: ein Antrag uebernimmt und loescht nie ein fremdes UniFi-Netz', 
   await assert.rejects(lauf(v({ gewuenschter_name: 'Umbenannt', unifi_network_id: 'alt' }), [eigen]), gesperrt, 'veraltete ID und anderer Name');
   assert.equal(await lauf(v({ gewuenschter_name: 'Umbenannt', unifi_network_id: 'e' }), [eigen]), 'e', 'richtige ID: der Name ist egal');
   await assert.rejects(lauf(v(), null), /nicht lesbar/);
-  assert.match(stueck('async function runDeprovisioningJetzt('), /antragNetzIdAktuell\(v\); \}\s*catch \(err\) \{[^}]*\}[^}]*\}\);\s*v\.unifi_network_id = null;\s*\}/);
-  assert.match(stueck('async function runProvisioning('), /antragNetzIdAktuell\(v\); \}\s*catch \(err\) \{[^}]*\}\);\s*unifiNetId = null;/);
+  assert.match(stueck('async function runDeprovisioningJetzt('), /v\.unifi_network_id = null;\s*if \(v\.wlan_password\)[\s\S]*passwort: v\.wlan_password[\s\S]*notifyTechnik\(/);
+  assert.match(stueck('async function runProvisioning('), /netzGeprueft = false;\s*if \(err instanceof portSoll\.NetzGesperrt\) unifiNetId = null;[\s\S]*!wlanPw && unifiNetId && netzGeprueft\)/);
+  const weg = stueck("app.delete('/api/isp/vlan-requests/:id'", '\n});\n');
+  assert.ok(weg.indexOf('res.status(503)') > 0 && weg.indexOf('res.status(503)') < weg.indexOf('vxlanAbgleichen(') && weg.indexOf('res.status(503)') < weg.indexOf('DELETE FROM isp_vlan_requests'), 'UniFi nicht lesbar: nichts loeschen');
 });

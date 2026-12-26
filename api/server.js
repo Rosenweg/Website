@@ -29685,6 +29685,17 @@ app.delete('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     // UniFi-Network. Sonst lassen wir Leaks zurück.
     let deprovisioning = null;
     const wasProvisioned = (v.status === 'approved' || v.status === 'deployed') && (v.unifi_network_id || v.vlan_id);
+    // UniFi nicht erreichbar: gar nicht erst anfangen. Sonst waere der Antrag weg, Netz und
+    // WLAN-Passwort blieben aber bestehen, und niemand wuesste mehr davon.
+    if (wasProvisioned) {
+      try { await antragNetzIdAktuell(v); }
+      catch (e) {
+        if (!(e instanceof portSoll.NetzGesperrt)) {
+          console.error(`[isp] Antrag ${id}: Loeschen verschoben, UniFi nicht lesbar:`, e.message);
+          return res.status(503).json({ error: 'Die Netzwerk-Verwaltung ist gerade nicht erreichbar. Es wurde nichts gelöscht. Bitte versuchen Sie es später noch einmal.' });
+        }
+      }
+    }
     // Netz im VXLAN: zuerst aus dem VXLAN nehmen (Router), dann nur noch PPSK und UniFi-Netz
     let vxlanAbbau = null;
     if (v.art === 'vxlan' && v.vxlan_id) {
@@ -30068,13 +30079,14 @@ async function routerosProvisionUsernetz(v, router, v6) {
 }
 
 // PPSK für eine bestimmte networkconf_id wieder aus der Rosenweg-WLAN raus.
-async function unifiRemovePpskForNetwork(networkconf_id) {
+// passwort: statt ueber das Netz genau diesen Eintrag entfernen (Netz nicht sicher bestimmbar).
+async function unifiRemovePpskForNetwork(networkconf_id, { passwort = null } = {}) {
   return mitWlanconfSperre(async () => {
     const wl = await unifiGet('rest/wlanconf');
     const rosenweg = (wl.data || []).find(w => w.name === 'Rosenweg');
     if (!rosenweg) return { skipped: 'wlan_not_found' };
     const before = Array.isArray(rosenweg.private_preshared_keys) ? rosenweg.private_preshared_keys : [];
-    const after = before.filter(p => p.networkconf_id !== networkconf_id);
+    const after = before.filter(p => (passwort ? p.password !== passwort : p.networkconf_id !== networkconf_id));
     if (after.length === before.length) return { skipped: 'no_ppsk_for_network' };
     await unifiCall('PUT', `rest/wlanconf/${rosenweg._id}`, {
       private_preshared_keys: after,
@@ -30159,9 +30171,17 @@ async function runDeprovisioningJetzt(v, router) {
   if (dosenOffen) result.errors.push({ step: 'dosen', error: dosenOffen < 0 ? 'Dosen mit diesem Netz nicht prüfbar' : `${dosenOffen} Wohnungsdose(n) noch nicht umgestellt` });
   try { await antragNetzIdAktuell(v); }
   catch (err) {
-    // Nicht sicher das eigene Netz (auch: UniFi nicht lesbar): weder WLAN-Passwoerter noch das Netz loeschen.
+    // Nicht sicher das eigene Netz (auch: UniFi nicht lesbar): das Netz und fremde WLAN-Passwoerter
+    // nicht anfassen. Das eigene WLAN-Passwort ist am Wortlaut erkennbar und muss weg.
     result.errors.push({ step: 'unifi_network_id', error: `${err.message}. In UniFi wurde nichts gelöscht, bitte dort von Hand prüfen` });
     v.unifi_network_id = null;
+    if (v.wlan_password) {
+      try { result.steps.push({ step: 'ppsk', ok: true, detail: await unifiRemovePpskForNetwork(null, { passwort: v.wlan_password }) }); }
+      catch (e) { result.errors.push({ step: 'ppsk', error: e.message }); }
+    }
+    // Der Antrag ist danach weg: ohne Meldung wuesste niemand vom stehen gebliebenen Netz.
+    notifyTechnik(`Eigenes Netz #${v.id} (VLAN ${v.vlan_id || '?'}) gelöscht, in UniFi blieb das Netz stehen: ${err.message}. Bitte dort von Hand prüfen.`, 'isp-netz-abbau')
+      .catch(e => console.error('[isp] Meldung an die Technik:', e.message));
   }
   // 1+2) Usernetz vom Router: CT (router-api + Trunk) oder RouterOS
   if (router && v.vlan_id) await routerVlanEntfernen(router, v.vlan_id, result);
@@ -31020,11 +31040,14 @@ async function runProvisioning(id) {
   // 1) UniFi Network anlegen (falls noch nicht passiert). Eine gespeicherte,
   // aber veraltete ID wird ueber das VLAN aufgeloest, damit kein zweites
   // Netz mit demselben VLAN entsteht.
-  let unifiNetId = v.unifi_network_id;
+  let unifiNetId = v.unifi_network_id, netzGeprueft = true;
   try { unifiNetId = await antragNetzIdAktuell(v); }
   catch (err) {
     result.errors.push({ step: 'unifi_network_id', error: err.message });
-    unifiNetId = null; // nicht sicher das eigene Netz: weder WLAN-Passwort noch Router
+    // Sicher ein fremdes Netz: weder WLAN-Passwort noch Router. UniFi nur gerade nicht lesbar: der
+    // Router (z. B. Wechsel der Netz-Gruppe) laeuft weiter, er fasst UniFi-Netze nicht an.
+    netzGeprueft = false;
+    if (err instanceof portSoll.NetzGesperrt) unifiNetId = null;
   }
   if (!unifiNetId && !result.errors.length) {
     try {
@@ -31045,7 +31068,7 @@ async function runProvisioning(id) {
 
   // 2) PPSK auf Rosenweg-WLAN (wenn with_wlan und noch kein Passwort)
   let wlanPw = v.wlan_password;
-  if (v.with_wlan && !wlanPw && unifiNetId) {
+  if (v.with_wlan && !wlanPw && unifiNetId && netzGeprueft) {
     try {
       wlanPw = generatePpskPassword();
       await unifiAddPpskToRosenwegWlan(unifiNetId, wlanPw);
