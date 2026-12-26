@@ -276,3 +276,13 @@ test('server.js: Reservierung loesen meldet, wenn die MAC an der Dose freigegebe
   assert.match(src, /return \[200, warnung \? \{ ok: true, warnung \} : \{ ok: true \}\];/);
   assert.doesNotMatch(src, /nurFreigeben/, 'Freigeben ohne Netzliste gibt es nicht mehr');
 });
+
+test('server.js: Anschluss loeschen meldet einen nicht freigegebenen Port', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const a = src.indexOf("app.delete('/api/isp/subscribers/:id'");
+  assert.ok(a > 0);
+  const f = src.slice(a, src.indexOf('\n});\n', a));
+  assert.match(f, /sync\.errors\.filter\(e => e\.step === 'clear_old_port'\)/);
+  assert.match(f, /console\.error\(/);
+  assert.match(f, /warnung: `Der Anschluss ist gelöscht, der Port /);
+});

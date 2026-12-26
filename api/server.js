@@ -26634,8 +26634,16 @@ app.delete('/api/isp/subscribers/:id', authMiddleware, async (req, res) => {
     if (allgAuf.rows[0].n > 0) return res.status(409).json({ error: 'Anschluss hat noch aktive Geräte an allgemeinen Anschlüssen — zuerst dort entziehen' });
     await pool.query('DELETE FROM isp_subscribers WHERE id = $1', [id]);
     pfUdmNachziehen('Anschluss ' + id);
-    if (old.rows[0]) await syncSubscriberToUnifi(old.rows[0], null);
-    res.json({ ok: true });
+    // Scheitert das Freigeben des Ports, bleibt er, wie er war (Netz und MAC-Liste des
+    // geloeschten Anschlusses): laut ins Protokoll und in die Antwort an die Technik.
+    const sync = old.rows[0] ? await syncSubscriberToUnifi(old.rows[0], null) : null;
+    const offen = sync ? sync.errors.filter(e => e.step === 'clear_old_port') : [];
+    if (offen.length) {
+      console.error(`[isp] Anschluss ${id} geloescht, Port ${old.rows[0].switch_name} ${old.rows[0].switch_port} NICHT freigegeben:`, offen.map(e => e.error).join('; '));
+      return res.json({ ok: true, unifi_sync: sync,
+        warnung: `Der Anschluss ist gelöscht, der Port ${String(old.rows[0].switch_name).trim()} ${old.rows[0].switch_port} wurde aber nicht freigegeben. Bitte von Hand prüfen.` });
+    }
+    res.json({ ok: true, ...(sync ? { unifi_sync: sync } : {}) });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
