@@ -201,7 +201,7 @@ test('server.js: alle Wege gehen durch den Ablauf; kein Eingriff am Switch in di
   const anlegen = src.slice(src.indexOf('async function reservierungAnlegen('), src.indexOf('async function reservierungLoesen('));
   assert.ok(/if \(!allgemein\) \{\s*try \{ await portFreigabeNachziehen\(id\); \}/.test(anlegen));
   assert.ok(anlegen.includes('const anDose = !allgemein &&'));
-  assert.ok(src.includes('return allgemeinePorts.dosenMacs(r.rows);'));
+  assert.ok(src.includes('return [...allgemeinePorts.dosenMacs(r.rows), ...await doseGeraeteMacs(subscriberId)];'));
   assert.ok(anlegen.includes("allgemeinePorts.abweichung(g) && !allgemein.abweichungOk"));
 });
 

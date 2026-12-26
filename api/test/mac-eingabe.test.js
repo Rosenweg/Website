@@ -60,8 +60,10 @@ test('POST /api/isp/subscribers: nur Technik, MAC geprueft, gespeichert wird die
   const r = stueck("app.post('/api/isp/subscribers', authMiddleware");
   const i = r.indexOf('ispIsAdmin(req)'), j = r.indexOf('technikMacPruefen(b.mac_dot1x, null)'), k = r.indexOf('INSERT INTO isp_subscribers');
   assert.ok(i >= 0 && j > i && k > j, 'erst Berechtigung, dann MAC-Pruefung, dann speichern');
-  assert.match(r, /if \(macP\.error\) return res\.status\(macP\.status\)\.json\(\{ error: macP\.error \}\);/);
-  assert.match(r, /b\.bandbreite_up_mbps \|\| null, macP\.mac,/);
+  // Pruefen und speichern laufen unter der Sperre der MAC (lib/dose-geraete.js)
+  assert.match(r, /if \(mp\.error\) throw new MacAbgelehnt\(mp\.status, mp\.error\);/);
+  assert.match(r, /if \(macFehlerAntwort\(res, e\)\) return;/);
+  assert.match(r, /b\.bandbreite_up_mbps \|\| null, mp\.mac,/);
   assert.ok(!r.includes('b.mac_dot1x || null'), 'die rohe Eingabe wird nicht mehr gespeichert');
 });
 

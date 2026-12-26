@@ -276,7 +276,7 @@ test('server.js: Nachziehen merkt den Stand auch bei Dauerfehlern und wiederholt
 test('server.js: Reservierung loesen meldet, wenn die MAC an der Dose freigegeben bleibt', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(src, /steht noch auf der Freigabeliste der Dose/);
-  assert.match(src, /return \[200, warnung \? \{ ok: true, warnung \} : \{ ok: true \}\];/);
+  assert.match(src, /return \[200, \{ ok: true, \.\.\.\(warnung \? \{ warnung \} : \{\}\), /);
   assert.doesNotMatch(src, /nurFreigeben/, 'Freigeben ohne Netzliste gibt es nicht mehr');
 });
 
@@ -312,5 +312,5 @@ test('isp-admin.html: Löschen und Reservierung lösen zeigen die Warnung des Se
   const html = fs.readFileSync(path.join(__dirname, '..', '..', 'isp-admin.html'), 'utf8');
   const stueck = name => { const a = html.indexOf(`async function ${name}(`); assert.ok(a > 0, name); return html.slice(a, html.indexOf('\n  }\n', a)); };
   assert.match(stueck('delSub'), /if \(d\.warnung\) alert\(d\.warnung\)/);
-  assert.match(stueck('adminReservierungLoesen'), /if \(d\.warnung\) alert\(d\.warnung\)/);
+  assert.match(stueck('adminReservierungLoesen'), /\[d\.warnung, d\.sperre_text\]/);
 });
