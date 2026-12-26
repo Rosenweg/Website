@@ -229,7 +229,7 @@ test('server.js: beide Abgleich-Wege nehmen die Optionen aus lib/port-soll.js', 
   assert.ok(aufrufe.some(a => a.startsWith('oldSw, oldPort, {})')));
   assert.match(setzen0(src), /portSoll\.unifiPortGeschuetzt\(sw, idx, d\.data\)[\s\S]*port_overrides: overrides/, 'Schutz vor dem Schreiben');
   assert.match(setzen0(src), /schutz\.art === 'uplink'\) throw/);
-  assert.match(setzen0(src), /if \(schutz\) \{\s+if \(!vlan && !portProfileId\) throw[^\n]*\n\s+if \(!portSoll\.netzGleich\(vorher, entry\)\) \{\s+throw[\s\S]*uebersprungen: 'unifi_geraet'[\s\S]*\}\s+(\/\/[^\n]*\s+)?try \{ await unifiCall\('PUT'/, 'UniFi-Geraet am Port: nie schreiben');
+  assert.match(setzen0(src), /if \(schutz\) \{\s+if \(!vlan && !portProfileId\) throw[^\n]*\n\s+if \(!portSoll\.netzGleich\(vorher, entry\)\) \{\s+throw[\s\S]*uebersprungen: 'unifi_geraet'[\s\S]*\}\s+[\s\S]*try \{ await unifiCall\('PUT'/, 'UniFi-Geraet am Port: nie schreiben');
   assert.match(setzen0(src), /keine Portliste/);
   const setzen = stueck('async function unifiSetPortConfigJetzt(', '\n}\n');
   assert.match(setzen, /portSoll\.unifiSwitchFinden\(d\.data, switchName\)/);

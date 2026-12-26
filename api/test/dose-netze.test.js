@@ -177,7 +177,7 @@ function welt(mehr = {}) {
   const db = {
     laden: async () => (w.anschluss ? kopie({ anschluss: w.anschluss, antraege: w.antraege,
       zeile: w.zeile && { ...w.zeile, rest_sekunden: w.zeile.bis == null ? null : w.zeile.bis - w.jetzt } }) : null),
-    schreiben: async (id, { wahl, vorher }) => { w.zeile = { wahl: kopie(wahl), vorher: vorher ? kopie(vorher) : null, bis: vorher ? frist() : null, rueckweg: false, versuche: 0, zurueckgestellt_am: null }; },
+    schreiben: async (id, { wahl, vorher }) => { w.zeile = { geprueft: w.zeile ? w.zeile.geprueft : null, wahl: kopie(wahl), vorher: vorher ? kopie(vorher) : null, bis: vorher ? frist() : null, rueckweg: false, versuche: 0, zurueckgestellt_am: null }; },
     wiederherstellen: async (id, wahl, wer) => { if (wahl === null) w.zeile = null; else await db.schreiben(id, { wahl, vorher: null }, wer); },
     fristNeu: async () => { if (w.zeile.vorher && !w.zeile.rueckweg) w.zeile.bis = frist(); },
     bestaetigen: async () => {
@@ -206,9 +206,10 @@ function welt(mehr = {}) {
       const f = w.portFehler && w.portFehler(w.portAufrufe.length);
       if (f && !f.schreibenUnklar) throw f;
       const netze = r.waehlbareNetze(w.anschluss, w.antraege, [GAST]);
-      const dose = w.zeile ? { ...r.vlans(r.wirksam(w.zeile.wahl, netze), netze), ...wahl } : undefined;
+      const dose = w.zeile ? { ...r.vlans(r.wirksam(w.zeile.wahl, netze), netze), ...wahl, erstmals: w.zeile.geprueft !== w.anschluss.switch_port } : undefined;
       const e = kopie(w.port);
       p.unifiPortEintrag(e, NETZE, p.portOptionen(w.anschluss, [], dose), GAST);
+      if (w.zeile) w.zeile.geprueft = w.anschluss.switch_port;
       if (!(f && f.verloren)) w.port = e;
       if (f) throw f;
       return { ok: true };
@@ -251,12 +252,11 @@ test('getaggt zuschalten gilt sofort, ohne Probe', async () => {
   assert.equal(a.probe, null);
   assert.deepEqual(a.netze.map(n => n.lage), ['ungetaggt', 'getaggt', 'aus']);
   assert.deepEqual([nativ(w), erlaubt(w.port)], ['n-haus', [901]]);
-  assert.deepEqual(w.portAufrufe[0], { erstmals: true, streng: true });
+  assert.deepEqual(w.portAufrufe[0], { streng: true });
   await setzen(w, { ungetaggt: 'haus', getaggt: [11] });
   assert.equal(w.portAufrufe.length, 1, 'unveraendert: Port nicht anfassen');
   await setzen(w, { ungetaggt: 'haus', getaggt: [] });
   assert.equal(w.port.tagged_vlan_mgmt, 'block_all');
-  assert.equal(w.portAufrufe[1].erstmals, false);
 });
 
 test('Wechsel des ungetaggten Netzes: zuerst Warnung mit Betroffenen, dann Probe, dann bestaetigen', async () => {
@@ -333,6 +333,14 @@ test('Port lehnt ab, bevor er schreibt: Datenbank wie vorher, klarer Text', asyn
   const vorher = kopie(h.port);
   assert.equal((await setzen(h, { ungetaggt: 'haus', getaggt: [11] }))[1].code, 'handarbeit');
   assert.deepEqual(h.port, vorher);
+  // ein Abgleich (Reservierung), der zwischen Datenbank und Port der ersten Wahl laeuft, ueberschreibt sie auch nicht
+  await h.d.db.schreiben(1, { wahl: { ungetaggt: 'haus', getaggt: [11] }, vorher: null });
+  await assert.rejects(h.d.port(1, {}), e => e.code === 'handarbeit');
+  assert.deepEqual(h.port, vorher);
+  // ohne Handarbeit darf er zuerst schreiben, die erste Wahl gelingt trotzdem
+  const g = welt(); await g.d.db.schreiben(1, { wahl: { ungetaggt: 'haus', getaggt: [11] }, vorher: null });
+  await g.d.port(1, {}); await g.d.port(1, { streng: true });
+  assert.deepEqual(erlaubt(g.port), [901]);
 });
 
 test('Switch antwortet nicht, hat aber vielleicht geschrieben: der alte Stand wird wieder geschrieben', async () => {
@@ -411,6 +419,10 @@ test('server.js: Abbau nimmt das Netz zuerst von den Dosen und loescht es in Uni
   const f = stueck('async function runDeprovisioningJetzt(');
   assert.ok(f.indexOf('doseNetzeAblauf.netzEntfernen(') < f.indexOf('unifiDeleteNetwork('));
   assert.match(f, /if \(v\.unifi_network_id && dosenOffen\) \{[\s\S]*\} else if \(v\.unifi_network_id\) \{[\s\S]*unifiDeleteNetwork\(/);
+  assert.match(f, /const d = await unifiGet\('stat\/device'\);[\s\S]*if \(ports\.length\) throw[^\n]*\n\s+await unifiDeleteNetwork\(/, 'am Switch nachgesehen');
+  const geraete = [{ name: 'A ', port_overrides: [{ port_idx: 2, native_networkconf_id: 'n-a' }, { port_idx: 3, native_networkconf_id: 'n-haus' }] }, { name: 'B' }];
+  assert.deepEqual(p.portsMitNativ(geraete, 'n-a'), ['A Port 2']);
+  assert.deepEqual(p.portsMitNativ(geraete, 'n-b'), []);
   assert.match(f, /catch \(err\) \{ dosenOffen = -1;/, 'nicht pruefbar zaehlt als offen');
   assert.match(stueck('async function runDeprovisioning('), /doseNetzImAbbau\.add\(v\.id\)[\s\S]*finally \{ doseNetzImAbbau\.delete/);
   assert.equal([...src.matchAll(/unifiDeleteNetwork\(/g)].length, 2, 'nur ein Weg loescht Netze in UniFi');
@@ -426,5 +438,8 @@ test('server.js: Rechte, Takt, Nachziehen', () => {
   assert.match(src, /setTimeout\(doseNetzeTakt, 15 \* 1000\);\s+activeIntervals\.push\(setInterval\(doseNetzeTakt, 60 \* 1000\)\)/);
   assert.match(stueck('async function gastnetzPortsNachziehen('), /gastnetz OR EXISTS \(SELECT 1 FROM isp_dose_netze/);
   assert.match(stueck('async function unifiSetPortConfigJetzt('), /catch \(e\) \{ e\.schreibenUnklar = true; throw e; \}/);
+  const jetzt = stueck('async function unifiSetPortConfigJetzt(');
+  assert.ok(jetzt.indexOf('unifiPortEintrag(') < jetzt.indexOf('await dose.geprueft()') && jetzt.indexOf('await dose.geprueft()') < jetzt.indexOf("unifiCall('PUT'"));
+  assert.match(stueck('async function doseSoll('), /erstmals: zeile\.geprueft_port !== port/);
   assert.match(stueck('async function doseSoll('), /ruhtGrund\(anschluss, routerosLib\.istRouterosSwitch\)\) return undefined/, 'CRS309 und Port-Profil: Wahl ruht');
 });

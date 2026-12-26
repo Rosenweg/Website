@@ -25582,6 +25582,9 @@ async function unifiSetPortConfigJetzt(switchName, portIdx, opts = {}) {
     return { ok: true, switch: switchName, port: idx, uebersprungen: 'unifi_geraet', hinweis: text, sperre_rest: rest.length };
   }
 
+  // Keine Handarbeit am Port (sonst haette unifiPortEintrag geworfen): vor dem Schreiben merken,
+  // danach steht dort unsere eigene Auswahl und saehe wie Handarbeit aus.
+  if (dose && dose.erstmals) await dose.geprueft();
   // schreibenUnklar: ab hier kann UniFi die Aenderung angenommen haben, auch wenn der Aufruf scheitert.
   try { await unifiCall('PUT', `rest/device/${sw._id}`, { port_overrides: overrides }); }
   catch (e) { e.schreibenUnklar = true; throw e; }
@@ -25704,7 +25707,7 @@ async function doseListeAnzahl(subscriberId) {
 
 // Freigabeliste des eigenen Ports neu setzen (Haupt-MAC + Reservierungen an
 // der Dose). Ohne jede MAC wird der Port offen.
-// dosenWahl: Angaben fuer den Weg «Netze an der Dose» ({ erstmals, streng }, lib/port-soll.js).
+// dosenWahl: Angaben fuer den Weg «Netze an der Dose» ({ streng }, lib/port-soll.js).
 async function portFreigabeNachziehen(subscriberId, dosenWahl = {}) {
   const lesen = async () => (await pool.query('SELECT id, wohnung_id, switch_name, switch_port, mac_dot1x, vlan, port_profile_id, gastnetz FROM isp_subscribers WHERE id = $1', [subscriberId])).rows[0];
   const s = await lesen();
@@ -25737,13 +25740,18 @@ async function doseAntraege(wohnungId) {
 }
 // Wahl eines Anschlusses als VLAN-Nummern fuer portOptionen; undefined = keine Wahl oder sie ruht.
 // Ist sie nicht lesbar, wirft das hier: dann bleibt der Port, wie er ist.
-async function doseSoll(anschluss, { erstmals = false, streng = false } = {}) {
+// erstmals: an diesem Port ist noch nicht geprueft, ob dort Handarbeit der Technik steht. Das steht
+// in der Datenbank (geprueft_port), damit JEDER Weg zum Port es beachtet, auch ein Abgleich, der
+// neben der ersten Wahl laeuft; nach einem Umzug an einen anderen Port gilt es neu.
+async function doseSoll(anschluss, { streng = false } = {}) {
   let zeile;
-  try { zeile = (await pool.query('SELECT wahl FROM isp_dose_netze WHERE subscriber_id = $1', [anschluss.id])).rows[0]; }
+  try { zeile = (await pool.query('SELECT wahl, geprueft_port FROM isp_dose_netze WHERE subscriber_id = $1', [anschluss.id])).rows[0]; }
   catch (e) { if (e.code === '42P01') return undefined; throw e; }
   if (!zeile || doseNetze.ruhtGrund(anschluss, routerosLib.istRouterosSwitch)) return undefined;
   const netze = doseNetze.waehlbareNetze(anschluss, await doseAntraege(anschluss.wohnung_id), doseVergebeneVlans());
-  return { ...doseNetze.vlans(doseNetze.wirksam(zeile.wahl, netze), netze), erstmals, streng };
+  const port = `${String(anschluss.switch_name).trim()}|${anschluss.switch_port}`;
+  return { ...doseNetze.vlans(doseNetze.wirksam(zeile.wahl, netze), netze), streng, erstmals: zeile.geprueft_port !== port,
+    geprueft: () => pool.query('UPDATE isp_dose_netze SET geprueft_port = $2 WHERE subscriber_id = $1', [anschluss.id, port]) };
 }
 const doseNetzeDb = {
   laden: async (id) => {
@@ -30113,6 +30121,12 @@ async function runDeprovisioningJetzt(v, router) {
     console.error(`[isp] Antrag ${v.id}: UniFi-Netz ${v.unifi_network_id} (VLAN ${v.vlan_id}) bleibt stehen, Dosen offen`);
   } else if (v.unifi_network_id) {
     try {
+      // Am Switch nachsehen, nicht nur in der Datenbank: ein frueher gescheiterter Port oder
+      // Handarbeit kann das Netz noch ungetaggt fuehren. Nicht lesbar = nicht loeschen.
+      const d = await unifiGet('stat/device');
+      if (!Array.isArray(d.data)) throw new Error('UniFi-Geräteliste nicht lesbar — Netz nicht gelöscht');
+      const ports = portSoll.portsMitNativ(d.data, v.unifi_network_id);
+      if (ports.length) throw new Error(`UniFi-Netz nicht gelöscht: liegt noch ungetaggt an ${ports.join(', ')}. Dort zuerst ein anderes Netz wählen, dann von Hand löschen`);
       await unifiDeleteNetwork(v.unifi_network_id);
       result.steps.push({ step: 'unifi_network', ok: true });
     } catch (err) {
@@ -37589,6 +37603,7 @@ async function initDB() {
         rueckweg BOOLEAN NOT NULL DEFAULT FALSE,
         versuche INTEGER NOT NULL DEFAULT 0,
         zurueckgestellt_am TIMESTAMPTZ,
+        geprueft_port TEXT,
         gesetzt_von VARCHAR(255),
         gesetzt_am TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         CONSTRAINT isp_dose_netze_probe_chk CHECK ((vorher IS NULL) = (probe_bis IS NULL) AND (vorher IS NOT NULL OR NOT rueckweg))

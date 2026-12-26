@@ -317,4 +317,15 @@ function vonHandText(alt, neu, netze) {
   return `Bitte in UniFi von Hand einstellen: ${teile.join('; ') || 'die Netz-Einstellungen des Ports prüfen'}. Danach den Anschluss noch einmal speichern.`;
 }
 
-module.exports = { PortNichtUmgestellt, HandarbeitAmPort, nieVorgabenetz, vonHandText, portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, netzGleich, ohneWirkung };
+/** Ports, an denen dieses Netz laut UniFi noch ungetaggt anliegt: ['Switch Port 2', …]. */
+function portsMitNativ(geraete, netzId) {
+  const aus = [];
+  for (const g of Array.isArray(geraete) ? geraete : []) {
+    for (const o of (g && g.port_overrides) || []) {
+      if (netzId && o && o.native_networkconf_id === netzId) aus.push(`${String(g.name || g.mac || '?').trim()} Port ${o.port_idx}`);
+    }
+  }
+  return aus;
+}
+
+module.exports = { portsMitNativ, PortNichtUmgestellt, HandarbeitAmPort, nieVorgabenetz, vonHandText, portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, netzGleich, ohneWirkung };

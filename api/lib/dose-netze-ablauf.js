@@ -19,7 +19,7 @@
 //     v6Aktiv(id)            -> bool                eigener Router mit aktivem IPv6-/60 im Hausnetz
 //     betroffen(id)          -> { reservierungen, portfreigaben }
 //   },
-//   port(id, { erstmals, streng })   Port nach dem Stand der Datenbank setzen; wirft bei Fehler.
+//   port(id, { streng })             Port nach dem Stand der Datenbank setzen; wirft bei Fehler.
 //                                    Fehler mit schreibenUnklar = der Switch kann es angenommen haben.
 //   sperre(id, fn)                   nacheinander je Dose (Datenbank); wirft SperreBelegt
 //   spaeter(id)                      Port-Abgleich spaeter wiederholen
@@ -100,7 +100,7 @@ async function setzen(d, wer, id, body) {
 async function umstellen(d, wer, s, alt, neu, probe) {
   const id = s.anschluss.id;
   await d.db.schreiben(id, { wahl: neu, vorher: probe ? alt : null }, wer.email);
-  try { await d.port(id, { erstmals: !s.zeile, streng: true }); }
+  try { await d.port(id, { streng: true }); }
   catch (err) { return zuruecknehmen(d, wer, s, alt, err); }
   if (probe) await d.db.fristNeu(id).catch(err => d.log.warn(`[dose-netze] Anschluss ${id}: Frist nicht verlaengert:`, err.message));
   d.log.log(`[dose-netze] Anschluss ${id}: ${JSON.stringify(alt)} -> ${JSON.stringify(neu)} durch ${wer.email}${probe ? ' (Probe)' : ''}`);
