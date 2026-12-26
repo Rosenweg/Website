@@ -57,6 +57,7 @@ const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
 const allgemeinePorts = require('./lib/allgemeine-ports');
 const anschlussGesehen = require('./lib/anschluss-gesehen');
+const portSoll = require('./lib/port-soll');
 const allgAblauf = require('./lib/allgemeine-ports-ablauf');
 const usernetzVrf = require('./lib/usernetz-vrf');
 const usernetzRouterosLib = require('./lib/usernetz-routeros');
@@ -25521,9 +25522,12 @@ const ISP_GAST_VLAN = parseInt(process.env.ISP_GAST_VLAN || '8', 10);
 // port_overrides-Liste, zwei gleichzeitige wuerden sich ueberschreiben.
 const portConfigKette = new Map();
 function unifiSetPortConfig(switchName, portIdx, opts = {}) {
-  const vorher = portConfigKette.get(switchName) || Promise.resolve();
+  // Schluessel ohne Leerzeichen am Rand: unifiSwitchFinden findet den Switch auch so, zwei
+  // Schreibweisen desselben Namens duerfen nicht nebeneinander laufen.
+  const kette = String(switchName == null ? '' : switchName).trim();
+  const vorher = portConfigKette.get(kette) || Promise.resolve();
   const lauf = vorher.catch(() => {}).then(() => unifiSetPortConfigJetzt(switchName, portIdx, opts));
-  portConfigKette.set(switchName, lauf.catch(() => {}));
+  portConfigKette.set(kette, lauf.catch(() => {}));
   return lauf;
 }
 async function unifiSetPortConfigJetzt(switchName, portIdx, { mac, vlan, portProfileId, zusatzMacs, gastnetz } = {}) {
@@ -25535,87 +25539,18 @@ async function unifiSetPortConfigJetzt(switchName, portIdx, { mac, vlan, portPro
   // wuerden sonst auf Vermutungen gesetzt.
   const nurFreigeben = !vlan && !portProfileId && !gastnetz;
   if ((!n || !Array.isArray(n.data)) && !nurFreigeben) throw new Error('UniFi-Netzliste nicht lesbar');
-  const sw = (d.data || []).find(x => x.type === 'usw' && x.name === switchName);
+  const sw = portSoll.unifiSwitchFinden(d.data, switchName);
   if (!sw) throw new Error(`Switch "${switchName}" nicht in UniFi gefunden`);
   const overrides = Array.isArray(sw.port_overrides) ? sw.port_overrides.map(o => ({ ...o })) : [];
   let entry = overrides.find(o => o.port_idx === idx);
   if (!entry) { entry = { port_idx: idx }; overrides.push(entry); }
 
-  // MAC-Bindung (Port-Security)
-  // Die Liste besteht aus der (alten) Haupt-MAC und ALLEN Reservierungen des
-  // Anschlusses. Seit 14.12.2026 gibt es keine eigene Geraete-MAC mehr
-  // (Entscheid Stefan): sobald eine Reservierung besteht, ist der Port auf die
-  // reservierten Geraete gesperrt; ohne jede ist er offen. Frueher zaehlten nur
-  // Reservierungen «an der Dose» (port_freigabe) -- die Erkennung kommt aus
-  // UniFi und sieht hinter RouterOS-Ports nicht alles; so wurden an 9.2OG.3
-  // MTRR9Core1 und das UNAS ausgesperrt (Entscheid Stefan: alle zaehlen).
-  const liste = [mac, ...(Array.isArray(zusatzMacs) ? zusatzMacs : [])]
-    .map(m => String(m || '').toLowerCase()).filter(m => /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(m));
-  if (liste.length) {
-    entry.port_security_enabled = true;
-    entry.port_security_mac_address = [...new Set(liste)];
-  } else {
-    entry.port_security_enabled = false;
-    entry.port_security_mac_address = [];
-  }
-
-  // 802.1X auf ISP-Ports NIE erzwingen: es gibt keinen RADIUS-Server, ein geerbtes
-  // dot1x_ctrl=auto blockiert den Port komplett (unauthorized) — trotz gesetzter
-  // MAC-Port-Security. force_authorized = normal weiterleiten; die MAC-Allowlist
-  // (oben) ist die eigentliche Absicherung. Gilt auch beim Entfernen (mac leer),
-  // damit der Port sauber wieder freigegeben wird.
-  entry.dot1x_ctrl = 'force_authorized';
-
-  // Unsere eigene Gastnetz-Einstellung (custom, Gastnetz einziges getaggtes
-  // Netz) zuruecksetzen; Handarbeit der Technik bleibt unberuehrt.
-  const netzeAlle = (n && Array.isArray(n.data)) ? n.data : [];
-  const gastNetz = netzeAlle.find(x => Number(x.vlan) === ISP_GAST_VLAN);
-  const eigenesGastTagging = () => {
-    if (entry.tagged_vlan_mgmt !== 'custom' || !gastNetz) return false;
-    const ex = new Set(entry.excluded_networkconf_ids || []);
-    const erlaubt = netzeAlle.filter(x => !ex.has(x._id) && x._id !== entry.native_networkconf_id).map(x => x._id);
-    return erlaubt.length === 1 && erlaubt[0] === gastNetz._id;
-  };
-  // Vor jeder Aenderung am nativen Netz feststellen, ob das Tagging von uns ist.
-  const warEigenesGast = eigenesGastTagging();
-  const gastTaggingWeg = () => {
-    // Ohne Netzliste laesst sich eigenes Tagging nicht erkennen: beim
-    // Freigeben dann jedes custom-Tagging schliessen (fail-closed).
-    const ohneListe = !(n && Array.isArray(n.data));
-    if (warEigenesGast || (ohneListe && entry.tagged_vlan_mgmt === 'custom')) {
-      entry.tagged_vlan_mgmt = 'block_all'; entry.excluded_networkconf_ids = [];
-    }
-  };
-
-  // VLAN / Port-Profile sind alternativ: Profile gewinnt wenn beides gesetzt.
-  if (portProfileId) {
-    if (gastnetz === true) throw new Error('Gastnetz geht nur mit VLAN, nicht mit Port-Profil');
-    gastTaggingWeg();
-    entry.portconf_id = portProfileId;
-    delete entry.native_networkconf_id;
-  } else if (vlan) {
-    const net = (n.data || []).find(x => Number(x.vlan) === Number(vlan));
-    if (net) entry.native_networkconf_id = net._id;
-    delete entry.portconf_id;
-    // Getaggte Netze: zugeschaltet nur das Gastnetz. UniFi kennt nur eine
-    // Ausschlussliste — neue Netze waeren darum erst einmal erlaubt;
-    // gastnetzPortsNachziehen() zieht alle Gastnetz-Ports nach jedem neuen
-    // Netz nach.
-    if (gastnetz === true) {
-      if (!gastNetz) throw new Error(`Gastnetz (VLAN ${ISP_GAST_VLAN}) ist in UniFi nicht angelegt`);
-      entry.tagged_vlan_mgmt = 'custom';
-      entry.excluded_networkconf_ids = netzeAlle.map(x => x._id).filter(id => id !== gastNetz._id && id !== entry.native_networkconf_id);
-    } else if (gastnetz === false) {
-      gastTaggingWeg();
-    }
-  } else {
-    gastTaggingWeg();
-    delete entry.portconf_id;
-    delete entry.native_networkconf_id;
-  }
+  // MAC-Sperre, ungetaggtes Netz bzw. Port-Profil und getaggte Netze: lib/port-soll.js
+  const { hinweis } = portSoll.unifiPortEintrag(entry, (n && Array.isArray(n.data)) ? n.data : null,
+    { mac, vlan, portProfileId, zusatzMacs, gastnetz }, ISP_GAST_VLAN);
 
   await unifiCall('PUT', `rest/device/${sw._id}`, { port_overrides: overrides });
-  return { ok: true, switch: switchName, port: idx, mac: mac || null, vlan: vlan || null, portProfileId: portProfileId || null, gastnetz: gastnetz ?? null };
+  return { ok: true, switch: switchName, port: idx, mac: mac || null, vlan: vlan || null, portProfileId: portProfileId || null, gastnetz: gastnetz ?? null, hinweis: hinweis || null };
 }
 
 // VLANs eines Anschlusses fuer RouterOS: das VLAN des Anschlusses (Client-Netz
@@ -25713,8 +25648,8 @@ async function portFreigabeNachziehen(subscriberId) {
   const r = await pool.query('SELECT id, switch_name, switch_port, mac_dot1x, vlan, port_profile_id, gastnetz FROM isp_subscribers WHERE id = $1', [subscriberId]);
   const s = r.rows[0];
   if (!s || !s.switch_name || !s.switch_port) return { skipped: 'ohne_port' };
-  const r2 = await switchPortSetzen(s.switch_name, s.switch_port, {
-    mac: s.mac_dot1x, vlan: s.vlan, portProfileId: s.port_profile_id, zusatzMacs: await reservierteMacs(s.id), gastnetz: !!s.gastnetz });
+  const r2 = await switchPortSetzen(s.switch_name, s.switch_port, portSoll.portOptionen(s, await reservierteMacs(s.id)));
+  if (r2 && r2.hinweis) console.warn(`[isp] Anschluss ${s.id} (${s.switch_name} Port ${s.switch_port}): ${r2.hinweis}`);
   // fehler: VLANs sind gesetzt, die verlangte Sperre aber nicht (sollte nicht
   // vorkommen). Laut melden, aber Reservierungen nicht daran scheitern lassen.
   if (r2 && r2.fehler) { console.warn(`[isp] Anschluss ${s.id}: ${r2.fehler}`); return { ok: true, warnung: r2.fehler }; }
@@ -25722,13 +25657,12 @@ async function portFreigabeNachziehen(subscriberId) {
 }
 
 async function syncSubscriberToUnifi(oldRow, newRow) {
-  const result = { ok: true, steps: [], errors: [] };
+  const result = { ok: true, steps: [], errors: [], hinweise: [] };
   try {
     const oldSw = oldRow?.switch_name; const oldPort = oldRow?.switch_port;
     const newSw = newRow?.switch_name; const newPort = newRow?.switch_port;
     const newMac = newRow?.mac_dot1x;
     const newVlan = newRow?.vlan;
-    const newProfile = newRow?.port_profile_id;
     const newFixedIp = newRow?.fixed_ip;
 
     if (oldSw && oldPort && (oldSw !== newSw || String(oldPort) !== String(newPort))) {
@@ -25738,9 +25672,9 @@ async function syncSubscriberToUnifi(oldRow, newRow) {
     if (newSw && newPort) {
       try {
         const zusatzMacs = newRow?.id ? await reservierteMacs(newRow.id) : [];
-        const pr = await switchPortSetzen(newSw, newPort, { mac: newMac, vlan: newVlan, portProfileId: newProfile, zusatzMacs,
-          gastnetz: newRow?.gastnetz === undefined ? undefined : !!newRow.gastnetz });
+        const pr = await switchPortSetzen(newSw, newPort, portSoll.portOptionen(newRow, zusatzMacs));
         result.steps.push('port_config');
+        if (pr && pr.hinweis) { result.hinweise.push(pr.hinweis); console.warn(`[isp] Anschluss ${newRow?.id ?? '?'} (${newSw} Port ${newPort}): ${pr.hinweis}`); }
         if (pr && pr.fehler) result.errors.push({ step: 'port_config', error: pr.fehler });
       } catch (e) { result.errors.push({ step: 'port_config', error: e.message }); }
     }
