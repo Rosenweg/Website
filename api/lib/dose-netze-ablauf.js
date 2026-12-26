@@ -1,0 +1,221 @@
+// Ablauf «Netze an der Wohnungsdose»: ansehen, setzen, bestaetigen, zurueck, automatischer Rueckweg
+// und Zurueckstellen, wenn ein Netz abgebaut wird. Ohne Express, ohne SQL, ohne UniFi – server.js
+// reicht alles als «d» herein, die Tests bilden es nach. Regeln: lib/dose-netze.js.
+//
+// d = {
+//   db: {
+//     laden(id)              -> { anschluss, zeile | null, antraege } | null
+//                               zeile = { wahl, vorher | null, rest_sekunden | null, rueckweg, zurueckgestellt_am }
+//     schreiben(id, { wahl, vorher | null }, wer)   mit vorher beginnt die Frist (PROBE_MINUTEN)
+//     wiederherstellen(id, wahl | null, wer)        ohne Probe; null = Zeile weg
+//     fristNeu(id)                                  volle Frist ab jetzt, nur bei laufender Probe
+//     bestaetigen(id)        -> bool                nur vor Ablauf der Frist, nicht im Rueckweg
+//     rueckwegBeginnen(id, sofort) -> bool          Wahl = vorher; nur faellige, mit sofort auch frueher
+//     rueckwegFertig(id)
+//     rueckwegGescheitert(id) -> Anzahl Versuche
+//     faellige()             -> [id]
+//     dosenMit(antragId)     -> [{ id, wahl, vorher }]
+//     nachWegfall(id, { wahl, vorher | null })      Netz abgebaut; vorher null beendet die Probe
+//     v6Aktiv(id)            -> bool                eigener Router mit aktivem IPv6-/60 im Hausnetz
+//     betroffen(id)          -> { reservierungen, portfreigaben }
+//   },
+//   port(id, { erstmals, streng })   Port nach dem Stand der Datenbank setzen; wirft bei Fehler.
+//                                    Fehler mit schreibenUnklar = der Switch kann es angenommen haben.
+//   sperre(id, fn)                   nacheinander je Dose (Datenbank); wirft SperreBelegt
+//   spaeter(id)                      Port-Abgleich spaeter wiederholen
+//   istRouteros(name), vergebeneVlans, limit(email) -> bool, melden(text), log
+// }
+// wer = { email, technik }. Die Berechtigung (wohnt hier / Technik) prueft der Aufrufer.
+'use strict';
+
+const regeln = require('./dose-netze');
+const { SperreBelegt } = require('./dose-geraete');
+
+const FEHLT = [404, { error: 'Anschluss nicht gefunden' }];
+
+function sichtAus(d, s) {
+  const netze = regeln.waehlbareNetze(s.anschluss, s.antraege, d.vergebeneVlans);
+  const wahl = regeln.wirksam(s.zeile && s.zeile.wahl, netze);
+  const grund = regeln.sperrGrund(s.anschluss, d.istRouteros);
+  const ruht = !!regeln.ruhtGrund(s.anschluss, d.istRouteros);
+  const z = s.zeile;
+  return {
+    // Der Abschnitt erscheint erst mit einem eigenen laufenden Netz; das Gastnetz zaehlt nicht.
+    anzeigen: netze.length > 1,
+    aenderbar: netze.length > 1 && !grund,
+    ...(grund ? { grund: grund.text, grund_code: grund.code } : {}),
+    // Ruht die Wahl (CRS309, Port-Profil), liegt sie nicht an: dann keine Lage behaupten.
+    netze: netze.map(n => ({ ...n, lage: ruht ? null : regeln.lage(wahl, n.id) })),
+    gastnetz: !!s.anschluss.gastnetz,
+    ohne_ungetaggt_moeglich: regeln.OHNE_UNGETAGGT_UNIFI,
+    probe: z && z.vorher ? { rest_sekunden: z.rueckweg ? 0 : Math.max(0, Math.floor(Number(z.rest_sekunden) || 0)), rueckweg: !!z.rueckweg } : null,
+    zurueckgestellt_am: (z && z.zurueckgestellt_am) || null,
+  };
+}
+
+async function ansehen(d, id) {
+  const s = await d.db.laden(id);
+  return s ? [200, sichtAus(d, s)] : FEHLT;
+}
+
+async function unterSperre(d, id, fn) {
+  try { return await d.sperre(id, fn); }
+  catch (err) {
+    if (err instanceof SperreBelegt) return [409, { error: 'An dieser Dose wird gerade etwas geändert. Bitte versuchen Sie es gleich noch einmal.' }];
+    throw err;
+  }
+}
+
+async function setzen(d, wer, id, body) {
+  if (!wer.technik && !d.limit(wer.email)) return [429, { error: 'Zu viele Änderungen in kurzer Zeit. Bitte versuchen Sie es später noch einmal.' }];
+  return unterSperre(d, id, async () => {
+    const s = await d.db.laden(id);
+    if (!s) return FEHLT;
+    const grund = regeln.sperrGrund(s.anschluss, d.istRouteros);
+    if (grund) return [409, { error: grund.text, code: grund.code }];
+    if (s.zeile && s.zeile.vorher) {
+      return [409, { code: 'probe_laeuft', error: 'An dieser Dose läuft noch ein Wechsel. Bitte bestätigen Sie ihn zuerst oder stellen Sie die Dose zurück.' }];
+    }
+    const netze = regeln.waehlbareNetze(s.anschluss, s.antraege, d.vergebeneVlans);
+    if (netze.length < 2) return [409, { error: 'An diesem Anschluss läuft kein eigenes Netz.' }];
+    const e = regeln.eingabePruefen(body, netze);
+    if (e.fehler) return [e.status, { error: e.fehler, ...(e.code ? { code: e.code } : {}) }];
+    const alt = regeln.wirksam(s.zeile && s.zeile.wahl, netze);
+    const neu = e.wahl;
+    if (regeln.gleich(alt, neu)) return [200, { ok: true, ...sichtAus(d, s) }];
+    if (!regeln.enthaelt(neu, regeln.HAUS) && await d.db.v6Aktiv(id)) {
+      return [409, { code: 'ipv6_praefix', error: 'An dieser Dose hängt ein eigener Router mit einem IPv6-Präfix im Hausnetz. Das Hausnetz muss darum an der Dose bleiben, mindestens mit Kennzeichnung (getaggt).' }];
+    }
+    const wechsel = alt.ungetaggt !== neu.ungetaggt;
+    if (wechsel && (!body || body.wechsel_ok !== true)) {
+      const betroffen = alt.ungetaggt === regeln.HAUS ? await d.db.betroffen(id) : { reservierungen: 0, portfreigaben: 0 };
+      return [409, { code: 'wechsel_bestaetigen', error: regeln.wechselText(neu, netze, betroffen), betroffen, frist_minuten: regeln.PROBE_MINUTEN }];
+    }
+    return umstellen(d, wer, s, alt, neu, wechsel);
+  });
+}
+
+// Erst die Datenbank (mit Frist), dann der Port: bricht der Server dazwischen ab, stellt der
+// Rueckweg nach der Frist von selbst zurueck.
+async function umstellen(d, wer, s, alt, neu, probe) {
+  const id = s.anschluss.id;
+  await d.db.schreiben(id, { wahl: neu, vorher: probe ? alt : null }, wer.email);
+  try { await d.port(id, { erstmals: !s.zeile, streng: true }); }
+  catch (err) { return zuruecknehmen(d, wer, s, alt, err); }
+  if (probe) await d.db.fristNeu(id).catch(err => d.log.warn(`[dose-netze] Anschluss ${id}: Frist nicht verlaengert:`, err.message));
+  d.log.log(`[dose-netze] Anschluss ${id}: ${JSON.stringify(alt)} -> ${JSON.stringify(neu)} durch ${wer.email}${probe ? ' (Probe)' : ''}`);
+  return [200, { ok: true, ...sichtAus(d, await d.db.laden(id)) }];
+}
+
+async function zuruecknehmen(d, wer, s, alt, fehler) {
+  const id = s.anschluss.id;
+  d.log.warn(`[dose-netze] Anschluss ${id}: Port nicht umgestellt:`, fehler.message);
+  let offen = false;
+  try {
+    if (!fehler.schreibenUnklar) await d.db.wiederherstellen(id, s.zeile ? s.zeile.wahl : null, wer.email);
+    else {
+      // Der Switch kann die Aenderung angenommen haben: alten Stand ausdruecklich schreiben. Die
+      // Zeile bleibt (auch wenn es vorher keine gab), damit der Abgleich den Port weiter kennt.
+      await d.db.wiederherstellen(id, alt, wer.email);
+      await d.port(id, {});
+    }
+  } catch (err) {
+    offen = true;
+    d.log.error(`[dose-netze] Anschluss ${id}: Ruecknahme noch nicht am Port:`, err.message);
+    d.spaeter(id);
+  }
+  if (fehler.code === 'port_geschuetzt') {
+    return [409, { code: fehler.code, error: wer.technik ? fehler.message : 'An dieser Netzwerkdose hängt ein Gerät der Genossenschaft. Die Netze lassen sich hier darum nicht ändern.' }];
+  }
+  if (fehler.code === 'handarbeit') {
+    return [409, { code: fehler.code, error: wer.technik ? fehler.message : 'An dieser Dose hat die Technik die Netze von Hand eingestellt. Bitte melden Sie sich bei der Technik.' }];
+  }
+  return [502, { error: offen
+    ? 'Der Switch hat die Änderung nicht bestätigt. Wir stellen die Dose zurück, sobald er wieder antwortet.'
+    : 'Der Switch hat die Änderung nicht angenommen. Die Dose ist eingestellt wie vorher.' }];
+}
+
+async function bestaetigen(d, wer, id) {
+  if (!await d.db.bestaetigen(id)) {
+    return [409, { code: 'keine_probe', error: 'Es läuft kein Wechsel mehr. Die Frist ist abgelaufen oder der Wechsel ist schon erledigt.' }];
+  }
+  d.log.log(`[dose-netze] Anschluss ${id}: Wechsel bestaetigt durch ${wer.email}`);
+  const [, sicht] = await ansehen(d, id);
+  return [200, { ok: true, ...sicht }];
+}
+
+// Waehrend der Probe: sofort auf den Stand davor. Sonst: Hausnetz wieder ungetaggt, ohne Probe –
+// der Weg fuehrt in den Zustand, in dem jedes Geraet an der Dose Verbindung hat.
+async function zurueck(d, wer, id) {
+  return unterSperre(d, id, async () => {
+    const s = await d.db.laden(id);
+    if (!s) return FEHLT;
+    if (s.zeile && s.zeile.vorher) {
+      const r = await rueckwegJetzt(d, id, true);
+      if (r === false) return [502, { error: 'Der Switch hat das Zurückstellen noch nicht angenommen. Wir versuchen es jede Minute erneut.' }];
+      return [200, { ok: true, ...sichtAus(d, await d.db.laden(id)) }];
+    }
+    const grund = regeln.sperrGrund(s.anschluss, d.istRouteros);
+    if (grund) return [409, { error: grund.text, code: grund.code }];
+    const netze = regeln.waehlbareNetze(s.anschluss, s.antraege, d.vergebeneVlans);
+    const alt = regeln.wirksam(s.zeile && s.zeile.wahl, netze);
+    if (alt.ungetaggt === regeln.HAUS) return [200, { ok: true, ...sichtAus(d, s) }];
+    return umstellen(d, wer, s, alt, regeln.normal({ ungetaggt: regeln.HAUS, getaggt: alt.getaggt }), false);
+  });
+}
+
+// Nur unter der Sperre der Dose. true = zurueckgestellt, false = gescheitert, null = nichts faellig.
+async function rueckwegJetzt(d, id, sofort) {
+  if (!await d.db.rueckwegBeginnen(id, sofort)) return null;
+  try {
+    await d.port(id, {});
+    await d.db.rueckwegFertig(id);
+    d.log.log(`[dose-netze] Anschluss ${id}: ungetaggtes Netz zurueckgestellt${sofort ? ' (verlangt)' : ' (nicht bestaetigt)'}`);
+    return true;
+  } catch (err) {
+    const n = await d.db.rueckwegGescheitert(id);
+    d.log.error(`[dose-netze] Anschluss ${id}: Zurueckstellen gescheitert (Versuch ${n}):`, err.message);
+    if (n === 1) {
+      Promise.resolve().then(() => d.melden(`Netzwerkdose von Anschluss ${id}: Das Zurückstellen des ungetaggten Netzes ist gescheitert. Wir versuchen es jede Minute erneut. Bitte den Switch-Port prüfen.`))
+        .catch(e => d.log.warn('[dose-netze] Meldung:', e.message));
+    }
+    return false;
+  }
+}
+
+/** Jede Minute und nach dem Start: abgelaufene Proben zurueckstellen. */
+async function faelligeZurueck(d) {
+  for (const id of await d.db.faellige()) {
+    try { await d.sperre(id, () => rueckwegJetzt(d, id, false)); }
+    catch (err) { d.log.warn(`[dose-netze] Anschluss ${id}: Rueckweg:`, err.message); }
+  }
+}
+
+/**
+ * Ein eigenes Netz wird abgebaut: VOR dem Loeschen in UniFi von allen Dosen nehmen, sonst zeigte
+ * ein Port auf ein Netz, das es nicht mehr gibt. Liefert die Anschluesse, deren Port nicht
+ * umgestellt werden konnte – dann darf das UniFi-Netz noch nicht geloescht werden.
+ */
+async function netzEntfernen(d, antragId) {
+  const offen = [];
+  for (const { id } of await d.db.dosenMit(antragId)) {
+    try {
+      await d.sperre(id, async () => {
+        const s = await d.db.laden(id);
+        if (!s || !s.zeile) return;
+        const wahl = regeln.ohne(s.zeile.wahl, antragId);
+        const vorher = s.zeile.vorher ? regeln.ohne(s.zeile.vorher, antragId) : null;
+        // Fuehrt der Rueckweg zum selben ungetaggten Netz, gibt es nichts mehr zu bestaetigen.
+        await d.db.nachWegfall(id, { wahl, vorher: vorher && vorher.ungetaggt !== wahl.ungetaggt ? vorher : null });
+        await d.port(id, {});
+      });
+    } catch (err) {
+      offen.push(id);
+      d.log.error(`[dose-netze] Anschluss ${id}: Netz ${antragId} noch nicht von der Dose genommen:`, err.message);
+      d.spaeter(id);
+    }
+  }
+  return offen;
+}
+
+module.exports = { ansehen, setzen, bestaetigen, zurueck, faelligeZurueck, netzEntfernen };
