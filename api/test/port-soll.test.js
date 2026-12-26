@@ -70,6 +70,7 @@ function alt(entry, netze, { mac, vlan, portProfileId, zusatzMacs, gastnetz } = 
 const neu = (entry, netze, opts) => { const e = kopie(entry); const r = p.unifiPortEintrag(e, netze, opts, GAST); return { e, hinweis: r.hinweis }; };
 const eigenesGast = () => ({ port_idx: 2, native_networkconf_id: 'n-haus', tagged_vlan_mgmt: 'custom', excluded_networkconf_ids: ['n-mgmt', 'n-user', 'n-vpn'] });
 const handarbeit = () => ({ port_idx: 2, native_networkconf_id: 'n-haus', tagged_vlan_mgmt: 'custom', excluded_networkconf_ids: ['n-mgmt', 'n-gast'] }); // 901 von Hand erlaubt
+const handMitGast = () => ({ port_idx: 2, native_networkconf_id: 'n-haus', tagged_vlan_mgmt: 'custom', excluded_networkconf_ids: ['n-mgmt'] }); // 901 und Gast erlaubt
 
 test('portOptionen: gleiche Optionen wie die beiden frueheren Aufrufer', () => {
   const zeile = { id: 7, mac_dot1x: MAC, vlan: 113, port_profile_id: null, gastnetz: true, switch_name: 's', switch_port: '2' };
@@ -91,6 +92,7 @@ test('unifiPortEintrag: ausser den gewollten Aenderungen dasselbe Ergebnis wie v
     { port_idx: 2, native_networkconf_id: 'n-haus', tagged_vlan_mgmt: 'auto' },
     { port_idx: 2, portconf_id: 'prof-1' },
     handarbeit(),
+    handMitGast(),
     // eigenes Gast-Tagging, wie es entsteht, solange es kein Netz ohne VLAN neben dem Vorgabenetz gibt
     { port_idx: 2, native_networkconf_id: 'n-haus', tagged_vlan_mgmt: 'custom', excluded_networkconf_ids: ['n-mgmt', 'n-user', 'n-vpn'] },
   ];
@@ -105,6 +107,12 @@ test('unifiPortEintrag: ausser den gewollten Aenderungen dasselbe Ergebnis wie v
     if (!netze && (o.vlan || o.gastnetz === true)) continue; // ohne Netzliste bricht server.js vorher ab
     const vorher = alt(kopie(e), netze, o);
     const { e: nachher } = neu(e, netze, o);
+    // Gewollt anders: «Gastnetz aus» bei Handarbeit (vorher blieb custom stehen), in der das Gastnetz noch erlaubt ist
+    if (o.vlan && o.gastnetz === false && vorher.tagged_vlan_mgmt === 'custom' && !(e.excluded_networkconf_ids || []).includes('n-gast')) {
+      gewollt++;
+      assert.deepEqual(nachher, { ...vorher, excluded_networkconf_ids: [...e.excluded_networkconf_ids, 'n-gast'] });
+      continue;
+    }
     // Gewollt anders: Dose mit VLAN, ohne Profil, ohne Gastnetz und ohne custom-Tagging -> block_all
     const neueRegel = o.vlan && !o.portProfileId && o.gastnetz !== true && e.tagged_vlan_mgmt !== 'custom';
     if (neueRegel) {
@@ -245,4 +253,32 @@ test('server.js: beide Abgleich-Wege nehmen die Optionen aus lib/port-soll.js', 
   const setzen = stueck('async function unifiSetPortConfigJetzt(', '\n}\n');
   assert.match(setzen, /portSoll\.unifiSwitchFinden\(d\.data, switchName\)/);
   assert.match(setzen, /portSoll\.unifiPortEintrag\(entry, /);
+});
+
+test('«Gastnetz aus» bei Handarbeit: Gastnetz kommt auf die Ausschlussliste, der Rest bleibt', () => {
+  const aus = neu(handMitGast(), NETZE, { vlan: 113, gastnetz: false });
+  assert.equal(aus.e.tagged_vlan_mgmt, 'custom');
+  assert.deepEqual(aus.e.excluded_networkconf_ids, ['n-mgmt', 'n-gast']);
+  assert.match(aus.hinweis, /nur das Gastnetz ausgeschlossen/);
+  // Schalter unbekannt: nichts anfassen
+  const unbekannt = neu(handMitGast(), NETZE, { vlan: 113 });
+  assert.deepEqual(unbekannt.e.excluded_networkconf_ids, ['n-mgmt']);
+  assert.match(unbekannt.hinweis, /nicht geändert/);
+});
+
+test('VLAN des Anschlusses fehlt in UniFi: Fehler, Eintrag bleibt beim bisherigen Netz', () => {
+  const e = { port_idx: 2, native_networkconf_id: 'n-haus', tagged_vlan_mgmt: 'block_all' };
+  assert.throws(() => p.unifiPortEintrag(e, NETZE, { vlan: 999, gastnetz: false }, GAST), /VLAN 999 ist in UniFi nicht angelegt/);
+  assert.equal(e.native_networkconf_id, 'n-haus');
+  // neuer Port: bekaeme sonst kein natives Netz, also das Vorgabenetz von UniFi
+  assert.throws(() => p.unifiPortEintrag({ port_idx: 3 }, NETZE, { vlan: 999 }, GAST), /nicht angelegt/);
+});
+
+test('server.js: Kette je Switch haengt am Namen ohne Leerzeichen am Rand', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const a = src.indexOf('function unifiSetPortConfig(');
+  const f = src.slice(a, src.indexOf('\n}\n', a));
+  assert.match(f, /const kette = String\(switchName == null \? '' : switchName\)\.trim\(\);/);
+  assert.match(f, /portConfigKette\.get\(kette\)/);
+  assert.match(f, /portConfigKette\.set\(kette, /);
 });

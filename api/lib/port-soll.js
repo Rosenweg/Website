@@ -112,8 +112,11 @@ function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, 
     entry.portconf_id = portProfileId;
     delete entry.native_networkconf_id;
   } else if (vlan) {
+    // Fehlt das VLAN in UniFi, nichts aendern (fail-closed): sonst bliebe das bisherige
+    // ungetaggte Netz stehen oder, bei einem neuen Port, das Vorgabenetz von UniFi.
     const net = netzeAlle.find(x => Number(x.vlan) === Number(vlan));
-    if (net) entry.native_networkconf_id = net._id;
+    if (!net) throw new Error(`VLAN ${vlan} ist in UniFi nicht angelegt`);
+    entry.native_networkconf_id = net._id;
     delete entry.portconf_id;
     // Getaggte Netze: zugeschaltet nur das Gastnetz. UniFi kennt nur eine
     // Ausschlussliste — neue Netze waeren darum erst einmal erlaubt;
@@ -124,8 +127,15 @@ function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, 
       entry.tagged_vlan_mgmt = 'custom';
       entry.excluded_networkconf_ids = netzeAlle.map(x => x._id).filter(id => id !== gastNetz._id && id !== entry.native_networkconf_id);
     } else if (entry.tagged_vlan_mgmt === 'custom' && !warEigenesGast) {
-      // Handarbeit der Technik: nicht still ueberschreiben, aber melden.
-      hinweis = 'getaggte Netze sind in UniFi von Hand eingestellt (custom) – nicht geändert';
+      // Handarbeit der Technik: nicht still ueberschreiben, aber melden. «Gastnetz aus» gilt
+      // trotzdem: das Gastnetz kommt auf die Ausschlussliste, die uebrigen Netze bleiben.
+      const ex = entry.excluded_networkconf_ids || [];
+      if (gastnetz === false && gastNetz && gastNetz._id !== entry.native_networkconf_id && !ex.includes(gastNetz._id)) {
+        entry.excluded_networkconf_ids = [...ex, gastNetz._id];
+        hinweis = 'getaggte Netze sind in UniFi von Hand eingestellt (custom) – nur das Gastnetz ausgeschlossen, übrige Netze nicht geändert';
+      } else {
+        hinweis = 'getaggte Netze sind in UniFi von Hand eingestellt (custom) – nicht geändert';
+      }
     } else if (gastnetz === false || entry.tagged_vlan_mgmt !== 'custom') {
       // Wohnungsdose ohne Gastnetz und ohne Port-Profil: getaggte Netze ausdruecklich sperren.
       // Ohne Angabe gilt in UniFi «alle Netze getaggt erlaubt» – eine neu erfasste Dose

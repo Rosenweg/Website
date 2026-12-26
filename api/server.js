@@ -25522,9 +25522,12 @@ const ISP_GAST_VLAN = parseInt(process.env.ISP_GAST_VLAN || '8', 10);
 // port_overrides-Liste, zwei gleichzeitige wuerden sich ueberschreiben.
 const portConfigKette = new Map();
 function unifiSetPortConfig(switchName, portIdx, opts = {}) {
-  const vorher = portConfigKette.get(switchName) || Promise.resolve();
+  // Schluessel ohne Leerzeichen am Rand: unifiSwitchFinden findet den Switch auch so, zwei
+  // Schreibweisen desselben Namens duerfen nicht nebeneinander laufen.
+  const kette = String(switchName == null ? '' : switchName).trim();
+  const vorher = portConfigKette.get(kette) || Promise.resolve();
   const lauf = vorher.catch(() => {}).then(() => unifiSetPortConfigJetzt(switchName, portIdx, opts));
-  portConfigKette.set(switchName, lauf.catch(() => {}));
+  portConfigKette.set(kette, lauf.catch(() => {}));
   return lauf;
 }
 async function unifiSetPortConfigJetzt(switchName, portIdx, { mac, vlan, portProfileId, zusatzMacs, gastnetz } = {}) {
