@@ -30175,12 +30175,19 @@ async function runDeprovisioningJetzt(v, router) {
     // nicht anfassen. Das eigene WLAN-Passwort ist am Wortlaut erkennbar und muss weg.
     result.errors.push({ step: 'unifi_network_id', error: `${err.message}. In UniFi wurde nichts gelöscht, bitte dort von Hand prüfen` });
     v.unifi_network_id = null;
+    let schluesselRest = false;
     if (v.wlan_password) {
-      try { result.steps.push({ step: 'ppsk', ok: true, detail: await unifiRemovePpskForNetwork(null, { passwort: v.wlan_password }) }); }
-      catch (e) { result.errors.push({ step: 'ppsk', error: e.message }); }
+      try {
+        // Frisch lesen: das Passwort kann seit Beginn des Abbaus geaendert worden sein.
+        const jetzt = (await pool.query('SELECT wlan_password FROM isp_vlan_requests WHERE id = $1', [v.id])).rows[0];
+        const weg = await unifiRemovePpskForNetwork(null, { passwort: (jetzt && jetzt.wlan_password) || v.wlan_password });
+        schluesselRest = !weg.removed;
+        result.steps.push({ step: 'ppsk', ok: true, detail: weg });
+      } catch (e) { schluesselRest = true; result.errors.push({ step: 'ppsk', error: e.message }); }
     }
     // Der Antrag ist danach weg: ohne Meldung wuesste niemand vom stehen gebliebenen Netz.
-    notifyTechnik(`Eigenes Netz #${v.id} (VLAN ${v.vlan_id || '?'}) gelöscht, in UniFi blieb das Netz stehen: ${err.message}. Bitte dort von Hand prüfen.`, 'isp-netz-abbau')
+    notifyTechnik(`Eigenes Netz #${v.id} (VLAN ${v.vlan_id || '?'}) gelöscht, in UniFi blieb das Netz stehen: ${err.message}. Bitte dort von Hand prüfen.${
+      schluesselRest ? ' Auch das WLAN-Passwort dieses Netzes liess sich nicht entfernen, bitte im WLAN «Rosenweg» von Hand löschen.' : ''}`, 'isp-netz-abbau')
       .catch(e => console.error('[isp] Meldung an die Technik:', e.message));
   }
   // 1+2) Usernetz vom Router: CT (router-api + Trunk) oder RouterOS
