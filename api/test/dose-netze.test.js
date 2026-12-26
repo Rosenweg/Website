@@ -419,10 +419,13 @@ test('server.js: Abbau nimmt das Netz zuerst von den Dosen und loescht es in Uni
   const f = stueck('async function runDeprovisioningJetzt(');
   assert.ok(f.indexOf('doseNetzeAblauf.netzEntfernen(') < f.indexOf('unifiDeleteNetwork('));
   assert.match(f, /if \(v\.unifi_network_id && dosenOffen\) \{[\s\S]*\} else if \(v\.unifi_network_id\) \{[\s\S]*unifiDeleteNetwork\(/);
-  assert.match(f, /const d = await unifiGet\('stat\/device'\);[\s\S]*if \(ports\.length\) throw[^\n]*\n\s+await unifiDeleteNetwork\(/, 'am Switch nachgesehen');
+  assert.match(f, /unifiGet\('stat\/device'\), unifiGet\('rest\/portconf'\)\]\);[\s\S]*if \(ports\.length\) throw[^\n]*\n\s+await unifiDeleteNetwork\(/, 'am Switch nachgesehen');
   const geraete = [{ name: 'A ', port_overrides: [{ port_idx: 2, native_networkconf_id: 'n-a' }, { port_idx: 3, native_networkconf_id: 'n-haus' }] }, { name: 'B' }];
   assert.deepEqual(p.portsMitNativ(geraete, 'n-a'), ['A Port 2']);
   assert.deepEqual(p.portsMitNativ(geraete, 'n-b'), []);
+  const profile = [{ _id: 'p1', name: 'Labor', native_networkconf_id: 'n-b' }, { _id: 'p2', name: 'leer' }];
+  assert.deepEqual(p.portsMitNativ(geraete, 'n-b', profile), ['Port-Profil «Labor»']);
+  assert.deepEqual(p.portsMitNativ(geraete, undefined, profile), []);
   assert.match(f, /catch \(err\) \{ dosenOffen = -1;/, 'nicht pruefbar zaehlt als offen');
   assert.match(stueck('async function runDeprovisioning('), /doseNetzImAbbau\.add\(v\.id\)[\s\S]*finally \{ doseNetzImAbbau\.delete/);
   assert.equal([...src.matchAll(/unifiDeleteNetwork\(/g)].length, 2, 'nur ein Weg loescht Netze in UniFi');

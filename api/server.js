@@ -30123,10 +30123,10 @@ async function runDeprovisioningJetzt(v, router) {
     try {
       // Am Switch nachsehen, nicht nur in der Datenbank: ein frueher gescheiterter Port oder
       // Handarbeit kann das Netz noch ungetaggt fuehren. Nicht lesbar = nicht loeschen.
-      const d = await unifiGet('stat/device');
-      if (!Array.isArray(d.data)) throw new Error('UniFi-Geräteliste nicht lesbar — Netz nicht gelöscht');
-      const ports = portSoll.portsMitNativ(d.data, v.unifi_network_id);
-      if (ports.length) throw new Error(`UniFi-Netz nicht gelöscht: liegt noch ungetaggt an ${ports.join(', ')}. Dort zuerst ein anderes Netz wählen, dann von Hand löschen`);
+      const [d, pc] = await Promise.all([unifiGet('stat/device'), unifiGet('rest/portconf')]);
+      if (!Array.isArray(d.data) || !Array.isArray(pc.data)) throw new Error('UniFi-Geräte oder Port-Profile nicht lesbar — Netz nicht gelöscht');
+      const ports = portSoll.portsMitNativ(d.data, v.unifi_network_id, pc.data);
+      if (ports.length) throw new Error(`UniFi-Netz nicht gelöscht: noch als ungetaggtes Netz eingestellt bei ${ports.join(', ')}. Dort zuerst ein anderes Netz wählen, dann von Hand löschen`);
       await unifiDeleteNetwork(v.unifi_network_id);
       result.steps.push({ step: 'unifi_network', ok: true });
     } catch (err) {
