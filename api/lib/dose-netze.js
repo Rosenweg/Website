@@ -19,6 +19,16 @@ const PROBE_MINUTEN = 5;
 // wirklich nichts ungetaggt ankommt (Teamleiter 26.12.2026). Die Umsetzung steht in port-soll.js.
 const OHNE_UNGETAGGT_UNIFI = false;
 
+// VLAN-Nummern bis 100 gehoeren der Infrastruktur (Technik, Verwaltung, Kameras, Gastnetz, Hausnetze
+// der Haeuser 1–9 …). Eigene Netze heissen nach dem Schema <Haus><NN>, beginnen also bei 101.
+const INFRASTRUKTUR_BIS = 100;
+/** Nummer, die nie ein eigenes Netz sein darf. vergebeneVlans: Hausnetze und Gastnetz. */
+const istReserviert = (vlan, vergebeneVlans = []) => Number(vlan) <= INFRASTRUKTUR_BIS || vergebeneVlans.map(Number).includes(Number(vlan));
+
+// Rueckweg: fuenf Versuche im Minutentakt, fuenf alle 5 Minuten, danach alle 30 Minuten.
+const MELDEN_BEI = [1, 10];
+const naechsterVersuchMinuten = versuche => (versuche < 5 ? 1 : versuche < 10 ? 5 : 30);
+
 const standard = () => ({ ungetaggt: HAUS, getaggt: [] });
 
 const TEXT = {
@@ -60,7 +70,7 @@ function waehlbareNetze(anschluss, antraege, vergebeneVlans = []) {
   for (const v of antraege || []) {
     const vlan = Number(v.vlan_id);
     if (v.status !== 'deployed' || a.wohnung_id == null || Number(v.wohnung_id) !== Number(a.wohnung_id)) continue;
-    if (!Number.isInteger(vlan) || vlan < 2 || vlan > 4094 || belegt.has(vlan)) continue;
+    if (!Number.isInteger(vlan) || vlan < 2 || vlan > 4094 || belegt.has(vlan) || istReserviert(vlan)) continue;
     belegt.add(vlan);
     // adressen: vergibt der Rosenweg in diesem Netz Adressen (DHCP, IPv6)? Nur bei gerouteten Netzen.
     netze.push({ id: Number(v.id), art: 'eigen', name: String(v.gewuenschter_name || `Netz ${vlan}`), vlan, adressen: v.kind === 'subnet' && v.art !== 'vxlan' });
@@ -143,7 +153,8 @@ const enthaelt = (wahl, id) => { const w = normal(wahl); return !!w && (w.ungeta
 /** VLAN-Nummern fuer lib/port-soll.js aus einer wirksamen Wahl. */
 function vlans(wahl, netze) {
   const nr = id => netze.find(n => n.id === id).vlan;
-  return { ungetaggt: wahl.ungetaggt === null ? null : nr(wahl.ungetaggt), getaggt: wahl.getaggt.map(nr), ohneUngetaggtErlaubt: OHNE_UNGETAGGT_UNIFI };
+  // eigene: hier darf in UniFi kein Netz der Infrastruktur dahinterstehen (lib/port-soll.js)
+  return { eigene: netze.filter(n => n.id !== HAUS).map(n => n.vlan), ungetaggt: wahl.ungetaggt === null ? null : nr(wahl.ungetaggt), getaggt: wahl.getaggt.map(nr), ohneUngetaggtErlaubt: OHNE_UNGETAGGT_UNIFI };
 }
 
 const lage = (wahl, id) => (wahl.ungetaggt === id ? 'ungetaggt' : wahl.getaggt.includes(id) ? 'getaggt' : 'aus');
@@ -162,7 +173,14 @@ function wechselText(neu, netze, betroffen) {
   return saetze.join(' ');
 }
 
+/** Was am Port eingestellt sein muss, fuer die Technik (Rueckweg von Hand). */
+function sollText(wahl, netze) {
+  const name = id => { const n = netze.find(x => x.id === id); return n ? `«${n.name}» (VLAN ${n.vlan})` : `Netz ${id}`; };
+  return `ungetaggt ${wahl.ungetaggt === null ? 'kein Netz' : name(wahl.ungetaggt)}, getaggt ${wahl.getaggt.map(name).join(', ') || 'keines'}`;
+}
+
 module.exports = {
+  INFRASTRUKTUR_BIS, istReserviert, MELDEN_BEI, naechsterVersuchMinuten, sollText,
   HAUS, TEXT, istBeteiligt, fuerPerson, fremdesVeraendert, PROBE_MINUTEN, OHNE_UNGETAGGT_UNIFI, standard, ruhtGrund, sperrGrund, waehlbareNetze, normal, ohne, wirksam,
   eingabePruefen, gleich, enthaelt, vlans, lage, wechselText,
 };

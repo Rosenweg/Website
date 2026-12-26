@@ -336,3 +336,12 @@ test('isp-admin.html: Technik sieht die Geraete, kann eintragen und entfernen, M
   assert.match(teil('adminDoseGeraetEintragen'), /\[d\.sperre_text, d\.hinweis\]/);
   assert.match(teil('adminDoseGeraetEntfernen'), /\[d\.warnung, d\.sperre_text\]/);
 });
+
+test('mitSperre: Dosen haben eigene Plaetze und halten Reservierungen nicht auf', async () => {
+  const a = attrappe();
+  let los; const tor = new Promise(ok => { los = ok; });
+  const halter = [1, 2].map(i => g.mitSperre(a.pool, g.doseNetzeSchluessel(i), () => tor, { ...ohneWarten, plaetze: g.dosePlaetze }));
+  assert.equal(await g.mitSperre(a.pool, g.macSchluessel(MAC), async () => 'frei', { ...ohneWarten, wartenMs: 30 }), 'frei');
+  await assert.rejects(g.mitSperre(a.pool, 'dritte', async () => 1, { ...ohneWarten, wartenMs: 30, plaetze: g.dosePlaetze }), g.SperreBelegt);
+  los(); await Promise.all(halter);
+});

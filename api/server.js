@@ -25730,8 +25730,9 @@ async function portFreigabeNachziehen(subscriberId, dosenWahl = {}) {
 }
 
 // === Netze an der Wohnungsdose: Anbindung (Regeln lib/dose-netze.js, Ablauf lib/dose-netze-ablauf.js) ===
-// Hausnetze, Gastnetz, Technik (3) und Verwaltung der Access Points (9): nie als «eigenes Netz».
-const doseVergebeneVlans = () => [...Object.values(VPN_RW_TO_VLAN), ISP_GAST_VLAN, 3, 9];
+// Hausnetze und Gastnetz: nie als «eigenes Netz». Alle Nummern bis 100 schliesst lib/dose-netze.js
+// aus (Infrastruktur), und was in UniFi nicht «vlan-only» ist, lib/port-soll.js beim Setzen des Ports.
+const doseVergebeneVlans = () => [...Object.values(VPN_RW_TO_VLAN), ISP_GAST_VLAN];
 // Antraege, deren Netz gerade abgebaut wird: nicht mehr waehlbar.
 const doseNetzImAbbau = new Set();
 async function doseAntraege(wohnungId) {
@@ -25761,7 +25762,8 @@ const doseNetzeDb = {
       'SELECT id, wohnung_id, vlan, switch_name, switch_port, port_profile_id, dose_fest, gastnetz FROM isp_subscribers WHERE id = $1', [id])).rows[0];
     if (!anschluss) return null;
     const zeile = (await pool.query(
-      `SELECT wahl, vorher, rueckweg, zurueckgestellt_am, EXTRACT(EPOCH FROM probe_bis - NOW())::float8 AS rest_sekunden
+      `SELECT wahl, vorher, rueckweg, zurueckgestellt_am, versuche, letzter_fehler,
+              EXTRACT(EPOCH FROM naechster_versuch - NOW())::float8 AS naechster_sekunden, EXTRACT(EPOCH FROM probe_bis - NOW())::float8 AS rest_sekunden
          FROM isp_dose_netze WHERE subscriber_id = $1`, [id])).rows[0] || null;
     return { anschluss, zeile, antraege: await doseAntraege(anschluss.wohnung_id) };
   },
@@ -25769,7 +25771,7 @@ const doseNetzeDb = {
     `INSERT INTO isp_dose_netze (subscriber_id, wahl, vorher, probe_bis, gesetzt_von)
      VALUES ($1, $2::jsonb, $3::jsonb, CASE WHEN $3::jsonb IS NULL THEN NULL ELSE NOW() + make_interval(mins => $4) END, $5)
      ON CONFLICT (subscriber_id) DO UPDATE SET wahl = EXCLUDED.wahl, vorher = EXCLUDED.vorher, probe_bis = EXCLUDED.probe_bis,
-       rueckweg = FALSE, versuche = 0, zurueckgestellt_am = NULL, gesetzt_von = EXCLUDED.gesetzt_von, gesetzt_am = NOW()`,
+       rueckweg = FALSE, versuche = 0, naechster_versuch = NULL, letzter_fehler = NULL, zurueckgestellt_am = NULL, gesetzt_von = EXCLUDED.gesetzt_von, gesetzt_am = NOW()`,
     [id, JSON.stringify(wahl), vorher ? JSON.stringify(vorher) : null, doseNetze.PROBE_MINUTEN, wer || null]),
   wiederherstellen: (id, wahl, wer) => (wahl === null
     ? pool.query('DELETE FROM isp_dose_netze WHERE subscriber_id = $1', [id])
@@ -25783,16 +25785,27 @@ const doseNetzeDb = {
     `UPDATE isp_dose_netze SET wahl = vorher, rueckweg = TRUE
       WHERE subscriber_id = $1 AND vorher IS NOT NULL AND ($2::boolean OR rueckweg OR probe_bis <= NOW())`, [id, !!sofort])).rowCount > 0,
   rueckwegFertig: (id) => pool.query(
-    'UPDATE isp_dose_netze SET vorher = NULL, probe_bis = NULL, rueckweg = FALSE, versuche = 0, zurueckgestellt_am = NOW() WHERE subscriber_id = $1', [id]),
-  rueckwegGescheitert: async (id) => ((await pool.query(
-    'UPDATE isp_dose_netze SET versuche = versuche + 1 WHERE subscriber_id = $1 RETURNING versuche', [id])).rows[0] || {}).versuche || 0,
+    `UPDATE isp_dose_netze SET vorher = NULL, probe_bis = NULL, rueckweg = FALSE, versuche = 0, naechster_versuch = NULL,
+            letzter_fehler = NULL, zurueckgestellt_am = NOW() WHERE subscriber_id = $1`, [id]),
+  // Laeuft unter der Sperre der Dose, darum genuegen zwei Schritte.
+  rueckwegGescheitert: async (id, text) => {
+    const n = ((await pool.query(
+      'UPDATE isp_dose_netze SET versuche = versuche + 1, letzter_fehler = $2 WHERE subscriber_id = $1 RETURNING versuche', [id, text || null])).rows[0] || {}).versuche || 0;
+    await pool.query('UPDATE isp_dose_netze SET naechster_versuch = NOW() + make_interval(mins => $2) WHERE subscriber_id = $1', [id, doseNetze.naechsterVersuchMinuten(n)]);
+    return n;
+  },
+  rueckwegAufgeben: async (id) => (await pool.query(
+    `UPDATE isp_dose_netze SET vorher = NULL, probe_bis = NULL, rueckweg = FALSE, versuche = 0, naechster_versuch = NULL,
+            letzter_fehler = NULL, zurueckgestellt_am = NOW() WHERE subscriber_id = $1 AND rueckweg`, [id])).rowCount > 0,
   faellige: async () => (await pool.query(
-    'SELECT subscriber_id FROM isp_dose_netze WHERE vorher IS NOT NULL AND (rueckweg OR probe_bis <= NOW()) ORDER BY subscriber_id')).rows.map(x => x.subscriber_id),
+    // 5 Sekunden Spielraum: der Takt laeuft jede Minute, nicht auf die Sekunde genau
+    `SELECT subscriber_id FROM isp_dose_netze WHERE vorher IS NOT NULL AND CASE WHEN rueckweg
+        THEN naechster_versuch IS NULL OR naechster_versuch <= NOW() + INTERVAL '5 seconds' ELSE probe_bis <= NOW() END ORDER BY subscriber_id`)).rows.map(x => x.subscriber_id),
   dosenMit: async (antragId) => (await pool.query('SELECT subscriber_id AS id, wahl, vorher FROM isp_dose_netze ORDER BY subscriber_id')).rows
     .filter(z => doseNetze.enthaelt(z.wahl, antragId) || doseNetze.enthaelt(z.vorher, antragId)),
   nachWegfall: (id, { wahl, vorher }) => pool.query(
     `UPDATE isp_dose_netze SET wahl = $2::jsonb, vorher = $3::jsonb, probe_bis = CASE WHEN $3::jsonb IS NULL THEN NULL ELSE probe_bis END,
-            rueckweg = rueckweg AND $3::jsonb IS NOT NULL WHERE subscriber_id = $1`, [id, JSON.stringify(wahl), vorher ? JSON.stringify(vorher) : null]),
+            rueckweg = rueckweg AND $3::jsonb IS NOT NULL, naechster_versuch = NULL WHERE subscriber_id = $1`, [id, JSON.stringify(wahl), vorher ? JSON.stringify(vorher) : null]),
   v6Aktiv: async (id) => (await pool.query(
     "SELECT 1 FROM isp_ipv6_client_antraege WHERE subscriber_id = $1 AND status = 'aktiv' LIMIT 1", [id])).rows.length > 0,
   betroffen: async (id) => (await pool.query(
@@ -25802,12 +25815,17 @@ const doseNetzeDb = {
 };
 // Dosen, deren Port zuletzt nicht gesetzt werden konnte (nach einem Neustart holt sie der erste
 // Lauf von gastnetzPortsNachziehen nach: er nimmt alle Dosen mit eigener Wahl).
-const doseNachziehenOffen = new Set();
+// Anschluss -> { versuche, ab }: wie beim Rueckweg nach mehreren Fehlversuchen seltener.
+const doseNachziehenOffen = new Map();
+function doseNachziehenSpaeter(id) {
+  const versuche = ((doseNachziehenOffen.get(id) || {}).versuche || 0) + 1;
+  doseNachziehenOffen.set(id, { versuche, ab: Date.now() + doseNetze.naechsterVersuchMinuten(versuche) * 60000 - 5000 });
+}
 const doseNetzeDienste = {
   db: doseNetzeDb,
   port: (id, wahl) => portFreigabeNachziehen(id, wahl),
-  sperre: (id, fn) => doseGeraete.mitSperre(pool, doseGeraete.doseNetzeSchluessel(id), fn),
-  spaeter: (id) => doseNachziehenOffen.add(id),
+  sperre: (id, fn) => doseGeraete.mitSperre(pool, doseGeraete.doseNetzeSchluessel(id), fn, { plaetze: doseGeraete.dosePlaetze }),
+  spaeter: doseNachziehenSpaeter,
   istRouteros: (name) => routerosLib.istRouterosSwitch(name),
   get vergebeneVlans() { return doseVergebeneVlans(); },
   limit: (email) => rateLimitGuard('isp-dose-netze', String(email || '').toLowerCase(), 20, 60 * 60 * 1000).ok,
@@ -25820,10 +25838,11 @@ async function doseNetzeTakt() {
   doseTaktLaeuft = true;
   try {
     await doseNetzeAblauf.faelligeZurueck(doseNetzeDienste);
-    for (const id of [...doseNachziehenOffen]) {
-      doseNachziehenOffen.delete(id);
-      try { await portFreigabeNachziehen(id); }
-      catch (e) { doseNachziehenOffen.add(id); console.warn(`[dose-netze] Anschluss ${id}: Port weiter offen:`, e.message); }
+    for (const [id, stand] of [...doseNachziehenOffen]) {
+      if (stand.ab > Date.now()) continue;
+      // Kam waehrenddessen ein neuer Fehler dazu, bleibt dieser Eintrag stehen.
+      try { await portFreigabeNachziehen(id); if (doseNachziehenOffen.get(id) === stand) doseNachziehenOffen.delete(id); }
+      catch (e) { doseNachziehenSpaeter(id); console.warn(`[dose-netze] Anschluss ${id}: Port weiter offen:`, e.message); }
     }
   } catch (e) { console.warn('[dose-netze] Takt:', e.message); }
   finally { doseTaktLaeuft = false; }
@@ -25835,7 +25854,7 @@ async function doseNetzGeaendert(antragId, laeuftNoch) {
   if (!laeuftNoch) { await doseNetzeAblauf.netzEntfernen(doseNetzeDienste, antragId); return; }
   for (const { id } of await doseNetzeDb.dosenMit(antragId)) {
     try { await portFreigabeNachziehen(id); }
-    catch (e) { doseNachziehenOffen.add(id); console.warn(`[dose-netze] Anschluss ${id}: nach Aenderung von Netz ${antragId}:`, e.message); }
+    catch (e) { doseNachziehenSpaeter(id); console.warn(`[dose-netze] Anschluss ${id}: nach Aenderung von Netz ${antragId}:`, e.message); }
   }
 }
 
@@ -26626,6 +26645,8 @@ for (const [pfad, technik] of [['/api/isp/subscribers/me/:id/dose-netze', false]
   app.post(`${pfad}/bestaetigen`, authMiddleware, doseNetzeWeg((wer, id) => doseNetzeAblauf.bestaetigen(doseNetzeDienste, wer, id), technik));
   app.post(`${pfad}/zurueck`, authMiddleware, doseNetzeWeg((wer, id) => doseNetzeAblauf.zurueck(doseNetzeDienste, wer, id), technik));
 }
+// Nur Technik: haengendes Zurueckstellen beenden, nachdem sie den Port selbst eingestellt hat.
+app.post('/api/isp/subscribers/:id/dose-netze/aufgeben', authMiddleware, doseNetzeWeg((wer, id, body) => doseNetzeAblauf.aufgeben(doseNetzeDienste, wer, id, body), true));
 
 // === Allgemeine Ports ===
 // Netzwerkdosen, die zu keiner Wohnung gehoeren (Entscheide Stefan 19.12.2026 und
@@ -29464,7 +29485,13 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     const formatFehler = vlanAntragFehler(b);
     if (formatFehler) return res.status(400).json({ error: formatFehler });
     // VLAN-ID-Uniqueness prüfen, bevor wir UPDATE bauen.
+    let vlanHinweis = null;
+    const hinweis = () => (vlanHinweis ? { vlan_hinweis: vlanHinweis } : {});
     if (b.vlan_id !== undefined && b.vlan_id !== null && b.vlan_id !== '' && b.vlan_id !== v.vlan_id) {
+      // Nummern der Infrastruktur und der Hausnetze: auch ohne UniFi sicher erkennbar
+      if (doseNetze.istReserviert(b.vlan_id, doseVergebeneVlans())) {
+        return res.status(409).json({ error: `VLAN-ID ${b.vlan_id} gehört zur Infrastruktur oder zu einem Hausnetz. Eigene Netze haben eine Nummer nach dem Schema <Haus><NN> (ab 101)` });
+      }
       const dup = await pool.query(
         "SELECT id FROM isp_vlan_requests WHERE vlan_id = $1 AND id <> $2 AND status IN ('approved','deployed')",
         [b.vlan_id, id]);
@@ -29472,12 +29499,16 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
         return res.status(409).json({ error: `VLAN-ID ${b.vlan_id} ist bereits an Antrag #${dup.rows[0].id} vergeben` });
       }
       // Optional: gegen UniFi-Live-Check (vermeidet Konflikt mit von Hand angelegten Netzen).
-      // Nicht-blockierend bei Fehler — UniFi-API kann mal down sein.
+      // Nicht-blockierend bei Fehler — UniFi-API kann mal down sein. Die Technik erfährt es aber.
       try {
         const uw = await unifiGet('rest/networkconf', 3500);
-        const used = (uw.data || []).some(n => Number(n.vlan) === Number(b.vlan_id));
+        if (!Array.isArray(uw.data)) throw new Error('Netzliste nicht lesbar');
+        const used = uw.data.some(n => Number(n.vlan) === Number(b.vlan_id));
         if (used) return res.status(409).json({ error: `VLAN-ID ${b.vlan_id} ist bereits in UniFi konfiguriert` });
-      } catch {}
+      } catch (e) {
+        console.warn(`[isp] Antrag ${id}: VLAN ${b.vlan_id} nicht gegen UniFi geprüft:`, e.message);
+        vlanHinweis = `UniFi war nicht erreichbar. Ob es VLAN ${b.vlan_id} dort schon gibt, ist nicht geprüft – bitte nachsehen, bevor das Netz benutzt wird.`;
+      }
     }
     // Art subnet -> vlan bei einem ausgerollten Antrag (Stefan 14.12.2026):
     // Geraete haengen dann direkt im VLAN, der Usernetz-Router faellt weg.
@@ -29547,7 +29578,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
       } catch (e) { provisioning = { ok: false, errors: [{ step: 'auto_provision', error: fehlerFuerClient(e, 'Das Einrichten ist fehlgeschlagen — bitte bei der Technik melden') }] }; }
       // Aktualisierte Row nochmal lesen (status könnte jetzt 'deployed' sein)
       const final = await pool.query('SELECT * FROM isp_vlan_requests WHERE id = $1', [id]);
-      return res.json(netzAnsicht({ ...final.rows[0], provisioning }));
+      return res.json(netzAnsicht({ ...final.rows[0], provisioning, ...hinweis() }));
     }
     // VRF gewechselt bei einem ausgerollten Netz: Router neu einrichten
     // (RouterOS; Router-CTs kennen gewaehlte VRFs noch nicht, Stefan: CT danach)
@@ -29557,9 +29588,9 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
       catch (e) { provisioning = { ok: false, errors: [{ step: 'vrf_wechsel', error: fehlerFuerClient(e, 'Das Umstellen des Routers ist fehlgeschlagen — bitte bei der Technik melden') }] }; }
       // Den VRF wechseln dürfen auch Bewohner am eigenen Netz: sie sehen nur, ob es geklappt hat.
       if (!admin) provisioning = provisioningFuerBewohner(provisioning);
-      return res.json(netzAnsicht({ ...updated, provisioning }));
+      return res.json(netzAnsicht({ ...updated, provisioning, ...hinweis() }));
     }
-    res.json(netzAnsicht(artWechsel ? { ...updated, art_wechsel: artWechsel } : updated));
+    res.json(netzAnsicht({ ...updated, ...(artWechsel ? { art_wechsel: artWechsel } : {}), ...hinweis() }));
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
   finally { provisionierSperre.frei(req); }
 });
@@ -29595,13 +29626,14 @@ app.get('/api/isp/vlan-requests/:id/suggest', authMiddleware, async (req, res) =
     const used = await pool.query(
       "SELECT vlan_id FROM isp_vlan_requests WHERE vlan_id IS NOT NULL AND status IN ('approved','deployed')"
     );
-    const usedSet = new Set(used.rows.map(r => r.vlan_id));
+    const usedSet = new Set([...used.rows.map(r => r.vlan_id), ...doseVergebeneVlans()]);
     let unifiUsed = [];
+    let vlanHinweis = null;
     try {
       const uw = await unifiGet('rest/networkconf', 3500);
       unifiUsed = (uw.data || []).map(n => Number(n.vlan)).filter(Number.isFinite);
       for (const v of unifiUsed) usedSet.add(v);
-    } catch {}
+    } catch { vlanHinweis = 'UniFi war nicht erreichbar: von Hand angelegte Netze sind im Vorschlag nicht berücksichtigt.'; }
     // Iteriere <Haus>01 .. <Haus>99 (z.B. 901..999 für RW9, 1801..1899 für RW18)
     const hausStr = String(hausNr);
     for (let seq = 1; seq <= 99; seq++) {
@@ -29613,6 +29645,7 @@ app.get('/api/isp/vlan-requests/:id/suggest', authMiddleware, async (req, res) =
           suggested_vlan_id: candidate,
           reasoning: `Schema <HausNr><NN>: nächste freie ID für RW${hausNr} = ${candidate}`,
           unifi_used_count: unifiUsed.length,
+          ...(vlanHinweis ? { vlan_hinweis: vlanHinweis } : {}),
         });
       }
     }
@@ -29652,6 +29685,17 @@ app.delete('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     // UniFi-Network. Sonst lassen wir Leaks zurück.
     let deprovisioning = null;
     const wasProvisioned = (v.status === 'approved' || v.status === 'deployed') && (v.unifi_network_id || v.vlan_id);
+    // UniFi nicht erreichbar: gar nicht erst anfangen. Sonst waere der Antrag weg, Netz und
+    // WLAN-Passwort blieben aber bestehen, und niemand wuesste mehr davon.
+    if (wasProvisioned) {
+      try { await antragNetzIdAktuell(v); }
+      catch (e) {
+        if (!(e instanceof portSoll.NetzGesperrt)) {
+          console.error(`[isp] Antrag ${id}: Loeschen verschoben, UniFi nicht lesbar:`, e.message);
+          return res.status(503).json({ error: 'Die Netzwerk-Verwaltung ist gerade nicht erreichbar. Es wurde nichts gelöscht. Bitte versuchen Sie es später noch einmal.' });
+        }
+      }
+    }
     // Netz im VXLAN: zuerst aus dem VXLAN nehmen (Router), dann nur noch PPSK und UniFi-Netz
     let vxlanAbbau = null;
     if (v.art === 'vxlan' && v.vxlan_id) {
@@ -29796,6 +29840,7 @@ app.get('/api/isp/vlan-requests/:id/allocation-preview', authMiddleware, async (
         const s = await sR.json();
         out.suggested_vlan_id = s.suggested_vlan_id;
         out.haus = s.haus;
+        if (s.vlan_hinweis) out.vlan_hinweis = s.vlan_hinweis;
       }
     } catch {}
 
@@ -29851,9 +29896,10 @@ function generatePpskPassword() {
 // UniFi Network-Conf für User-VLAN anlegen. purpose='vlan-only' = reine
 // VLAN-Tag-Propagation auf APs/Switches, KEIN UDM-Gateway, KEIN DHCP.
 // Routing+DHCP macht die Router-LXC auf VLAN <id> via eth0.<vlan>.
+const userNetzName = v => String(v.gewuenschter_name || `vlan-${v.vlan_id}`).trim();
 async function unifiCreateUserNetwork(v) {
   const body = {
-    name: v.gewuenschter_name || `vlan-${v.vlan_id}`,
+    name: userNetzName(v),
     purpose: 'vlan-only',
     enabled: true,
     vlan_enabled: true,
@@ -30033,13 +30079,14 @@ async function routerosProvisionUsernetz(v, router, v6) {
 }
 
 // PPSK für eine bestimmte networkconf_id wieder aus der Rosenweg-WLAN raus.
-async function unifiRemovePpskForNetwork(networkconf_id) {
+// passwort: statt ueber das Netz genau diesen Eintrag entfernen (Netz nicht sicher bestimmbar).
+async function unifiRemovePpskForNetwork(networkconf_id, { passwort = null } = {}) {
   return mitWlanconfSperre(async () => {
     const wl = await unifiGet('rest/wlanconf');
     const rosenweg = (wl.data || []).find(w => w.name === 'Rosenweg');
     if (!rosenweg) return { skipped: 'wlan_not_found' };
     const before = Array.isArray(rosenweg.private_preshared_keys) ? rosenweg.private_preshared_keys : [];
-    const after = before.filter(p => p.networkconf_id !== networkconf_id);
+    const after = before.filter(p => (passwort ? p.password !== passwort : p.networkconf_id !== networkconf_id));
     if (after.length === before.length) return { skipped: 'no_ppsk_for_network' };
     await unifiCall('PUT', `rest/wlanconf/${rosenweg._id}`, {
       private_preshared_keys: after,
@@ -30078,12 +30125,27 @@ async function pveRemoveTrunkFromRouter(router, userVlan) {
 function antragNetz(v, netze) {
   const liste = Array.isArray(netze) ? netze : [];
   return (v.unifi_network_id && liste.find(n => n._id === v.unifi_network_id))
-    || (v.vlan_id ? liste.find(n => Number(n.vlan) === Number(v.vlan_id)) : null) || null;
+    // Ueber die Nummer nie ein Netz der Infrastruktur uebernehmen: es bekaeme sonst ein WLAN-Passwort
+    // des Antrags und wuerde beim Abbau geloescht.
+    || (v.vlan_id ? liste.find(n => Number(n.vlan) === Number(v.vlan_id) && !portSoll.istInfrastruktur(n)) : null) || null;
 }
 // Aktuelle Netz-ID holen und in der DB nachfuehren. null = Netz gibt es nicht.
+// Wirft portSoll.NetzGesperrt, wenn das gefundene Netz sicher nicht das dieses Antrags ist:
+//   - die gespeicherte ID zeigt auf ein Netz der Infrastruktur,
+//   - unter der VLAN-Nummer steht ein Netz der Infrastruktur,
+//   - nur ueber die Nummer gefunden (keine oder veraltete ID) und der Name stimmt nicht: beim Vergeben
+//     war UniFi dann nicht erreichbar (vlan_hinweis), oder jemand hat das Netz umbenannt.
+// Wer aufruft, fasst bei JEDEM Fehler kein UniFi-Netz an.
 async function antragNetzIdAktuell(v) {
   const n = await unifiGet('rest/networkconf');
-  const netz = antragNetz(v, n.data || []);
+  if (!Array.isArray(n.data)) throw new Error('UniFi-Netzliste nicht lesbar');
+  const netz = antragNetz(v, n.data);
+  if (portSoll.istInfrastruktur(netz)) throw new portSoll.NetzGesperrt(`Das UniFi-Netz des Antrags («${String(netz.name || '?').trim()}») gehört zur Infrastruktur und wird nicht verwendet`);
+  const infra = !netz && v.vlan_id && n.data.find(x => Number(x.vlan) === Number(v.vlan_id));
+  if (infra) throw new portSoll.NetzGesperrt(`VLAN ${v.vlan_id} ist in UniFi ein Netz der Infrastruktur («${String(infra.name || '?').trim()}»). Bitte eine andere VLAN-Nummer vergeben`);
+  if (netz && netz._id !== v.unifi_network_id && String(netz.name || '').trim() !== userNetzName(v)) {
+    throw new portSoll.NetzGesperrt(`VLAN ${v.vlan_id} heisst in UniFi «${String(netz.name || '?').trim()}», im Antrag «${userNetzName(v)}». Ist es das Netz dieses Antrags, bitte in UniFi gleich benennen, sonst eine andere VLAN-Nummer vergeben`);
+  }
   const id = netz ? netz._id : null;
   if (id && id !== v.unifi_network_id) {
     await pool.query('UPDATE isp_vlan_requests SET unifi_network_id = $1, updated_at = NOW() WHERE id = $2', [id, v.id]);
@@ -30108,7 +30170,26 @@ async function runDeprovisioningJetzt(v, router) {
   catch (err) { dosenOffen = -1; console.error(`[dose-netze] Antrag ${v.id}: Dosen nicht pruefbar:`, err.message); }
   if (dosenOffen) result.errors.push({ step: 'dosen', error: dosenOffen < 0 ? 'Dosen mit diesem Netz nicht prüfbar' : `${dosenOffen} Wohnungsdose(n) noch nicht umgestellt` });
   try { await antragNetzIdAktuell(v); }
-  catch (err) { result.errors.push({ step: 'unifi_network_id', error: err.message }); }
+  catch (err) {
+    // Nicht sicher das eigene Netz (auch: UniFi nicht lesbar): das Netz und fremde WLAN-Passwoerter
+    // nicht anfassen. Das eigene WLAN-Passwort ist am Wortlaut erkennbar und muss weg.
+    result.errors.push({ step: 'unifi_network_id', error: `${err.message}. In UniFi wurde nichts gelöscht, bitte dort von Hand prüfen` });
+    v.unifi_network_id = null;
+    let schluesselRest = false;
+    if (v.wlan_password) {
+      try {
+        // Frisch lesen: das Passwort kann seit Beginn des Abbaus geaendert worden sein.
+        const jetzt = (await pool.query('SELECT wlan_password FROM isp_vlan_requests WHERE id = $1', [v.id])).rows[0];
+        const weg = await unifiRemovePpskForNetwork(null, { passwort: (jetzt && jetzt.wlan_password) || v.wlan_password });
+        schluesselRest = !weg.removed;
+        result.steps.push({ step: 'ppsk', ok: true, detail: weg });
+      } catch (e) { schluesselRest = true; result.errors.push({ step: 'ppsk', error: e.message }); }
+    }
+    // Der Antrag ist danach weg: ohne Meldung wuesste niemand vom stehen gebliebenen Netz.
+    notifyTechnik(`Eigenes Netz #${v.id} (VLAN ${v.vlan_id || '?'}) gelöscht, in UniFi blieb das Netz stehen: ${err.message}. Bitte dort von Hand prüfen.${
+      schluesselRest ? ' Auch das WLAN-Passwort dieses Netzes liess sich nicht entfernen, bitte im WLAN «Rosenweg» von Hand löschen.' : ''}`, 'isp-netz-abbau')
+      .catch(e => console.error('[isp] Meldung an die Technik:', e.message));
+  }
   // 1+2) Usernetz vom Router: CT (router-api + Trunk) oder RouterOS
   if (router && v.vlan_id) await routerVlanEntfernen(router, v.vlan_id, result);
   // 3) PPSK raus
@@ -30966,9 +31047,15 @@ async function runProvisioning(id) {
   // 1) UniFi Network anlegen (falls noch nicht passiert). Eine gespeicherte,
   // aber veraltete ID wird ueber das VLAN aufgeloest, damit kein zweites
   // Netz mit demselben VLAN entsteht.
-  let unifiNetId = v.unifi_network_id;
+  let unifiNetId = v.unifi_network_id, netzGeprueft = true;
   try { unifiNetId = await antragNetzIdAktuell(v); }
-  catch (err) { result.errors.push({ step: 'unifi_network_id', error: err.message }); }
+  catch (err) {
+    result.errors.push({ step: 'unifi_network_id', error: err.message });
+    // Sicher ein fremdes Netz: weder WLAN-Passwort noch Router. UniFi nur gerade nicht lesbar: der
+    // Router (z. B. Wechsel der Netz-Gruppe) laeuft weiter, er fasst UniFi-Netze nicht an.
+    netzGeprueft = false;
+    if (err instanceof portSoll.NetzGesperrt) unifiNetId = null;
+  }
   if (!unifiNetId && !result.errors.length) {
     try {
       const created = await unifiCreateUserNetwork(v);
@@ -30988,7 +31075,7 @@ async function runProvisioning(id) {
 
   // 2) PPSK auf Rosenweg-WLAN (wenn with_wlan und noch kein Passwort)
   let wlanPw = v.wlan_password;
-  if (v.with_wlan && !wlanPw && unifiNetId) {
+  if (v.with_wlan && !wlanPw && unifiNetId && netzGeprueft) {
     try {
       wlanPw = generatePpskPassword();
       await unifiAddPpskToRosenwegWlan(unifiNetId, wlanPw);
@@ -37613,6 +37700,9 @@ async function initDB() {
         gesetzt_am TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         CONSTRAINT isp_dose_netze_probe_chk CHECK ((vorher IS NULL) = (probe_bis IS NULL) AND (vorher IS NOT NULL OR NOT rueckweg))
       );
+      -- Rueckweg: naechster Versuch und Grund des letzten Fehlers (nur fuer die Technik sichtbar)
+      ALTER TABLE isp_dose_netze ADD COLUMN IF NOT EXISTS naechster_versuch TIMESTAMPTZ;
+      ALTER TABLE isp_dose_netze ADD COLUMN IF NOT EXISTS letzter_fehler TEXT;
       -- Die Technik hat die Dose fest eingestellt: keine Wahl der Netze.
       ALTER TABLE isp_subscribers ADD COLUMN IF NOT EXISTS dose_fest BOOLEAN NOT NULL DEFAULT FALSE;
       -- Allgemeine Ports (lib/allgemeine-ports.js, Stefan 19.12./23.12.2026): Dosen, die zu

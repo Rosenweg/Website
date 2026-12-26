@@ -112,6 +112,20 @@ function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, 
   };
   // Vor jeder Aenderung am nativen Netz feststellen, ob das Tagging von uns ist.
   const warEigenesGast = eigenesGastTagging();
+  // Dasselbe, nur sind seither Netze in UniFi dazugekommen (unsere Ausschlussliste kennt sie noch
+  // nicht). Sicher nur, wenn jedes ueberzaehlige Netz juenger ist als alle ausgeschlossenen: die
+  // UniFi-Kennung beginnt mit der Zeit des Anlegens. Zaehlt nur bei eingeschaltetem Gastnetz – dort
+  // stellt gastnetzPortsNachziehen die Liste ohnehin auf das Gastnetz allein.
+  const eigenesGastPlusNeue = () => {
+    if (entry.tagged_vlan_mgmt !== 'custom' || !gastNetz || entry.native_networkconf_id === gastNetz._id) return false;
+    const aus = entry.excluded_networkconf_ids || [], ex = new Set(aus);
+    if (!aus.length || ex.has(gastNetz._id)) return false;
+    const mehr = netzeAlle.filter(x => !ohneWirkung(x) && !ex.has(x._id) && x._id !== entry.native_networkconf_id && x._id !== gastNetz._id);
+    const zeiten = aus.map(angelegtUm);
+    if (zeiten.includes(null)) return false;
+    const juengstes = Math.max(...zeiten);
+    return mehr.every(x => { const t = angelegtUm(x._id); return t !== null && t > juengstes; });
+  };
   // Jeder Wechsel auf «gesperrt» wird gemeldet, auch wenn das Feld vorher leer war.
   const sperren = () => {
     if (getaggtVorher !== 'block_all' && !hinweise.some(h => h.startsWith('getaggte Netze gesperrt'))) {
@@ -132,10 +146,18 @@ function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, 
   } else if (vlan && dose) {
     // Wahl «Netze an der Dose»: die Datenbank ist der Soll-Zustand und wird immer ganz geschrieben.
     // Nur beim ersten Mal gehoert eine Auswahl am Port noch der Technik: dann ablehnen.
-    if (dose.erstmals && getaggtVorher === 'custom' && !warEigenesGast) {
+    if (dose.erstmals && getaggtVorher === 'custom' && !warEigenesGast && !(gastnetz === true && eigenesGastPlusNeue())) {
+      // Bei eingeschaltetem Gastnetz stellt schon ein normales Speichern die getaggten Netze neu ein.
+      if (gastnetz === true) throw new HandarbeitAmPort('Am Port sind in UniFi mehr getaggte Netze zugelassen als das Gastnetz. Ob das von Hand eingestellt ist, lässt sich nicht sicher erkennen. Bitte den Port in UniFi prüfen und den Anschluss hier einmal speichern: dann bleibt getaggt nur das Gastnetz, und die Netze lassen sich wählen.');
       throw new HandarbeitAmPort('Die getaggten Netze dieses Ports sind in UniFi von Hand eingestellt (Custom). Bitte dort zuerst auf «Block All» stellen.');
     }
-    const finde = nr => netzeAlle.find(x => x.vlan && Number(x.vlan) === Number(nr));
+    const eigene = new Set((dose.eigene || []).map(Number));
+    const finde = nr => {
+      const net = netzeAlle.find(x => x.vlan && Number(x.vlan) === Number(nr));
+      // Unter der Nummer eines eigenen Netzes steht in UniFi ein Netz der Infrastruktur: nie anlegen.
+      if (net && eigene.has(Number(nr)) && istInfrastruktur(net)) throw new NetzGesperrt(`VLAN ${nr} ist in UniFi ein Netz der Infrastruktur («${String(net.name || '?').trim()}») und darf nicht als eigenes Netz an eine Dose. Bitte die VLAN-Nummer des Antrags prüfen.`);
+      return net;
+    };
     const erlaubt = new Map();
     for (const nr of dose.getaggt || []) {
       const net = finde(nr);
@@ -237,6 +259,15 @@ function nieVorgabenetz(entry, netze) {
   if (!net || !net.vlan) throw new Error('Port haette ungetaggt das Vorgabenetz von UniFi – nicht geschrieben');
 }
 
+// Zeit des Anlegens aus einer UniFi-Kennung (24 Hex-Zeichen, die ersten 8 = Sekunden) oder null.
+const angelegtUm = id => (/^[0-9a-f]{24}$/i.test(String(id)) ? parseInt(String(id).slice(0, 8), 16) : null);
+
+/**
+ * Netz der Infrastruktur (Gateway oder DHCP auf der UDM)? Eigene Netze der Bewohner legt die
+ * Kern-API immer als «vlan-only» an. Ohne Angabe: nein (dann gilt nur die Nummer, lib/dose-netze.js).
+ */
+const istInfrastruktur = netz => !!(netz && netz.purpose) && String(netz.purpose).toLowerCase() !== 'vlan-only';
+
 // Netz-Eintraege, die an keinem Switch-Port anliegen koennen: WAN und VPN ohne VLAN.
 function ohneWirkung(netz) {
   if (!netz || netz.vlan) return false;
@@ -289,6 +320,8 @@ function netzGleich(alt, neu) {
 class PortNichtUmgestellt extends Error { constructor(text) { super(text); this.code = 'port_geschuetzt'; } }
 // Getaggte Netze am Port sind Handarbeit der Technik und werden nicht ueberschrieben.
 class HandarbeitAmPort extends Error { constructor(text) { super(text); this.code = 'handarbeit'; } }
+// Unter der VLAN-Nummer eines Antrags steht in UniFi ein Netz der Infrastruktur.
+class NetzGesperrt extends Error { constructor(text) { super(text); this.code = 'netz_gesperrt'; } }
 function vonHandText(alt, neu, netze) {
   const a = alt || {}, n = neu || {};
   const name = id => {
@@ -331,4 +364,4 @@ function portsMitNativ(geraete, netzId, profile = []) {
   return aus;
 }
 
-module.exports = { portsMitNativ, PortNichtUmgestellt, HandarbeitAmPort, nieVorgabenetz, vonHandText, portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, netzGleich, ohneWirkung };
+module.exports = { istInfrastruktur, NetzGesperrt, portsMitNativ, PortNichtUmgestellt, HandarbeitAmPort, nieVorgabenetz, vonHandText, portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, netzGleich, ohneWirkung };
