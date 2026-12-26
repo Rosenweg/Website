@@ -30120,15 +30120,19 @@ function antragNetz(v, netze) {
 // Aktuelle Netz-ID holen und in der DB nachfuehren. null = Netz gibt es nicht.
 // Wirft portSoll.NetzGesperrt, wenn das gefundene Netz sicher nicht das dieses Antrags ist:
 //   - die gespeicherte ID zeigt auf ein Netz der Infrastruktur,
-//   - erstmals (Antrag wird gerade eingerichtet, noch keine ID): die Nummer traegt in UniFi schon ein
-//     Netz mit anderem Namen. Beim Vergeben war UniFi dann nicht erreichbar (vlan_hinweis).
-async function antragNetzIdAktuell(v, { erstmals = false } = {}) {
+//   - unter der VLAN-Nummer steht ein Netz der Infrastruktur,
+//   - nur ueber die Nummer gefunden (keine oder veraltete ID) und der Name stimmt nicht: beim Vergeben
+//     war UniFi dann nicht erreichbar (vlan_hinweis), oder jemand hat das Netz umbenannt.
+// Wer aufruft, fasst bei JEDEM Fehler kein UniFi-Netz an.
+async function antragNetzIdAktuell(v) {
   const n = await unifiGet('rest/networkconf');
   if (!Array.isArray(n.data)) throw new Error('UniFi-Netzliste nicht lesbar');
   const netz = antragNetz(v, n.data);
   if (portSoll.istInfrastruktur(netz)) throw new portSoll.NetzGesperrt(`Das UniFi-Netz des Antrags («${String(netz.name || '?').trim()}») gehört zur Infrastruktur und wird nicht verwendet`);
-  if (erstmals && netz && !v.unifi_network_id && String(netz.name || '').trim() !== userNetzName(v)) {
-    throw new portSoll.NetzGesperrt(`VLAN ${v.vlan_id} gibt es in UniFi schon («${String(netz.name || '?').trim()}»). Bitte eine andere VLAN-Nummer vergeben`);
+  const infra = !netz && v.vlan_id && n.data.find(x => Number(x.vlan) === Number(v.vlan_id));
+  if (infra) throw new portSoll.NetzGesperrt(`VLAN ${v.vlan_id} ist in UniFi ein Netz der Infrastruktur («${String(infra.name || '?').trim()}»). Bitte eine andere VLAN-Nummer vergeben`);
+  if (netz && netz._id !== v.unifi_network_id && String(netz.name || '').trim() !== userNetzName(v)) {
+    throw new portSoll.NetzGesperrt(`VLAN ${v.vlan_id} heisst in UniFi «${String(netz.name || '?').trim()}», im Antrag «${userNetzName(v)}». Ist es das Netz dieses Antrags, bitte in UniFi gleich benennen, sonst eine andere VLAN-Nummer vergeben`);
   }
   const id = netz ? netz._id : null;
   if (id && id !== v.unifi_network_id) {
@@ -30155,8 +30159,9 @@ async function runDeprovisioningJetzt(v, router) {
   if (dosenOffen) result.errors.push({ step: 'dosen', error: dosenOffen < 0 ? 'Dosen mit diesem Netz nicht prüfbar' : `${dosenOffen} Wohnungsdose(n) noch nicht umgestellt` });
   try { await antragNetzIdAktuell(v); }
   catch (err) {
-    result.errors.push({ step: 'unifi_network_id', error: err.message });
-    if (err instanceof portSoll.NetzGesperrt) v.unifi_network_id = null; // Infrastruktur: weder WLAN-Passwörter noch das Netz löschen
+    // Nicht sicher das eigene Netz (auch: UniFi nicht lesbar): weder WLAN-Passwoerter noch das Netz loeschen.
+    result.errors.push({ step: 'unifi_network_id', error: `${err.message}. In UniFi wurde nichts gelöscht, bitte dort von Hand prüfen` });
+    v.unifi_network_id = null;
   }
   // 1+2) Usernetz vom Router: CT (router-api + Trunk) oder RouterOS
   if (router && v.vlan_id) await routerVlanEntfernen(router, v.vlan_id, result);
@@ -31016,10 +31021,10 @@ async function runProvisioning(id) {
   // aber veraltete ID wird ueber das VLAN aufgeloest, damit kein zweites
   // Netz mit demselben VLAN entsteht.
   let unifiNetId = v.unifi_network_id;
-  try { unifiNetId = await antragNetzIdAktuell(v, { erstmals: v.status === 'approved' }); }
+  try { unifiNetId = await antragNetzIdAktuell(v); }
   catch (err) {
     result.errors.push({ step: 'unifi_network_id', error: err.message });
-    if (err instanceof portSoll.NetzGesperrt) unifiNetId = null; // weder WLAN-Passwort noch Router auf ein fremdes Netz
+    unifiNetId = null; // nicht sicher das eigene Netz: weder WLAN-Passwort noch Router
   }
   if (!unifiNetId && !result.errors.length) {
     try {

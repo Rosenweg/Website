@@ -559,17 +559,20 @@ test('server.js: VLAN-Nummer vergeben – reserviert abgelehnt, UniFi nicht erre
 
 test('server.js: ein Antrag uebernimmt und loescht nie ein fremdes UniFi-Netz', async () => {
   const quelle = stueck('function antragNetz(') + '\n}\n' + stueck('async function antragNetzIdAktuell(') + '\n}\n' + /const userNetzName = [^\n]+/.exec(src)[0];
-  const lauf = (v, data, opt) => new Function('portSoll', 'unifiGet', 'pool', 'console', `${quelle}\nreturn antragNetzIdAktuell;`)(
-    p, async () => ({ data }), { query: async () => ({}) }, { log() {} })(v, opt);
+  const lauf = (v, data) => new Function('portSoll', 'unifiGet', 'pool', 'console', `${quelle}\nreturn antragNetzIdAktuell;`)(
+    p, async () => ({ data }), { query: async () => ({}) }, { log() {} })(v);
   const infra = { _id: 'i', name: 'Kameras', vlan: 901, purpose: 'corporate' }, eigen = { _id: 'e', name: 'Labor', vlan: 901, purpose: 'vlan-only' };
   const v = mehr => ({ id: 1, vlan_id: 901, gewuenschter_name: 'Labor', unifi_network_id: null, ...mehr });
   const gesperrt = e => e.code === 'netz_gesperrt';
   await assert.rejects(lauf(v({ unifi_network_id: 'i' }), [infra]), gesperrt, 'gespeicherte ID zeigt auf Infrastruktur');
-  assert.equal(await lauf(v(), [infra]), null, 'ueber die Nummer nie Infrastruktur');
-  assert.equal(await lauf(v(), [eigen], { erstmals: true }), 'e', 'eigenes, halb angelegtes Netz');
-  await assert.rejects(lauf(v({ gewuenschter_name: 'Anderes' }), [eigen], { erstmals: true }), gesperrt, 'fremdes Netz unter derselben Nummer');
-  assert.equal(await lauf(v({ gewuenschter_name: 'Umbenannt', unifi_network_id: 'alt' }), [eigen], { erstmals: true }), 'e', 'veraltete ID wird nachgefuehrt');
+  await assert.rejects(lauf(v(), [infra]), gesperrt, 'Nummer gehoert der Infrastruktur: auch kein zweites Netz anlegen');
+  assert.equal(await lauf(v(), []), null, 'Nummer wirklich frei');
+  assert.equal(await lauf(v(), [eigen]), 'e', 'eigenes, halb angelegtes Netz');
+  await assert.rejects(lauf(v({ gewuenschter_name: 'Anderes' }), [eigen]), gesperrt, 'fremdes Netz unter derselben Nummer');
+  assert.equal(await lauf(v({ unifi_network_id: 'alt' }), [eigen]), 'e', 'veraltete ID wird nachgefuehrt');
+  await assert.rejects(lauf(v({ gewuenschter_name: 'Umbenannt', unifi_network_id: 'alt' }), [eigen]), gesperrt, 'veraltete ID und anderer Name');
+  assert.equal(await lauf(v({ gewuenschter_name: 'Umbenannt', unifi_network_id: 'e' }), [eigen]), 'e', 'richtige ID: der Name ist egal');
   await assert.rejects(lauf(v(), null), /nicht lesbar/);
-  assert.match(stueck('async function runDeprovisioningJetzt('), /instanceof portSoll\.NetzGesperrt\) v\.unifi_network_id = null/);
-  assert.match(stueck('async function runProvisioning('), /erstmals: v\.status === 'approved'[\s\S]*instanceof portSoll\.NetzGesperrt\) unifiNetId = null/);
+  assert.match(stueck('async function runDeprovisioningJetzt('), /antragNetzIdAktuell\(v\); \}\s*catch \(err\) \{[^}]*\}[^}]*\}\);\s*v\.unifi_network_id = null;\s*\}/);
+  assert.match(stueck('async function runProvisioning('), /antragNetzIdAktuell\(v\); \}\s*catch \(err\) \{[^}]*\}\);\s*unifiNetId = null;/);
 });
