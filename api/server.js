@@ -56,6 +56,7 @@ const pmgRelaySync = require('./lib/pmg-relay-sync');
 const { istEchterSwitch } = require('./lib/isp-unifi');
 const adressblock = require('./lib/adressblock');
 const allgemeinePorts = require('./lib/allgemeine-ports');
+const anschlussGesehen = require('./lib/anschluss-gesehen');
 const allgAblauf = require('./lib/allgemeine-ports-ablauf');
 const usernetzVrf = require('./lib/usernetz-vrf');
 const usernetzRouterosLib = require('./lib/usernetz-routeros');
@@ -24801,6 +24802,7 @@ async function unifiSicht() {
       unifiGatewayNetze(),
     ]);
     unifiSichtCache.data = { clients: c.data || [], devices: d.data || [], networks: n, users: u.data || [], gwNetze: g };
+    unifiSichtCache.erfolg = Date.now(); // letzte gelungene Abfrage (fuer «gesehen»: alter Stand = keine Auskunft)
   } catch (e) { console.warn('[isp] unifiSicht:', e.message); }
   unifiSichtCache.at = Date.now();
   return unifiSichtCache.data;
@@ -26093,6 +26095,32 @@ app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (re
     const [status, antwort] = await reservierungAnlegen(sub, req.body, req.user.email);
     res.status(status).json(antwort);
   } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Welche Geraete sieht die Anlage gerade per Kabel an MEINER Dose? Fuer den Weg «Gerät anschliessen»
+// der ISP-App (Welle C, Entscheid Stefan 25.12.2026): antippen statt MAC abtippen. Nur Auskunft.
+// Wie beim Reservieren kein Admin-Weg: nur wer in der Wohnung WOHNT (wohnAnschluss). Gezeigt werden
+// nur Geraete an genau diesem Switch-Port, je vier Angaben (lib/anschluss-gesehen.js).
+app.get('/api/isp/subscribers/me/:id/gesehen', authMiddleware, async (req, res) => {
+  try {
+    if (!/^\d{1,9}$/.test(String(req.params.id))) return res.status(400).json({ error: 'Ungültige ID' });
+    const id = parseInt(req.params.id, 10);
+    const sub = await wohnAnschluss(req, id);
+    if (!sub) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
+    // schon eingetragen: Reservierungen und die Geraete-MAC des Anschlusses selbst
+    const schon = await pool.query(
+      `SELECT mac FROM isp_adress_reservierungen WHERE subscriber_id = $1 AND mac IS NOT NULL
+       UNION SELECT mac_dot1x FROM isp_subscribers WHERE id = $1 AND mac_dot1x IS NOT NULL`, [sub.id]);
+    const stand = await unifiSicht();
+    // UniFi gerade nicht erreichbar: unifiSicht() liefert dann den letzten (oder nach einem Neustart
+    // leeren) Stand – das ist keine Auskunft, nicht «kein Geraet zu sehen».
+    const sicht = anschlussGesehen.standFrisch(unifiSichtCache.erfolg, Date.now()) ? stand : null;
+    res.set('Cache-Control', 'no-store');
+    res.json(anschlussGesehen.geraeteAnDose(sub, sicht, schon.rows.map(r => r.mac)));
+  } catch (err) {
+    console.error('[isp gesehen]', err);
+    res.status(500).json({ error: 'Das hat nicht geklappt — bitte später nochmal' });
+  }
 });
 
 // Gastnetz Rosenweg an der eigenen Dose zu-/abschalten (Bewohner-Sicht).
