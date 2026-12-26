@@ -133,7 +133,12 @@ async function lauf(d) {
       }
       // Gemerkt wird eine Meldung erst, wenn sie abgeschickt ist – sonst wuerde nie jemand davon erfahren
       // und die Frist liefe ohne Ankuendigung.
-      if (z.tun === 'melden') { texte.push(meldung(z.stand, v, angaben)); angesagt.push(z); continue; }
+      if (z.tun === 'melden') {
+        // Eine laufende Frist endet aber sofort, auch wenn der Versand scheitert: sonst liefe sie weiter,
+        // und das Netz ginge spaeter ohne neue Ankuendigung weg.
+        if (v.stand === 'karenz') await d.merken(z.id, { gesehen: z.gesehen, fehlt_seit: null, stand: null });
+        texte.push(meldung(z.stand, v, angaben)); angesagt.push(z); continue;
+      }
       if (z.gesehen !== !!v.gesehen || z.stand !== (v.stand || null) || +(z.fehlt_seit || 0) !== +(v.fehlt_seit || 0)) await d.merken(z.id, z);
       if (z.tun) texte.push(meldung(z.stand, v, angaben));
     } catch (err) { d.log.error(`[dose-wohnsitz] Netz ${z.id}:`, err.message); }

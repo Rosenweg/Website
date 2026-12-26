@@ -64,6 +64,14 @@ test('Ankuendigung nicht abgeschickt: die Frist laeuft nicht, naechster Lauf mel
   x.tag = 6; await x.lauf(); assert.deepEqual(x.entfernt, [11]);
 });
 
+test('Karenz endet auch, wenn die Meldung dazu nicht abgeschickt werden kann', async () => {
+  const x = welt({ gesehen: true }); x.kontakte = [WEG, NEU]; await x.lauf();
+  x.tag = 0.5; x.kontakte = []; x.versandOk = false; await x.lauf();
+  assert.deepEqual([x.antraege[0].stand, x.antraege[0].fehlt_seit], [null, null]);
+  x.tag = 2; x.kontakte = [WEG, NEU]; x.versandOk = true; await x.lauf();
+  assert.deepEqual([x.entfernt, x.antraege[0].stand, x.antraege[0].fehlt_seit], [[], 'karenz', nach(2)], 'neue Ankuendigung, neue Frist');
+});
+
 test('Text: Hausnetz nur, wenn das Netz ungetaggt anlag', () => {
   const t = (angaben, v = NETZ) => w.meldung('entfernt', v, angaben);
   assert.match(t({ war: ['getaggt', 'ungetaggt'] }), /Das Hausnetz liegt dort wieder ungetaggt an/);
