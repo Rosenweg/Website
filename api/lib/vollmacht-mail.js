@@ -3,7 +3,7 @@
 // Rein funktional – Datenbank, Versand und Zeitplan bleiben in server.js.
 //
 //   vollmacht-bevollmaechtigt  an die bevollmaechtigte Person („Du wurdest bevollmächtigt“)
-//   vollmacht-miteigentuemer   an die Miteigentuemer der Wohnung („Neue Vollmacht für deine Wohnung“)
+//   vollmacht-miteigentuemer   an die Miteigentuemer der Wohnung („Neue Vollmacht für Ihre Wohnung“)
 //   vollmacht-eingegangen      an die Verwaltung der STWEG („Vollmacht eingegangen“)
 //   vollmacht-ablauf           an Bevollmaechtigte und Geber, ABLAUF_VORLAUF_TAGE vorher
 //
@@ -41,10 +41,10 @@ const FUSS_VERWALTUNG =
 const VORLAGEN = [
   {
     source_type: 'vollmacht-bevollmaechtigt', empfaenger_kategorie: null,
-    subject_template: 'Du wurdest bevollmächtigt: {{vollmachtgeber}}',
+    subject_template: 'Sie wurden bevollmächtigt: {{vollmachtgeber}}',
     body_template:
       'Hallo {{empfaenger_name}},\n\n'
-      + '{{vollmachtgeber}} hat dich bevollmächtigt ({{art_text}}).\n\n'
+      + '{{vollmachtgeber}} hat Sie bevollmächtigt ({{art_text}}).\n\n'
       + '{{#if wohnung}}Wohnung: {{wohnung}}\n{{/if}}'
       + '{{#if geltungsbereich}}Gilt für: {{geltungsbereich}}\n{{/if}}'
       + '{{#if versammlung}}Versammlung: {{versammlung}}\n{{/if}}'
@@ -57,16 +57,16 @@ const VORLAGEN = [
   },
   {
     source_type: 'vollmacht-miteigentuemer', empfaenger_kategorie: null,
-    subject_template: 'Neue Vollmacht für deine Wohnung{{#if wohnung}} ({{wohnung}}){{/if}}',
+    subject_template: 'Neue Vollmacht für Ihre Wohnung{{#if wohnung}} ({{wohnung}}){{/if}}',
     body_template:
       'Hallo {{empfaenger_name}},\n\n'
-      + 'für {{#if wohnung}}die Wohnung {{wohnung}}{{/if}}{{#if kein_wohnung}}deine Wohnung{{/if}} ist eine neue Vollmacht aktiv:\n\n'
+      + 'für {{#if wohnung}}die Wohnung {{wohnung}}{{/if}}{{#if kein_wohnung}}Ihre Wohnung{{/if}} ist eine neue Vollmacht aktiv:\n\n'
       + 'Erteilt von: {{vollmachtgeber}}\n'
       + 'Bevollmächtigt: {{bevollmaechtigter}}\n'
       + 'Art: {{art_text}}\n'
       + '{{#if geltungsbereich}}Gilt für: {{geltungsbereich}}\n{{/if}}'
       + 'Gültig: ab {{gueltig_ab}}, {{gueltig_bis}}\n\n'
-      + 'Alle Vollmachten ansehen (und widerrufen, wenn du dazu berechtigt bist): {{url}}'
+      + 'Alle Vollmachten ansehen (und widerrufen, wenn Sie dazu berechtigt sind): {{url}}'
       + FUSS_PERSON,
     notiz: 'An die übrigen Eigentümer der Wohnung (nicht an die Geber und nicht an die bevollmächtigte Person), '
       + 'sobald die Vollmacht aktiv ist. Absender vollmachten@. Variablen: empfaenger_name, vollmachtgeber, bevollmaechtigter, '

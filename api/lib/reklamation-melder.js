@@ -37,7 +37,7 @@ function nachricht({ rekl, name, status, bemerkung, siteUrl }) {
   const emoji = status === 'erledigt' ? '✅' : status === 'abgewiesen' ? '❌' : status === 'weitergeleitet' ? '➡️' : '🔄';
   return {
     label,
-    subject: `Deine Reklamation #${rekl.id} wurde ${label}`,
+    subject: `Ihre Reklamation #${rekl.id} wurde ${label}`,
     text: `Hallo ${name},\n\ndeine Reklamation "${kurz.slice(0, 100)}" wurde ${label}.\n`
       + (b ? `\nBemerkung: ${b}\n` : '')
       + `\nDetails: ${siteUrl}/reklamationen.html`,

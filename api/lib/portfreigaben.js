@@ -199,7 +199,7 @@ function zielImUsernetzFehler(ip, subnetV4, gateway) {
   if (!n) return 'Das Usernetz hat kein gültiges IPv4-Netz';
   if (!ipv4Streng(ip)) return 'Geräteadresse ist keine IPv4-Adresse';
   const z = ipZuZahl(ip);
-  if (z < n.start || z > n.ende) return `Die Adresse liegt nicht in deinem Usernetz ${subnetV4}`;
+  if (z < n.start || z > n.ende) return `Die Adresse liegt nicht in Ihrem Usernetz ${subnetV4}`;
   if (n.maske <= 30 && (z === n.start || z === n.ende)) return 'Netz- oder Broadcastadresse geht nicht';
   if (gateway && String(gateway).split('/')[0] === ip) return 'Das ist die Gateway-Adresse des Usernetzes, kein Gerät';
   return null;
@@ -238,7 +238,7 @@ function ip6UsernetzFehler(ip6, prefix64) {
   const m = /^([0-9a-f:]+)\/64$/i.exec(String(prefix64 || '').trim());
   const p = m ? hextets(m[1]) : null;
   if (!p) return 'Das Usernetz hat noch kein IPv6-Präfix';
-  if (h.slice(0, 4).some((x, i) => x !== p[i])) return `Die IPv6-Adresse liegt nicht in deinem Usernetz ${prefix64}`;
+  if (h.slice(0, 4).some((x, i) => x !== p[i])) return `Die IPv6-Adresse liegt nicht in Ihrem Usernetz ${prefix64}`;
   const host = h.slice(4);
   if (host.every(x => x === 0)) return 'Das ist die Netzadresse, kein Gerät';
   if (host.slice(0, 3).every(x => x === 0) && host[3] === 1) return 'Das ist die Gateway-Adresse (::1), kein Gerät';
@@ -301,8 +301,8 @@ function ip6GeraetFehler(ip6, mac, { praefix64 = null, praefixPflicht = true } =
   if (!imRosenweg48(h)) return `Die IPv6-Adresse liegt nicht im Rosenweg-Netz ${GBT_V6}`;
   if (imUsernetzBereich(h)) return 'Das ist eine Adresse aus einem Usernetz — dafür die Freigabe beim Usernetz anlegen';
   if (praefix64) {
-    if (!imPraefix64(h, praefix64)) return `Die IPv6-Adresse liegt nicht im Netz deines Hauses (${praefix64})`;
-  } else if (praefixPflicht) return 'Das IPv6-Netz deines Hauses ist gerade nicht bekannt — bitte später nochmals';
+    if (!imPraefix64(h, praefix64)) return `Die IPv6-Adresse liegt nicht im Netz Ihres Hauses (${praefix64})`;
+  } else if (praefixPflicht) return 'Das IPv6-Netz Ihres Hauses ist gerade nicht bekannt — bitte später nochmals';
   const eui = eui64Kennung(mac);
   if (!eui || !eui.every((x, i) => x === h[4 + i])) return EUI64_HINWEIS;
   return null;

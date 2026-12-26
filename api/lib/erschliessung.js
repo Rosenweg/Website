@@ -62,7 +62,7 @@ function grundPruefen(roh) {
  */
 function antragSperre(objekte, wohnungId) {
   const o = (objekte || []).find(x => x.wohnung_id === wohnungId);
-  if (!o) return { status: 403, error: 'Zu diesem Objekt hast du keinen aktiven Kontakt' };
+  if (!o) return { status: 403, error: 'Zu diesem Objekt haben Sie keinen aktiven Kontakt' };
   if (o.hat_anschluss) return { status: 409, error: 'Für dieses Objekt gibt es schon einen Anschluss' };
   if (o.offener_antrag) return { status: 409, error: 'Für dieses Objekt läuft schon ein Antrag auf Erschliessung' };
   return null;

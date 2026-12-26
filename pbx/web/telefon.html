@@ -55,22 +55,22 @@
   </div>
 
   <div class="card" id="gate" style="display:none">
-    <h2>Zuerst mit deinem Rosenweg-Konto anmelden</h2>
-    <p class="muted" style="margin-bottom:1rem">Danach zeigt diese Seite deinen Anmelde-QR für das geteilte Telefon.</p>
+    <h2>Zuerst mit Ihrem Rosenweg-Konto anmelden</h2>
+    <p class="muted" style="margin-bottom:1rem">Danach zeigt diese Seite Ihren Anmelde-QR für das geteilte Telefon.</p>
     <div id="sso"></div>
   </div>
 
   <div id="inhalt" style="display:none">
     <div class="card" id="qrKarte">
-      <h2>Dein Anmelde-QR</h2>
-      <p class="muted">Halte ihn vor die Kamera des gesperrten Telefons. Er gilt einmal und nur kurz — die Seite holt von selbst einen neuen.</p>
+      <h2>Ihr Anmelde-QR</h2>
+      <p class="muted">Halten Sie ihn vor die Kamera des gesperrten Telefons. Er gilt einmal und nur kurz — die Seite holt von selbst einen neuen.</p>
       <div class="qr" id="qr"></div>
       <div class="frist" id="frist"></div>
       <div class="msg" id="msg"></div>
     </div>
 
     <div class="card" id="meineKarte" style="display:none">
-      <h2>Hier bist du angemeldet</h2>
+      <h2>Hier sind Sie angemeldet</h2>
       <ul class="liste" id="meine"></ul>
     </div>
   </div>
@@ -155,7 +155,7 @@ async function warteAufGefunden(ext, melde){
 async function ladeMeine(){
   const r = await api('/api/telefon/meine');
   const d = await r.json();
-  if (!d.darf) { zeige('err','Dein Konto ist für geteilte Telefone nicht freigeschaltet. Melde dich bei der Technik.'); $('qr').innerHTML=''; clearInterval(qrTakt); }
+  if (!d.darf) { zeige('err','Ihr Konto ist für geteilte Telefone nicht freigeschaltet. Melden Sie sich bei der Technik.'); $('qr').innerHTML=''; clearInterval(qrTakt); }
   const xs = d.sitzungen || [];
   $('meineKarte').style.display = xs.length ? 'block' : 'none';
   $('meine').innerHTML = xs.map(s => `<li><div class="t"><b>${esc(s.geraet)}</b>

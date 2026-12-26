@@ -172,7 +172,7 @@ function einrichtungsHinweis(praefix60, { wan = null, wanAdresse = null } = {}) 
     } : (wanAdresse ? { adresse: wanAdresse } : null),
     hinweise: [
       'Im Router als statische IPv6-Präfixe eintragen (je Netz ein /64 aus der Liste), kein NAT/NPTv6.',
-      'Eingehende Verbindungen sperrt dein Router selbst (Firewall), die UDM Rosenweg leitet alles an ihn weiter.',
+      'Eingehende Verbindungen sperrt Ihr Router selbst (Firewall), die UDM Rosenweg leitet alles an ihn weiter.',
       gw
         ? `WAN des Routers: IPv6 per SLAAC im Hausnetz – Gateway und DNS kommen dann von selbst. Nur wer das WAN von Hand einrichtet, trägt die Angaben oben ein (Gateway ${gw}).`
         : 'WAN des Routers: IPv6 per SLAAC im Hausnetz; Gateway ist die Link-Local-Adresse der UDM Rosenweg (kommt per Router Advertisement).',

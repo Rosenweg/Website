@@ -97,10 +97,10 @@ function mailText({ hinweise, erinnerung }) {
     ...zeilen,
     '',
     `Bitte in der App «Rosenweg Passwort» oder unter ${LINK} unter «Bestätigungen» prüfen.`,
-    'Den Prüfcode und alle Einzelheiten zeigt nur die App – vergleiche ihn mit der Person,',
-    'bevor du bestätigst. Diese Mail enthält bewusst keine weiteren Angaben.',
+    'Den Prüfcode und alle Einzelheiten zeigt nur die App – vergleichen Sie ihn mit der Person,',
+    'bevor Sie bestätigen. Diese Mail enthält bewusst keine weiteren Angaben.',
     '',
-    'Du bekommst diese Mail, weil du Admin des Passwort-Managers bist. Abmelden: in der App',
+    'Sie bekommen diese Mail, weil Sie Admin des Passwort-Managers sind. Abmelden: in der App',
     'unter Einstellungen → «Mail bei offenen Bestätigungen».',
   ].join('\n');
   return { betreff: `${erinnerung ? 'Erinnerung: ' : ''}${kern}`, text };

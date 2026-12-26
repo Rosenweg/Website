@@ -10,7 +10,7 @@
 //     Person, Aktion, Route, Art (karte/qr/handy/anlage), Sitzung, Karte,
 //     App, Gerät, IP, Ergebnis, Zeit. Die Technik sieht es unter
 //     GET /api/karten-protokoll?aktion=admin-mit-karte.
-//  2. Quittung per E-Mail an die Person: "Mit deiner Rosenweg-Karte wurde …
+//  2. Quittung per E-Mail an die Person: "Mit Ihrer Rosenweg-Karte wurde …
 //     ausgeführt", mit Link zum Abmelden aller Apps. Nicht blockierend,
 //     gebündelt (die erste nach KARTEN_QUITTUNG_ERSTE_S Sekunden, weitere
 //     höchstens alle KARTEN_QUITTUNG_FENSTER_MIN Minuten in einer Mail).
@@ -170,16 +170,16 @@ function quittungMail(email, liste, PORTAL_URL) {
   const zeilen = liste.map(e => `${zeitText(e.zeit)}: ${e.text}${e.ok ? '' : ' (abgelehnt, Fehler ' + e.status + ')'}`
     + ` — ${herkunftText(e) || 'unbekannte Herkunft'}`);
   const subject = liste.length === 1
-    ? `Mit deiner Rosenweg-Karte: ${liste[0].text}`
-    : `Mit deiner Rosenweg-Karte: ${liste.length} Admin-Aktionen`;
-  const text = `Hallo\n\nMit deiner Rosenweg-Karte wurde${liste.length === 1 ? '' : 'n'} im Portal ausgeführt:\n\n`
+    ? `Mit Ihrer Rosenweg-Karte: ${liste[0].text}`
+    : `Mit Ihrer Rosenweg-Karte: ${liste.length} Admin-Aktionen`;
+  const text = `Hallo\n\nMit Ihrer Rosenweg-Karte wurde${liste.length === 1 ? '' : 'n'} im Portal ausgeführt:\n\n`
     + zeilen.map(z => '• ' + z).join('\n')
-    + `\n\nWarst du das nicht? Karte sofort sperren: alle Apps abmelden unter ${abmelden} `
+    + `\n\nWaren Sie das nicht? Karte sofort sperren: alle Apps abmelden unter ${abmelden} `
     + 'und die Technik informieren (technik@rosenweg4303.ch).\n\nRosenweg-Portal';
   const html = `<div style="font-family:sans-serif;max-width:560px">
-<p>Hallo</p><p>Mit deiner Rosenweg-Karte wurde${liste.length === 1 ? '' : 'n'} im Portal ausgeführt:</p>
+<p>Hallo</p><p>Mit Ihrer Rosenweg-Karte wurde${liste.length === 1 ? '' : 'n'} im Portal ausgeführt:</p>
 <ul>${zeilen.map(z => `<li>${esc(z)}</li>`).join('')}</ul>
-<p><strong>Warst du das nicht?</strong> Karte sofort sperren: <a href="${esc(abmelden)}">alle Apps abmelden</a>
+<p><strong>Waren Sie das nicht?</strong> Karte sofort sperren: <a href="${esc(abmelden)}">alle Apps abmelden</a>
 und die Technik informieren (<a href="mailto:technik@rosenweg4303.ch">technik@rosenweg4303.ch</a>).</p>
 <p style="color:#6b7280;font-size:13px">Diese Nachricht kommt bei jeder Admin-Aktion mit der Karte; mit dem Rosenweg-Konto angemeldet nicht.</p></div>`;
   return { to: email, subject, text, html };
@@ -252,15 +252,15 @@ const BEST_TOKEN_RE = /^[A-Za-z0-9_-]{40,60}$/;
 function bestaetigungsMail(e, token, PORTAL_URL) {
   const link = `${PORTAL_URL}/api/karten-bestaetigung/${token}`;
   const subject = `Bitte bestätigen: ${e.text}`;
-  const text = `Hallo\n\nMit deiner Rosenweg-Karte soll im Portal ausgeführt werden:\n\n  ${e.text}\n  (${e.methode} ${e.pfad})\n\n`
+  const text = `Hallo\n\nMit Ihrer Rosenweg-Karte soll im Portal ausgeführt werden:\n\n  ${e.text}\n  (${e.methode} ${e.pfad})\n\n`
     + `Wann: ${zeitText(e.zeit)}\nWoher: ${herkunftText(e) || 'unbekannt'}\n\n`
-    + `Erst wenn du bestätigst, geschieht es. Der Link gilt ${BESTAETIGUNG_MIN} Minuten und nur einmal:\n${link}\n\n`
-    + 'Warst du das nicht? Öffne den Link und wähle "Ablehnen – Karte sperren", oder melde dich bei der Technik (technik@rosenweg4303.ch).\n\nRosenweg-Portal';
+    + `Erst wenn Sie bestätigen, geschieht es. Der Link gilt ${BESTAETIGUNG_MIN} Minuten und nur einmal:\n${link}\n\n`
+    + 'Waren Sie das nicht? Öffnen Sie den Link und wählen Sie "Ablehnen – Karte sperren", oder melden Sie sich bei der Technik (technik@rosenweg4303.ch).\n\nRosenweg-Portal';
   const html = `<div style="font-family:sans-serif;max-width:560px">
-<p>Hallo</p><p>Mit deiner Rosenweg-Karte soll im Portal ausgeführt werden:</p>
+<p>Hallo</p><p>Mit Ihrer Rosenweg-Karte soll im Portal ausgeführt werden:</p>
 <p style="font-size:17px"><strong>${esc(e.text)}</strong><br><span style="color:#6b7280;font-size:13px">${esc(e.methode)} ${esc(e.pfad)}</span></p>
 <p>Wann: ${esc(zeitText(e.zeit))}<br>Woher: ${esc(herkunftText(e) || 'unbekannt')}</p>
-<p>Erst wenn du bestätigst, geschieht es. Der Link gilt ${BESTAETIGUNG_MIN} Minuten und nur einmal.</p>
+<p>Erst wenn Sie bestätigen, geschieht es. Der Link gilt ${BESTAETIGUNG_MIN} Minuten und nur einmal.</p>
 <p><a href="${esc(link)}" style="background:#1e40af;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">Ansehen und bestätigen</a>
 &nbsp; <a href="${esc(link)}#ablehnen" style="color:#b91c1c">Ablehnen – Karte sperren</a></p>
 <p style="color:#6b7280;font-size:13px">Auf der Seite stehen beide Knöpfe; nur das Öffnen des Links führt nichts aus.</p></div>`;
@@ -297,7 +297,7 @@ async function bestaetigungVerlangen(req, res, next) {
   const maskiert = k.email.replace(/^(.)[^@]*(@.*)$/, '$1…$2');
   res.status(202).json({
     bestaetigung: 'email', id: e.id, ablauf: new Date(e.ablauf).toISOString(), email: maskiert,
-    hinweis: `Bitte bestätige in der E-Mail, die wir dir an ${maskiert} geschickt haben. Der Link gilt ${BESTAETIGUNG_MIN} Minuten.`,
+    hinweis: `Bitte bestätigen Sie in der E-Mail, die wir Ihnen an ${maskiert} geschickt haben. Der Link gilt ${BESTAETIGUNG_MIN} Minuten.`,
   });
 }
 
@@ -376,11 +376,11 @@ async function ablehnen(token, jetzt = Date.now()) {
 async function alleAbmelden(token, jetzt = Date.now()) {
   const e = await standLesen(token);
   if (!e || e.status !== 'abgelehnt' || jetzt - Number(e.erledigt || 0) > 60 * 60 * 1000) {
-    return { ok: false, meldung: 'Das geht nur kurz nach dem Ablehnen. Bitte im Profil unter „Deine Handys mit Rosenweg-Apps“ abmelden.' };
+    return { ok: false, meldung: 'Das geht nur kurz nach dem Ablehnen. Bitte im Profil unter „Ihre Handys mit Rosenweg-Apps“ abmelden.' };
   }
   await deps.sitzungenWiderrufen({ email: e.email }, 'alle abgemeldet nach abgelehnter Karten-Aktion');
   deps.protokollieren?.('app-abmeldung', { email: e.email, durch: 'bestaetigungslink', erfolg: true, detail: `alle (${e.id})` });
-  return { ok: true, meldung: 'Alle Apps, die mit deiner Karte angemeldet waren, sind abgemeldet. Die Technik sperrt die Karte, wenn sie verloren ist.' };
+  return { ok: true, meldung: 'Alle Apps, die mit Ihrer Karte angemeldet waren, sind abgemeldet. Die Technik sperrt die Karte, wenn sie verloren ist.' };
 }
 
 // ─── Seiten (Bestätigungslink) ──────────────────────────────────────────────
@@ -420,7 +420,7 @@ function routen(app) {
           + knopf(basis(req.params.token) + '/ablehnen', 'Das war ich nicht – Karte sperren', '#b91c1c')));
       }
       res.send(seite('Aktion bestätigen', angaben
-        + '<p class="text">Mit deiner Rosenweg-Karte soll das ausgeführt werden. Erst mit „Bestätigen“ geschieht es.</p>'
+        + '<p class="text">Mit Ihrer Rosenweg-Karte soll das ausgeführt werden. Erst mit „Bestätigen“ geschieht es.</p>'
         + knopf(basis(req.params.token) + '/bestaetigen', 'Bestätigen', '#2563eb')
         + `<span id="ablehnen"></span>` + knopf(basis(req.params.token) + '/ablehnen', 'Ablehnen – Karte sperren', '#b91c1c')));
     } catch (err) {
@@ -444,7 +444,7 @@ function routen(app) {
     try {
       const r = await ablehnen(req.params.token);
       res.status(r.ok ? 200 : 410).send(seite(r.ok ? 'Abgelehnt' : 'Nicht möglich', `<p>${esc(r.meldung)}</p>`
-        + (r.ok ? '<p>Ist die Karte verloren oder kennst du das Gerät nicht? Alle Apps abmelden, die mit deiner Karte angemeldet sind:</p>'
+        + (r.ok ? '<p>Ist die Karte verloren oder kennen Sie das Gerät nicht? Alle Apps abmelden, die mit Ihrer Karte angemeldet sind:</p>'
           + knopf(basis(req.params.token) + '/alle-abmelden', 'Alle Apps abmelden', '#b91c1c') : '')));
     } catch (err) {
       console.error('[karten-bestaetigung] ablehnen:', err.message);

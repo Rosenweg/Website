@@ -88,7 +88,7 @@ function anlagenRouter(deps = {}) {
     if (!a) return res.status(404).json({ error: 'Anlage nicht gefunden' });
     try {
       if (!(await anlagen.darfSehen(a, req.user, salzDarf))) {
-        return res.status(req.user ? 403 : 401).json({ error: req.user ? 'Für diese Anlage bist du nicht freigeschaltet.' : 'Bitte anmelden.' });
+        return res.status(req.user ? 403 : 401).json({ error: req.user ? 'Für diese Anlage sind Sie nicht freigeschaltet.' : 'Bitte anmelden.' });
       }
     } catch (e) { return fehler(res, e, 'rechte'); }
     req.anlagenEintrag = a;

@@ -93,7 +93,7 @@ function antragEingabe(b) {
     return { fehler: 'Bezeichnung fehlt oder ist ungültig (höchstens 80 Zeichen)' };
   }
   const ip = text(b && b.ip);
-  if (!ip) return { fehler: 'Adresse aus dem Block deiner Wohnung wählen' };
+  if (!ip) return { fehler: 'Adresse aus dem Block Ihrer Wohnung wählen' };
   return { wert: { subscriber_id: sid, port_id: portId, ort: portId ? null : ort, mac: macLesen(b.mac), bezeichnung, ip } };
 }
 

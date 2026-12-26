@@ -83,7 +83,7 @@ async function beantragen(d, wer, body) {
   const neu = e.wert;
   const email = mail(wer);
   const subs = await d.db.meineAnschluesse(email);
-  if (!subs.some(s => s.id === neu.subscriber_id)) return [403, { error: 'Das ist nicht dein Anschluss' }];
+  if (!subs.some(s => s.id === neu.subscriber_id)) return [403, { error: 'Das ist nicht Ihr Anschluss' }];
   if (!d.limit('isp-allgemein-antrag', email, ANTRAEGE_JE_STUNDE, STUNDE)) return [429, { error: 'Zu viele Anträge in kurzer Zeit — bitte später nochmal' }];
   const sub = await d.db.anschluss(neu.subscriber_id);
   if (!sub) return [404, { error: 'Anschluss nicht gefunden' }];

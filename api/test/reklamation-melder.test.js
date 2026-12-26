@@ -24,7 +24,7 @@ test('Nachricht ohne Bemerkung enthaelt keine Bemerkungszeile', () => {
     assert.ok(!t.includes('GEHEIM-INTERN'), t);
     assert.ok(!t.includes('Bemerkung'), t);
   }
-  assert.equal(n.subject, 'Deine Reklamation #42 wurde als erledigt markiert');
+  assert.equal(n.subject, 'Ihre Reklamation #42 wurde als erledigt markiert');
 });
 
 test('Nachricht mit ausdruecklicher Bemerkung', () => {

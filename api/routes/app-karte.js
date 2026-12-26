@@ -246,7 +246,7 @@ function appKarteRoutes(app, deps) {
 
   // Wo ein QR aus einer Karten-Anmeldung ausgestellt wurde, in Worten (für die Mail)
   const qrOrt = (art) => art === 'anlage' ? 'an einem geteilten Telefon'
-    : art === 'karte' ? 'in einer App, die mit deiner Rosenweg-Karte angemeldet ist'
+    : art === 'karte' ? 'in einer App, die mit Ihrer Rosenweg-Karte angemeldet ist'
     : 'in einer App, die mit einem Anmelde-QR bzw. vom Handy angemeldet ist';
 
   /** herkunft: { ort, vermerk } bei einem QR aus einer Karten-Anmeldung, sonst null. */
@@ -256,10 +256,10 @@ function appKarteRoutes(app, deps) {
     const text = [
       `Hallo ${person.name || ''}`.trim() + ',',
       '',
-      art === 'handy' ? 'auf deinem Handy hast du gerade eine App auf einem neuen Gerät freigegeben („Mit dem Handy anmelden“):'
+      art === 'handy' ? 'auf Ihrem Handy haben Sie gerade eine App auf einem neuen Gerät freigegeben („Mit dem Handy anmelden“):'
         : qr && herkunft ? `mit einem Anmelde-QR, ausgestellt ${herkunft.ort}, hat sich gerade eine App angemeldet:`
-        : qr ? 'mit einem Anmelde-QR aus deinem Rosenweg-Konto hat sich gerade eine App auf einem neuen Gerät angemeldet:'
-        : 'mit deiner Rosenweg-Karte hat sich gerade jemand auf einem neuen Gerät angemeldet:',
+        : qr ? 'mit einem Anmelde-QR aus Ihrem Rosenweg-Konto hat sich gerade eine App auf einem neuen Gerät angemeldet:'
+        : 'mit Ihrer Rosenweg-Karte hat sich gerade jemand auf einem neuen Gerät angemeldet:',
       '',
       `  App:     ${w.appName}`,
       `  Gerät:   ${w.geraetName}${w.plattform ? ' (' + w.plattform + ')' : ''}`,
@@ -267,18 +267,18 @@ function appKarteRoutes(app, deps) {
       `  Adresse: ${ip}`,
       ...(herkunft ? [`  QR von: ${herkunft.vermerk}`] : []),
       '',
-      'Warst du das, ist alles in Ordnung.',
+      'Waren Sie das, ist alles in Ordnung.',
       '',
-      'Warst du es NICHT: Melde dich sofort bei der Technik (technik@rosenweg4303.ch).',
-      qr ? 'Sie meldet die Sitzung ab. Ändere auch das Passwort deines Rosenweg-Kontos. Im Portal siehst du unter'
-        : 'Sie meldet die Sitzung ab und sperrt die Karte. Im Portal siehst du unter',
-      `${PORTAL_URL}/profil.html#app-sitzungen alle App-Anmeldungen und kannst sie selbst abmelden.`,
+      'Waren Sie es NICHT: Melden Sie sich sofort bei der Technik (technik@rosenweg4303.ch).',
+      qr ? 'Sie meldet die Sitzung ab. Ändern Sie auch das Passwort Ihres Rosenweg-Kontos. Im Portal sehen Sie unter'
+        : 'Sie meldet die Sitzung ab und sperrt die Karte. Im Portal sehen Sie unter',
+      `${PORTAL_URL}/profil.html#app-sitzungen alle App-Anmeldungen und können sie selbst abmelden.`,
       '',
       'Rosenweg 4303',
     ].join('\n');
     try {
       await loggedSendMail({ from: MAIL_FROM, to: person.email,
-        subject: art === 'handy' ? 'Neue App-Anmeldung, auf deinem Handy bestätigt' : qr ? 'Neue App-Anmeldung mit deinem Anmelde-QR' : 'Neue Anmeldung mit deiner Rosenweg-Karte', text },
+        subject: art === 'handy' ? 'Neue App-Anmeldung, auf Ihrem Handy bestätigt' : qr ? 'Neue App-Anmeldung mit Ihrem Anmelde-QR' : 'Neue Anmeldung mit Ihrer Rosenweg-Karte', text },
         qr ? `app-${art}-neues-geraet` : 'app-karte-neues-geraet');
     } catch (e) { console.error('[app-karte] Mail neues Gerät:', e.message); }
   }

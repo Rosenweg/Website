@@ -384,7 +384,7 @@ function mountDoodle({ app }) {
       // D2: einem Projekt zuordnen nur, wer es lesen darf
       if (projectSlug) {
         const slugs = await lesbareProjektSlugs(req.actor);
-        if (slugs !== null && !slugs.includes(projectSlug)) return res.status(403).json({ error: 'Dieses Projekt darfst du nicht lesen' });
+        if (slugs !== null && !slugs.includes(projectSlug)) return res.status(403).json({ error: 'Dieses Projekt dürfen Sie nicht lesen' });
       }
 
       await client.query('BEGIN');
@@ -411,12 +411,12 @@ function mountDoodle({ app }) {
           subject: `Terminumfrage: ${titel} – bitte abstimmen`,
           html: `<div style="font-family:sans-serif;max-width:560px">
             <p>Hallo${inv.name ? ' ' + esc(inv.name) : ''},</p>
-            <p>${esc(req.actor.name || 'Die Rosenweg-Gemeinschaft')} lädt dich zu einer Terminumfrage ein:</p>
+            <p>${esc(req.actor.name || 'Die Rosenweg-Gemeinschaft')} lädt Sie zu einer Terminumfrage ein:</p>
             <p style="font-size:18px;font-weight:bold">${esc(titel)}</p>
             ${ort ? `<p>📍 ${esc(ort)}</p>` : ''}
             ${beschreibung ? `<p>${esc(beschreibung)}</p>` : ''}
             <p><a href="${pollUrl(pollId)}" style="display:inline-block;background:#0f766e;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none">Jetzt abstimmen</a></p>
-            <p style="color:#666;font-size:13px">Beim Öffnen meldest du dich einfach mit dieser E-Mail-Adresse an — du erhältst dann einen kurzen Code per Mail.</p>
+            <p style="color:#666;font-size:13px">Beim Öffnen melden Sie sich einfach mit dieser E-Mail-Adresse an — Sie erhalten dann einen kurzen Code per Mail.</p>
           </div>`,
         }, 'doodle-invite').catch(e => console.warn('[doodle] invite-mail', e.message));
       }
@@ -620,10 +620,10 @@ function mountDoodle({ app }) {
         from: MAIL_FROM, to: email,
         subject: `Terminumfrage: ${poll.titel} – bitte abstimmen`,
         html: `<div style="font-family:sans-serif;max-width:560px"><p>Hallo${name ? ' ' + esc(name) : ''},</p>
-          <p>Du bist zu einer Terminumfrage eingeladen:</p><p style="font-size:18px;font-weight:bold">${esc(poll.titel)}</p>
+          <p>Sie sind zu einer Terminumfrage eingeladen:</p><p style="font-size:18px;font-weight:bold">${esc(poll.titel)}</p>
           ${poll.ort ? `<p>📍 ${esc(poll.ort)}</p>` : ''}
           <p><a href="${pollUrl(id)}" style="display:inline-block;background:#0f766e;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none">Jetzt abstimmen</a></p>
-          <p style="color:#666;font-size:13px">Melde dich mit dieser E-Mail-Adresse an — du bekommst einen kurzen Code per Mail.</p></div>`,
+          <p style="color:#666;font-size:13px">Melden Sie sich mit dieser E-Mail-Adresse an — Sie bekommen einen kurzen Code per Mail.</p></div>`,
       }, 'doodle-invite').catch(e => console.warn('[doodle] invite-mail', e.message));
       res.json({ ok: true });
     } catch (e) { console.error('[doodle] add-invite', e); res.status(500).json({ error: 'Fehler' }); }

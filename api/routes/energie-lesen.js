@@ -498,7 +498,7 @@ async function warnungenFuer(req) {
         };
       }
       const text = a.art === 'offline'
-        ? `${eigen ? 'Dein Zähler' : 'Zähler'} „${name}“ ist offline`
+        ? `${eigen ? 'Ihr Zähler' : 'Zähler'} „${name}“ ist offline`
         : `Hoher Verbrauch: ${Math.round(Number(a.wert_w) || 0)} W (sonst Ø ${Math.round(Number(a.schnitt_w) || 0)} W)`;
       return {
         zaehler: String(a.meter_id), name, art: a.art, seit: a.seit || null, text, eigen,

@@ -40,6 +40,7 @@ const kontaktformular = require('./lib/kontaktformular');
 const stwegSichtLib = require('./lib/stweg-sicht');
 const { waschAdminErlaubt, waschRaumAenderbar } = require('./lib/wasch-admin');
 const waschRegeln = require('./lib/wasch-regeln');
+const mailVorlagenSie = require('./lib/mail-vorlagen-sie');
 const adminProtokoll = require('./lib/admin-protokoll');
 const ispZugang = require('./lib/isp-zugang');
 const erschliessung = require('./lib/erschliessung');
@@ -1431,7 +1432,7 @@ app.put('/api/me/kontakt/:id', authMiddleware, async (req, res) => {
         WHERE wk.id = $1 AND wk.archiviert_am IS NULL AND (($2 <> '' AND LOWER(wk.email) = $2) OR ${kontaktNameTreffer('wk.', '$3')})`,
       [req.params.id, email, name]
     );
-    if (own.rows.length === 0) return res.status(403).json({ error: 'Du kannst nur deine eigenen Kontaktdaten bearbeiten' });
+    if (own.rows.length === 0) return res.status(403).json({ error: 'Sie können nur Ihre eigenen Kontaktdaten bearbeiten' });
     const cur = own.rows[0];
 
     const { email: newEmail, telefon, adresse } = req.body;
@@ -1513,7 +1514,7 @@ app.get('/api/me/wohnung/:id', authMiddleware, async (req, res) => {
        WHERE w.id = $1 AND k.archiviert_am IS NULL AND (($2 <> '' AND LOWER(k.email) = $2) OR ${kontaktNameTreffer('k.', '$3')}) LIMIT 1`,
       [req.params.id, email, name]
     );
-    if (own.rows.length === 0) return res.status(403).json({ error: 'Du kannst nur deine eigenen Wohnungen sehen' });
+    if (own.rows.length === 0) return res.status(403).json({ error: 'Sie können nur Ihre eigenen Wohnungen sehen' });
     const w = own.rows[0];
     // Nur aktive (und vorgemerkte) Kontakte wie in der Objektverwaltung: profil.html sendet die
     // Liste beim Speichern zurueck, archivierte Eintraege kaemen sonst wieder als aktiv zurueck.
@@ -1844,7 +1845,7 @@ app.put('/api/auth/profile', authMiddleware, async (req, res) => {
       const cur = (await pool.query('SELECT stweg FROM users WHERE id = $1', [userId])).rows[0];
       if (!nr) return res.status(400).json({ error: 'Ungültige STWEG' });
       if (String(cur?.stweg ?? '') !== String(nr) && !req.user.isAdmin && !getUserStwegs(req.user.groups || []).has(nr)) {
-        return res.status(403).json({ error: 'Diese STWEG passt nicht zu deinen Gruppen' });
+        return res.status(403).json({ error: 'Diese STWEG passt nicht zu Ihren Gruppen' });
       }
       stweg = nr;
     }
@@ -4694,7 +4695,7 @@ app.post('/api/access/me/nfc/session', authMiddleware, async (req, res) => {
   nfcSitzungenAufraeumen();
   if (nfcSitzungen.size > 1000) return res.status(429).json({ error: 'Zu viele offene Sitzungen' });
   const u = await unifiUserByEmail(req.user?.email);
-  if (!u) return res.status(404).json({ error: 'Kein UniFi-Benutzer zu deiner E-Mail — bitte Technik kontaktieren' });
+  if (!u) return res.status(404).json({ error: 'Kein UniFi-Benutzer zu Ihrer E-Mail — bitte Technik kontaktieren' });
   let device_id = req.body?.device_id;
   if (device_id) {
     // Nur echte Anlern-Leser (gleiche Liste wie /api/access/me/devices)
@@ -4736,7 +4737,7 @@ app.post('/api/access/me/nfc/assign', authMiddleware, async (req, res) => {
   const email = (req.user?.email || '').toLowerCase();
   let gelesen = null;
   for (const [k, v] of nfcSitzungen) if (v.email === email && v.tokens.has(token)) { gelesen = k; break; }
-  if (!gelesen) return res.status(403).json({ error: 'Diese Karte wurde nicht in deiner Anlernsitzung gelesen' });
+  if (!gelesen) return res.status(403).json({ error: 'Diese Karte wurde nicht in Ihrer Anlernsitzung gelesen' });
   const r = await unifiAccessRaw('PUT', `/users/${encodeURIComponent(u.id)}/nfc_cards`, { token });
   if (accessOk(r)) { nfcSitzungen.delete(gelesen); return res.json({ success: true }); }
   res.status(r.status === 0 ? 502 : r.status).json({ error: r.body?.msg || 'Zuweisen fehlgeschlagen' });
@@ -9670,7 +9671,7 @@ app.post('/api/zev/rechnung/:id/zuordnen', authMiddleware, requirePermission('wo
       // STWEG ziehen. Zuordnen nur innerhalb der STWEG der Rechnung (Z1).
       const altStweg = alt.rows[0].stweg;
       if (altStweg == null || !eigene.has(altStweg)) {
-        return res.status(403).json({ error: 'Diese Rechnung gehört zu keiner deiner STWEGs. Bitte Technik fragen.' });
+        return res.status(403).json({ error: 'Diese Rechnung gehört zu keiner Ihrer STWEGs. Bitte Technik fragen.' });
       }
       if (stweg !== altStweg) {
         return res.status(403).json({ error: `Diese Rechnung gehört zu STWEG ${altStweg}. Bitte eine Wohnung dieser STWEG wählen.` });
@@ -12488,7 +12489,7 @@ app.get('/api/admin/users/:pk', authMiddleware, async (req, res) => {
         if (m) Object.values(m).forEach(g => erlaubt.add(g.toLowerCase()));
       }
       const zielGruppen = (data.groups_obj || []).map(g => String(g.name).toLowerCase());
-      if (!zielGruppen.some(g => erlaubt.has(g))) return res.status(403).json({ error: 'Benutzer gehört nicht zu deiner STWEG' });
+      if (!zielGruppen.some(g => erlaubt.has(g))) return res.status(403).json({ error: 'Benutzer gehört nicht zu Ihrer STWEG' });
     }
     res.json(data);
   } catch (err) {
@@ -12572,7 +12573,7 @@ app.put('/api/admin/users/:pk', authMiddleware, kartenAdmin.mitKarteProtokollier
         if (mapping) Object.values(mapping).forEach(g => allowedGroupNames.add(g.toLowerCase()));
       }
       if (!targetGroups.some(g => allowedGroupNames.has(g))) {
-        return res.status(403).json({ error: 'Benutzer gehört nicht zu deiner STWEG' });
+        return res.status(403).json({ error: 'Benutzer gehört nicht zu Ihrer STWEG' });
       }
     } catch (err) {
       return res.status(500).json({ error: 'Berechtigungsprüfung fehlgeschlagen' });
@@ -14097,7 +14098,7 @@ async function requireProjektLesen(req, res, next) {
     if (!p) return res.status(404).json({ error: 'Projekt nicht gefunden' });
     const perm = await projektePerm(req);
     if (!projekteRechte.projektLesen(req.user?.groups || [], perm, p.stweg)) {
-      return res.status(403).json({ error: 'Dieses Projekt gehört nicht zu deiner STWEG' });
+      return res.status(403).json({ error: 'Dieses Projekt gehört nicht zu Ihrer STWEG' });
     }
     req.projekt = p;
     req.projektePerm = perm;
@@ -14565,7 +14566,7 @@ app.put('/api/projects/:slug', authMiddleware, requireProjektBearbeiten, async (
       const st = projektStwegLesen(b.stweg);
       if (st.fehler) return res.status(400).json({ error: st.fehler });
       if (!projekteRechte.projektBearbeiten(req.user?.groups || [], await projektePerm(req), st.stweg)) {
-        return res.status(403).json({ error: 'Diese STWEG darfst du nicht zuweisen' });
+        return res.status(403).json({ error: 'Diese STWEG dürfen Sie nicht zuweisen' });
       }
       push('stweg', st.stweg);
     }
@@ -15944,7 +15945,7 @@ async function enqueueVerwaltungMail({
         to: recipients.join(', '),
         subject: `Verwaltungs-Mail wartet auf Freigabe: ${subject.slice(0, 80)}`,
         text:
-          `Eine ausgehende Mail an die Verwaltung wartet auf deine Freigabe.\n\n`
+          `Eine ausgehende Mail an die Verwaltung wartet auf Ihre Freigabe.\n\n`
           + `Quelle:   ${source_type}${source_id ? ' #' + source_id : ''}\n`
           + `An:       ${toStr}\n`
           + (ccStr ? `CC:       ${ccStr}\n` : '')
@@ -16991,7 +16992,7 @@ app.put('/api/auslagen/:id', authMiddleware, requirePermission('auslagen', 'read
             to: row.user_email,
             subject: `Auslage ${label}: CHF ${Number(row.betrag_chf).toFixed(2)} (${row.beschreibung.slice(0, 60)})`,
             text: `Hallo ${row.user_name},\n\n`
-              + `deine Auslage vom ${row.datum} über CHF ${Number(row.betrag_chf).toFixed(2)} wurde ${label}.\n`
+              + `Ihre Auslage vom ${row.datum} über CHF ${Number(row.betrag_chf).toFixed(2)} wurde ${label}.\n`
               + (req.body.bemerkung_ausschuss ? `\nBemerkung Ausschuss: ${req.body.bemerkung_ausschuss}\n` : '')
               + `\nDetails: ${SITE_URL}/auslagen.html`,
           });
@@ -17852,7 +17853,7 @@ app.get('/api/personen/:id/verwendung', authMiddleware, requireWohnungsverwaltun
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungueltige ID' });
     if (!(await userCanEditPerson(req.user, id))) {
-      return res.status(403).json({ error: 'Diese Person gehört nicht zu einer STWEG, für die du als Ausschuss oder Verwaltung zuständig bist' });
+      return res.status(403).json({ error: 'Diese Person gehört nicht zu einer STWEG, für die Sie als Ausschuss oder Verwaltung zuständig sind' });
     }
     const p = await pool.query('SELECT id, name, email FROM personen WHERE id = $1', [id]);
     if (!p.rows[0]) return res.status(404).json({ error: 'Nicht gefunden' });
@@ -17885,7 +17886,7 @@ app.put('/api/personen/:id', authMiddleware, requireWohnungsverwaltungWrite, kar
     if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungueltige ID' });
     // H4: STWEG-Scope-Check: Ausschuss/Verwaltung nur Personen aus der eigenen STWEG
     const allowed = await userCanEditPerson(req.user, id);
-    if (!allowed) return res.status(403).json({ error: 'Diese Person gehört nicht zu einer STWEG, für die du als Ausschuss oder Verwaltung zuständig bist' });
+    if (!allowed) return res.status(403).json({ error: 'Diese Person gehört nicht zu einer STWEG, für die Sie als Ausschuss oder Verwaltung zuständig sind' });
     // Felder, die das Konto nicht sieht (Geburtsdatum, Notiz), nicht ueberschreiben
     let b = personenRechte.personBodyFiltern(req.user?.groups || [], req.body || {});
     // Verborgene Nummern (GET liefert sie leer) beim Speichern nicht ueberschreiben
@@ -18057,7 +18058,7 @@ app.post('/api/personen/merge', authMiddleware, requireWohnungsverwaltungWrite, 
       userCanEditPerson(req.user, keepId), userCanEditPerson(req.user, mergeId),
     ]);
     if (!canKeep || !canMerge) {
-      return res.status(403).json({ error: 'Mindestens eine Person gehört nicht zu deinem STWEG-Scope' });
+      return res.status(403).json({ error: 'Mindestens eine Person gehört nicht zu Ihrem STWEG-Scope' });
     }
     const [schutzKeep, schutzMerge] = await Promise.all([
       personGeschuetztFuer(req.user, keepId), personGeschuetztFuer(req.user, mergeId),
@@ -18336,7 +18337,7 @@ const MAIL_TEMPLATE_DEFAULTS = [
     subject_template: 'Auslage {{label}}: {{chf betrag_chf}} ({{beschreibung_kurz}})',
     body_template:
       'Hallo {{user_name}},\n\n'
-      + 'deine Auslage vom {{datum}} über {{chf betrag_chf}} wurde {{label}}.\n'
+      + 'Ihre Auslage vom {{datum}} über {{chf betrag_chf}} wurde {{label}}.\n'
       + '{{#if bemerkung_ausschuss}}\nBemerkung Ausschuss: {{bemerkung_ausschuss}}\n{{/if}}'
       + '\nDetails: {{site_url}}/auslagen.html',
     notiz: 'An Eigentümer bei Status-Wechsel. Variablen: user_name, datum, betrag_chf, label, beschreibung_kurz, bemerkung_ausschuss, site_url',
@@ -18390,9 +18391,9 @@ const MAIL_TEMPLATE_DEFAULTS = [
   },
   {
     source_type: 'reklamation-status', empfaenger_kategorie: null,
-    subject_template: 'Deine Reklamation #{{reklamation_id}} wurde {{label}}',
+    subject_template: 'Ihre Reklamation #{{reklamation_id}} wurde {{label}}',
     body_template:
-      'Hallo {{person_name}},\n\ndeine Reklamation "{{beschreibung_kurz}}" wurde {{label}}.\n'
+      'Hallo {{person_name}},\n\nIhre Reklamation "{{beschreibung_kurz}}" wurde {{label}}.\n'
       + '{{#if notiz}}\nBemerkung: {{notiz}}\n{{/if}}'
       + '\nDetails: {{site_url}}/reklamationen.html',
     notiz: 'An Melder bei Reklamations-Status-Wechsel. Variablen: person_name, reklamation_id, label, beschreibung_kurz, notiz (= Nachricht an die meldende Person, nie die interne Notiz), site_url',
@@ -18415,7 +18416,7 @@ const MAIL_TEMPLATE_DEFAULTS = [
     source_type: 'verwaltung-mail-pending', empfaenger_kategorie: null,
     subject_template: 'Verwaltungs-Mail wartet auf Freigabe: {{betreff_kurz}}',
     body_template:
-      'Eine ausgehende Mail an die Verwaltung wartet auf deine Freigabe.\n\n'
+      'Eine ausgehende Mail an die Verwaltung wartet auf Ihre Freigabe.\n\n'
       + 'Quelle:   {{quelle}}\n'
       + 'An:       {{an}}\n'
       + '{{#if cc}}CC:       {{cc}}\n{{/if}}'
@@ -18603,6 +18604,12 @@ async function seedMailTemplates() {
         [d.source_type, d.empfaenger_kategorie || null, d.subject_template, d.body_template, d.body_html_template || null, d.notiz || null]);
     } catch (e) { console.error('[seedMailTemplates]', d.source_type, e.message); }
   }
+  // Unveraenderte alte Standardtexte auf die Sie-Form heben; Angepasstes bleibt (lib/mail-vorlagen-sie.js).
+  try {
+    const { ersetzt, offen } = await mailVorlagenSie.aufSieUmstellen(pool, MAIL_TEMPLATE_DEFAULTS);
+    if (ersetzt.length) console.log('[mail-vorlagen] auf Sie-Form umgestellt:', ersetzt.join(', '));
+    if (offen.length) console.warn('[mail-vorlagen] angepasst und noch mit «du», bitte im Vorlagen-Editor pruefen:', offen.join(', '));
+  } catch (e) { console.error('[mail-vorlagen]', e.message); }
 }
 setTimeout(() => seedMailTemplates(), 20000);
 // Web-Push initialisieren (Tabellen + VAPID-Keys aus DB laden/generieren).
@@ -19644,7 +19651,7 @@ app.delete('/api/mqtt/my-app-passwords/:id', authMiddleware, requireUserLogin, a
     const au = await authentikUserByEmail(req.user.email);
     if (!au) return res.status(404).json({ error: 'Authentik-User nicht gefunden' });
     const id = String(req.params.id || '');
-    if (!id.startsWith(`mqtt-${au.pk}-`)) return res.status(403).json({ error: 'Nicht dein App-Passwort' });
+    if (!id.startsWith(`mqtt-${au.pk}-`)) return res.status(403).json({ error: 'Nicht Ihr App-Passwort' });
     await authentikAPI('DELETE', `/core/tokens/${encodeURIComponent(id)}/`);
     await pwLoginVergessen(au);
     res.json({ ok: true });
@@ -20881,7 +20888,7 @@ app.post('/api/verwaltung-mail-queue/:id/freigeben', authMiddleware, kartenAdmin
     } catch (e) {
       await client.query('ROLLBACK');
       if (String(e.code) === '23505') {
-        return res.status(409).json({ error: 'Du hast bereits freigegeben — für ' + rule.min_approvers + '-Augen-Prinzip braucht es weitere Approver' });
+        return res.status(409).json({ error: 'Sie haben bereits freigegeben — für ' + rule.min_approvers + '-Augen-Prinzip braucht es weitere Approver' });
       }
       throw e;
     }
@@ -22210,13 +22217,13 @@ async function handleWhatsappCommand(person, body) {
     if (choice === '4') {
       return `📝 *Schaden / Reklamation melden*
 
-Schreibe *\`/reklamation\`* und dahinter, was passiert ist — am besten mit *Ort* und *was los ist*. Z.B.:
+Schreiben Sie *\`/reklamation\`* und dahinter, was passiert ist — am besten mit *Ort* und *was los ist*. Z.B.:
 
 \`/reklamation Aufzug im Haus 9 steht still seit heute morgen\`
 
 Fotos nimmt der Bot nicht an. Mit Foto: ${REPARATUR_URL}
 
-Die Technik bekommt die Meldung sofort, der Ausschuss deiner STWEG eine Mail.
+Die Technik bekommt die Meldung sofort, der Ausschuss Ihrer STWEG eine Mail.
 
 🔙 Zurueck zum Menue: *menu*`;
     }
@@ -22239,7 +22246,7 @@ ${SITE_URL}
     return `🤖 *Rosenweg-Bot — Befehle*
 
 /menu — Hauptmenue (numerische Auswahl)
-/meineauslagen — Deine eingereichten Auslagen
+/meineauslagen — Ihre eingereichten Auslagen
 /notfall — Notfall-Kontakte
 /handwerker — Handwerker-Liste (alle Kategorien)
 /handwerker <kategorie> — z.B. /handwerker sanitaer
@@ -22249,15 +22256,15 @@ ${SITE_URL}
 Fotos und freie Texte versteht der Bot (noch) nicht — bitte einen der Befehle verwenden.`;
   }
   if (lower === '/meineauslagen' || lower === '/auslagen') {
-    if (!person) return '⚠ Du bist nicht in der Personen-Datenbank — bitte beim Ausschuss melden, damit deine Nummer hinterlegt wird.';
+    if (!person) return '⚠ Sie sind nicht in der Personen-Datenbank — bitte beim Ausschuss melden, damit Ihre Nummer hinterlegt wird.';
     const r = await pool.query(
       `SELECT status, COUNT(*) AS n, COALESCE(SUM(betrag_chf), 0) AS summe
          FROM auslagen WHERE LOWER(user_email) = LOWER($1) GROUP BY status`,
       [person.email || ''],
     );
-    if (r.rows.length === 0) return '📋 Du hast aktuell keine Auslagen erfasst.\n\nNeue Auslage einreichen: ' + SITE_URL + '/auslagen.html';
+    if (r.rows.length === 0) return '📋 Sie haben aktuell keine Auslagen erfasst.\n\nNeue Auslage einreichen: ' + SITE_URL + '/auslagen.html';
     const lines = r.rows.map(row => `• ${row.status}: ${row.n}× = CHF ${Number(row.summe).toFixed(2)}`);
-    return `📋 *Deine Auslagen:*\n${lines.join('\n')}\n\n${SITE_URL}/auslagen.html`;
+    return `📋 *Ihre Auslagen:*\n${lines.join('\n')}\n\n${SITE_URL}/auslagen.html`;
   }
   if (lower === '/notfall') {
     const cfg = await fs.readFile(pathModule.join(__dirname, 'site-config.json'), 'utf8').then(JSON.parse).catch(() => ({}));
@@ -22317,8 +22324,8 @@ ${SITE_URL}/verwaltung.html`;
   }
   if (lower.startsWith('/reklamation') || lower.startsWith('/schaden')) {
     const beschreibung = text.replace(/^\/(reklamation|schaden)\s*/i, '').trim();
-    if (!beschreibung) return '📝 Bitte gib eine Beschreibung an, z.B.: `/reklamation Aufzug im Haus 9 steht still`';
-    if (!person) return '⚠ Du bist nicht in der Personen-Datenbank — bitte beim Ausschuss melden, damit dein Anliegen zugeordnet werden kann.';
+    if (!beschreibung) return '📝 Bitte geben Sie eine Beschreibung an, z.B.: `/reklamation Aufzug im Haus 9 steht still`';
+    if (!person) return '⚠ Sie sind nicht in der Personen-Datenbank — bitte beim Ausschuss melden, damit Ihr Anliegen zugeordnet werden kann.';
     // STWEG aus erster verknuepfter Wohnung der Person
     const wRes = await pool.query(
       `SELECT w.stweg FROM wohnungen_kontakte k JOIN wohnungen w ON w.id = k.wohnung_id
@@ -22360,8 +22367,8 @@ ${SITE_URL}/verwaltung.html`;
     // Reparatur-App), der Ausschuss zusätzlich, wenn die STWEG bekannt ist.
     notifyTechnik(`🔧 *Neue Reklamation per WhatsApp* #${ins.rows[0].id}${stweg ? ` · STWEG ${stweg}` : ' · ohne STWEG (keine Wohnung verknüpft)'}\n${person.name || ''}\n${beschreibung.slice(0, 200)}\n\n→ ${SITE_URL}/reklamationen.html`, 'reklamation-neu').catch(() => {});
     return stweg
-      ? `✓ Reklamation #${ins.rows[0].id} aufgenommen und an Technik und Ausschuss weitergeleitet. Du wirst über den Status informiert.`
-      : `✓ Reklamation #${ins.rows[0].id} aufgenommen und an die Technik weitergeleitet (deine Nummer ist mit keiner Wohnung verknüpft). Du wirst über den Status informiert.`;
+      ? `✓ Reklamation #${ins.rows[0].id} aufgenommen und an Technik und Ausschuss weitergeleitet. Sie werden über den Status informiert.`
+      : `✓ Reklamation #${ins.rows[0].id} aufgenommen und an die Technik weitergeleitet (Ihre Nummer ist mit keiner Wohnung verknüpft). Sie werden über den Status informiert.`;
   }
   return null; // Kein Befehl — leer = keine Antwort, oder Default-Help
 }
@@ -22388,7 +22395,7 @@ app.post('/api/whatsapp/inbound', requireWhatsappSecret, async (req, res) => {
     if (!isGroup) {
       let reply = await handleWhatsappCommand(person, body);
       if (!reply && body && String(body).startsWith('/')) {
-        reply = 'Unbekannter Befehl. Schreibe `/menu` für das Hauptmenue oder `/hilfe` für die Befehls-Liste.';
+        reply = 'Unbekannter Befehl. Schreiben Sie `/menu` für das Hauptmenue oder `/hilfe` für die Befehls-Liste.';
       }
       if (reply) {
         const repliedId = await queueWhatsappMessage({
@@ -23193,9 +23200,9 @@ async function notifyReklAssignee(rekl, name) {
     const um = await pool.query(`SELECT email FROM users WHERE name = $1 AND LOWER(groups_json::text) LIKE '%"technik"%' LIMIT 1`, [name]);
     const memberEmail = um.rows[0]?.email;
     if (!memberEmail) return false;
-    const body = `🔧 *Dir zugewiesen: Reklamation #${rekl.id}*\nKategorie: ${rekl.kategorie || '-'}${rekl.stweg ? ` · STWEG ${rekl.stweg}` : ''}\n${(rekl.beschreibung || '').slice(0, 150)}\n\n→ pwa.rosenweg4303.ch/technik/`;
+    const body = `🔧 *Ihnen zugewiesen: Reklamation #${rekl.id}*\nKategorie: ${rekl.kategorie || '-'}${rekl.stweg ? ` · STWEG ${rekl.stweg}` : ''}\n${(rekl.beschreibung || '').slice(0, 150)}\n\n→ pwa.rosenweg4303.ch/technik/`;
     pushWhatsappIfOptIn({ email: memberEmail, body, sourceType: 'reklamation-zuweisung', sourceId: rekl.id }).catch(() => {});
-    webpushLib.sendToEmails([memberEmail], { title: `Dir zugewiesen: Reklamation #${rekl.id}`, body: (rekl.beschreibung || '').slice(0, 80), url: 'https://pwa.rosenweg4303.ch/technik/', tag: `rekl-${rekl.id}` }).catch(() => {});
+    webpushLib.sendToEmails([memberEmail], { title: `Ihnen zugewiesen: Reklamation #${rekl.id}`, body: (rekl.beschreibung || '').slice(0, 80), url: 'https://pwa.rosenweg4303.ch/technik/', tag: `rekl-${rekl.id}` }).catch(() => {});
     logReklEvent(rekl.id, 'System', `${name} benachrichtigt`).catch(() => {});
     return true;
   } catch (e) { console.warn('[reklamation-zuweisung-notify]', e.message); return false; }
@@ -23273,8 +23280,8 @@ async function notifyMelderEroeffnet(reklId, email, beschreibung) {
     reklamation_id: reklId, beschreibung_kurz: besch, site_url: SITE_URL,
   }, {
     from: MAIL_FROM, to: email,
-    subject: `Deine Reklamation #${reklId} ist eingegangen`,
-    text: `Hallo,\n\ndeine Reklamation "${besch}" ist bei uns eingegangen (#${reklId}) und wird bearbeitet.\nDu wirst informiert, sobald sie abgeschlossen ist.\n\nDetails: ${SITE_URL}/reklamationen.html`,
+    subject: `Ihre Reklamation #${reklId} ist eingegangen`,
+    text: `Hallo,\n\nIhre Reklamation "${besch}" ist bei uns eingegangen (#${reklId}) und wird bearbeitet.\nSie werden informiert, sobald sie abgeschlossen ist.\n\nDetails: ${SITE_URL}/reklamationen.html`,
   });
 }
 // Arbeitsschritt -> Melder nur per WhatsApp + Web-Push (KEINE E-Mail; die gibt's nur bei Eröffnung/Abschluss).
@@ -23549,7 +23556,7 @@ app.post('/api/reklamationen/:id/meine-archivieren', authMiddleware, async (req,
       `UPDATE reklamationen SET melder_archiviert = $2
         WHERE id = $1 AND person_id = (SELECT id FROM personen WHERE LOWER(email) = $3 LIMIT 1)
         RETURNING id`, [id, val, email]);
-    if (r.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden oder nicht deine Meldung' });
+    if (r.rows.length === 0) return res.status(404).json({ error: 'Nicht gefunden oder nicht Ihre Meldung' });
     res.json({ ok: true, archiviert: val });
   } catch (e) { console.error('[reklamation-meine-archivieren]', e); res.status(500).json({ error: 'Fehler' }); }
 });
@@ -23566,7 +23573,7 @@ app.get('/api/reklamationen/meine/:id/foto', authMiddleware, async (req, res) =>
       'SELECT bild_pfad FROM reklamationen WHERE id = $1 AND person_id = (SELECT id FROM personen WHERE LOWER(email) = $2 LIMIT 1)',
       [id, email]);
     const p = r.rows[0]?.bild_pfad;
-    if (!p) return res.status(404).json({ error: 'Kein Foto / nicht deine Meldung' });
+    if (!p) return res.status(404).json({ error: 'Kein Foto / nicht Ihre Meldung' });
     return sendeReklamationsFoto(res, p);
   } catch (e) { console.error('[reklamation-meine-foto]', e); if (!res.headersSent) res.status(500).end(); }
 });
@@ -23579,7 +23586,7 @@ app.get('/api/reklamationen/meine/:id/verlauf', authMiddleware, async (req, res)
     const own = await pool.query(
       'SELECT 1 FROM reklamationen WHERE id = $1 AND person_id = (SELECT id FROM personen WHERE LOWER(email) = $2 LIMIT 1)',
       [id, email]);
-    if (own.rows.length === 0) return res.status(404).json({ error: 'Nicht deine Meldung' });
+    if (own.rows.length === 0) return res.status(404).json({ error: 'Nicht Ihre Meldung' });
     const r = await pool.query(
       `SELECT created_at, who, event, an_melder FROM reklamation_events
         WHERE reklamation_id = $1
@@ -24130,14 +24137,14 @@ async function ispCheckDns(hostname) {
   // mit einem CNAME passiert das von selbst.
   if (!out.matches) {
     out.empfehlung = out.apex
-      ? `An der Zonenwurzel ist kein CNAME erlaubt — trag dort A ${(out.target.aufgeloest_ipv4[0] || '?')}${out.target.aufgeloest_ipv6[0] ? ' und AAAA ' + out.target.aufgeloest_ipv6[0] : ''} ein. Für Unterdomänen ist ein CNAME auf ${target.cname_target} besser, der folgt einem Adresswechsel von selbst.`
+      ? `An der Zonenwurzel ist kein CNAME erlaubt — tragen Sie dort A ${(out.target.aufgeloest_ipv4[0] || '?')}${out.target.aufgeloest_ipv6[0] ? ' und AAAA ' + out.target.aufgeloest_ipv6[0] : ''} ein. Für Unterdomänen ist ein CNAME auf ${target.cname_target} besser, der folgt einem Adresswechsel von selbst.`
       : (out.eigene_zone
-          ? `Der Name liegt in unserer Zone ${out.eigene_zone} — wir können den CNAME auf ${target.cname_target} für dich setzen.`
-          : `Empfohlen: ein CNAME auf ${target.cname_target}. Der folgt einem Adresswechsel von selbst; feste A-/AAAA-Einträge musst du bei jedem Wechsel einzeln nachziehen.`);
+          ? `Der Name liegt in unserer Zone ${out.eigene_zone} — wir können den CNAME auf ${target.cname_target} für Sie setzen.`
+          : `Empfohlen: ein CNAME auf ${target.cname_target}. Der folgt einem Adresswechsel von selbst; feste A-/AAAA-Einträge müssen Sie bei jedem Wechsel einzeln nachziehen.`);
   } else if (out.trifft_ueber === 'cname_indirekt') {
-    out.empfehlung = `In Ordnung: Der CNAME zeigt auf ${out.cname_ziel} und von dort auf uns — bei einem Adresswechsel folgt er mit. Wenn du magst, kannst du ihn auf ${target.cname_target} umhängen; nötig ist es nicht.`;
+    out.empfehlung = `In Ordnung: Der CNAME zeigt auf ${out.cname_ziel} und von dort auf uns — bei einem Adresswechsel folgt er mit. Wenn Sie mögen, können Sie ihn auf ${target.cname_target} umhängen; nötig ist es nicht.`;
   } else if ((out.trifft_ueber === 'a' || out.trifft_ueber === 'aaaa') && !out.apex) {
-    out.empfehlung = `Zeigt korrekt, aber über einen festen ${out.trifft_ueber === 'a' ? 'A' : 'AAAA'}-Eintrag. Ein CNAME auf ${target.cname_target} wäre haltbarer: Ändert sich unsere öffentliche Adresse, folgt er von selbst — sonst musst du jeden Eintrag einzeln nachziehen.`;
+    out.empfehlung = `Zeigt korrekt, aber über einen festen ${out.trifft_ueber === 'a' ? 'A' : 'AAAA'}-Eintrag. Ein CNAME auf ${target.cname_target} wäre haltbarer: Ändert sich unsere öffentliche Adresse, folgt er von selbst — sonst müssen Sie jeden Eintrag einzeln nachziehen.`;
   } else if (out.trifft_ueber === 'cloudflare') {
     out.empfehlung = out.proxied
       ? `In Ordnung. Der Eintrag steht in unserer Zone und läuft über Cloudflares Proxy — von aussen sieht man darum Cloudflares Adressen statt unserer.`
@@ -27395,7 +27402,7 @@ app.get('/api/isp/vpn-accounts/options', authMiddleware, async (req, res) => {
   try {
     const target = (req.query.user_email || req.user.email || '').toLowerCase();
     if (!ispIsAdmin(req) && target !== (req.user.email || '').toLowerCase()) {
-      return res.status(403).json({ error: 'Du kannst nur eigene Optionen abfragen' });
+      return res.status(403).json({ error: 'Sie können nur eigene Optionen abfragen' });
     }
     const options = await getUserVlanOptions(target);
     res.json({ options, default: options[0]?.vlan || null,
@@ -27759,16 +27766,16 @@ app.post('/api/isp/vpn-accounts', authMiddleware, async (req, res) => {
     const target = (b.user_email || req.user.email || '').toLowerCase();
     if (!target) return res.status(400).json({ error: 'user_email fehlt' });
     if (!ispIsAdmin(req) && target !== (req.user.email || '').toLowerCase()) {
-      return res.status(403).json({ error: 'Du kannst nur eigene VPN-Konten anlegen' });
+      return res.status(403).json({ error: 'Sie können nur eigene VPN-Konten anlegen' });
     }
     // VLAN-Wahl: Admin darf alles; User darf nur aus eigenen Optionen (Wohnung/Hobbyraum/Parkplatz)
     let vlan = parseInt(b.vlan, 10);
     const userOpts = await getUserVlanOptions(target);
     if (!vlan) vlan = userOpts[0]?.vlan || null;
     if (vlan && !ispIsAdmin(req) && !userOpts.some(o => o.vlan === vlan)) {
-      return res.status(403).json({ error: 'Dieses VLAN gehört nicht zu deinen zugewiesenen Einheiten' });
+      return res.status(403).json({ error: 'Dieses VLAN gehört nicht zu Ihren zugewiesenen Einheiten' });
     }
-    if (!vlan) return res.status(400).json({ error: 'VPN ins Hausnetz gibt es nur für Personen, die in einer Wohnung wohnen (ab dem Einzugsdatum). In der Objektverwaltung ist für dich keine solche Wohnung erfasst.' });
+    if (!vlan) return res.status(400).json({ error: 'VPN ins Hausnetz gibt es nur für Personen, die in einer Wohnung wohnen (ab dem Einzugsdatum). In der Objektverwaltung ist für Sie keine solche Wohnung erfasst.' });
 
     // Schluessel auf dem Geraet (Befund L3/R3): bringt das Geraet seinen oeffentlichen
     // Schluessel mit, erzeugt wg-control keinen privaten und kennt ihn nie. Ohne ihn
@@ -27813,7 +27820,7 @@ app.post('/api/isp/vpn-accounts', authMiddleware, async (req, res) => {
       // eigenen privaten Schluessel einsetzt (Platzhalter %PRIVATKEY% von wg-control).
       return res.json({ ...r.rows[0], vlan, schluessel: 'geraet', config_vorlage: peer.config,
         platzhalter: '%PRIVATKEY%',
-        hinweis: 'Der private Schlüssel bleibt auf deinem Gerät. Setze ihn in der Zeile PrivateKey ein.' });
+        hinweis: 'Der private Schlüssel bleibt auf Ihrem Gerät. Setzen Sie ihn in der Zeile PrivateKey ein.' });
     }
     res.json({ ...r.rows[0], config: peer.config, vlan, schluessel: 'server',
       hinweis: 'Rückfall für Geräte ohne eigenen Schlüssel: der private Schlüssel liegt auch auf dem Server. Besser den Schlüssel auf dem Gerät erzeugen und nur den öffentlichen Schlüssel eintragen.' });
@@ -28350,7 +28357,7 @@ app.get('/api/isp/usernetz-vrfs', authMiddleware, async (req, res) => {
   try {
     const wohnungId = parseInt(req.query.wohnung_id, 10);
     if (!Number.isInteger(wohnungId)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
-    if (!(await vrfWohnungErlaubt(req, wohnungId))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    if (!(await vrfWohnungErlaubt(req, wohnungId))) return res.status(403).json({ error: 'Nicht Ihre Wohnung' });
     const r = await pool.query(`
       SELECT f.id, f.name, f.created_at,
              COALESCE(json_agg(json_build_object('id', v.id, 'name', v.gewuenschter_name, 'status', v.status,
@@ -28369,7 +28376,7 @@ app.post('/api/isp/usernetz-vrfs', authMiddleware, async (req, res) => {
     const wohnungId = parseInt(b.wohnung_id, 10);
     if (!Number.isInteger(wohnungId)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
     if (!VLAN_NAME_RE.test(String(b.name || ''))) return res.status(400).json({ error: 'Name: 1–32 Zeichen, nur Buchstaben, Ziffern, Leerzeichen und . _ -' });
-    if (!(await vrfWohnungErlaubt(req, wohnungId))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    if (!(await vrfWohnungErlaubt(req, wohnungId))) return res.status(403).json({ error: 'Nicht Ihre Wohnung' });
     const anzahl = await pool.query('SELECT COUNT(*)::int AS n FROM isp_usernetz_vrfs WHERE wohnung_id = $1', [wohnungId]);
     if (anzahl.rows[0].n >= 16) return res.status(409).json({ error: 'Höchstens 16 VRFs je Wohnung' });
     const r = await pool.query('INSERT INTO isp_usernetz_vrfs (wohnung_id, name, erstellt_von) VALUES ($1,$2,$3) RETURNING id, name, created_at',
@@ -28387,7 +28394,7 @@ app.put('/api/isp/usernetz-vrfs/:id', authMiddleware, async (req, res) => {
     if (!VLAN_NAME_RE.test(String(b.name || ''))) return res.status(400).json({ error: 'Name: 1–32 Zeichen, nur Buchstaben, Ziffern, Leerzeichen und . _ -' });
     const ex = await pool.query('SELECT wohnung_id FROM isp_usernetz_vrfs WHERE id = $1', [id]);
     if (!ex.rows.length) return res.status(404).json({ error: 'Nicht gefunden' });
-    if (!(await vrfWohnungErlaubt(req, ex.rows[0].wohnung_id))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    if (!(await vrfWohnungErlaubt(req, ex.rows[0].wohnung_id))) return res.status(403).json({ error: 'Nicht Ihre Wohnung' });
     const r = await pool.query('UPDATE isp_usernetz_vrfs SET name = $1 WHERE id = $2 RETURNING id, name', [String(b.name).trim(), id]);
     res.json(r.rows[0]);
   } catch (err) {
@@ -28400,7 +28407,7 @@ app.delete('/api/isp/usernetz-vrfs/:id', authMiddleware, async (req, res) => {
     const id = parseInt(req.params.id, 10);
     const ex = await pool.query('SELECT wohnung_id FROM isp_usernetz_vrfs WHERE id = $1', [id]);
     if (!ex.rows.length) return res.status(404).json({ error: 'Nicht gefunden' });
-    if (!(await vrfWohnungErlaubt(req, ex.rows[0].wohnung_id))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    if (!(await vrfWohnungErlaubt(req, ex.rows[0].wohnung_id))) return res.status(403).json({ error: 'Nicht Ihre Wohnung' });
     const belegt = await pool.query("SELECT COUNT(*)::int AS n FROM isp_vlan_requests WHERE vrf_id = $1 AND status IN ('pending','approved','deployed')", [id]);
     if (belegt.rows[0].n > 0) return res.status(409).json({ error: `Im VRF sind noch ${belegt.rows[0].n} Netz(e) — zuerst einem anderen VRF zuteilen` });
     // abgeschlossene Antraege (abgelehnt/zurueckgezogen) zeigen nicht mehr darauf
@@ -28874,7 +28881,7 @@ app.get('/api/isp/vxlans', authMiddleware, async (req, res) => {
     const admin = ispIsAdmin(req) && !ispZugang.nurMeine(req.query);
     const wid = req.query.wohnung_id ? parseInt(req.query.wohnung_id, 10) : null;
     const meine = admin ? null : await vxlanMeineWohnungen(req);
-    if (wid && !admin && !meine.includes(wid)) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    if (wid && !admin && !meine.includes(wid)) return res.status(403).json({ error: 'Nicht Ihre Wohnung' });
     const filter = wid ? [wid] : meine;
     const ids = (await pool.query(`SELECT DISTINCT x.id FROM isp_vxlans x LEFT JOIN isp_vxlan_wohnungen vw ON vw.vxlan_id = x.id
        ${filter ? 'WHERE x.besitzer_wohnung_id = ANY($1::int[]) OR vw.wohnung_id = ANY($1::int[])' : ''} ORDER BY x.id`, filter ? [filter] : [])).rows;
@@ -28923,7 +28930,7 @@ app.get('/api/isp/vxlans/formular', authMiddleware, async (req, res) => {
     const ohneWohnung = (req.query.wohnung_id === undefined || req.query.wohnung_id === '') && vxlanAlsTechnik(req);
     const wid = ohneWohnung ? null : parseInt(req.query.wohnung_id, 10);
     if (!ohneWohnung && !Number.isInteger(wid)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
-    if (!ohneWohnung && !(await vrfWohnungErlaubt(req, wid))) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    if (!ohneWohnung && !(await vrfWohnungErlaubt(req, wid))) return res.status(403).json({ error: 'Nicht Ihre Wohnung' });
     if (req.query.vxlan_id && !/^\d+$/.test(String(req.query.vxlan_id))) return res.status(400).json({ error: 'vxlan_id ungültig' });
     const x = req.query.vxlan_id ? await vxlanLaden(parseInt(req.query.vxlan_id, 10)) : null;
     if (req.query.vxlan_id && !x) return res.status(404).json({ error: 'VXLAN nicht gefunden' });
@@ -28974,7 +28981,7 @@ app.post('/api/isp/vxlans', authMiddleware, async (req, res) => {
     const technik = vxlanAlsTechnik(req);
     const wid = parseInt(b.wohnung_id, 10);
     if (!Number.isInteger(wid)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
-    if (!technik && !(await vxlanMeineWohnungen(req)).includes(wid)) return res.status(403).json({ error: 'Nicht deine Wohnung' });
+    if (!technik && !(await vxlanMeineWohnungen(req)).includes(wid)) return res.status(403).json({ error: 'Nicht Ihre Wohnung' });
     const besitzTechnik = b.besitz === 'technik';
     if (besitzTechnik && !technik) return res.status(403).json({ error: 'Nur die Technik (im ISP-Admin) legt VXLANs der Technik an' });
     if (!technik && b.schleife_bestaetigt !== true) return res.status(400).json({ error: 'Bitte den Hinweis zu Schleifen bestätigen', schleife_hinweis: VXLAN_SCHLEIFE_HINWEIS });
@@ -29157,7 +29164,7 @@ app.put('/api/isp/vxlans/:id/netze', authMiddleware, async (req, res) => {
     let rolle = null;
     const z = await vxlanSperren(id, async (c, x) => {
       rolle = await vxlanRolle(req, x, technik);
-      if (!rolle.admin && !rolle.wohnungen.includes(wid)) throw vxlanAblehnung('Nicht deine Wohnung', 403);
+      if (!rolle.admin && !rolle.wohnungen.includes(wid)) throw vxlanAblehnung('Nicht Ihre Wohnung', 403);
       return vxlanZuordnungSetzen(c, x, wid, b.netze, { technik, wer: req.user.email });
     });
     const abgleich = await vxlanAbgleichen(id, z);
@@ -29450,7 +29457,7 @@ app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
     if (wohnungId && !ispIsAdmin(req)) {
       const ownOpts = await getUserVlanOptions(req.user.email);
       if (!ownOpts.some(o => o.wohnung_id === parseInt(wohnungId, 10))) {
-        return res.status(403).json({ error: 'Dieses Objekt gehört nicht zu deinen zugewiesenen Einheiten' });
+        return res.status(403).json({ error: 'Dieses Objekt gehört nicht zu Ihren zugewiesenen Einheiten' });
       }
     }
     const vrfFehler = await vrfFuerAntragFehler(b.vrf_id, wohnungId, { req });
@@ -29539,7 +29546,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
     if (b.vrf_id !== undefined) {
       if (!admin && !isOwner) return res.status(403).json({ error: 'VRF wählt nur der Antragsteller' });
       // ausgezogen: Wohnung muss noch zu den eigenen Einheiten gehoeren
-      if (!admin && !(v.wohnung_id && await vrfWohnungErlaubt(req, v.wohnung_id))) return res.status(403).json({ error: 'Diese Wohnung gehört nicht (mehr) zu deinen Einheiten' });
+      if (!admin && !(v.wohnung_id && await vrfWohnungErlaubt(req, v.wohnung_id))) return res.status(403).json({ error: 'Diese Wohnung gehört nicht (mehr) zu Ihren Einheiten' });
       const vrfFehler = await vrfFuerAntragFehler(b.vrf_id, v.wohnung_id, { req, antragId: id });
       if (vrfFehler) return res.status(400).json({ error: vrfFehler });
     }
@@ -30866,8 +30873,8 @@ app.post('/api/isp/portfreigaben/me', authMiddleware, async (req, res) => {
     const email = (req.user.email || '').toLowerCase();
     const b = req.body || {};
     const { subs, netzIds } = await pfMeineZiele(email);
-    if (b.subscriber_id && !subs.some(s => s.id === parseInt(b.subscriber_id, 10))) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
-    if (b.vlan_request_id && !netzIds.includes(parseInt(b.vlan_request_id, 10))) return res.status(403).json({ error: 'Das ist nicht dein Usernetz' });
+    if (b.subscriber_id && !subs.some(s => s.id === parseInt(b.subscriber_id, 10))) return res.status(403).json({ error: 'Das ist nicht Ihr Anschluss' });
+    if (b.vlan_request_id && !netzIds.includes(parseInt(b.vlan_request_id, 10))) return res.status(403).json({ error: 'Das ist nicht Ihr Usernetz' });
     const k = await pfZielKontext(b);
     if (k.fehler) return res.status(k.status || 400).json({ error: k.fehler });
     const [status, antwort] = await pfAnlegen(k, b, req.user.email);
@@ -30893,7 +30900,7 @@ app.delete('/api/isp/portfreigaben/me/:id', authMiddleware, async (req, res) => 
     if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
     const z = (await pool.query('SELECT id, subscriber_id, vlan_request_id FROM isp_portfreigaben WHERE id = $1', [id])).rows[0];
     if (!z) return res.status(404).json({ error: 'Portweiterleitung nicht gefunden' });
-    if (!(await pfGehoertMir(z, (req.user.email || '').toLowerCase()))) return res.status(403).json({ error: 'Das ist nicht deine Portweiterleitung' });
+    if (!(await pfGehoertMir(z, (req.user.email || '').toLowerCase()))) return res.status(403).json({ error: 'Das ist nicht Ihre Portweiterleitung' });
     const [status, antwort] = await pfLoeschen(id, req.user.email);
     res.status(status).json(antwort);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -31395,9 +31402,9 @@ app.post('/api/isp/ipv6-client/me', authMiddleware, async (req, res) => {
     const mac = String(req.body?.mac || '').trim().toLowerCase();
     if (!Number.isFinite(sid) || !/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(mac)) return res.status(400).json({ error: 'Anschluss und Gerät (MAC) angeben' });
     const { subs } = await pfMeineZiele(email);
-    if (!subs.some(s => s.id === sid)) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
+    if (!subs.some(s => s.id === sid)) return res.status(403).json({ error: 'Das ist nicht Ihr Anschluss' });
     const r = (await v6cGeraete(sid)).find(g => g.mac === mac);
-    if (!r) return res.status(400).json({ error: 'Das Gerät hat keine Reservierung an diesem Anschluss — zuerst beim Anschluss deiner Wohnung eine Adresse für das Gerät reservieren' });
+    if (!r) return res.status(400).json({ error: 'Das Gerät hat keine Reservierung an diesem Anschluss — zuerst beim Anschluss Ihrer Wohnung eine Adresse für das Gerät reservieren' });
     let neu;
     try {
       neu = (await pool.query(
@@ -31427,7 +31434,7 @@ app.delete('/api/isp/ipv6-client/me/:id', authMiddleware, async (req, res) => {
     const z = (await pool.query('SELECT id, subscriber_id, status FROM isp_ipv6_client_antraege WHERE id = $1', [id])).rows[0];
     if (!z) return res.status(404).json({ error: 'Antrag nicht gefunden' });
     const { subs } = await pfMeineZiele((req.user.email || '').toLowerCase());
-    if (!subs.some(s => s.id === z.subscriber_id)) return res.status(403).json({ error: 'Das ist nicht dein Antrag' });
+    if (!subs.some(s => s.id === z.subscriber_id)) return res.status(403).json({ error: 'Das ist nicht Ihr Antrag' });
     if (z.status === 'aktiv') return res.status(409).json({ error: 'Aktives Präfix — zum Zurückgeben bitte der Technik melden' });
     await pool.query("DELETE FROM isp_ipv6_client_antraege WHERE id = $1 AND status <> 'aktiv'", [id]);
     res.json({ ok: true });
@@ -32812,7 +32819,7 @@ app.post('/api/isp/reverse-proxy', authMiddleware, async (req, res) => {
     // ablegen. Admins duerfen jede.
     const wunschGruppe = String(req.body?.owner_group || '').trim().toLowerCase() || null;
     if (wunschGruppe && !ispIsAdmin(req) && !meineGruppen(req).includes(wunschGruppe)) {
-      return res.status(403).json({ error: `Du bist nicht in der Gruppe ${wunschGruppe}` });
+      return res.status(403).json({ error: `Sie sind nicht in der Gruppe ${wunschGruppe}` });
     }
 
     if (!b.hostname || !b.backend_url) return res.status(400).json({ error: 'hostname + backend_url Pflicht' });
@@ -32821,7 +32828,7 @@ app.post('/api/isp/reverse-proxy', authMiddleware, async (req, res) => {
     // User darf eigene Routen anlegen, Admin alles
     const owner = b.owner_email || req.user.email;
     if (!ispIsAdmin(req) && (owner || '').toLowerCase() !== (req.user.email || '').toLowerCase()) {
-      return res.status(403).json({ error: 'Du kannst nur eigene Routen anlegen' });
+      return res.status(403).json({ error: 'Sie können nur eigene Routen anlegen' });
     }
     // Auto-Approval: Admin-Erstellung aus dem Admin-Tab umgeht die
     // Approval-Prüfung automatisch (Admin können nicht durch ihre eigene
@@ -32949,7 +32956,7 @@ app.post('/api/isp/redirects', authMiddleware, async (req, res) => {
     if (!ispZielUrlGueltig(b.target_url)) return res.status(400).json({ error: 'Ziel muss eine http(s)-URL sein' });
     const owner = b.owner_email || req.user.email;
     if (!ispIsAdmin(req) && (owner || '').toLowerCase() !== (req.user.email || '').toLowerCase()) {
-      return res.status(403).json({ error: 'Du kannst nur eigene Redirects anlegen' });
+      return res.status(403).json({ error: 'Sie können nur eigene Redirects anlegen' });
     }
     const decision = ispIsAdmin(req) && b.skip_approval
       ? { approval_status: 'approved', approval_reason: 'Admin-Bypass', active: true }
@@ -33451,7 +33458,7 @@ app.post('/api/isp/mailbox-requests', authMiddleware, async (req, res) => {
     let gesperrt = false, sperreKaputt = false;
     try {
       gesperrt = (await sperre.query('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [sperrSchluessel])).rows[0].ok === true;
-      if (!gesperrt) return res.status(429).json({ error: 'Ein anderer Antrag von dir läuft noch — bitte gleich erneut versuchen' });
+      if (!gesperrt) return res.status(429).json({ error: 'Ein anderer Antrag von Ihnen läuft noch — bitte gleich erneut versuchen' });
       // Rollen-Adressen (postmaster@, abuse@, technik@ ...) und mehr als
       // MAILBOX_AUTO_MAX Postfaecher pro Person nie automatisch anlegen — sonst
       // holt sich jeder Berechtigte Adressen, an die Passwort-Resets, DMARC-
@@ -34345,7 +34352,7 @@ app.put('/api/vollmachten/templates/:id', authMiddleware, async (req, res) => {
     if (b.stweg !== undefined) {
       const st = vmVorlagenStwegAus(b.stweg);
       if (st.fehler) return res.status(400).json({ error: st.fehler });
-      if (!vollmachtRechte.vmVorlageBearbeiten(req.user.groups || [], st.stweg)) return res.status(403).json({ error: 'Diese STWEG darfst du nicht zuweisen' });
+      if (!vollmachtRechte.vmVorlageBearbeiten(req.user.groups || [], st.stweg)) return res.status(403).json({ error: 'Diese STWEG dürfen Sie nicht zuweisen' });
       push('stweg', st.stweg);
     }
     if (updates.length === 0) return res.status(400).json({ error: 'Keine Änderungen' });
@@ -35589,8 +35596,8 @@ async function vmSignVorpruefen(req, id) {
     'SELECT * FROM vollmachten_vollmachtgeber WHERE vollmacht_id = $1 AND LOWER(email) = $2',
     [id, userEmail],
   );
-  if (my.rows.length === 0) return { status: 403, body: { error: 'Du bist nicht als Vollmachtgeber dieser Vollmacht eingetragen' } };
-  if (my.rows[0].signed_at) return { status: 400, body: { error: 'Du hast bereits signiert' } };
+  if (my.rows.length === 0) return { status: 403, body: { error: 'Sie sind nicht als Vollmachtgeber dieser Vollmacht eingetragen' } };
+  if (my.rows[0].signed_at) return { status: 400, body: { error: 'Sie haben bereits signiert' } };
   const obj = await vmObjektPruefen(req, v.wohnung_id, v.stweg);
   if (obj.fehler) return { status: 403, body: { error: obj.fehler } };
   return { v, my: my.rows[0] };
@@ -35607,7 +35614,7 @@ app.post('/api/vollmachten/:id/sign-bestaetigung', authMiddleware, async (req, r
       return res.status(400).json({
         error: req.pat || String(req.headers['x-rosenweg-kanal'] || '').toLowerCase() === 'mcp'
           ? 'Mit einem Zugangstoken oder über MCP ist Signieren nicht möglich.'
-          : 'Mit dem Rosenweg-Konto bestätigst du durch eine frische Anmeldung, nicht mit der Karte.',
+          : 'Mit dem Rosenweg-Konto bestätigen Sie durch eine frische Anmeldung, nicht mit der Karte.',
       });
     }
     const id = parseInt(req.params.id, 10);
@@ -35643,7 +35650,7 @@ app.post('/api/vollmachten/:id/sign-bestaetigung', authMiddleware, async (req, r
       if (!sb.karteGehoertPerson(n, email)) {
         // Kein Orakel: fremd, unbekannt und gesperrt gleich beantworten
         return fehlschlag(!n?.found ? 'karte-unbekannt' : !n.assigned ? 'karte-gesperrt' : 'karte-fremd',
-          'Diese Karte gehört nicht zu deinem Konto oder ist gesperrt.');
+          'Diese Karte gehört nicht zu Ihrem Konto oder ist gesperrt.');
       }
       karte = n.display_id || p.uid.slice(-6);
       kartenProtokollieren('signatur-bestaetigung', { displayId: karte, email, name: req.user.name,
@@ -35651,7 +35658,7 @@ app.post('/api/vollmachten/:id/sign-bestaetigung', authMiddleware, async (req, r
     } else {
       const q = await sb.qrVerbrauchen(pool, { token: p.token, email, vollmachtId: id, geraet, ip: basis.ip });
       if (!q) {
-        return fehlschlag('qr-ungueltig', 'Der QR ist abgelaufen, schon benutzt oder nicht aus deinem Rosenweg-Konto. '
+        return fehlschlag('qr-ungueltig', 'Der QR ist abgelaufen, schon benutzt oder nicht aus Ihrem Rosenweg-Konto. '
           + 'Bitte im Portal (mit dem Rosenweg-Konto angemeldet) unter /smartphones einen neuen Anmelde-QR öffnen.');
       }
       qrId = q.id;
@@ -35678,7 +35685,7 @@ app.post('/api/vollmachten/:id/sign-digital', authMiddleware, async (req, res) =
     const mitKonto = signierenErlaubt(req.auth, { pat: !!req.pat, kanal: req.headers['x-rosenweg-kanal'] });
     const mitKarte = !mitKonto && signaturBestaetigung.darfMitKarteBestaetigen(req);
     const kartenHinweis = {
-      error: 'Bitte vor dem Signieren deine Rosenweg-Karte erneut ans Telefon halten oder einen Anmelde-QR aus deinem Rosenweg-Konto scannen.',
+      error: 'Bitte vor dem Signieren Ihre Rosenweg-Karte erneut ans Telefon halten oder einen Anmelde-QR aus Ihrem Rosenweg-Konto scannen.',
       reauth: !req.pat && !req.anlage, fehler: 'karte_bestaetigen', karte_bestaetigung: true, methoden: ['karte', 'qr'],
       gueltig_s: signaturBestaetigung.TTL_S,
     };
@@ -35702,7 +35709,7 @@ app.post('/api/vollmachten/:id/sign-digital', authMiddleware, async (req, res) =
     // geaenderter users-Name) — der Zeilenname ist frei erfassbar.
     const signName = (await vmKontoNamen(req))[0];
     if (!signName) {
-      return res.status(409).json({ error: 'Für dein Konto ist kein bestätigter Name hinterlegt — bitte die Verwaltung kontaktieren oder auf Papier unterschreiben' });
+      return res.status(409).json({ error: 'Für Ihr Konto ist kein bestätigter Name hinterlegt — bitte die Verwaltung kontaktieren oder auf Papier unterschreiben' });
     }
     // V1/L6: Art der Bestaetigung aus der Anmeldung dieser Anfrage bzw. aus der
     // eingeloesten Karten-/QR-Bestaetigung (nie aus dem Body) – steht auf dem PDF.
@@ -35723,7 +35730,7 @@ app.post('/api/vollmachten/:id/sign-digital', authMiddleware, async (req, res) =
         WHERE id=$4 AND signed_at IS NULL`,
       [ip, ua, sub ? String(sub) : null, my.rows[0].id, signName, bestaetigung, bestArt, bestRef],
     );
-    if (!gesetzt.rowCount) return res.status(400).json({ error: 'Du hast bereits signiert' });
+    if (!gesetzt.rowCount) return res.status(400).json({ error: 'Sie haben bereits signiert' });
     if (mitKarte) {
       await adminProtokoll.eintragen(pool, null, req, { bereich: 'vollmachten-signatur', aktion: 'signiert',
         ziel: `Vollmacht #${id}`, detail: `${bestRef} · ${bestaetigung} · ${kartenAdmin.herkunftVermerk(req)}` })
@@ -35838,7 +35845,7 @@ app.post('/api/vollmachten/:id/upload-signed', authMiddleware, async (req, res) 
           WHERE vollmacht_id=$1 AND LOWER(email) = $2 AND (signed_at IS NULL OR signatur_typ = 'papier')
           ORDER BY sort_order, id`,
         [id, (req.user.email || '').toLowerCase()])).rows;
-      if (eigeneZeilen.length === 0) return res.status(409).json({ error: 'Du hast bereits digital signiert' });
+      if (eigeneZeilen.length === 0) return res.status(409).json({ error: 'Sie haben bereits digital signiert' });
     }
     await fs.mkdir(dir, { recursive: true });
     const fileName = isAdmin ? basis + '-signed.pdf' : `${basis}-signed-vg${eigeneZeilen[0].id}.pdf`;
