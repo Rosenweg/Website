@@ -61,6 +61,7 @@ const portSoll = require('./lib/port-soll');
 const doseGeraete = require('./lib/dose-geraete');
 const doseNetze = require('./lib/dose-netze');
 const doseNetzeAblauf = require('./lib/dose-netze-ablauf');
+const doseWohnsitz = require('./lib/dose-wohnsitz');
 const allgAblauf = require('./lib/allgemeine-ports-ablauf');
 const usernetzVrf = require('./lib/usernetz-vrf');
 const usernetzRouterosLib = require('./lib/usernetz-routeros');
@@ -25847,6 +25848,62 @@ async function doseNetzeTakt() {
   } catch (e) { console.warn('[dose-netze] Takt:', e.message); }
   finally { doseTaktLaeuft = false; }
 }
+// === Mieterwechsel: Netze an der Dose, deren Leute ausgezogen sind (Regeln lib/dose-wohnsitz.js) ===
+// DOSE_AUSZUG=aus: nur melden, nichts von der Dose nehmen.
+const doseAuszugAn = () => !/^(aus|0|nein|false)$/i.test(process.env.DOSE_AUSZUG || '');
+const doseWohnsitzDb = {
+  lesen: async () => {
+    const antraege = (await pool.query(
+      `SELECT v.id, v.wohnung_id, v.vlan_id, v.gewuenschter_name AS name, v.antragsteller_email, v.mitnutzer_emails, w.bezeichnung AS wohnung,
+              (d.gesehen_am IS NOT NULL) AS gesehen, d.fehlt_seit, d.stand
+         FROM isp_vlan_requests v JOIN wohnungen w ON w.id = v.wohnung_id LEFT JOIN isp_dose_wohnsitz d ON d.antrag_id = v.id
+        WHERE v.status = 'deployed' AND v.vlan_id IS NOT NULL ORDER BY v.id`)).rows;
+    const dosen = (await pool.query('SELECT n.wahl, n.vorher, s.wohnung_id, s.dose_fest FROM isp_dose_netze n JOIN isp_subscribers s ON s.id = n.subscriber_id')).rows;
+    for (const v of antraege) {
+      const dran = dosen.filter(x => Number(x.wohnung_id) === Number(v.wohnung_id) && (doseNetze.enthaelt(x.wahl, v.id) || doseNetze.enthaelt(x.vorher, v.id)));
+      v.an_dose = dran.length > 0;
+      v.nur_fest = v.an_dose && dran.every(x => x.dose_fest);
+    }
+    const kontakte = (await pool.query(
+      `SELECT k.wohnung_id, ${ispZugang.wohntSql('k', 'w')} AS wohnt, (k.archiviert_am IS NULL) AS aktiv,
+              (k.archiviert_am IS NULL AND k.gueltig_ab IS NOT NULL AND k.gueltig_ab > CURRENT_DATE) AS kuenftig,
+              ARRAY_REMOVE(ARRAY[k.email::text, p.email::text] || ARRAY(SELECT jsonb_array_elements_text(COALESCE(p.emails, '[]'::jsonb))), NULL) AS emails
+         FROM wohnungen_kontakte k JOIN wohnungen w ON w.id = k.wohnung_id LEFT JOIN personen p ON p.id = k.person_id
+        WHERE k.wohnung_id = ANY($1::int[])`, [[...new Set(antraege.map(v => v.wohnung_id))]])).rows;
+    // Wie viele Wohnungen sind bewohnt, und in wie vielen ist in den letzten 7 Tagen jemand weggefallen?
+    const lage = (await pool.query(
+      `SELECT COUNT(DISTINCT k.wohnung_id) FILTER (WHERE ${ispZugang.wohntSql('k', 'w')})::int AS bewohnt,
+              COUNT(DISTINCT k.wohnung_id) FILTER (WHERE k.archiviert_am >= CURRENT_DATE - 7 AND k.rolle IN ('mieter', 'bewohner', 'eigentuemer'))::int AS gewechselt
+         FROM wohnungen_kontakte k JOIN wohnungen w ON w.id = k.wohnung_id`)).rows[0];
+    return { antraege, kontakte, lage };
+  },
+  merken: (id, { gesehen, fehlt_seit, stand }) => pool.query(
+    `INSERT INTO isp_dose_wohnsitz (antrag_id, gesehen_am, fehlt_seit, stand) VALUES ($1, CASE WHEN $2::boolean THEN NOW() END, $3, $4)
+     ON CONFLICT (antrag_id) DO UPDATE SET gesehen_am = COALESCE(isp_dose_wohnsitz.gesehen_am, EXCLUDED.gesehen_am), fehlt_seit = EXCLUDED.fehlt_seit, stand = EXCLUDED.stand`,
+    [id, !!gesehen, fehlt_seit || null, stand || null]),
+  entfernen: async (id) => {
+    const offen = await doseNetzeAblauf.netzEntfernen(doseNetzeDienste, id, { auszug: true });
+    const rest = (await doseNetzeDb.dosenMit(id)).map(x => x.id);
+    const fest = rest.length ? (await pool.query('SELECT id FROM isp_subscribers WHERE id = ANY($1::int[]) AND dose_fest', [rest])).rows.length : 0;
+    return { offen, fest: fest > 0, liegt_noch: rest.length > fest };
+  },
+};
+let doseWohnsitzUnlesbar = 0;   // hoechstens eine Meldung am Tag
+async function doseWohnsitzLauf() {
+  try {
+    // Nur eine API-Instanz zugleich (waehrend des Ausrollens laufen kurz zwei). Ohne eigenen Platz:
+    // der Ablauf nimmt darunter die Sperre der Dose.
+    await doseGeraete.mitSperreInnen(pool, 'isp-dose-wohnsitz', () => doseWohnsitz.lauf({
+      ...doseWohnsitzDb, an: doseAuszugAn(), jetzt: () => new Date(), melden: (t) => notifyTechnik(t, 'isp-dose-netze'), log: console,
+    }), { wartenMs: 0 });
+  } catch (e) {
+    if (e instanceof doseGeraete.SperreBelegt) return;
+    console.error('[dose-wohnsitz] Personendaten nicht lesbar, nichts geaendert:', e.message);
+    if (Date.now() - doseWohnsitzUnlesbar < 24 * 60 * 60 * 1000) return;
+    doseWohnsitzUnlesbar = Date.now();
+    notifyTechnik('Netze an den Netzwerkdosen: Die Personendaten sind gerade nicht lesbar. Ob jemand ausgezogen ist, konnten wir nicht prüfen, an den Dosen ändert sich nichts.', 'isp-dose-netze');
+  }
+}
 // Die Technik hat Status oder VLAN eines laufenden Netzes geaendert: Dosen damit neu setzen.
 // Laeuft es nicht mehr, faellt es ganz aus der Wahl: sonst laege es ohne Probe wieder an der Dose,
 // sobald der Antrag wieder auf «Läuft» steht.
@@ -26201,7 +26258,8 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false, allgeme
       ...(wechsel.sperre_neu ? { sperre_neu: true, sperre_text: doseGeraete.TEXT_SPERRE_NEU } : {}) }];
   } catch (err) {
     if (angelegt) await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [angelegt]).catch(() => {});
-    return [500, { error: err.message }];
+    // Bewohner nie mit Rohtext: er kann Netze der Infrastruktur oder Tabellen nennen.
+    return [500, { error: technik ? err.message : fehlerFuerClient(err, 'Das hat nicht geklappt. Bitte versuchen Sie es später noch einmal.') }];
   }
 }
 
@@ -26275,7 +26333,7 @@ app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (re
     if (!sub) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
     const [status, antwort] = await reservierungAnlegen(sub, req.body, req.user.email);
     res.status(status).json(antwort);
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err, 'Das hat nicht geklappt. Bitte versuchen Sie es später noch einmal.') }); }
 });
 
 // Welche Geraete sieht die Anlage gerade per Kabel an MEINER Dose? Fuer den Weg «Gerät anschliessen»
@@ -26325,7 +26383,7 @@ app.put('/api/isp/subscribers/me/:id/gastnetz', authMiddleware, async (req, res)
     console.log(`[isp] Gastnetz an Anschluss ${id} ${req.body.an ? 'an' : 'aus'} durch ${req.user.email}`);
     unifiSichtCache.at = 0;
     res.json({ ok: true, gastnetz: req.body.an });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err, 'Das hat nicht geklappt. Bitte versuchen Sie es später noch einmal.') }); }
 });
 
 app.delete('/api/isp/subscribers/me/:id/reservierungen/:rid', authMiddleware, async (req, res) => {
@@ -26336,7 +26394,7 @@ app.delete('/api/isp/subscribers/me/:id/reservierungen/:rid', authMiddleware, as
     if (!sub) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
     const [status, antwort] = await reservierungLoesen(id, rid, req.user.email);
     res.status(status).json(antwort);
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err, 'Das hat nicht geklappt. Bitte versuchen Sie es später noch einmal.') }); }
 });
 
 // Technik-Weg: Adressblock eines beliebigen Anschlusses ansehen, darin
@@ -26862,7 +26920,7 @@ app.get('/api/isp/subscribers/me', authMiddleware, async (req, res) => {
     await fremdeUebernehmen(zeilen, sicht, eigene);
     res.json({ subscribers: bewerteAnschluesse(zeilen, sicht, { statisch: true, eigene })
       .map(a => ({ ...a, mac: macs.get(a.id) || null })) });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: fehlerFuerClient(err, 'Das hat nicht geklappt. Bitte versuchen Sie es später noch einmal.') }); }
 });
 
 // === Erschliessungs-Antrag ===
@@ -31400,8 +31458,15 @@ app.get('/api/isp/ipv6-client', authMiddleware, async (req, res) => {
 // UDM, wird alles zurueckgerollt (Antrag bleibt beantragt).
 // Kern von Bestaetigen (auch fuer «Direkt anlegen»): vergibt das naechste /60 im Hausblock,
 // traegt es ein und legt die UDM-Route an. Liefert [HTTP-Status, Antwort].
-function v6cVergeben(id, nexthop, email) {
-  return v6cExklusiv(async () => {
+// Unter der Sperre der Dose: «Netze an der Dose» prueft umgekehrt, ob ein /60 aktiv ist, bevor
+// das Hausnetz wegfaellt – so kann nicht beides zugleich durchgehen.
+async function v6cVergeben(id, nexthop, email) {
+  const sid = ((await pool.query('SELECT subscriber_id FROM isp_ipv6_client_antraege WHERE id = $1', [id])).rows[0] || {}).subscriber_id;
+  if (!sid) return [404, { error: 'Antrag nicht gefunden' }];
+  return v6cExklusiv(() => doseNetzeDienste.sperre(sid, async () => {
+    if (!await doseNetzeAblauf.hausnetzLiegtAn(doseNetzeDienste, sid)) {
+      return [409, { code: 'ohne_hausnetz', error: 'An der Dose dieses Anschlusses liegt das Hausnetz nicht an, oder ein laufender Wechsel nähme es weg. Der Router hätte dort keine Verbindung für das Präfix. Bitte zuerst das Hausnetz an die Dose legen, mindestens getaggt. Es wurde nichts vergeben.' }];
+    }
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -31438,6 +31503,9 @@ function v6cVergeben(id, nexthop, email) {
       if (/überschneidet|Bereich|Präfix/.test(e.message)) return [409, { error: e.message }];
       throw e;
     } finally { client.release(); }
+  })).catch(e => {
+    if (e instanceof doseGeraete.SperreBelegt) return [409, { error: 'An der Dose dieses Anschlusses wird gerade etwas geändert. Bitte gleich noch einmal versuchen.' }];
+    throw e;
   });
 }
 
@@ -38043,6 +38111,14 @@ async function initDB() {
       ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS art VARCHAR(10) NOT NULL DEFAULT 'vlan';
       ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS vxlan_id INTEGER REFERENCES isp_vxlans(id) ON DELETE RESTRICT;
       ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS vxlan_innen VARCHAR(10);
+      -- Mieterwechsel bei den Netzen an der Dose (lib/dose-wohnsitz.js): seit wann wohnt niemand mehr
+      -- dort, dem das Netz gehoert, und was ist der Technik dazu schon gemeldet?
+      CREATE TABLE IF NOT EXISTS isp_dose_wohnsitz (
+        antrag_id INTEGER PRIMARY KEY REFERENCES isp_vlan_requests(id) ON DELETE CASCADE,
+        gesehen_am TIMESTAMPTZ,
+        fehlt_seit TIMESTAMPTZ,
+        stand VARCHAR(20)
+      );
       DO $$ BEGIN
         ALTER TABLE isp_vlan_requests ADD CONSTRAINT isp_vlanreq_art_chk CHECK (
           (art = 'vlan' AND vxlan_id IS NULL AND vxlan_innen IS NULL)
@@ -39383,6 +39459,9 @@ initDB()
       // Netze an der Dose: abgelaufene Proben zurueckstellen, auch solche von vor dem Neustart
       setTimeout(doseNetzeTakt, 15 * 1000);
       activeIntervals.push(setInterval(doseNetzeTakt, 60 * 1000));
+      // Mieterwechsel: stuendlich; nach dem Start erst, wenn der Kontakte-Lauf (5 Min) durch ist
+      setTimeout(doseWohnsitzLauf, 10 * 60 * 1000);
+      activeIntervals.push(setInterval(doseWohnsitzLauf, 60 * 60 * 1000));
       // Technik-Freigabe: UDM-Gruppen «Technik IPv4/IPv6» aus Gruppe technik + Reservierungen
       // (lib/technik-freigabe.js). Alle 5 min; gleiche Stopp-Meldung nur einmal.
       if (UNIFI_API_KEY && process.env.TECHNIK_FREIGABE !== '0') {

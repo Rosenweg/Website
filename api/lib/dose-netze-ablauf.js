@@ -160,6 +160,11 @@ async function zurueck(d, wer, id) {
     const s = await d.db.laden(id);
     if (!s) return FEHLT;
     if (s.zeile && s.zeile.vorher) {
+      // Das Zurueckstellen haengt schon: Klicks der Bewohner loesen keinen weiteren Versuch aus –
+      // sie verschoeben sonst den Takt und meldeten der Technik. Die Technik darf sofort versuchen.
+      if (s.zeile.rueckweg && !wer.technik) {
+        return [409, { code: 'rueckweg_laeuft', error: 'Das Zurückstellen läuft schon. Wir versuchen es von selbst erneut, bis der Switch es annimmt.' }];
+      }
       const r = await rueckwegJetzt(d, id, true);
       if (r === false) return [502, { error: 'Der Switch hat das Zurückstellen noch nicht angenommen. Wir versuchen es von selbst erneut.' }];
       return [200, { ok: true, ...sichtAus(d, wer, await d.db.laden(id)) }];
@@ -208,6 +213,8 @@ async function aufgeben(d, wer, id, body) {
       return [409, { code: 'port_pruefen', error: `Bitte stellen Sie den Port zuerst in UniFi ein: ${regeln.sollText(regeln.wirksam(s.zeile.wahl, netze), netze)}. Bestätigen Sie danach, dass Sie ihn geprüft haben.` }];
     }
     await d.db.rueckwegAufgeben(id);
+    // Der Port ist von Hand eingestellt: gleich danach einmal mit dem Soll-Zustand abgleichen.
+    d.spaeter(id);
     d.log.warn(`[dose-netze] Anschluss ${id}: Zurueckstellen beendet, Port von Hand geprueft durch ${wer.email}`);
     return [200, { ok: true, ...sichtAus(d, wer, await d.db.laden(id)) }];
   });
@@ -222,22 +229,36 @@ async function faelligeZurueck(d) {
 }
 
 /**
+ * Liegt das Hausnetz an dieser Dose an, jetzt und nach einem Zurueckstellen? Vor dem Vergeben eines
+ * IPv6-/60 zu pruefen: der Router haengt mit seiner Adresse im Hausnetz. Unter der Sperre der Dose.
+ */
+async function hausnetzLiegtAn(d, id) {
+  const s = await d.db.laden(id);
+  if (!s || !s.zeile || regeln.ruhtGrund(s.anschluss, d.istRouteros)) return true;
+  const netze = regeln.waehlbareNetze(s.anschluss, s.antraege, d.vergebeneVlans);
+  return [s.zeile.wahl, s.zeile.vorher].every(w => !w || regeln.enthaelt(regeln.wirksam(w, netze), regeln.HAUS));
+}
+
+/**
  * Ein eigenes Netz wird abgebaut: VOR dem Loeschen in UniFi von allen Dosen nehmen, sonst zeigte
  * ein Port auf ein Netz, das es nicht mehr gibt. Liefert die Anschluesse, deren Port nicht
  * umgestellt werden konnte – dann darf das UniFi-Netz noch nicht geloescht werden.
+ * auszug: Mieterwechsel (lib/dose-wohnsitz.js), das UniFi-Netz bleibt. Dosen, die die Technik fest
+ * eingestellt hat, bleiben dann, wie sie sind; wo die Wahl ruht (CRS309, Port-Profil), liegt das Netz
+ * nicht durch sie an: dort wird nur die Wahl berichtigt, der Port nicht angefasst.
  */
-async function netzEntfernen(d, antragId) {
+async function netzEntfernen(d, antragId, { auszug = false } = {}) {
   const offen = [];
   for (const { id } of await d.db.dosenMit(antragId)) {
     try {
       await d.sperre(id, async () => {
         const s = await d.db.laden(id);
-        if (!s || !s.zeile) return;
+        if (!s || !s.zeile || (auszug && s.anschluss.dose_fest)) return;
         const wahl = regeln.ohne(s.zeile.wahl, antragId);
         const vorher = s.zeile.vorher ? regeln.ohne(s.zeile.vorher, antragId) : null;
         // Fuehrt der Rueckweg zum selben ungetaggten Netz, gibt es nichts mehr zu bestaetigen.
         await d.db.nachWegfall(id, { wahl, vorher: vorher && vorher.ungetaggt !== wahl.ungetaggt ? vorher : null });
-        await d.port(id, {});
+        if (!auszug || !regeln.ruhtGrund(s.anschluss, d.istRouteros)) await d.port(id, {});
       });
     } catch (err) {
       offen.push(id);
@@ -248,4 +269,4 @@ async function netzEntfernen(d, antragId) {
   return offen;
 }
 
-module.exports = { ansehen, setzen, bestaetigen, zurueck, aufgeben, faelligeZurueck, netzEntfernen };
+module.exports = { ansehen, setzen, bestaetigen, zurueck, aufgeben, faelligeZurueck, netzEntfernen, hausnetzLiegtAn };

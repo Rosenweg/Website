@@ -306,6 +306,12 @@ Bei der **Kontolöschung** werden alle VPN-Zugänge der Adresse gesperrt. Zugän
 Personen, die schon vor dem 28.11.2026 ausgezogen waren oder nie dort wohnten, sperrt
 niemand von selbst: sie stehen in `GET /api/isp/vpn-accounts/wohnsitz` (ISP-Admin →
 VPN → „Zugänge ohne Wohnsitz prüfen“). `VPN_AUSZUG_SPERREN=aus`: nur melden.
+**Eigene Netze an der Wohnungsdose beim Auszug:** Wohnt weder die antragstellende Person noch
+ein Mitnutzer mehr in der Wohnung, bekommt die Technik eine Ankündigung. Nach 7 Tagen nimmt der
+Server das Netz von der Dose, das Hausnetz liegt wieder an; das Netz selbst bleibt bestehen.
+Nur gemeldet wird: Antragstellende, die der Server nie als Bewohner gesehen hat (Vermieter),
+unsichere Personendaten, fest eingestellte Dosen, viele Wechsel auf einmal und
+`DOSE_AUSZUG=aus`.
 **VPN-Schlüssel:** Das Gerät erzeugt den Schlüssel und schickt nur den öffentlichen
 (`public_key`); der Server speichert dann keinen privaten. Ohne ihn erzeugt der Server
 den Schlüssel (Rückfall für ältere Geräte, `schluessel = 'server'`, gekennzeichnet).
