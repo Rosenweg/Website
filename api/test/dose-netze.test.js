@@ -168,14 +168,14 @@ test('Port: jede moegliche Wahl laesst genau die gewaehlten Netze zu, nie fremde
 
 function welt(mehr = {}) {
   const w = {
-    jetzt: 0, zeile: null, anschluss: { ...ANSCHLUSS, ...mehr }, antraege: kopie(EIGEN),
+    jetzt: 0, zeile: null, anschluss: { ...ANSCHLUSS, ...mehr }, antraege: kopie(EIGEN), auszug: [],
     port: { port_idx: 2, native_networkconf_id: 'n-haus', tagged_vlan_mgmt: 'block_all', excluded_networkconf_ids: [], forward: 'native' },
     portFehler: null,        // Funktion (Versuch) -> Fehler | null
     portAufrufe: [], gemeldet: [], spaeter: [], v6: false, betroffen: { reservierungen: 0, portfreigaben: 0 }, limitVoll: false, belegt: false,
   };
   const frist = () => w.jetzt + r.PROBE_MINUTEN * 60;
   const db = {
-    laden: async () => (w.anschluss ? kopie({ anschluss: w.anschluss, antraege: w.antraege,
+    laden: async () => (w.anschluss ? kopie({ anschluss: w.anschluss, antraege: w.antraege, auszug: w.auszug,
       zeile: w.zeile && { ...w.zeile, rest_sekunden: w.zeile.bis == null ? null : w.zeile.bis - w.jetzt, naechster_sekunden: w.zeile.naechster == null ? null : w.zeile.naechster - w.jetzt } }) : null),
     schreiben: async (id, { wahl, vorher }) => { w.zeile = { geprueft: w.zeile ? w.zeile.geprueft : null, wahl: kopie(wahl), vorher: vorher ? kopie(vorher) : null, bis: vorher ? frist() : null, rueckweg: false, versuche: 0, naechster: null, letzter_fehler: null, zurueckgestellt_am: null }; },
     wiederherstellen: async (id, wahl, wer) => { if (wahl === null) w.zeile = null; else await db.schreiben(id, { wahl, vorher: null }, wer); },
@@ -394,6 +394,23 @@ test('Auszug: feste Dose bleibt, ruhende Wahl ohne Eingriff am Port', async () =
   assert.equal(nativ(x), 'n-haus');
 });
 
+test('Mieterwechsel: die Technik sieht den Stand je Netz, Bewohner nie', async () => {
+  const w = welt(); w.auszug = [{ antrag_id: 11, stand: 'nie', fehlt_seit: null }];
+  const t = (await ablauf.ansehen(w.d, TECHNIK, 1))[1].netze;
+  assert.deepEqual(t.map(n => n.auszug && n.auszug.stand), [undefined, 'nie', null]);
+  assert.doesNotMatch(JSON.stringify((await ablauf.ansehen(w.d, BEWOHNER, 1))[1]), /auszug/);
+});
+
+test('Auszug: wie das Netz anlag', async () => {
+  const weg = async (w, id) => { const war = []; await ablauf.netzEntfernen(w.d, id, { auszug: true, war }); return war; };
+  const w = welt(); await wechseln(w); await ablauf.bestaetigen(w.d, BEWOHNER, 1); assert.deepEqual(await weg(w, 11), ['ungetaggt']);
+  const x = welt(); await setzen(x, { ungetaggt: 'haus', getaggt: [11] }); assert.deepEqual(await weg(x, 11), ['getaggt']);
+  const y = welt(); await setzen(y, { ungetaggt: 'haus', getaggt: [11] }); y.anschluss.switch_name = 'r9-wohnungen'; assert.deepEqual(await weg(y, 11), ['ruht']);
+  // laufender Wechsel weg von 11: es liegt schon nicht mehr an
+  const z = welt(); await wechseln(z); await ablauf.bestaetigen(z.d, BEWOHNER, 1); await setzen(z, { ungetaggt: 12, getaggt: [], wechsel_ok: true });
+  assert.deepEqual(await weg(z, 11), ['ruht']);
+});
+
 test('IPv6-/60: Hausnetz muss an der Dose liegen, auch nach einem Zurueckstellen', async () => {
   const geht = w => ablauf.hausnetzLiegtAn(w.d, 1);
   const w = welt(); assert.equal(await geht(w), true, 'ohne Wahl');
@@ -581,7 +598,7 @@ test('server.js: Bewohner sehen nie Rohtext, /60 nur mit Hausnetz an der Dose', 
   assert.ok(wege >= 9, `${wege}`);
   assert.match(stueck('async function reservierungAnlegen('), /return \[500, \{ error: technik \? err\.message : fehlerFuerClient\(err,/);
   const v = stueck('async function v6cVergeben(');
-  assert.match(v, /v6cExklusiv\(\(\) => doseNetzeDienste\.sperre\(sid, async \(\) => \{\s+if \(!await doseNetzeAblauf\.hausnetzLiegtAn\(/);
+  assert.match(v, /v6cExklusiv\(\(\) => doseGeraete\.mitSperreInnen\(pool, doseGeraete\.doseNetzeSchluessel\(sid\), async \(\) => \{\s+if \(!await doseNetzeAblauf\.hausnetzLiegtAn\(/);
   assert.ok(v.indexOf('hausnetzLiegtAn(') < v.indexOf('pool.connect()'));
 });
 

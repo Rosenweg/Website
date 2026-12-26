@@ -4,7 +4,8 @@
 //
 // d = {
 //   db: {
-//     laden(id)              -> { anschluss, zeile | null, antraege } | null
+//     laden(id)              -> { anschluss, zeile | null, antraege, auszug } | null
+//                               auszug = [{ antrag_id, stand, fehlt_seit }] (lib/dose-wohnsitz.js)
 //                               zeile = { wahl, vorher | null, rest_sekunden | null, rueckweg, zurueckgestellt_am,
 //                                         versuche, letzter_fehler, naechster_sekunden }
 //     schreiben(id, { wahl, vorher | null }, wer)   mit vorher beginnt die Frist (PROBE_MINUTEN)
@@ -32,6 +33,7 @@
 
 const regeln = require('./dose-netze');
 const { SperreBelegt } = require('./dose-geraete');
+const { sicht: auszugSicht } = require('./dose-wohnsitz');
 
 const FEHLT = [404, { error: 'Anschluss nicht gefunden' }];
 
@@ -48,7 +50,9 @@ function sichtAus(d, wer, s) {
     aenderbar: netze.length > 1 && !grund,
     ...(grund ? { grund: grund.text, grund_code: grund.code } : {}),
     // Ruht die Wahl (CRS309, Port-Profil), liegt sie nicht an: dann keine Lage behaupten.
-    netze: netze.map(n => ({ ...n, lage: ruht ? null : regeln.lage(wahl, n.id) })),
+    // auszug: nur fuer die Technik – was der Mieterwechsel zu diesem Netz gemeldet oder getan hat
+    netze: netze.map(n => ({ ...n, lage: ruht ? null : regeln.lage(wahl, n.id),
+      ...(wer.technik && n.art === 'eigen' ? { auszug: auszugSicht((s.auszug || []).find(a => Number(a.antrag_id) === n.id)) } : {}) })),
     gastnetz: !!s.anschluss.gastnetz,
     ohne_ungetaggt_moeglich: regeln.OHNE_UNGETAGGT_UNIFI,
     probe: z && z.vorher ? { rest_sekunden: z.rueckweg ? 0 : Math.max(0, Math.floor(Number(z.rest_sekunden) || 0)), rueckweg: !!z.rueckweg,
@@ -246,8 +250,9 @@ async function hausnetzLiegtAn(d, id) {
  * auszug: Mieterwechsel (lib/dose-wohnsitz.js), das UniFi-Netz bleibt. Dosen, die die Technik fest
  * eingestellt hat, bleiben dann, wie sie sind; wo die Wahl ruht (CRS309, Port-Profil), liegt das Netz
  * nicht durch sie an: dort wird nur die Wahl berichtigt, der Port nicht angefasst.
+ * war: Liste, in die je Dose kommt, wie das Netz anlag ('ungetaggt' | 'getaggt' | 'ruht').
  */
-async function netzEntfernen(d, antragId, { auszug = false } = {}) {
+async function netzEntfernen(d, antragId, { auszug = false, war = [] } = {}) {
   const offen = [];
   for (const { id } of await d.db.dosenMit(antragId)) {
     try {
@@ -258,7 +263,11 @@ async function netzEntfernen(d, antragId, { auszug = false } = {}) {
         const vorher = s.zeile.vorher ? regeln.ohne(s.zeile.vorher, antragId) : null;
         // Fuehrt der Rueckweg zum selben ungetaggten Netz, gibt es nichts mehr zu bestaetigen.
         await d.db.nachWegfall(id, { wahl, vorher: vorher && vorher.ungetaggt !== wahl.ungetaggt ? vorher : null });
-        if (!auszug || !regeln.ruhtGrund(s.anschluss, d.istRouteros)) await d.port(id, {});
+        const ruht = !!regeln.ruhtGrund(s.anschluss, d.istRouteros);
+        const lag = regeln.lage(regeln.normal(s.zeile.wahl) || regeln.standard(), antragId);
+        // 'aus': lag nur noch im Stand vor einem laufenden Wechsel, also auch nicht an der Dose
+        war.push(ruht || lag === 'aus' ? 'ruht' : lag);
+        if (!auszug || !ruht) await d.port(id, {});
       });
     } catch (err) {
       offen.push(id);
