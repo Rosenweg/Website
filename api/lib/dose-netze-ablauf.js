@@ -5,14 +5,16 @@
 // d = {
 //   db: {
 //     laden(id)              -> { anschluss, zeile | null, antraege } | null
-//                               zeile = { wahl, vorher | null, rest_sekunden | null, rueckweg, zurueckgestellt_am }
+//                               zeile = { wahl, vorher | null, rest_sekunden | null, rueckweg, zurueckgestellt_am,
+//                                         versuche, letzter_fehler, naechster_sekunden }
 //     schreiben(id, { wahl, vorher | null }, wer)   mit vorher beginnt die Frist (PROBE_MINUTEN)
 //     wiederherstellen(id, wahl | null, wer)        ohne Probe; null = Zeile weg
 //     fristNeu(id)                                  volle Frist ab jetzt, nur bei laufender Probe
 //     bestaetigen(id)        -> bool                nur vor Ablauf der Frist, nicht im Rueckweg
 //     rueckwegBeginnen(id, sofort) -> bool          Wahl = vorher; nur faellige, mit sofort auch frueher
 //     rueckwegFertig(id)
-//     rueckwegGescheitert(id) -> Anzahl Versuche
+//     rueckwegGescheitert(id, text) -> Anzahl Versuche; setzt den naechsten (naechsterVersuchMinuten)
+//     rueckwegAufgeben(id)   -> bool                Technik hat den Port von Hand eingestellt
 //     faellige()             -> [id]
 //     dosenMit(antragId)     -> [{ id, wahl, vorher }]
 //     nachWegfall(id, { wahl, vorher | null })      Netz abgebaut; vorher null beendet die Probe
@@ -49,7 +51,10 @@ function sichtAus(d, wer, s) {
     netze: netze.map(n => ({ ...n, lage: ruht ? null : regeln.lage(wahl, n.id) })),
     gastnetz: !!s.anschluss.gastnetz,
     ohne_ungetaggt_moeglich: regeln.OHNE_UNGETAGGT_UNIFI,
-    probe: z && z.vorher ? { rest_sekunden: z.rueckweg ? 0 : Math.max(0, Math.floor(Number(z.rest_sekunden) || 0)), rueckweg: !!z.rueckweg } : null,
+    probe: z && z.vorher ? { rest_sekunden: z.rueckweg ? 0 : Math.max(0, Math.floor(Number(z.rest_sekunden) || 0)), rueckweg: !!z.rueckweg,
+      // Nur die Technik: warum es haengt, und der Ausweg ohne Datenbank (aufgeben)
+      ...(wer.technik && z.rueckweg ? { versuche: Number(z.versuche) || 0, fehler: z.letzter_fehler || null,
+        naechster_sekunden: Math.max(0, Math.floor(Number(z.naechster_sekunden) || 0)), soll: regeln.sollText(wahl, alle) } : {}) } : null,
     zurueckgestellt_am: (z && z.zurueckgestellt_am) || null,
   };
 }
@@ -133,6 +138,7 @@ async function zuruecknehmen(d, wer, s, alt, fehler) {
   if (fehler.code === 'handarbeit') {
     return [409, { code: fehler.code, error: wer.technik ? fehler.message : 'An dieser Dose hat die Technik die Netze von Hand eingestellt. Bitte melden Sie sich bei der Technik.' }];
   }
+  if (fehler.code === 'netz_gesperrt') return [409, { code: fehler.code, error: wer.technik ? fehler.message : regeln.TEXT.nicht_waehlbar }];
   return [502, { error: offen
     ? 'Der Switch hat die Änderung nicht bestätigt. Wir stellen die Dose zurück, sobald er wieder antwortet.'
     : 'Der Switch hat die Änderung nicht angenommen. Die Dose ist eingestellt wie vorher.' }];
@@ -155,7 +161,7 @@ async function zurueck(d, wer, id) {
     if (!s) return FEHLT;
     if (s.zeile && s.zeile.vorher) {
       const r = await rueckwegJetzt(d, id, true);
-      if (r === false) return [502, { error: 'Der Switch hat das Zurückstellen noch nicht angenommen. Wir versuchen es jede Minute erneut.' }];
+      if (r === false) return [502, { error: 'Der Switch hat das Zurückstellen noch nicht angenommen. Wir versuchen es von selbst erneut.' }];
       return [200, { ok: true, ...sichtAus(d, wer, await d.db.laden(id)) }];
     }
     const grund = regeln.sperrGrund(s.anschluss, d.istRouteros);
@@ -176,14 +182,35 @@ async function rueckwegJetzt(d, id, sofort) {
     d.log.log(`[dose-netze] Anschluss ${id}: ungetaggtes Netz zurueckgestellt${sofort ? ' (verlangt)' : ' (nicht bestaetigt)'}`);
     return true;
   } catch (err) {
-    const n = await d.db.rueckwegGescheitert(id);
+    const n = await d.db.rueckwegGescheitert(id, String(err.message || err).slice(0, 300));
     d.log.error(`[dose-netze] Anschluss ${id}: Zurueckstellen gescheitert (Versuch ${n}):`, err.message);
-    if (n === 1) {
-      Promise.resolve().then(() => d.melden(`Netzwerkdose von Anschluss ${id}: Das Zurückstellen des ungetaggten Netzes ist gescheitert. Wir versuchen es jede Minute erneut. Bitte den Switch-Port prüfen.`))
+    if (regeln.MELDEN_BEI.includes(n)) {
+      Promise.resolve().then(() => d.melden(`Netzwerkdose von Anschluss ${id}: Das Zurückstellen des ungetaggten Netzes ist gescheitert (Versuch ${n}). Wir versuchen es ${n === 1 ? 'zuerst jede Minute, später seltener' : 'nur noch alle 30 Minuten'}. Bitte den Switch-Port prüfen; in der Technik-Ansicht des Anschlusses lässt sich der Versuch beenden.`))
         .catch(e => d.log.warn('[dose-netze] Meldung:', e.message));
     }
     return false;
   }
+}
+
+/**
+ * Ausweg der Technik, wenn das Zurueckstellen nicht gelingt (Switch weg, Geraet am Port …): sie hat
+ * den Port in UniFi selbst eingestellt und bestaetigt das. Der Port wird hier nicht angefasst. Die
+ * Zeile bleibt mit dem Stand vor dem Wechsel, damit der naechste Abgleich denselben Soll-Zustand kennt.
+ */
+async function aufgeben(d, wer, id, body) {
+  if (!wer.technik) return [403, { error: 'Nur für die Technik.' }];
+  return unterSperre(d, id, async () => {
+    const s = await d.db.laden(id);
+    if (!s) return FEHLT;
+    if (!s.zeile || !s.zeile.vorher || !s.zeile.rueckweg) return [409, { code: 'kein_rueckweg', error: 'An dieser Dose hängt kein Zurückstellen.' }];
+    if (!body || body.port_geprueft !== true) {
+      const netze = regeln.waehlbareNetze(s.anschluss, s.antraege, d.vergebeneVlans);
+      return [409, { code: 'port_pruefen', error: `Bitte stellen Sie den Port zuerst in UniFi ein: ${regeln.sollText(regeln.wirksam(s.zeile.wahl, netze), netze)}. Bestätigen Sie danach, dass Sie ihn geprüft haben.` }];
+    }
+    await d.db.rueckwegAufgeben(id);
+    d.log.warn(`[dose-netze] Anschluss ${id}: Zurueckstellen beendet, Port von Hand geprueft durch ${wer.email}`);
+    return [200, { ok: true, ...sichtAus(d, wer, await d.db.laden(id)) }];
+  });
 }
 
 /** Jede Minute und nach dem Start: abgelaufene Proben zurueckstellen. */
@@ -221,4 +248,4 @@ async function netzEntfernen(d, antragId) {
   return offen;
 }
 
-module.exports = { ansehen, setzen, bestaetigen, zurueck, faelligeZurueck, netzEntfernen };
+module.exports = { ansehen, setzen, bestaetigen, zurueck, aufgeben, faelligeZurueck, netzEntfernen };

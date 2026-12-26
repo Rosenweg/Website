@@ -1514,7 +1514,7 @@
           <div>
             <label class="block text-xs text-gray-600">VLAN-ID *</label>
             <input id="ap-vlan" type="number" min="1" max="4094" value="${esc(prefill.suggested_vlan_id || req.vlan_id || '')}" class="w-full border rounded px-2 py-1 font-mono">
-            <p class="text-xs text-gray-500 mt-0.5">Schema &lt;HausNr&gt;&lt;NN&gt; — Vorschlag: ${esc(prefill.suggested_vlan_id || '?')}</p>
+            <p class="text-xs text-gray-500 mt-0.5">Schema &lt;HausNr&gt;&lt;NN&gt; — Vorschlag: ${esc(prefill.suggested_vlan_id || '?')}</p>${prefill.vlan_hinweis ? `<p class="text-xs text-amber-700 mt-0.5">⚠ ${esc(prefill.vlan_hinweis)}</p>` : ''}
           </div>
           <div>
             <label class="block text-xs text-gray-600">Router-LXC ${kind === 'subnet' ? '*' : '(optional)'}</label>
@@ -1583,6 +1583,7 @@
     if (!r.ok) { alert('Fehler: ' + await antwortFehler(r)); btn.disabled = false; btn.textContent = t0; return; }
     const data = await r.json();
     dialogSchliessen('ap-vlan');
+    if (data.vlan_hinweis) alert(data.vlan_hinweis);
     await loadVlans();
     // Server hat ggf. direkt provisioniert (subnet+vollstaendig). Ergebnis zeigen.
     if (data.provisioning) showProvisioningResult(id, data.provisioning);

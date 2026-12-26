@@ -123,7 +123,7 @@ test('server.js: VRF-Wechsel durch Bewohner gibt das Ergebnis nur gekürzt herau
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const a = src.indexOf("app.put('/api/isp/vlan-requests/:id', authMiddleware");
   const put = src.slice(a, src.indexOf('\n});', a));
-  assert.match(put, /step: 'vrf_wechsel'[^\n]+\n[^\n]*\n\s*if \(!admin\) provisioning = provisioningFuerBewohner\(provisioning\);\s*return res\.json\(netzAnsicht\(\{ \.\.\.updated, provisioning \}\)\);/);
+  assert.match(put, /step: 'vrf_wechsel'[^\n]+\n[^\n]*\n\s*if \(!admin\) provisioning = provisioningFuerBewohner\(provisioning\);\s*return res\.json\(netzAnsicht\(\{ \.\.\.updated, provisioning, \.\.\.hinweis\(\) \}\)\);/);
   // die rohe UniFi-Antwort geht nicht mehr in den Fehlertext
   assert.strictEqual(src.includes("'UniFi Response ohne _id: ' + JSON.stringify(created)"), false);
   const b = src.indexOf("app.post('/api/isp/subscribers', authMiddleware");

@@ -176,8 +176,8 @@ function welt(mehr = {}) {
   const frist = () => w.jetzt + r.PROBE_MINUTEN * 60;
   const db = {
     laden: async () => (w.anschluss ? kopie({ anschluss: w.anschluss, antraege: w.antraege,
-      zeile: w.zeile && { ...w.zeile, rest_sekunden: w.zeile.bis == null ? null : w.zeile.bis - w.jetzt } }) : null),
-    schreiben: async (id, { wahl, vorher }) => { w.zeile = { geprueft: w.zeile ? w.zeile.geprueft : null, wahl: kopie(wahl), vorher: vorher ? kopie(vorher) : null, bis: vorher ? frist() : null, rueckweg: false, versuche: 0, zurueckgestellt_am: null }; },
+      zeile: w.zeile && { ...w.zeile, rest_sekunden: w.zeile.bis == null ? null : w.zeile.bis - w.jetzt, naechster_sekunden: w.zeile.naechster == null ? null : w.zeile.naechster - w.jetzt } }) : null),
+    schreiben: async (id, { wahl, vorher }) => { w.zeile = { geprueft: w.zeile ? w.zeile.geprueft : null, wahl: kopie(wahl), vorher: vorher ? kopie(vorher) : null, bis: vorher ? frist() : null, rueckweg: false, versuche: 0, naechster: null, letzter_fehler: null, zurueckgestellt_am: null }; },
     wiederherstellen: async (id, wahl, wer) => { if (wahl === null) w.zeile = null; else await db.schreiben(id, { wahl, vorher: null }, wer); },
     fristNeu: async () => { if (w.zeile.vorher && !w.zeile.rueckweg) w.zeile.bis = frist(); },
     bestaetigen: async () => {
@@ -190,9 +190,13 @@ function welt(mehr = {}) {
       if (!z || !z.vorher || !(sofort || z.rueckweg || z.bis <= w.jetzt)) return false;
       z.wahl = kopie(z.vorher); z.rueckweg = true; return true;
     },
-    rueckwegFertig: async () => { Object.assign(w.zeile, { vorher: null, bis: null, rueckweg: false, versuche: 0, zurueckgestellt_am: w.jetzt }); },
-    rueckwegGescheitert: async () => ++w.zeile.versuche,
-    faellige: async () => (w.zeile && w.zeile.vorher && (w.zeile.rueckweg || w.zeile.bis <= w.jetzt) ? [1] : []),
+    rueckwegFertig: async () => { Object.assign(w.zeile, { vorher: null, bis: null, rueckweg: false, versuche: 0, naechster: null, letzter_fehler: null, zurueckgestellt_am: w.jetzt }); },
+    rueckwegGescheitert: async (id, text) => {
+      w.zeile.versuche++; w.zeile.letzter_fehler = text; w.zeile.naechster = w.jetzt + 60 * r.naechsterVersuchMinuten(w.zeile.versuche);
+      return w.zeile.versuche;
+    },
+    rueckwegAufgeben: async () => { if (!w.zeile.rueckweg) return false; await db.rueckwegFertig(); return true; },
+    faellige: async () => (w.zeile && w.zeile.vorher && (w.zeile.rueckweg ? w.zeile.naechster == null || w.zeile.naechster <= w.jetzt : w.zeile.bis <= w.jetzt) ? [1] : []),
     dosenMit: async (id) => (w.zeile && (r.enthaelt(w.zeile.wahl, id) || r.enthaelt(w.zeile.vorher, id)) ? [{ id: 1, ...w.zeile }] : []),
     nachWegfall: async (id, { wahl, vorher }) => { w.zeile.wahl = kopie(wahl); w.zeile.vorher = vorher; if (!vorher) { w.zeile.bis = null; w.zeile.rueckweg = false; } },
     v6Aktiv: async () => w.v6,
@@ -293,17 +297,73 @@ test('ohne Bestaetigung stellt der Server zurueck, auch nach einem Neustart', as
   assert.deepEqual(w.gemeldet, []);
 });
 
-test('Rueckweg scheitert: eine Meldung an die Technik, jede Minute neuer Versuch, nicht mehr bestaetigbar', async () => {
+test('Rueckweg scheitert: Meldung an die Technik, zuerst jede Minute neuer Versuch, nicht mehr bestaetigbar', async () => {
   const w = welt(); await wechseln(w);
   w.jetzt = 300; w.portFehler = () => unklar({ verloren: true });
-  await ablauf.faelligeZurueck(w.d); await ablauf.faelligeZurueck(w.d); await ablauf.faelligeZurueck(w.d);
+  for (const t of [300, 330, 360, 420]) { w.jetzt = t; await ablauf.faelligeZurueck(w.d); }
   await new Promise(x => setImmediate(x));
   assert.equal(w.gemeldet.length, 1);
   assert.equal(w.zeile.versuche, 3);
   assert.deepEqual((await ablauf.ansehen(w.d, BEWOHNER, 1))[1].probe, { rest_sekunden: 0, rueckweg: true });
   assert.equal((await ablauf.bestaetigen(w.d, BEWOHNER, 1))[0], 409);
-  w.portFehler = null; await ablauf.faelligeZurueck(w.d);
+  w.jetzt = 480; w.portFehler = null; await ablauf.faelligeZurueck(w.d);
   assert.equal(nativ(w), 'n-haus'); assert.equal(w.zeile.vorher, null);
+});
+
+test('Rueckweg haengt: seltener versuchen, zweite Meldung, die Technik sieht den Grund und kann beenden', async () => {
+  assert.deepEqual([1, 4, 5, 9, 10, 99].map(r.naechsterVersuchMinuten), [1, 1, 5, 5, 30, 30]);
+  const w = welt(); await wechseln(w); w.portFehler = () => unklar({ verloren: true });
+  for (w.jetzt = 300; w.jetzt < 300 + 4 * 3600; w.jetzt += 60) await ablauf.faelligeZurueck(w.d);
+  await new Promise(x => setImmediate(x));
+  assert.ok(w.zeile.versuche >= 15 && w.zeile.versuche <= 18, `${w.zeile.versuche} statt 240 Versuche in 4 Stunden`);
+  assert.equal(w.gemeldet.length, 2); assert.match(w.gemeldet[1], /alle 30 Minuten/);
+  const t = (await ablauf.ansehen(w.d, TECHNIK, 1))[1].probe;
+  assert.deepEqual([t.fehler, t.versuche, t.soll], ['timeout', w.zeile.versuche, 'ungetaggt «Hausnetz» (VLAN 139), getaggt keines']);
+  assert.deepEqual((await ablauf.ansehen(w.d, BEWOHNER, 1))[1].probe, { rest_sekunden: 0, rueckweg: true }, 'Bewohner ohne Rohtext');
+  // beenden: nur Technik, nur nach Bestaetigung, ohne den Port anzufassen
+  const n = w.portAufrufe.length, auf = (wer, body) => ablauf.aufgeben(w.d, wer, 1, body);
+  assert.equal((await auf(BEWOHNER, { port_geprueft: true }))[0], 403);
+  const [s, a] = await auf(TECHNIK, {});
+  assert.deepEqual([s, a.code], [409, 'port_pruefen']); assert.match(a.error, /ungetaggt «Hausnetz» \(VLAN 139\)/);
+  assert.ok(w.zeile.rueckweg);
+  assert.deepEqual([(await auf(TECHNIK, { port_geprueft: true }))[0], w.portAufrufe.length], [200, n]);
+  assert.deepEqual([w.zeile.wahl, w.zeile.vorher, w.zeile.rueckweg], [r.standard(), null, false], 'der Abgleich kennt den Soll-Zustand weiter');
+  assert.equal((await auf(TECHNIK, { port_geprueft: true }))[1].code, 'kein_rueckweg');
+  w.portFehler = null;
+  assert.equal((await setzen(w, { ungetaggt: 'haus', getaggt: [11] }))[0], 200, 'danach wieder frei');
+  // laufende Probe laesst sich so nicht beenden
+  const x = welt(); await wechseln(x);
+  assert.equal((await ablauf.aufgeben(x.d, TECHNIK, 1, { port_geprueft: true }))[1].code, 'kein_rueckweg');
+});
+
+test('Infrastruktur kommt nie als eigenes Netz an eine Dose: nach Nummer und nach Art in UniFi', async () => {
+  for (const vlan_id of [2, 4, 5, 6, 7, 20, 90, 91, 92, 100]) assert.equal(r.waehlbareNetze(ANSCHLUSS, [{ ...EIGEN[0], vlan_id }]).length, 1, `VLAN ${vlan_id}`);
+  assert.deepEqual([901, 1301, 101, 139, 8].map(v => r.istReserviert(v, [139, 8])), [false, false, false, true, true]);
+  const netze = NETZE.map(n => (n.vlan === 901 ? { ...n, purpose: 'corporate' } : n));
+  const eigene = [901, 902];
+  for (const d of [{ ungetaggt: 901, getaggt: [] }, { ungetaggt: 139, getaggt: [901] }]) assert.throws(() => eintrag({ port_idx: 2 }, { ...d, eigene }, {}, netze), e => e.code === 'netz_gesperrt');
+  const vlanOnly = NETZE.map(n => (n.vlan === 901 ? { ...n, purpose: 'vlan-only' } : n.vlan === 139 ? { ...n, purpose: 'corporate' } : n));
+  assert.deepEqual(erlaubt(eintrag({ port_idx: 2 }, { ungetaggt: 139, getaggt: [901], eigene }, {}, vlanOnly).e), [901], 'das Hausnetz selbst ist Infrastruktur und bleibt erlaubt');
+  assert.deepEqual(r.vlans({ ungetaggt: 11, getaggt: ['haus'] }, r.waehlbareNetze(ANSCHLUSS, EIGEN)).eigene, eigene);
+  const w = welt(); w.portFehler = () => new p.NetzGesperrt('VLAN 901 ist Infrastruktur');
+  const [s, a] = await setzen(w, { ungetaggt: 'haus', getaggt: [11] });
+  assert.equal(s, 409); assert.doesNotMatch(a.error, /901|Infrastruktur/); assert.equal(w.zeile, null);
+});
+
+test('erste Wahl an einer Dose mit Gastnetz, wenn seither UniFi-Netze dazukamen', () => {
+  const id = (zeit, n) => zeit.toString(16).padStart(8, '0') + String(n).padStart(16, '0');
+  const alt = 0x65000000, neu = 0x66000000;
+  const N = { mgmt: id(alt, 1), haus: id(alt, 2), gast: id(alt, 3), a: id(alt + 9, 4), dazu: id(neu, 5), wan: id(alt, 6) };
+  const netze = [{ _id: N.mgmt, purpose: 'corporate' }, { _id: N.haus, vlan: 139 }, { _id: N.gast, vlan: GAST }, { _id: N.a, vlan: 901 }, { _id: N.dazu, vlan: 904 }, { _id: N.wan, purpose: 'wan' }];
+  const port = aus => ({ port_idx: 2, native_networkconf_id: N.haus, tagged_vlan_mgmt: 'custom', excluded_networkconf_ids: aus });
+  const dose = { ungetaggt: 139, getaggt: [901], erstmals: true };
+  const f = (aus, gastnetz = true, liste = netze) => () => eintrag(port(aus), dose, { gastnetz }, liste);
+  assert.deepEqual(erlaubt(f([N.mgmt, N.a, N.wan])().e, netze), [GAST, 901]);
+  const hand = e => e.code === 'handarbeit';
+  assert.throws(f([N.mgmt, N.dazu, N.wan]), e => hand(e) && /einmal speichern/.test(e.message), 'aelteres Netz zugelassen: Handarbeit');
+  assert.throws(f([N.mgmt, N.a, N.wan], false), hand, 'ohne Gastnetz');
+  assert.throws(f([N.mgmt, N.a, N.gast, N.wan]), hand, 'Gastnetz nicht zugelassen');
+  assert.throws(f([]), hand); assert.throws(f([N.mgmt, 'keine-hex-id', N.a]), hand, 'Alter nicht lesbar');
 });
 
 test('zurueck: waehrend der Probe sofort; sonst Hausnetz ohne Probe', async () => {
@@ -485,4 +545,14 @@ test('server.js: Rechte, Takt, Nachziehen', () => {
   assert.ok(jetzt.indexOf('unifiPortEintrag(') < jetzt.indexOf('await dose.geprueft()') && jetzt.indexOf('await dose.geprueft()') < jetzt.indexOf("unifiCall('PUT'"));
   assert.match(stueck('async function doseSoll('), /erstmals: zeile\.geprueft_port !== port/);
   assert.match(stueck('async function doseSoll('), /ruhtGrund\(anschluss, routerosLib\.istRouterosSwitch\)\) return undefined/, 'CRS309 und Port-Profil: Wahl ruht');
+});
+
+test('server.js: VLAN-Nummer vergeben – reserviert abgelehnt, UniFi nicht erreichbar wird gesagt', () => {
+  const f = stueck("app.put('/api/isp/vlan-requests/:id'", '\n});\n');
+  assert.ok(f.indexOf('doseNetze.istReserviert(b.vlan_id') > 0 && f.indexOf('doseNetze.istReserviert(b.vlan_id') < f.indexOf("unifiGet('rest/networkconf'"));
+  assert.match(f, /vlanHinweis = `UniFi war nicht erreichbar/);
+  assert.equal([...f.matchAll(/\.\.\.hinweis\(\) \}\)\)/g)].length, 3);
+  assert.match(stueck('function antragNetz('), /!portSoll\.istInfrastruktur\(n\)/, 'nie ein Netz der Infrastruktur uebernehmen oder loeschen');
+  assert.match(src, /doseNetzeSchluessel\(id\), fn, \{ plaetze: doseGeraete\.dosePlaetze \}\)/);
+  assert.match(src, /dose-netze\/aufgeben', authMiddleware, doseNetzeWeg\([^\n]*, true\)\);/);
 });

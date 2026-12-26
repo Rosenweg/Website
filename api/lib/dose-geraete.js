@@ -117,29 +117,36 @@ async function mitSperre(pool, schluessel, fn, opt = {}) {
   // in diesem Prozess nur wenige zugleich hinein – sonst leerten viele gleichzeitige Anfragen
   // mit verschiedenen Schluesseln den Pool, und alle warteten aufeinander.
   // Die Zeitgrenze gilt fuer beides zusammen: Anstehen und Warten auf die Sperre.
+  // opt.plaetze: eigene Gruppe von Plaetzen (dosePlaetze) – sonst die fuer MAC-Adressen.
   const bis = Date.now() + (opt.wartenMs ?? WARTEN_MS);
-  const frei = await platzNehmen(bis);
+  const frei = await (opt.plaetze || macPlaetze)(bis);
   try { return await mitSperreJetzt(pool, schluessel, fn, { ...opt, wartenMs: Math.max(0, bis - Date.now()) }); }
   finally { frei(); }
 }
 const WARTEN_MS = 15000;
 const GLEICHZEITIG = 2;
-let belegt = 0;
-const wartende = [];
-function platzNehmen(bis) {
-  const freigeben = () => { const n = wartende.shift(); if (n) n(freigeben); else belegt--; };
-  if (belegt < GLEICHZEITIG) { belegt++; return Promise.resolve(freigeben); }
-  return new Promise((ok, nein) => {
-    const dran = frei => { clearTimeout(uhr); ok(frei); };
-    // Zeit um: aus der Schlange nehmen, sonst bekaeme spaeter jemand den Platz, der nicht mehr wartet.
-    const uhr = setTimeout(() => {
-      const i = wartende.indexOf(dran);
-      if (i >= 0) wartende.splice(i, 1);
-      nein(new SperreBelegt('Gerade werden andere Geräte bearbeitet. Bitte versuchen Sie es gleich noch einmal.'));
-    }, Math.max(0, bis - Date.now()));
-    wartende.push(dran);
-  });
+function neuePlaetze(anzahl) {
+  let belegt = 0;
+  const wartende = [];
+  return bis => {
+    const freigeben = () => { const n = wartende.shift(); if (n) n(freigeben); else belegt--; };
+    if (belegt < anzahl) { belegt++; return Promise.resolve(freigeben); }
+    return new Promise((ok, nein) => {
+      const dran = frei => { clearTimeout(uhr); ok(frei); };
+      // Zeit um: aus der Schlange nehmen, sonst bekaeme spaeter jemand den Platz, der nicht mehr wartet.
+      const uhr = setTimeout(() => {
+        const i = wartende.indexOf(dran);
+        if (i >= 0) wartende.splice(i, 1);
+        nein(new SperreBelegt('Gerade werden andere Geräte bearbeitet. Bitte versuchen Sie es gleich noch einmal.'));
+      }, Math.max(0, bis - Date.now()));
+      wartende.push(dran);
+    });
+  };
 }
+const macPlaetze = neuePlaetze(GLEICHZEITIG);
+// «Netze an der Dose» wartet unter der Sperre auf UniFi. Eigene Plaetze, damit ein langsamer
+// Switch nicht das Reservieren im ganzen Haus aufhaelt. Zusammen hoechstens 4 gehaltene Verbindungen.
+const dosePlaetze = neuePlaetze(GLEICHZEITIG);
 // Auch als mitSperreInnen: zweite Sperre INNERHALB einer mitSperre (nimmt keinen weiteren Platz –
 // sonst warteten zwei Halter gegenseitig auf den Platz des anderen).
 async function mitSperreJetzt(pool, schluessel, fn, { wartenMs = WARTEN_MS, schlaf = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
@@ -168,5 +175,5 @@ const TEXT_SPERRE_NICHT_GESETZT = 'Das Gerät ist eingetragen. Die Netzwerkdose 
 
 module.exports = {
   HOECHSTENS_JE_DOSE, eingabePruefen, VERGEBEN_SQL, macVergeben, macZeilen, vergebenText, anschlussMacFehler, uebernahmeHindernis, grenzeFehler,
-  sperreWechsel, TEXT_SPERRE_NEU, TEXT_SPERRE_OFFEN, TEXT_SPERRE_NICHT_GESETZT, mitSperre, mitSperreInnen: mitSperreJetzt, SperreBelegt, macSchluessel, doseSchluessel, doseNetzeSchluessel, GLEICHZEITIG,
+  sperreWechsel, TEXT_SPERRE_NEU, TEXT_SPERRE_OFFEN, TEXT_SPERRE_NICHT_GESETZT, mitSperre, mitSperreInnen: mitSperreJetzt, SperreBelegt, macSchluessel, doseSchluessel, doseNetzeSchluessel, dosePlaetze, GLEICHZEITIG,
 };
