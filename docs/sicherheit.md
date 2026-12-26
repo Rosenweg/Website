@@ -474,6 +474,7 @@ nie im Repo.**
 | `OTP_GLOBAL_MAX_10MIN` | globales Code-Limit je Zweck (Standard 1000) |
 | `NOC_PUBLIC_OPEN`, `NOC_PUBLIC_TOKEN` | NOC-Wandbild: ohne Token gekürzte Sicht |
 | `VPN_AUSZUG_SPERREN` | Standard an: der Abgleich sperrt VPN-Zugänge beim Auszug selbst (Peer entfernt, Zeile bleibt). `aus`: nur melden (`GET /api/isp/vpn-accounts/wohnsitz`) |
+| `DOSE_AUSZUG` | Standard an: 7 Tage nach dem Auszug nimmt der Server ein eigenes Netz von der Wohnungsdose, das Hausnetz liegt wieder an, das Netz bleibt bestehen (`lib/dose-wohnsitz.js`). `aus`: nur melden |
 | `SSH_GESPERRTE_LOGINS` | weitere Logins, die nie SSH-Zugang bekommen |
 | `STATION_PROXY_NETZE`, `STATION_INTERN_NETZE` | eigene Proxys / Hausnetz für Stationen |
 | `ZEV_ABSENDER` | erlaubte Absender der ZEV-Rechnungsmails |

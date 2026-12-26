@@ -328,6 +328,7 @@ test('Rueckweg haengt: seltener versuchen, zweite Meldung, die Technik sieht den
   assert.ok(w.zeile.rueckweg);
   assert.deepEqual([(await auf(TECHNIK, { port_geprueft: true }))[0], w.portAufrufe.length], [200, n]);
   assert.deepEqual([w.zeile.wahl, w.zeile.vorher, w.zeile.rueckweg], [r.standard(), null, false], 'der Abgleich kennt den Soll-Zustand weiter');
+  assert.deepEqual(w.spaeter, [1], 'danach ein Abgleich mit dem Soll-Zustand');
   assert.equal((await auf(TECHNIK, { port_geprueft: true }))[1].code, 'kein_rueckweg');
   w.portFehler = null;
   assert.equal((await setzen(w, { ungetaggt: 'haus', getaggt: [11] }))[0], 200, 'danach wieder frei');
@@ -364,6 +365,46 @@ test('erste Wahl an einer Dose mit Gastnetz, wenn seither UniFi-Netze dazukamen'
   assert.throws(f([N.mgmt, N.a, N.wan], false), hand, 'ohne Gastnetz');
   assert.throws(f([N.mgmt, N.a, N.gast, N.wan]), hand, 'Gastnetz nicht zugelassen');
   assert.throws(f([]), hand); assert.throws(f([N.mgmt, 'keine-hex-id', N.a]), hand, 'Alter nicht lesbar');
+});
+
+test('zurueck im haengenden Rueckweg: Klicks der Bewohner aendern weder Takt noch Meldungen', async () => {
+  const w = welt(); await wechseln(w); w.portFehler = () => unklar({ verloren: true });
+  assert.equal((await ablauf.zurueck(w.d, BEWOHNER, 1))[0], 502, 'der erste Klick stellt zurueck');
+  await new Promise(x => setImmediate(x));
+  const n = w.portAufrufe.length, stand = kopie(w.zeile);
+  for (let i = 0; i < 20; i++) { const [s, a] = await ablauf.zurueck(w.d, BEWOHNER, 1); assert.deepEqual([s, a.code], [409, 'rueckweg_laeuft']); }
+  await new Promise(x => setImmediate(x));
+  assert.deepEqual([w.portAufrufe.length, w.zeile, w.gemeldet.length], [n, stand, 1]);
+  w.portFehler = null;
+  assert.equal((await ablauf.zurueck(w.d, TECHNIK, 1))[0], 200, 'die Technik darf sofort versuchen');
+  assert.equal(nativ(w), 'n-haus');
+});
+
+test('Auszug: feste Dose bleibt, ruhende Wahl ohne Eingriff am Port', async () => {
+  const w = welt(); await wechseln(w); await ablauf.bestaetigen(w.d, BEWOHNER, 1);
+  const n = w.portAufrufe.length;
+  w.anschluss.dose_fest = true;
+  assert.deepEqual(await ablauf.netzEntfernen(w.d, 11, { auszug: true }), []);
+  assert.deepEqual([w.zeile.wahl.ungetaggt, w.portAufrufe.length], [11, n]);
+  w.anschluss.dose_fest = false; w.anschluss.switch_name = 'r9-wohnungen';
+  await ablauf.netzEntfernen(w.d, 11, { auszug: true });
+  assert.deepEqual([w.zeile.wahl, w.portAufrufe.length], [r.standard(), n]);
+  const x = welt(); await wechseln(x); await ablauf.bestaetigen(x.d, BEWOHNER, 1);
+  await ablauf.netzEntfernen(x.d, 11, { auszug: true });
+  assert.equal(nativ(x), 'n-haus');
+});
+
+test('IPv6-/60: Hausnetz muss an der Dose liegen, auch nach einem Zurueckstellen', async () => {
+  const geht = w => ablauf.hausnetzLiegtAn(w.d, 1);
+  const w = welt(); assert.equal(await geht(w), true, 'ohne Wahl');
+  await setzen(w, { ungetaggt: 11, getaggt: ['haus'], wechsel_ok: true }); assert.equal(await geht(w), true, 'getaggt genuegt');
+  const x = welt(); await setzen(x, { ungetaggt: 11, getaggt: [], wechsel_ok: true }); assert.equal(await geht(x), false);
+  await ablauf.bestaetigen(x.d, BEWOHNER, 1); assert.equal(await geht(x), false);
+  await setzen(x, { ungetaggt: 'haus', getaggt: [], wechsel_ok: true });
+  assert.equal(await geht(x), false, 'ohne Bestaetigung fiele das Hausnetz wieder weg');
+  await ablauf.bestaetigen(x.d, BEWOHNER, 1); assert.equal(await geht(x), true);
+  const y = welt(); await setzen(y, { ungetaggt: 11, getaggt: [], wechsel_ok: true }); y.anschluss.switch_name = 'r9-wohnungen';
+  assert.equal(await geht(y), true, 'ruhende Wahl');
 });
 
 test('zurueck: waehrend der Probe sofort; sonst Hausnetz ohne Probe', async () => {
@@ -529,6 +570,19 @@ test('server.js: Abbau nimmt das Netz zuerst von den Dosen und loescht es in Uni
   assert.match(f, /catch \(err\) \{ dosenOffen = -1;/, 'nicht pruefbar zaehlt als offen');
   assert.match(stueck('async function runDeprovisioning('), /doseNetzImAbbau\.add\(v\.id\)[\s\S]*finally \{ doseNetzImAbbau\.delete/);
   assert.equal([...src.matchAll(/unifiDeleteNetwork\(/g)].length, 2, 'nur ein Weg loescht Netze in UniFi');
+});
+
+test('server.js: Bewohner sehen nie Rohtext, /60 nur mit Hausnetz an der Dose', () => {
+  let wege = 0;
+  for (const m of src.matchAll(/^app\.(get|put|post|delete)\('\/api\/isp\/subscribers\/me[^\n]*\n/gm)) {
+    wege++;
+    assert.doesNotMatch(src.slice(m.index, src.indexOf('\n});\n', m.index)), /error: (err|e)\.message/, m[0]);
+  }
+  assert.ok(wege >= 9, `${wege}`);
+  assert.match(stueck('async function reservierungAnlegen('), /return \[500, \{ error: technik \? err\.message : fehlerFuerClient\(err,/);
+  const v = stueck('async function v6cVergeben(');
+  assert.match(v, /v6cExklusiv\(\(\) => doseNetzeDienste\.sperre\(sid, async \(\) => \{\s+if \(!await doseNetzeAblauf\.hausnetzLiegtAn\(/);
+  assert.ok(v.indexOf('hausnetzLiegtAn(') < v.indexOf('pool.connect()'));
 });
 
 test('server.js: Rechte, Takt, Nachziehen', () => {

@@ -305,6 +305,13 @@ test('netzGleich: nur Netz-Einstellungen zaehlen, MAC-Sperre nicht', () => {
   assert.equal(p.netzGleich(alt, neu(alt, NETZE, { portProfileId: 'prof-1' }).e), false);
   assert.equal(p.netzGleich(alt, neu(alt, NETZE, {}).e), false);
   assert.equal(p.netzGleich({ port_idx: 2 }, neu({ port_idx: 2 }, NETZE, { vlan: 113 }).e), false, 'neuer Port: Netz muesste gesetzt werden');
+  // Port-Profil: leeres und fehlendes natives Netz sind dasselbe; ohne Profil nicht
+  for (const native_networkconf_id of ['', null, undefined]) {
+    const mitProfil = { portconf_id: 'prof-1', native_networkconf_id };
+    assert.equal(p.netzGleich(mitProfil, neu(mitProfil, NETZE, { portProfileId: 'prof-1' }).e), true);
+  }
+  assert.equal(p.netzGleich({ portconf_id: 'prof-1', native_networkconf_id: 'n-haus' }, { portconf_id: 'prof-1' }), false);
+  assert.equal(p.netzGleich({ native_networkconf_id: '' }, {}), false);
   // Reihenfolge der Ausschlussliste ist gleichgueltig
   assert.equal(p.netzGleich({ tagged_vlan_mgmt: 'custom', excluded_networkconf_ids: ['a', 'b'] }, { tagged_vlan_mgmt: 'custom', excluded_networkconf_ids: ['b', 'a'] }), true);
 });

@@ -306,7 +306,8 @@ function netzGleich(alt, neu) {
   const gleich = (x, y) => (x == null ? '' : String(x)) === (y == null ? '' : String(y));
   const menge = e => [...new Set(e.excluded_networkconf_ids || [])].sort().join(',');
   // Leerer Text (kein ungetaggtes Netz) und fehlendes Feld (Vorgabenetz) sind NICHT dasselbe.
-  const nativ = e => (e.native_networkconf_id == null ? null : String(e.native_networkconf_id));
+  // Ausser mit Port-Profil: dann bestimmt das Profil das Netz, beides heisst «nichts Eigenes».
+  const nativ = e => (e.native_networkconf_id == null ? (e.portconf_id ? '' : null) : String(e.native_networkconf_id));
   return nativ(a) === nativ(n) && gleich(a.portconf_id, n.portconf_id)
     && gleich(a.tagged_vlan_mgmt, n.tagged_vlan_mgmt) && menge(a) === menge(n)
     && (a.forward == null || gleich(a.forward, n.forward));
