@@ -228,7 +228,7 @@ test('server.js: beide Abgleich-Wege nehmen die Optionen aus lib/port-soll.js', 
   assert.ok(aufrufe.some(a => a.startsWith('oldSw, oldPort, {})')));
   assert.match(setzen0(src), /portSoll\.unifiPortGeschuetzt\(sw, idx, d\.data\)[\s\S]*port_overrides: overrides/, 'Schutz vor dem Schreiben');
   assert.match(setzen0(src), /schutz\.art === 'uplink'\) throw/);
-  assert.match(setzen0(src), /if \(schutz\) \{\s+if \(\(!vlan && !portProfileId\) \|\| !portSoll\.netzGleich\(vorher, entry\)\) throw[\s\S]*uebersprungen: 'unifi_geraet'[\s\S]*\}\s+await unifiCall\('PUT'/, 'UniFi-Geraet am Port: nie schreiben');
+  assert.match(setzen0(src), /if \(schutz\) \{\s+if \(!vlan && !portProfileId\) throw[^\n]*\n\s+if \(!portSoll\.netzGleich\(vorher, entry\)\) \{\s+throw[\s\S]*uebersprungen: 'unifi_geraet'[\s\S]*\}\s+await unifiCall\('PUT'/, 'UniFi-Geraet am Port: nie schreiben');
   assert.match(setzen0(src), /keine Portliste/);
   const setzen = stueck('async function unifiSetPortConfigJetzt(', '\n}\n');
   assert.match(setzen, /portSoll\.unifiSwitchFinden\(d\.data, switchName\)/);
@@ -313,4 +313,30 @@ test('isp-admin.html: Löschen und Reservierung lösen zeigen die Warnung des Se
   const stueck = name => { const a = html.indexOf(`async function ${name}(`); assert.ok(a > 0, name); return html.slice(a, html.indexOf('\n  }\n', a)); };
   assert.match(stueck('delSub'), /if \(d\.warnung\) alert\(d\.warnung\)/);
   assert.match(stueck('adminReservierungLoesen'), /\[d\.warnung, d\.sperre_text\]/);
+});
+
+test('vonHandText: sagt der Technik genau, was am Port mit UniFi-Geraet einzustellen ist', () => {
+  const { vonHandText, unifiPortEintrag } = require('../lib/port-soll');
+  const netze = [{ _id: 'n1', name: 'Default', purpose: 'corporate' }, { _id: 'n8', name: 'Gast', vlan: 8 }, { _id: 'n99', name: 'Haus 9 ', vlan: 99 }, { _id: 'wan', name: 'WAN', purpose: 'wan' }];
+  const text = (alt, opts) => { const neu = { ...alt }; unifiPortEintrag(neu, netze, opts, 8); return vonHandText(alt, neu, netze); };
+  // Access Point, leeres Tagging-Feld: nur das getaggte fehlt
+  const leer = text({ port_idx: 2, native_networkconf_id: 'n99' }, { vlan: 99, gastnetz: false });
+  assert.match(leer, /getaggte Netze auf «Block All» stellen/);
+  assert.doesNotMatch(leer, /natives Netz|Port-Profil/);
+  // mit Gastnetz
+  assert.match(text({ native_networkconf_id: 'n99', tagged_vlan_mgmt: 'block_all' }, { vlan: 99, gastnetz: true }), /auf «Custom» stellen und nur «Gast» \(VLAN 8\) zulassen/);
+  // falsches natives Netz und Port-Profil
+  const falsch = text({ native_networkconf_id: 'n1', portconf_id: 'p1', tagged_vlan_mgmt: 'block_all', forward: 'native' }, { vlan: 99, gastnetz: false });
+  assert.match(falsch, /das Port-Profil entfernen; als natives Netz «Haus 9» \(VLAN 99\) wählen/);
+  assert.doesNotMatch(falsch, /getaggte Netze/);
+  // Profil plus altes block_all
+  const profil = text({ portconf_id: 'p1', tagged_vlan_mgmt: 'block_all' }, { portProfileId: 'p1' });
+  assert.match(profil, /eigene Netz-Einstellungen am Port entfernen/);
+  assert.doesNotMatch(profil, /Port-Profil des Anschlusses wählen/);
+});
+
+test('server.js: Port mit UniFi-Geraet und falschem Netz bleibt ein Fehler, mit Anleitung', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /if \(!portSoll\.netzGleich\(vorher, entry\)\) \{\s+throw new portSoll\.PortNichtUmgestellt\(`\$\{schutz\.text\}[^`]*\$\{portSoll\.vonHandText\(vorher, entry, n\.data\)\}`\)/);
+  assert.match(src, /if \(!vlan && !portProfileId\) throw new portSoll\.PortNichtUmgestellt\(/);
 });

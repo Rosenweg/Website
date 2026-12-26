@@ -12885,13 +12885,15 @@ async function apMacZuIp(ip) {
 // Feste AP-Adresse in UniFi reservieren (nur rest/user, keine ISP-Reservierung, also keine Port-Sperre).
 // Fremdes wird nie angefasst: MAC eines Anschlusses/einer ISP-Reservierung, MAC mit anderer fester
 // Adresse oder Adresse schon für eine andere MAC fest vergeben -> ablehnen.
+// Pruefen und Setzen laufen unter der Sperre der MAC (mitMacSperre), wie jeder Weg, der eine vergibt.
 async function apReservieren(mac, ip, name) {
   mac = String(mac || '').toLowerCase();
   if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(mac) || !/^100\.64\.9\.(1[5-9]\d)$/.test(ip)) return { ok: false, grund: 'MAC oder Adresse ungültig' };
-  const imIsp = await pool.query(
-    `SELECT 1 FROM isp_adress_reservierungen WHERE LOWER(mac) = $1
-     UNION SELECT 1 FROM isp_subscribers WHERE LOWER(mac_dot1x) = $1`, [mac]);
-  if (imIsp.rows.length) return { ok: false, grund: 'MAC gehört zu einem Anschluss oder einer ISP-Reservierung' };
+  try { return await mitMacSperre(mac, () => apReservierenJetzt(mac, ip, name)); }
+  catch (e) { if (e instanceof doseGeraete.SperreBelegt) return { ok: false, grund: e.message }; throw e; }
+}
+async function apReservierenJetzt(mac, ip, name) {
+  if ((await doseGeraete.macZeilen(pool, mac)).length) return { ok: false, grund: 'MAC gehört zu einem Anschluss, einer ISP-Reservierung oder einem Gerät an einer Wohnungsdose' };
   const stationWlan = require('./lib/stationwlan');
   const user = (await stationWlan.unifiHolen('rest/user')) || [];
   const eigen = user.find((u) => String(u.mac).toLowerCase() === mac);
@@ -25561,7 +25563,10 @@ async function unifiSetPortConfigJetzt(switchName, portIdx, { mac, vlan, portPro
   // setzen. Stimmt das Netz schon, bleibt der Port, wie er ist – ohne Fehler, damit
   // Reservierungen gelingen und der Anschluss «aktiv» bleibt. Freigeben ist ein Fehler.
   if (schutz) {
-    if ((!vlan && !portProfileId) || !portSoll.netzGleich(vorher, entry)) throw new Error(`${schutz.text} – wird nicht umgestellt`);
+    if (!vlan && !portProfileId) throw new portSoll.PortNichtUmgestellt(`${schutz.text} – der Port wird nicht freigegeben. Bitte das Gerät zuerst abstecken oder den Port in UniFi von Hand einstellen.`);
+    if (!portSoll.netzGleich(vorher, entry)) {
+      throw new portSoll.PortNichtUmgestellt(`${schutz.text} – der Port wird nicht umgestellt. ${portSoll.vonHandText(vorher, entry, n.data)}`);
+    }
     // Eine alte Sperre bleibt stehen (Entscheid Teamleiter 27.12.2026). Laesst sie Geraete
     // zu, die nicht mehr eingetragen sind, wird das eigens gemeldet – das ist ein Rest,
     // den nur die Technik am Port aufraeumen kann.
@@ -25672,8 +25677,8 @@ async function doseGeraeteMacs(subscriberId) {
 }
 // Eine MAC gibt es nur an einem Ort (Anschluss, Reservierung, Geraet ohne feste Adresse):
 // pruefen und schreiben laufen je MAC nacheinander, auch ueber mehrere API-Instanzen.
-function mitMacSperre(mac, fn) {
-  return mac ? doseGeraete.mitSperre(pool, doseGeraete.macSchluessel(mac), fn) : fn();
+function mitMacSperre(mac, fn, opt) {
+  return mac ? doseGeraete.mitSperre(pool, doseGeraete.macSchluessel(mac), fn, opt) : fn();
 }
 class MacAbgelehnt extends Error { constructor(status, text) { super(text); this.status = status; } }
 // Antwort fuer eine abgelehnte MAC (eigene, feste Texte – nie der Rohtext eines Fehlers).
@@ -26034,7 +26039,8 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false, allgeme
         await unifiSetStaticDhcp(mac, null, null).catch(() => {});
         await pool.query('DELETE FROM isp_adress_reservierungen WHERE id = $1', [angelegt]);
         angelegt = null;
-        return [502, { error: 'UniFi hat die Freigabe an der Netzwerkdose nicht angenommen' }];
+        return [502, { error: technik && e instanceof portSoll.PortNichtUmgestellt
+          ? `Die Adresse wurde nicht reserviert: ${e.message}` : 'UniFi hat die Freigabe an der Netzwerkdose nicht angenommen' }];
       }
     }
     console.log(`[isp] Adresse ${ip} fuer ${mac} an Anschluss ${id} reserviert durch ${wer}${technik ? ' (Technik)' : ''}${allgemein ? ' (allgemeiner Port)' : ''}`);
@@ -26190,6 +26196,30 @@ app.delete('/api/isp/subscribers/me/:id/reservierungen/:rid', authMiddleware, as
 // ohne die Pruefung der eigenen Dose.
 // UniFi-Reservierungen im eigenen Block uebernehmen (lib/adressblock.js,
 // fremdeReservierungen). Ergaenzt `eigene` (Map subscriber_id -> Liste).
+// Steht die MAC schon woanders (Anschluss, Reservierung, Geraet an einer Dose), wird sie
+// uebersprungen. Laeuft beim Anzeigen der Seite: darum nur kurz auf die Sperre warten und
+// dieselbe Meldung hoechstens einmal am Tag ins Protokoll schreiben.
+const uebernahmeGemeldet = new Map();
+function uebernahmeUebersprungen(id, mac, ip, grund) {
+  const k = `${id}|${mac}|${ip}|${grund}`, jetzt = Date.now();
+  if (jetzt - (uebernahmeGemeldet.get(k) || 0) < 24 * 3600 * 1000) return;
+  if (uebernahmeGemeldet.size > 500) uebernahmeGemeldet.clear();
+  uebernahmeGemeldet.set(k, jetzt);
+  console.warn(`[isp] UniFi-Reservierung ${ip} (${mac}) an Anschluss ${id} nicht uebernommen: ${grund}`);
+}
+async function unterUebernahmeSperre(id, mac, ip, opt, einfuegen) {
+  try {
+    return await mitMacSperre(mac, async () => {
+      const grund = doseGeraete.uebernahmeHindernis(await doseGeraete.macZeilen(pool, String(mac).toLowerCase()), id, opt);
+      if (grund) { uebernahmeUebersprungen(id, mac, ip, `MAC schon eingetragen (${grund})`); return { rows: [] }; }
+      return einfuegen();
+    }, { wartenMs: 2000 });
+  } catch (e) {
+    if (!(e instanceof doseGeraete.SperreBelegt)) throw e;
+    uebernahmeUebersprungen(id, mac, ip, 'MAC wird gerade bearbeitet');
+    return { rows: [] };
+  }
+}
 async function fremdeUebernehmen(zeilen, sicht, eigene) {
   for (const z of zeilen) {
     const block = adressblock.blockBerechnen(z.haus, z.einheit_nr);
@@ -26199,12 +26229,16 @@ async function fremdeUebernehmen(zeilen, sicht, eigene) {
     // Adresse im Block, wird sie zur normalen Reservierung an der Dose.
     if (block && z.mac && z.fixed_ip && block.adressen.some(a => !a.technik && a.ip === String(z.fixed_ip))
         && !liste.some(e => String(e.ip) === String(z.fixed_ip))) {
-      const r = await pool.query(
-        `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
-         VALUES ($1, $2, $3, 'Gerät an der Dose', 'geraete-mac-umzug', TRUE) ON CONFLICT (ip) DO NOTHING
-         RETURNING id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung`, [z.id, z.fixed_ip, z.mac]);
+      const r = await unterUebernahmeSperre(z.id, z.mac, z.fixed_ip, { eigeneAnschlussMac: true }, async () => {
+        const ins = await pool.query(
+          `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
+           VALUES ($1, $2, $3, 'Gerät an der Dose', 'geraete-mac-umzug', TRUE) ON CONFLICT (ip) DO NOTHING
+           RETURNING id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung`, [z.id, z.fixed_ip, z.mac]);
+        // Nur die umgezogene MAC leeren – inzwischen kann dort eine andere stehen.
+        if (ins.rows.length) await pool.query('UPDATE isp_subscribers SET mac_dot1x = NULL, fixed_ip = NULL, updated_at = NOW() WHERE id = $1 AND LOWER(mac_dot1x) = LOWER($2)', [z.id, z.mac]);
+        return ins;
+      });
       if (r.rows.length) {
-        await pool.query('UPDATE isp_subscribers SET mac_dot1x = NULL, fixed_ip = NULL, updated_at = NOW() WHERE id = $1', [z.id]);
         liste.push(r.rows[0]); z.mac = null; z.fixed_ip = null; geaendert = true;
         console.log(`[isp] Geraete-MAC von Anschluss ${z.id} als Reservierung ${r.rows[0].ip} uebernommen`);
       }
@@ -26218,10 +26252,10 @@ async function fremdeUebernehmen(zeilen, sicht, eigene) {
       const anDose = !!(cl && cl.is_wired !== false && cl.sw_mac && z.switch_name && z.switch_port != null
         && String(cl.sw_port) === String(z.switch_port)
         && switchNamen.get(String(cl.sw_mac).toLowerCase()) === String(z.switch_name).trim().toLowerCase());
-      const r = await pool.query(
+      const r = await unterUebernahmeSperre(z.id, f.mac, f.ip, {}, () => pool.query(
         `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
          VALUES ($1, $2, $3, $4, 'unifi-uebernahme', $5) ON CONFLICT (ip) DO NOTHING
-         RETURNING id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung`, [z.id, f.ip, f.mac, f.bezeichnung, anDose]);
+         RETURNING id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung`, [z.id, f.ip, f.mac, f.bezeichnung, anDose]));
       if (r.rows.length) { liste.push(r.rows[0]); geaendert = true;
         console.log(`[isp] UniFi-Reservierung ${f.ip} (${f.mac}) an Anschluss ${z.id} uebernommen`); }
     }
@@ -26280,9 +26314,10 @@ app.delete('/api/isp/subscribers/:id/reservierungen/:rid', authMiddleware, async
 // alles hinter einem eigenen Switch aus. Gemeinsamer Ablauf fuer Bewohner und Technik; die
 // Pruefung «haengt an der eigenen Dose» gilt wie bei Reservierungen nur fuer Bewohner.
 // Liefert [HTTP-Status, Antwort].
-async function doseGeraeteListe(id) {
+// erstellt_von ist eine E-Mail-Adresse (Technik oder Vormieter): nur fuer die Technik.
+async function doseGeraeteListe(id, technik) {
   return (await pool.query(
-    'SELECT id, LOWER(mac) AS mac, bezeichnung, erstellt_von, created_at FROM isp_dose_geraete WHERE subscriber_id = $1 ORDER BY id', [id])).rows;
+    `SELECT id, LOWER(mac) AS mac, bezeichnung,${technik ? ' erstellt_von,' : ''} created_at FROM isp_dose_geraete WHERE subscriber_id = $1 ORDER BY id`, [id])).rows;
 }
 async function doseGeraetAnlegen(sub, eingabe, wer, { technik = false } = {}) {
   const id = sub.id;
@@ -26336,8 +26371,14 @@ async function doseGeraetAnlegen(sub, eingabe, wer, { technik = false } = {}) {
   try { nz = await portFreigabeNachziehen(id); }
   catch (err) {
     console.warn('[isp] Gerät an der Dose:', err.message);
-    await pool.query('DELETE FROM isp_dose_geraete WHERE id = $1', [angelegt]).catch(() => {});
-    return [502, { error: 'Die Netzwerkdose hat die Änderung nicht angenommen. Es wurde nichts geändert.' }];
+    try { await pool.query('DELETE FROM isp_dose_geraete WHERE id = $1', [angelegt]); }
+    catch (weg) {
+      console.error(`[isp] Anschluss ${id}: Gerät ${e.mac} (Eintrag ${angelegt}) liess sich nicht zuruecknehmen, steht in der Liste, aber nicht sicher auf der Dose:`, weg.message);
+      unifiSichtCache.at = 0;
+      return [502, { error: 'Die Netzwerkdose hat die Änderung nicht angenommen. Das Gerät steht trotzdem noch in der Liste. Bitte entfernen Sie es dort oder melden Sie das der Technik.' }];
+    }
+    return [502, { error: technik && err instanceof portSoll.PortNichtUmgestellt
+      ? `Das Gerät wurde nicht eingetragen: ${err.message}` : 'Die Netzwerkdose hat die Änderung nicht angenommen. Das Gerät wurde nicht eingetragen.' }];
   }
   console.log(`[isp] Gerät ${e.mac} ohne feste Adresse an Anschluss ${id} eingetragen durch ${wer}${technik ? ' (Technik)' : ''}`);
   unifiSichtCache.at = 0;
@@ -26369,7 +26410,7 @@ async function doseGeraetEntfernen(id, gid, wer) {
   const offen = !warnung && geschrieben && (await doseListeAnzahl(id)) === 0;
   return [200, { ok: true, ...(warnung ? { warnung } : {}), ...(offen ? { sperre_offen: true, sperre_text: doseGeraete.TEXT_SPERRE_OFFEN } : {}) }];
 }
-const doseGeraeteAntwort = async id => ({ geraete: await doseGeraeteListe(id), hoechstens: doseGeraete.HOECHSTENS_JE_DOSE, eingetragen: await doseListeAnzahl(id) });
+const doseGeraeteAntwort = async (id, { technik = false } = {}) => ({ geraete: await doseGeraeteListe(id, technik), hoechstens: doseGeraete.HOECHSTENS_JE_DOSE, eingetragen: await doseListeAnzahl(id) });
 
 app.get('/api/isp/subscribers/me/:id/geraete', authMiddleware, async (req, res) => {
   try {
@@ -26406,7 +26447,7 @@ app.get('/api/isp/subscribers/:id/geraete', authMiddleware, async (req, res) => 
     if (!Number.isFinite(id)) return res.status(400).json({ error: 'Ungültige ID' });
     if (!await technikAnschluss(id)) return res.status(404).json({ error: 'Anschluss nicht gefunden' });
     res.set('Cache-Control', 'no-store');
-    res.json(await doseGeraeteAntwort(id));
+    res.json(await doseGeraeteAntwort(id, { technik: true }));
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 app.post('/api/isp/subscribers/:id/geraete', authMiddleware, async (req, res) => {
@@ -26455,9 +26496,8 @@ const allgDb = {
   ports: async ({ nurAktive }) => (await pool.query(
     `SELECT * FROM isp_allgemeine_ports ${nurAktive ? 'WHERE aktiv' : ''} ORDER BY aktiv DESC, haus NULLS LAST, bezeichnung`)).rows,
   port: async (id) => (await pool.query('SELECT * FROM isp_allgemeine_ports WHERE id = $1', [id])).rows[0] || null,
-  schonReserviert: async (mac, ip) => (await pool.query(
-    `SELECT 1 FROM isp_adress_reservierungen WHERE LOWER(mac) = $1 OR ip = $2::inet
-     UNION SELECT 1 FROM isp_subscribers WHERE LOWER(mac_dot1x) = $1`, [mac, ip])).rows.length > 0,
+  schonReserviert: async (mac, ip) => (await doseGeraete.macZeilen(pool, String(mac).toLowerCase())).length > 0
+    || (await pool.query('SELECT 1 FROM isp_adress_reservierungen WHERE ip = $1::inet', [ip])).rows.length > 0,
   // Pruefen und Einfuegen unter einer Sperre: zwei gleichzeitige Antraege koennen weder die
   // Begrenzung je Anschluss noch «Adresse schon vorgesehen» umgehen.
   antragAnlegen: async (neu, wer) => {
@@ -26532,6 +26572,7 @@ const allgDb = {
 
 const allgDienste = {
   db: allgDb,
+  mitMacSperre: (mac, fn) => mitMacSperre(mac, fn),
   reservieren: (sub, eingabe, wer, opt) => reservierungAnlegen(sub, eingabe, wer, opt),
   loesen: (subscriberId, rid, wer, opt) => reservierungLoesen(subscriberId, rid, wer, opt),
   limit: (name, schluessel, anzahl, ms) => rateLimitGuard(name, schluessel, anzahl, ms).ok,

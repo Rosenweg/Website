@@ -61,6 +61,16 @@ function anschlussMacFehler(zeilen, eigeneId = null) {
   }
   return null;
 }
+/**
+ * Darf eine feste Adresse aus UniFi als Reservierung von eigeneId uebernommen werden?
+ * Liefert null oder den Ort, an dem die MAC schon steht (fuer das Protokoll).
+ * eigeneAnschlussMac: die MAC am eigenen Anschluss wird gerade selbst zur Reservierung
+ * (Umzug der alten Geraete-MAC) – dieser eine Treffer stoert dann nicht.
+ */
+function uebernahmeHindernis(zeilen, eigeneId, { eigeneAnschlussMac = false } = {}) {
+  const treffer = (zeilen || []).find(z => !(eigeneAnschlussMac && z.ort === 'anschluss' && Number(z.subscriber_id) === Number(eigeneId)));
+  return treffer ? `${treffer.ort}, Anschluss ${Number(treffer.subscriber_id)}` : null;
+}
 async function macZeilen(db, mac) {
   try { return (await db.query(VERGEBEN_SQL, [mac])).rows; }
   catch (e) {
@@ -106,21 +116,33 @@ async function mitSperre(pool, schluessel, fn, opt = {}) {
   // Wer die Sperre haelt, haelt eine Pool-Verbindung, und fn braucht weitere. Darum duerfen
   // in diesem Prozess nur wenige zugleich hinein – sonst leerten viele gleichzeitige Anfragen
   // mit verschiedenen Schluesseln den Pool, und alle warteten aufeinander.
-  const frei = await platzNehmen();
-  try { return await mitSperreJetzt(pool, schluessel, fn, opt); }
+  // Die Zeitgrenze gilt fuer beides zusammen: Anstehen und Warten auf die Sperre.
+  const bis = Date.now() + (opt.wartenMs ?? WARTEN_MS);
+  const frei = await platzNehmen(bis);
+  try { return await mitSperreJetzt(pool, schluessel, fn, { ...opt, wartenMs: Math.max(0, bis - Date.now()) }); }
   finally { frei(); }
 }
+const WARTEN_MS = 15000;
 const GLEICHZEITIG = 2;
 let belegt = 0;
 const wartende = [];
-function platzNehmen() {
+function platzNehmen(bis) {
   const freigeben = () => { const n = wartende.shift(); if (n) n(freigeben); else belegt--; };
   if (belegt < GLEICHZEITIG) { belegt++; return Promise.resolve(freigeben); }
-  return new Promise(r => wartende.push(r));
+  return new Promise((ok, nein) => {
+    const dran = frei => { clearTimeout(uhr); ok(frei); };
+    // Zeit um: aus der Schlange nehmen, sonst bekaeme spaeter jemand den Platz, der nicht mehr wartet.
+    const uhr = setTimeout(() => {
+      const i = wartende.indexOf(dran);
+      if (i >= 0) wartende.splice(i, 1);
+      nein(new SperreBelegt('Gerade werden andere Geräte bearbeitet. Bitte versuchen Sie es gleich noch einmal.'));
+    }, Math.max(0, bis - Date.now()));
+    wartende.push(dran);
+  });
 }
 // Auch als mitSperreInnen: zweite Sperre INNERHALB einer mitSperre (nimmt keinen weiteren Platz –
 // sonst warteten zwei Halter gegenseitig auf den Platz des anderen).
-async function mitSperreJetzt(pool, schluessel, fn, { wartenMs = 15000, schlaf = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+async function mitSperreJetzt(pool, schluessel, fn, { wartenMs = WARTEN_MS, schlaf = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   const bis = Date.now() + wartenMs;
   for (;;) {
     const client = await pool.connect();
@@ -144,6 +166,6 @@ const doseSchluessel = id => `isp-dose:${Number(id)}`;
 const TEXT_SPERRE_NICHT_GESETZT = 'Das Gerät ist eingetragen. Die Netzwerkdose konnte die Sperre aber nicht setzen – bitte melden Sie das der Technik.';
 
 module.exports = {
-  HOECHSTENS_JE_DOSE, eingabePruefen, VERGEBEN_SQL, macVergeben, macZeilen, vergebenText, anschlussMacFehler, grenzeFehler,
+  HOECHSTENS_JE_DOSE, eingabePruefen, VERGEBEN_SQL, macVergeben, macZeilen, vergebenText, anschlussMacFehler, uebernahmeHindernis, grenzeFehler,
   sperreWechsel, TEXT_SPERRE_NEU, TEXT_SPERRE_OFFEN, TEXT_SPERRE_NICHT_GESETZT, mitSperre, mitSperreInnen: mitSperreJetzt, SperreBelegt, macSchluessel, doseSchluessel, GLEICHZEITIG,
 };

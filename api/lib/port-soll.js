@@ -215,4 +215,38 @@ function netzGleich(alt, neu) {
     && (a.forward == null || gleich(a.forward, n.forward));
 }
 
-module.exports = { portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, netzGleich, ohneWirkung };
+/**
+ * Port mit einem UniFi-Geraet daran, dessen Netz nicht zum Soll passt: die Kern-API stellt ihn
+ * nicht um. Der Text sagt der Technik, was sie in UniFi von Hand einstellen muss (nur die
+ * Felder, die abweichen). netze: Liste aus rest/networkconf.
+ */
+class PortNichtUmgestellt extends Error {}
+function vonHandText(alt, neu, netze) {
+  const a = alt || {}, n = neu || {};
+  const name = id => {
+    const x = (Array.isArray(netze) ? netze : []).find(y => y._id === id);
+    return x ? `«${String(x.name || '?').trim()}»${x.vlan ? ` (VLAN ${x.vlan})` : ''}` : `Netz ${id}`;
+  };
+  const leer = v => v == null || v === '';
+  const teile = [];
+  if (n.portconf_id) {
+    if (a.portconf_id !== n.portconf_id) teile.push('das Port-Profil des Anschlusses wählen');
+    if (!leer(a.native_networkconf_id) || !leer(a.tagged_vlan_mgmt) || !leer(a.forward) || (a.excluded_networkconf_ids || []).length) {
+      teile.push('eigene Netz-Einstellungen am Port entfernen (nur das Profil soll gelten)');
+    }
+  } else {
+    if (!leer(a.portconf_id)) teile.push('das Port-Profil entfernen');
+    if ((a.native_networkconf_id || '') !== (n.native_networkconf_id || '')) teile.push(`als natives Netz ${name(n.native_networkconf_id)} wählen`);
+    const menge = e => [...new Set(e.excluded_networkconf_ids || [])].sort().join(',');
+    if ((a.tagged_vlan_mgmt || '') !== (n.tagged_vlan_mgmt || '') || menge(a) !== menge(n) || (!leer(a.forward) && a.forward !== n.forward)) {
+      if (n.tagged_vlan_mgmt === 'custom') {
+        const aus = new Set(n.excluded_networkconf_ids || []);
+        const an = (Array.isArray(netze) ? netze : []).filter(x => !ohneWirkung(x) && !aus.has(x._id) && x._id !== n.native_networkconf_id).map(x => name(x._id));
+        teile.push(`getaggte Netze auf «Custom» stellen und nur ${an.join(', ') || 'keines'} zulassen`);
+      } else teile.push('getaggte Netze auf «Block All» stellen');
+    }
+  }
+  return `Bitte in UniFi von Hand einstellen: ${teile.join('; ') || 'die Netz-Einstellungen des Ports prüfen'}. Danach den Anschluss noch einmal speichern.`;
+}
+
+module.exports = { PortNichtUmgestellt, vonHandText, portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, netzGleich, ohneWirkung };
