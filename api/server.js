@@ -8214,13 +8214,15 @@ setInterval(ispRecheckPendingDns, 5 * 60 * 1000);
 // Auch von Hand in UniFi angelegte Netze: wenn sich die Netzliste aendert,
 // Gastnetz-Ports nachziehen (die Ausschlussliste kennt neue Netze nicht).
 let gastNetzStand = null;
+let gastNetzOffen = []; // Anschluesse, deren Port im letzten Lauf nicht gesetzt werden konnte
 setInterval(async () => {
   try {
     const n = await unifiGet('rest/networkconf');
     const stand = (n.data || []).map(x => x._id).sort().join(',');
-    // Erster Lauf nach dem Start zieht immer nach; den Stand erst merken,
-    // wenn alle Ports gesetzt sind — sonst im naechsten Lauf nochmal.
-    if (stand !== gastNetzStand) { await gastnetzPortsNachziehen(); gastNetzStand = stand; }
+    // Erster Lauf nach dem Start und jede geaenderte Netzliste: alle Gastnetz-Ports.
+    // Sonst nur die, die zuletzt scheiterten – nicht wieder alle.
+    if (stand !== gastNetzStand) { gastNetzOffen = (await gastnetzPortsNachziehen()).fehlgeschlagen; gastNetzStand = stand; }
+    else if (gastNetzOffen.length) gastNetzOffen = (await gastnetzPortsNachziehen(gastNetzOffen)).fehlgeschlagen;
   } catch (e) { /* UniFi kurz weg: naechster Lauf */ }
 }, 10 * 60 * 1000);
 setTimeout(ispRecheckPendingDns, 60 * 1000);
@@ -25536,17 +25538,20 @@ async function unifiSetPortConfigJetzt(switchName, portIdx, { mac, vlan, portPro
   if (!Number.isInteger(idx) || idx < 1) throw new Error('port_idx ungueltig');
   const [d, n] = await Promise.all([unifiGet('stat/device'), unifiGet('rest/networkconf').catch(() => null)]);
   // Ohne vollstaendige Netzliste keine Aenderung: VLAN und getaggte Netze
-  // wuerden sonst auf Vermutungen gesetzt.
-  const nurFreigeben = !vlan && !portProfileId && !gastnetz;
-  if ((!n || !Array.isArray(n.data)) && !nurFreigeben) throw new Error('UniFi-Netzliste nicht lesbar');
+  // wuerden sonst auf Vermutungen gesetzt. Gilt auch beim Freigeben (der Port
+  // bekommt dann das Gastnetz, lib/port-soll.js).
+  if (!n || !Array.isArray(n.data)) throw new Error('UniFi-Netzliste nicht lesbar');
   const sw = portSoll.unifiSwitchFinden(d.data, switchName);
   if (!sw) throw new Error(`Switch "${switchName}" nicht in UniFi gefunden`);
+  // Uplinks und Ports mit einem UniFi-Geraet daran nie umstellen.
+  const schutz = portSoll.unifiPortGeschuetzt(sw, idx, d.data);
+  if (schutz) throw new Error(`${schutz} – wird nicht umgestellt`);
   const overrides = Array.isArray(sw.port_overrides) ? sw.port_overrides.map(o => ({ ...o })) : [];
   let entry = overrides.find(o => o.port_idx === idx);
   if (!entry) { entry = { port_idx: idx }; overrides.push(entry); }
 
   // MAC-Sperre, ungetaggtes Netz bzw. Port-Profil und getaggte Netze: lib/port-soll.js
-  const { hinweis } = portSoll.unifiPortEintrag(entry, (n && Array.isArray(n.data)) ? n.data : null,
+  const { hinweis } = portSoll.unifiPortEintrag(entry, n.data,
     { mac, vlan, portProfileId, zusatzMacs, gastnetz }, ISP_GAST_VLAN);
 
   await unifiCall('PUT', `rest/device/${sw._id}`, { port_overrides: overrides });
@@ -25666,7 +25671,10 @@ async function syncSubscriberToUnifi(oldRow, newRow) {
     const newFixedIp = newRow?.fixed_ip;
 
     if (oldSw && oldPort && (oldSw !== newSw || String(oldPort) !== String(newPort))) {
-      try { await switchPortSetzen(oldSw, oldPort, {}); result.steps.push('clear_old_port'); }
+      try {
+        const fr = await switchPortSetzen(oldSw, oldPort, {}); result.steps.push('clear_old_port');
+        if (fr && fr.hinweis) { result.hinweise.push(fr.hinweis); console.warn(`[isp] ${oldSw} Port ${oldPort}: ${fr.hinweis}`); }
+      }
       catch (e) { result.errors.push({ step: 'clear_old_port', error: e.message }); }
     }
     if (newSw && newPort) {
@@ -26019,13 +26027,19 @@ async function reservierungLoesen(id, rid, wer, { grund = 'Reservierung im Adres
     if (fehler) return fehler;
   } finally { db.release(); }
   // MAC auch von der Freigabeliste der Dose nehmen – nur wenn sie dort stehen konnte.
+  // Scheitert das, ist die Reservierung geloest, das Geraet steht aber weiter auf der
+  // Freigabeliste: nicht still hinnehmen, sondern laut ins Protokoll und in die Antwort.
+  let warnung = null;
   if (!r.rows[0].allgemein) {
     try { await portFreigabeNachziehen(id); }
-    catch (e) { console.warn('[isp] Port-Freigabe beim Loesen:', e.message); }
+    catch (e) {
+      console.error(`[isp] Anschluss ${id}: Reservierung ${r.rows[0].ip} geloest, aber ${r.rows[0].mac} steht noch auf der Freigabeliste der Dose:`, e.message);
+      warnung = 'Die feste Adresse ist gelöst. Das Gerät steht aber noch auf der Freigabeliste der Netzwerkdose – bitte melden Sie das der Technik.';
+    }
   }
   console.log(`[isp] Reservierung ${r.rows[0].ip} an Anschluss ${id} geloest durch ${wer}`);
   unifiSichtCache.at = 0;
-  return [200, { ok: true }];
+  return [200, warnung ? { ok: true, warnung } : { ok: true }];
 }
 
 app.post('/api/isp/subscribers/me/:id/reservierungen', authMiddleware, async (req, res) => {
@@ -29387,20 +29401,25 @@ async function unifiCreateUserNetwork(v) {
   const r = await unifiCall('POST', 'rest/networkconf', body);
   const created = (r.data || [])[0] || r;
   // Gastnetz-Ports schliessen das neue Netz sofort aus.
-  gastnetzPortsNachziehen().catch(e => console.warn('[isp] Gastnetz-Ports nachziehen:', e.message));
+  gastnetzPortsNachziehen()
+    .then(x => { if (x.fehlgeschlagen.length) console.warn(`[isp] Gastnetz-Ports nachziehen: ${x.fehlgeschlagen.length} nicht gesetzt (Anschluss ${x.fehlgeschlagen.join(', ')})`); })
+    .catch(e => console.warn('[isp] Gastnetz-Ports nachziehen:', e.message));
   return created;
 }
 
 // Alle Anschluesse mit Gastnetz neu setzen (nach neuem UniFi-Netz).
-async function gastnetzPortsNachziehen() {
-  const r = await pool.query('SELECT id FROM isp_subscribers WHERE gastnetz AND switch_name IS NOT NULL AND switch_port IS NOT NULL');
-  let fehler = 0;
-  for (const { id } of r.rows) {
+// nurIds: nur diese Anschluesse (Wiederholung der zuletzt gescheiterten). Wirft nicht mehr bei
+// einzelnen Fehlern, sondern liefert sie: ein Anschluss mit Dauerfehler (z. B. VLAN fehlt in
+// UniFi) liess sonst alle 10 Minuten saemtliche Gastnetz-Ports neu schreiben.
+async function gastnetzPortsNachziehen(nurIds = null) {
+  const r = await pool.query('SELECT id FROM isp_subscribers WHERE gastnetz AND switch_name IS NOT NULL AND switch_port IS NOT NULL ORDER BY id');
+  const ids = r.rows.map(x => x.id).filter(id => !nurIds || nurIds.includes(id));
+  const fehlgeschlagen = [];
+  for (const id of ids) {
     try { await portFreigabeNachziehen(id); }
-    catch (e) { fehler++; console.warn(`[isp] Gastnetz-Port ${id}:`, e.message); }
+    catch (e) { fehlgeschlagen.push(id); console.warn(`[isp] Gastnetz-Port ${id}:`, e.message); }
   }
-  if (fehler) throw new Error(`${fehler} Gastnetz-Port(s) nicht nachgezogen`);
-  return r.rows.length;
+  return { anzahl: ids.length, fehlgeschlagen };
 }
 
 // PPSK zur Rosenweg-WLAN hinzufügen, networkconf_id zeigt auf User-Netz.

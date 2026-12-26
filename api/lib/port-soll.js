@@ -8,6 +8,15 @@
 // 2. unifiPortEintrag(): bringt den port_overrides-Eintrag eines UniFi-Ports auf den Soll-Zustand
 //    (MAC-Sperre, ungetaggtes Netz oder Port-Profil, getaggte Netze).
 // 3. unifiSwitchFinden(): Switch nach Namen, auch wenn in UniFi ein Leerzeichen am Rand steht.
+// 4. unifiPortGeschuetzt(): Uplinks und Ports mit einem UniFi-Geraet daran werden nie umgestellt.
+//
+// Freigeben (Anschluss geloescht, verlegt oder Port geleert; Entscheid Stefan 26.12.2026,
+// Auswahl «Gastnetz»): der Port bleibt an, liefert aber nur noch das Gastnetz ungetaggt,
+// getaggt nichts, MAC-Sperre aus. Vorher fiel er auf das Vorgabenetz von UniFi zurueck.
+// Fehlt das Gastnetz oder die Netzliste, wird nichts geschrieben (Fehler).
+//
+// «forward» (aeltere Lage desselben Schalters in UniFi) wird passend mitgesetzt: in der Anlage
+// steht block_all mit forward=native und custom mit forward=customize (nur gelesen, 26.12.2026).
 'use strict';
 
 const MAC_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
@@ -55,7 +64,8 @@ function unifiSwitchFinden(geraete, switchName) {
  * Wirft bei Eingaben, die sich nicht umsetzen lassen.
  */
 function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, gastnetz } = {}, gastVlan) {
-  let hinweis = null;
+  const hinweise = [];
+  const getaggtVorher = entry.tagged_vlan_mgmt;
 
   // MAC-Bindung (Port-Security)
   // Die Liste besteht aus der (alten) Haupt-MAC und ALLEN Reservierungen des
@@ -90,15 +100,22 @@ function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, 
   const eigenesGastTagging = () => {
     if (entry.tagged_vlan_mgmt !== 'custom' || !gastNetz) return false;
     const ex = new Set(entry.excluded_networkconf_ids || []);
-    // Nur Netze mit VLAN koennen getaggt anliegen. Eintraege ohne VLAN (z. B. VPN) zaehlen
-    // nicht – sonst gaelte unser eigenes Tagging als Handarbeit, sobald so ein Eintrag
-    // nach dem Setzen dazukommt.
-    const erlaubt = netzeAlle.filter(x => x.vlan && !ex.has(x._id) && x._id !== entry.native_networkconf_id).map(x => x._id);
+    // WAN- und VPN-Eintraege ohne VLAN koennen an keinem Port anliegen und zaehlen nicht –
+    // sonst gaelte unser eigenes Tagging als Handarbeit, sobald so ein Eintrag nach dem
+    // Setzen dazukommt. Andere Netze ohne VLAN-Nummer (purpose corporate, z. B. das
+    // Vorgabenetz) zaehlen: sind sie erlaubt, ist es Handarbeit.
+    const erlaubt = netzeAlle.filter(x => !ohneWirkung(x) && !ex.has(x._id) && x._id !== entry.native_networkconf_id).map(x => x._id);
     return erlaubt.length === 1 && erlaubt[0] === gastNetz._id;
   };
   // Vor jeder Aenderung am nativen Netz feststellen, ob das Tagging von uns ist.
   const warEigenesGast = eigenesGastTagging();
-  const sperren = () => { entry.tagged_vlan_mgmt = 'block_all'; entry.excluded_networkconf_ids = []; };
+  // Jeder Wechsel auf «gesperrt» wird gemeldet, auch wenn das Feld vorher leer war.
+  const sperren = () => {
+    if (getaggtVorher !== 'block_all' && !hinweise.some(h => h.startsWith('getaggte Netze gesperrt'))) {
+      hinweise.push(`getaggte Netze gesperrt (vorher: ${getaggtVorher === 'auto' || getaggtVorher == null ? 'alle erlaubt' : getaggtVorher === 'custom' ? 'Auswahl' : String(getaggtVorher)})`);
+    }
+    entry.tagged_vlan_mgmt = 'block_all'; entry.excluded_networkconf_ids = []; entry.forward = 'native';
+  };
   const gastTaggingWeg = () => {
     // Ohne Netzliste laesst sich eigenes Tagging nicht erkennen: beim
     // Freigeben dann jedes custom-Tagging schliessen (fail-closed).
@@ -125,6 +142,7 @@ function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, 
     if (gastnetz === true) {
       if (!gastNetz) throw new Error(`Gastnetz (VLAN ${gastVlan}) ist in UniFi nicht angelegt`);
       entry.tagged_vlan_mgmt = 'custom';
+      entry.forward = 'customize';
       entry.excluded_networkconf_ids = netzeAlle.map(x => x._id).filter(id => id !== gastNetz._id && id !== entry.native_networkconf_id);
     } else if (entry.tagged_vlan_mgmt === 'custom' && !warEigenesGast) {
       // Handarbeit der Technik: nicht still ueberschreiben, aber melden. «Gastnetz aus» gilt
@@ -132,24 +150,54 @@ function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, 
       const ex = entry.excluded_networkconf_ids || [];
       if (gastnetz === false && gastNetz && gastNetz._id !== entry.native_networkconf_id && !ex.includes(gastNetz._id)) {
         entry.excluded_networkconf_ids = [...ex, gastNetz._id];
-        hinweis = 'getaggte Netze sind in UniFi von Hand eingestellt (custom) – nur das Gastnetz ausgeschlossen, übrige Netze nicht geändert';
+        hinweise.push('getaggte Netze sind in UniFi von Hand eingestellt (custom) – nur das Gastnetz ausgeschlossen, übrige Netze nicht geändert');
       } else {
-        hinweis = 'getaggte Netze sind in UniFi von Hand eingestellt (custom) – nicht geändert';
+        hinweise.push('getaggte Netze sind in UniFi von Hand eingestellt (custom) – nicht geändert');
       }
     } else if (gastnetz === false || entry.tagged_vlan_mgmt !== 'custom') {
       // Wohnungsdose ohne Gastnetz und ohne Port-Profil: getaggte Netze ausdruecklich sperren.
       // Ohne Angabe gilt in UniFi «alle Netze getaggt erlaubt» – eine neu erfasste Dose
       // koennte sonst jedes VLAN taggen (Nachsehen Teamleiter 26.12.2026).
       // Bei gastnetz === undefined bleibt eigenes Gast-Tagging stehen (Schalter unbekannt).
-      if (entry.tagged_vlan_mgmt === 'auto') hinweis = 'in UniFi waren alle Netze getaggt erlaubt – jetzt gesperrt (für mehrere Netze ein Port-Profil setzen)';
       sperren();
     }
   } else {
-    gastTaggingWeg();
+    // Freigeben: nur noch das Gastnetz ungetaggt, getaggt nichts (auch Handarbeit weg).
+    // Nie ohne natives Netz zuruecklassen – das waere das Vorgabenetz von UniFi.
+    if (ohneListe) throw new Error('UniFi-Netzliste nicht lesbar – Port nicht freigegeben');
+    if (!gastNetz) throw new Error(`Gastnetz (VLAN ${gastVlan}) ist in UniFi nicht angelegt – Port nicht freigegeben`);
+    if (getaggtVorher === 'custom' && !warEigenesGast) hinweise.push('von Hand eingestellte getaggte Netze beim Freigeben entfernt');
+    sperren();
     delete entry.portconf_id;
-    delete entry.native_networkconf_id;
+    entry.native_networkconf_id = gastNetz._id;
+    hinweise.push('Port freigegeben: liefert nur noch das Gastnetz');
   }
-  return { hinweis };
+  return { hinweis: hinweise.length ? hinweise.join('; ') : null };
 }
 
-module.exports = { portOptionen, unifiSwitchFinden, unifiPortEintrag };
+// Netz-Eintraege, die an keinem Switch-Port anliegen koennen: WAN und VPN ohne VLAN.
+function ohneWirkung(netz) {
+  if (!netz || netz.vlan) return false;
+  const zweck = String(netz.purpose || '').toLowerCase();
+  return zweck === 'wan' || zweck.includes('vpn');
+}
+
+/**
+ * Darf die Kern-API diesen Port umstellen? Liefert null oder den Grund, warum nicht:
+ * der Port ist ein Uplink des Switch, oder ein UniFi-Geraet (Access Point, Switch, Gateway)
+ * haengt daran. Ein falsches Netz an so einem Port trennt ganze Hausteile.
+ * sw: Geraet aus stat/device; geraete: alle Geraete aus stat/device.
+ */
+function unifiPortGeschuetzt(sw, portIdx, geraete) {
+  const idx = Number(portIdx);
+  const zeile = (Array.isArray(sw && sw.port_table) ? sw.port_table : []).find(x => Number(x.port_idx) === idx);
+  const up = sw && sw.uplink;
+  if ((zeile && zeile.is_uplink === true) || (up && Number(up.port_idx) === idx)) return `Port ${idx} ist ein Uplink von "${String(sw.name || '').trim()}"`;
+  const mac = String((sw && sw.mac) || '').toLowerCase();
+  const dran = (Array.isArray(geraete) ? geraete : []).find(g => g && g !== sw && g.uplink && mac
+    && String(g.uplink.uplink_mac || '').toLowerCase() === mac && Number(g.uplink.uplink_remote_port) === idx);
+  if (dran) return `an Port ${idx} hängt das UniFi-Gerät "${String(dran.name || dran.mac || '?').trim()}"`;
+  return null;
+}
+
+module.exports = { portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, ohneWirkung };
