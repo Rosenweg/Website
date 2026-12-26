@@ -25683,11 +25683,6 @@ function macFehlerAntwort(res, fehler) {
   if (fehler instanceof doseGeraete.SperreBelegt) { res.status(409).json({ error: fehler.message }); return true; }
   return false;
 }
-const MAC_ALS_DOSE_GERAET = 'Diese MAC-Adresse ist schon als Gerät an einer Netzwerkdose eingetragen. Bitte entfernen Sie sie dort zuerst.';
-async function macAlsDoseGeraet(mac) {
-  try { return (await pool.query('SELECT 1 FROM isp_dose_geraete WHERE LOWER(mac) = $1 LIMIT 1', [mac])).rows.length > 0; }
-  catch (e) { if (e.code === '42P01') return false; throw e; }
-}
 // Anzahl Geraete auf der Freigabeliste der Dose (MAC am Anschluss + Reservierungen + Geraete).
 async function doseListeAnzahl(subscriberId) {
   const a = (await pool.query('SELECT mac_dot1x FROM isp_subscribers WHERE id = $1', [subscriberId])).rows[0];
@@ -25834,9 +25829,9 @@ async function technikMacPruefen(roh, eigeneId) {
   const e = technikMacEingabe(roh);
   if (e.fehler) return { status: 400, error: e.fehler };
   if (e.mac) {
-    const doppelt = await pool.query('SELECT id FROM isp_subscribers WHERE LOWER(mac_dot1x) = $1 AND id <> $2', [e.mac, eigeneId ?? 0]);
-    if (doppelt.rows.length) return { status: 409, error: 'Diese MAC ist bereits einem anderen Anschluss zugeordnet.' };
-    if (await macAlsDoseGeraet(e.mac)) return { status: 409, error: MAC_ALS_DOSE_GERAET };
+    // Alle drei Orte (Anschluss, Reservierung, Geraet ohne feste Adresse), lib/dose-geraete.js
+    const fehler = doseGeraete.anschlussMacFehler(await doseGeraete.macZeilen(pool, e.mac), eigeneId);
+    if (fehler) return { status: 409, error: fehler };
   }
   return { mac: e.mac };
 }
@@ -25892,9 +25887,8 @@ app.put('/api/isp/subscribers/me/:id/mac', authMiddleware, async (req, res) => {
     try {
       r = await mitMacSperre(mac, async () => {
         if (mac) {
-          const doppelt = await pool.query('SELECT id FROM isp_subscribers WHERE LOWER(mac_dot1x) = $1 AND id <> $2', [mac, id]);
-          if (doppelt.rows.length) throw new MacAbgelehnt(409, 'Diese MAC ist bereits einem anderen Anschluss zugeordnet');
-          if (await macAlsDoseGeraet(mac)) throw new MacAbgelehnt(409, MAC_ALS_DOSE_GERAET);
+          const fehler = doseGeraete.anschlussMacFehler(await doseGeraete.macZeilen(pool, mac), id);
+          if (fehler) throw new MacAbgelehnt(409, fehler);
         }
         return pool.query('UPDATE isp_subscribers SET mac_dot1x = $1, updated_at = NOW() WHERE id = $2 RETURNING *', [mac, id]);
       });
@@ -26032,8 +26026,9 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false, allgeme
     // Jede Reservierung schaltet ihr Geraet am Port des Anschlusses frei
     // (alle Reservierungen zaehlen, port_freigabe ist nur noch Auskunft) –
     // ausser Geraete an allgemeinen Ports: die Wohnungsdose bleibt, wie sie ist.
+    let nz = null;
     if (!allgemein) {
-      try { await portFreigabeNachziehen(id); }
+      try { nz = await portFreigabeNachziehen(id); }
       catch (e) {
         console.warn('[isp] Port-Freigabe:', e.message);
         await unifiSetStaticDhcp(mac, null, null).catch(() => {});
@@ -26044,8 +26039,10 @@ async function reservierungAnlegen(sub, eingabe, wer, { technik = false, allgeme
     }
     console.log(`[isp] Adresse ${ip} fuer ${mac} an Anschluss ${id} reserviert durch ${wer}${technik ? ' (Technik)' : ''}${allgemein ? ' (allgemeiner Port)' : ''}`);
     unifiSichtCache.at = 0;
-    // Der erste Eintrag schaltet die MAC-Sperre der Dose ein.
-    const wechsel = allgemein ? {} : doseGeraete.sperreWechsel(listeVorher, await doseListeAnzahl(id));
+    // Der erste Eintrag schaltet die MAC-Sperre der Dose ein – melden nur, wenn der Port sie
+    // wirklich traegt (nicht uebersprungen, keine Warnung des Switch).
+    const gesetzt = !allgemein && !(nz && (nz.uebersprungen || nz.warnung));
+    const wechsel = gesetzt ? doseGeraete.sperreWechsel(listeVorher, await doseListeAnzahl(id)) : {};
     return [200, { ok: true, id: angelegt, ip, mac, bezeichnung: bez, ...(hinweis ? { hinweis } : {}),
       ...(wechsel.sperre_neu ? { sperre_neu: true, sperre_text: doseGeraete.TEXT_SPERRE_NEU } : {}) }];
   } catch (err) {
@@ -26097,10 +26094,11 @@ async function reservierungLoesen(id, rid, wer, { grund = 'Reservierung im Adres
   // MAC auch von der Freigabeliste der Dose nehmen – nur wenn sie dort stehen konnte.
   // Scheitert das, ist die Reservierung geloest, das Geraet steht aber weiter auf der
   // Freigabeliste: nicht still hinnehmen, sondern laut ins Protokoll und in die Antwort.
-  let warnung = null;
+  let warnung = null, geschrieben = false;
   if (!r.rows[0].allgemein) {
     try {
       const nz = await portFreigabeNachziehen(id);
+      geschrieben = !(nz && nz.uebersprungen);
       if (nz && nz.sperre_rest) warnung = 'Die feste Adresse ist gelöst. An dieser Netzwerkdose hängt ein Gerät der Genossenschaft, darum bleibt die Freigabeliste der Dose unverändert – bitte melden Sie das der Technik.';
     }
     catch (e) {
@@ -26111,7 +26109,7 @@ async function reservierungLoesen(id, rid, wer, { grund = 'Reservierung im Adres
   console.log(`[isp] Reservierung ${r.rows[0].ip} an Anschluss ${id} geloest durch ${wer}`);
   unifiSichtCache.at = 0;
   // War es der letzte Eintrag der Dose, ist die MAC-Sperre jetzt aus (nur wenn der Port gesetzt wurde).
-  const offen = !warnung && !r.rows[0].allgemein && (await doseListeAnzahl(id)) === 0;
+  const offen = !warnung && geschrieben && (await doseListeAnzahl(id)) === 0;
   return [200, { ok: true, ...(warnung ? { warnung } : {}), ...(offen ? { sperre_offen: true, sperre_text: doseGeraete.TEXT_SPERRE_OFFEN } : {}) }];
 }
 
@@ -26314,15 +26312,20 @@ async function doseGeraetAnlegen(sub, eingabe, wer, { technik = false } = {}) {
   }
   let angelegt = null, vorher = 0;
   try {
+    // Erst die Sperre der MAC, darin die der Dose (immer in dieser Reihenfolge): zaehlen und
+    // einfuegen laufen je Anschluss nacheinander, sonst liesse sich die Obergrenze mit
+    // gleichzeitigen Anfragen fuer verschiedene MACs ueberschreiten.
     angelegt = await mitMacSperre(e.mac, async () => {
       const vergeben = await doseGeraete.macVergeben(pool, e.mac, id);
       if (vergeben) throw new MacAbgelehnt(409, vergeben);
-      vorher = await doseListeAnzahl(id);
-      const voll = doseGeraete.grenzeFehler(vorher);
-      if (voll) throw new MacAbgelehnt(409, voll);
-      return (await pool.query(
-        'INSERT INTO isp_dose_geraete (subscriber_id, mac, bezeichnung, erstellt_von) VALUES ($1,$2,$3,$4) RETURNING id',
-        [id, e.mac, e.bezeichnung, wer || null])).rows[0].id;
+      return doseGeraete.mitSperreInnen(pool, doseGeraete.doseSchluessel(id), async () => {
+        vorher = await doseListeAnzahl(id);
+        const voll = doseGeraete.grenzeFehler(vorher);
+        if (voll) throw new MacAbgelehnt(409, voll);
+        return (await pool.query(
+          'INSERT INTO isp_dose_geraete (subscriber_id, mac, bezeichnung, erstellt_von) VALUES ($1,$2,$3,$4) RETURNING id',
+          [id, e.mac, e.bezeichnung, wer || null])).rows[0].id;
+      });
     });
   } catch (err) {
     if (err instanceof MacAbgelehnt || err instanceof doseGeraete.SperreBelegt) return [409, { error: err.message }];
@@ -26338,19 +26341,24 @@ async function doseGeraetAnlegen(sub, eingabe, wer, { technik = false } = {}) {
   }
   console.log(`[isp] Gerät ${e.mac} ohne feste Adresse an Anschluss ${id} eingetragen durch ${wer}${technik ? ' (Technik)' : ''}`);
   unifiSichtCache.at = 0;
-  // Wurde der Port nicht geschrieben (UniFi-Geraet daran), gibt es dort keine Sperre zu melden.
-  const wechsel = nz && nz.uebersprungen ? {} : doseGeraete.sperreWechsel(vorher, vorher + 1);
+  // «Sperre ein» nur melden, wenn der Port sie wirklich traegt: nicht, wenn er nicht geschrieben
+  // wurde (UniFi-Geraet daran) oder die Sperre laut Switch nicht steht (warnung).
+  const gesetzt = !(nz && (nz.uebersprungen || nz.warnung));
+  const wechsel = gesetzt ? doseGeraete.sperreWechsel(vorher, vorher + 1) : {};
+  if (nz && nz.warnung) console.error(`[isp] Anschluss ${id}: Gerät ${e.mac} eingetragen, MAC-Sperre der Dose aber nicht gesetzt: ${nz.warnung}`);
   return [200, { ok: true, id: angelegt, mac: e.mac, bezeichnung: e.bezeichnung,
     ...(wechsel.sperre_neu ? { sperre_neu: true, sperre_text: doseGeraete.TEXT_SPERRE_NEU } : {}),
+    ...(nz && nz.warnung ? { warnung: doseGeraete.TEXT_SPERRE_NICHT_GESETZT } : {}),
     ...(nz && nz.uebersprungen ? { hinweis: 'An dieser Netzwerkdose hängt ein Gerät der Genossenschaft. Die Dose bleibt darum, wie sie ist.' } : {}) }];
 }
 async function doseGeraetEntfernen(id, gid, wer) {
   const weg = await pool.query('DELETE FROM isp_dose_geraete WHERE id = $1 AND subscriber_id = $2 RETURNING LOWER(mac) AS mac', [gid, id]);
   if (!weg.rows.length) return [404, { error: 'Dieses Gerät ist an diesem Anschluss nicht eingetragen.' }];
   // Scheitert der Port, ist der Eintrag weg, das Geraet aber noch zugelassen: laut melden.
-  let warnung = null;
+  let warnung = null, geschrieben = false;
   try {
     const nz = await portFreigabeNachziehen(id);
+    geschrieben = !(nz && nz.uebersprungen);
     if (nz && nz.sperre_rest) warnung = 'Das Gerät ist entfernt. An dieser Netzwerkdose hängt ein Gerät der Genossenschaft, darum bleibt die Freigabeliste der Dose unverändert – bitte melden Sie das der Technik.';
   } catch (err) {
     console.error(`[isp] Anschluss ${id}: Gerät ${weg.rows[0].mac} entfernt, steht aber noch auf der Freigabeliste der Dose:`, err.message);
@@ -26358,7 +26366,7 @@ async function doseGeraetEntfernen(id, gid, wer) {
   }
   console.log(`[isp] Gerät ${weg.rows[0].mac} an Anschluss ${id} entfernt durch ${wer}`);
   unifiSichtCache.at = 0;
-  const offen = !warnung && (await doseListeAnzahl(id)) === 0;
+  const offen = !warnung && geschrieben && (await doseListeAnzahl(id)) === 0;
   return [200, { ok: true, ...(warnung ? { warnung } : {}), ...(offen ? { sperre_offen: true, sperre_text: doseGeraete.TEXT_SPERRE_OFFEN } : {}) }];
 }
 const doseGeraeteAntwort = async id => ({ geraete: await doseGeraeteListe(id), hoechstens: doseGeraete.HOECHSTENS_JE_DOSE, eingetragen: await doseListeAnzahl(id) });

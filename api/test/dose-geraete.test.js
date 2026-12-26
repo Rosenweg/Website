@@ -154,6 +154,58 @@ test('mitSperre: scheitert das Freigeben, wird die Verbindung verworfen (die Spe
   assert.equal(a.gehalten.size, 0);
 });
 
+test('anschlussMacFehler: MAC am Anschluss nur, wenn sie an keinem anderen Ort steht', () => {
+  const f = g.anschlussMacFehler;
+  assert.equal(f([], 7), null);
+  assert.equal(f(null, 7), null);
+  assert.equal(f([{ ort: 'anschluss', subscriber_id: 7 }], 7), null, 'der eigene bisherige Wert');
+  assert.equal(f([{ ort: 'reservierung', subscriber_id: 7 }], 7), null, 'eigene Reservierung stoert nicht (wie bisher)');
+  assert.match(f([{ ort: 'anschluss', subscriber_id: 9 }], 7), /bereits einem anderen Anschluss zugeordnet/);
+  assert.match(f([{ ort: 'reservierung', subscriber_id: 9 }], 7), /an einem anderen Anschluss schon eine feste Adresse/);
+  assert.match(f([{ ort: 'geraet', subscriber_id: 9 }], 7), /als Gerät an einer Netzwerkdose eingetragen/);
+  assert.match(f([{ ort: 'geraet', subscriber_id: 7 }], 7), /als Gerät an einer Netzwerkdose eingetragen/, 'auch am eigenen Anschluss: zuerst dort entfernen');
+  // neuer Anschluss (noch keine ID): jeder Treffer ist fremd
+  assert.match(f([{ ort: 'reservierung', subscriber_id: 7 }], null), /feste Adresse/);
+  assert.match(f([{ ort: 'anschluss', subscriber_id: 7 }], null), /anderen Anschluss/);
+  assert.match(f([{ ort: 'reservierung', subscriber_id: 7 }, { ort: 'anschluss', subscriber_id: 9 }], 7), /anderen Anschluss/, 'ein fremder Treffer genuegt');
+});
+
+test('mitSperre: hoechstens zwei Halter zugleich im Prozess, auch bei vielen verschiedenen MACs', async () => {
+  const a = attrappe();
+  let drin = 0, hoechstens = 0;
+  const lauf = i => g.mitSperre(a.pool, g.macSchluessel(`aa:bb:cc:dd:ee:${String(i).padStart(2, '0')}`), async () => {
+    drin++; hoechstens = Math.max(hoechstens, drin);
+    await new Promise(r => setTimeout(r, 3)); drin--; return i;
+  }, ohneWarten);
+  const ergebnis = await Promise.all(Array.from({ length: 12 }, (_, i) => lauf(i)));
+  assert.deepEqual(ergebnis, Array.from({ length: 12 }, (_, i) => i));
+  assert.equal(g.GLEICHZEITIG, 2);
+  assert.equal(hoechstens, 2, 'der Pool laeuft nicht leer');
+  assert.ok(a.stand.hoechstens <= 2, `Verbindungen fuer Sperren: ${a.stand.hoechstens}`);
+  // ein Fehler gibt den Platz frei
+  await assert.rejects(g.mitSperre(a.pool, 'x', async () => { throw new Error('nein'); }, ohneWarten), /nein/);
+  await Promise.all([lauf(1), lauf(2), lauf(3)]);
+  assert.equal(drin, 0);
+});
+
+test('mitSperreInnen: zweite Sperre innerhalb der ersten verklemmt nicht (Obergrenze je Dose)', async () => {
+  const a = attrappe();
+  const liste = [];
+  const eintragen = mac => g.mitSperre(a.pool, g.macSchluessel(mac), () =>
+    g.mitSperreInnen(a.pool, g.doseSchluessel(7), async () => {
+      const anzahl = liste.length;                     // zaehlen …
+      await new Promise(r => setTimeout(r, 3));
+      if (anzahl >= 2) return 'voll';
+      liste.push(mac); return 'ok';                    // … einfuegen
+    }, ohneWarten), ohneWarten);
+  const macs = Array.from({ length: 6 }, (_, i) => `aa:bb:cc:dd:ee:1${i}`);
+  const ergebnis = await Promise.all(macs.map(eintragen));
+  assert.equal(liste.length, 2, 'Grenze haelt auch bei gleichzeitigen Anfragen fuer verschiedene MACs');
+  assert.equal(ergebnis.filter(x => x === 'voll').length, 4);
+  assert.equal(a.gehalten.size, 0);
+  assert.equal(a.stand.offen, 0);
+});
+
 // ── server.js und isp-admin.html (Quelltext) ──
 const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 const stueck = (von, bis = '\n}\n') => { const a = src.indexOf(von); assert.ok(a > 0, von); return src.slice(a, src.indexOf(bis, a)); };
@@ -168,17 +220,19 @@ test('server.js: jeder Weg, der eine MAC vergibt, prueft und schreibt unter mitM
   // Geraet ohne feste Adresse
   const anlegen = stueck('async function doseGeraetAnlegen(');
   assert.match(anlegen, /mitMacSperre\(e\.mac, async \(\) => \{\s+const vergeben = await doseGeraete\.macVergeben\(pool, e\.mac, id\);[\s\S]*grenzeFehler\(vorher\)[\s\S]*INSERT INTO isp_dose_geraete/);
+  // Obergrenze: zaehlen und einfuegen unter der Sperre der Dose, innerhalb der Sperre der MAC
+  assert.match(anlegen, /doseGeraete\.mitSperreInnen\(pool, doseGeraete\.doseSchluessel\(id\), async \(\) => \{\s+vorher = await doseListeAnzahl\(id\);\s+const voll = doseGeraete\.grenzeFehler\(vorher\);[\s\S]*INSERT INTO isp_dose_geraete/);
   // Reservierung
   const res = stueck('async function reservierungAnlegen(');
   assert.match(res, /mitMacSperre\(mac, async \(\) => \{\s+if \(await doseGeraete\.macVergeben\(pool, mac\)\) throw new MacAbgelehnt[\s\S]*INSERT INTO isp_adress_reservierungen/);
   // MAC am Anschluss: Bewohner, Technik anlegen, Technik aendern
   const bewohner = stueck("app.put('/api/isp/subscribers/me/:id/mac'", '\n});\n');
-  assert.match(bewohner, /mitMacSperre\(mac, async \(\) => \{[\s\S]*macAlsDoseGeraet\(mac\)[\s\S]*UPDATE isp_subscribers SET mac_dot1x/);
+  assert.match(bewohner, /mitMacSperre\(mac, async \(\) => \{[\s\S]*doseGeraete\.anschlussMacFehler\(await doseGeraete\.macZeilen\(pool, mac\), id\)[\s\S]*UPDATE isp_subscribers SET mac_dot1x/);
   const post = stueck("app.post('/api/isp/subscribers', ", '\n});\n');
   assert.match(post, /mitMacSperre\(macRoh\.mac, async \(\) => \{\s+const mp = await technikMacPruefen[\s\S]*INSERT INTO isp_subscribers/);
   const put = stueck("app.put('/api/isp/subscribers/:id', ", '\n});\n');
   assert.match(put, /mitMacSperre\(macRoh\.mac, async \(\) => \{[\s\S]*technikMacPruefen\(b\.mac_dot1x, id\)[\s\S]*UPDATE isp_subscribers SET/);
-  assert.match(stueck('async function technikMacPruefen('), /macAlsDoseGeraet\(e\.mac\)/);
+  assert.match(stueck('async function technikMacPruefen('), /doseGeraete\.anschlussMacFehler\(await doseGeraete\.macZeilen\(pool, e\.mac\), eigeneId\)/);
   // ausserhalb der Sperre fuegt niemand in die drei Orte ein (AP-Verwaltung nimmt feste Geraete-MACs der Genossenschaft)
   assert.equal([...src.matchAll(/INSERT INTO isp_dose_geraete/g)].length, 1);
   assert.match(src, /CREATE UNIQUE INDEX IF NOT EXISTS idx_isp_dose_geraete_mac ON isp_dose_geraete \(LOWER\(mac\)\)/);
@@ -188,6 +242,11 @@ test('server.js: Eintragen nimmt den Eintrag zurueck, wenn die Dose ihn nicht an
   const anlegen = stueck('async function doseGeraetAnlegen(');
   assert.match(anlegen, /catch \(err\) \{\s+console\.warn\('\[isp\] Gerät an der Dose:', err\.message\);\s+await pool\.query\('DELETE FROM isp_dose_geraete WHERE id = \$1', \[angelegt\]\)/);
   assert.match(anlegen, /sperre_neu: true, sperre_text: doseGeraete\.TEXT_SPERRE_NEU/);
+  assert.match(anlegen, /const gesetzt = !\(nz && \(nz\.uebersprungen \|\| nz\.warnung\)\);\s+const wechsel = gesetzt \? /, '«Sperre ein» nur, wenn der Port sie traegt');
+  assert.match(anlegen, /warnung: doseGeraete\.TEXT_SPERRE_NICHT_GESETZT/);
+  assert.match(stueck('async function reservierungAnlegen('), /const gesetzt = !allgemein && !\(nz && \(nz\.uebersprungen \|\| nz\.warnung\)\);/);
+  assert.match(stueck('async function doseGeraetEntfernen('), /const offen = !warnung && geschrieben && /);
+  assert.match(stueck('async function reservierungLoesen('), /const offen = !warnung && geschrieben && /);
   assert.match(anlegen, /return \[503, /, 'ohne UniFi wird nichts blind zugelassen');
   assert.match(anlegen, /if \(!technik\) \{\s+const amPort = adressblock\.geraetAmAnschluss/);
   const weg = stueck('async function doseGeraetEntfernen(');

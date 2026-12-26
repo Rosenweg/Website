@@ -42,13 +42,31 @@ const VERGEBEN_SQL = `
  * Wem sie gehoert, wird nie genannt – nur, ob es der eigene Anschluss ist.
  */
 async function macVergeben(db, mac, eigeneId = null) {
-  let zeilen;
-  try { zeilen = (await db.query(VERGEBEN_SQL, [mac])).rows; }
-  catch (e) {
-    if (e.code !== '42P01') throw e; // Tabelle isp_dose_geraete fehlt noch (frische DB vor der Migration)
-    zeilen = (await db.query(VERGEBEN_SQL.split('UNION ALL').slice(0, 2).join('UNION ALL'), [mac])).rows;
+  // macZeilen: fehlt die Tabelle isp_dose_geraete noch (frische DB vor der Migration), die zwei alten Orte
+  return vergebenText(await macZeilen(db, mac), eigeneId);
+}
+/**
+ * Darf diese MAC die MAC am Anschluss (mac_dot1x) von eigeneId werden? Liefert null oder einen
+ * Text. Nicht, wenn sie an einem ANDEREN Anschluss steht (dort als MAC, Reservierung oder
+ * Geraet) oder irgendwo als Geraet ohne feste Adresse. Eine eigene Reservierung stoert nicht
+ * (so war es schon), der eigene bisherige Wert auch nicht. eigeneId null = neuer Anschluss.
+ */
+function anschlussMacFehler(zeilen, eigeneId = null) {
+  for (const z of zeilen || []) {
+    if (z.ort === 'geraet') return 'Diese MAC-Adresse ist schon als Gerät an einer Netzwerkdose eingetragen. Bitte entfernen Sie sie dort zuerst.';
+    if (eigeneId == null || Number(z.subscriber_id) !== Number(eigeneId)) {
+      return z.ort === 'anschluss' ? 'Diese MAC ist bereits einem anderen Anschluss zugeordnet.'
+        : 'Diese MAC-Adresse hat an einem anderen Anschluss schon eine feste Adresse.';
+    }
   }
-  return vergebenText(zeilen, eigeneId);
+  return null;
+}
+async function macZeilen(db, mac) {
+  try { return (await db.query(VERGEBEN_SQL, [mac])).rows; }
+  catch (e) {
+    if (e.code !== '42P01') throw e;
+    return (await db.query(VERGEBEN_SQL.split('UNION ALL').slice(0, 2).join('UNION ALL'), [mac])).rows;
+  }
 }
 function vergebenText(zeilen, eigeneId = null) {
   if (!zeilen || !zeilen.length) return null;
@@ -84,7 +102,25 @@ const TEXT_SPERRE_OFFEN = 'An dieser Netzwerkdose ist kein Gerät mehr eingetrag
  * Try-Lock mit Warten OHNE gehaltene Verbindung: ein blockierendes pg_advisory_lock hielte je
  * Wartendem eine Pool-Verbindung, und fn braucht selbst eine (wie mitWlanconfSperre in server.js).
  */
-async function mitSperre(pool, schluessel, fn, { wartenMs = 15000, schlaf = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+async function mitSperre(pool, schluessel, fn, opt = {}) {
+  // Wer die Sperre haelt, haelt eine Pool-Verbindung, und fn braucht weitere. Darum duerfen
+  // in diesem Prozess nur wenige zugleich hinein – sonst leerten viele gleichzeitige Anfragen
+  // mit verschiedenen Schluesseln den Pool, und alle warteten aufeinander.
+  const frei = await platzNehmen();
+  try { return await mitSperreJetzt(pool, schluessel, fn, opt); }
+  finally { frei(); }
+}
+const GLEICHZEITIG = 2;
+let belegt = 0;
+const wartende = [];
+function platzNehmen() {
+  const freigeben = () => { const n = wartende.shift(); if (n) n(freigeben); else belegt--; };
+  if (belegt < GLEICHZEITIG) { belegt++; return Promise.resolve(freigeben); }
+  return new Promise(r => wartende.push(r));
+}
+// Auch als mitSperreInnen: zweite Sperre INNERHALB einer mitSperre (nimmt keinen weiteren Platz –
+// sonst warteten zwei Halter gegenseitig auf den Platz des anderen).
+async function mitSperreJetzt(pool, schluessel, fn, { wartenMs = 15000, schlaf = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   const bis = Date.now() + wartenMs;
   for (;;) {
     const client = await pool.connect();
@@ -104,8 +140,10 @@ async function mitSperre(pool, schluessel, fn, { wartenMs = 15000, schlaf = ms =
 }
 class SperreBelegt extends Error {}
 const macSchluessel = mac => `isp-mac:${String(mac).toLowerCase()}`;
+const doseSchluessel = id => `isp-dose:${Number(id)}`;
+const TEXT_SPERRE_NICHT_GESETZT = 'Das Gerät ist eingetragen. Die Netzwerkdose konnte die Sperre aber nicht setzen – bitte melden Sie das der Technik.';
 
 module.exports = {
-  HOECHSTENS_JE_DOSE, eingabePruefen, VERGEBEN_SQL, macVergeben, vergebenText, grenzeFehler,
-  sperreWechsel, TEXT_SPERRE_NEU, TEXT_SPERRE_OFFEN, mitSperre, SperreBelegt, macSchluessel,
+  HOECHSTENS_JE_DOSE, eingabePruefen, VERGEBEN_SQL, macVergeben, macZeilen, vergebenText, anschlussMacFehler, grenzeFehler,
+  sperreWechsel, TEXT_SPERRE_NEU, TEXT_SPERRE_OFFEN, TEXT_SPERRE_NICHT_GESETZT, mitSperre, mitSperreInnen: mitSperreJetzt, SperreBelegt, macSchluessel, doseSchluessel, GLEICHZEITIG,
 };

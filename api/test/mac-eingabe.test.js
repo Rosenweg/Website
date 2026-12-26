@@ -50,8 +50,8 @@ test('server.js: eine Funktion fuer alle Wege, keine zweite Fassung', () => {
   const p = server.slice(server.indexOf('async function technikMacPruefen('), server.indexOf("app.put('/api/isp/subscribers/me/:id/mac'"));
   assert.match(p, /technikMacEingabe\(roh\)/);
   assert.match(p, /status: 400/);
-  // dieselbe Doppel-Pruefung wie der Bewohner-Weg
-  assert.match(p, /SELECT id FROM isp_subscribers WHERE LOWER\(mac_dot1x\) = \$1 AND id <> \$2/);
+  // dieselbe Doppel-Pruefung wie der Bewohner-Weg, gegen alle drei Orte einer MAC (lib/dose-geraete.js)
+  assert.match(p, /doseGeraete\.anschlussMacFehler\(await doseGeraete\.macZeilen\(pool, e\.mac\), eigeneId\)/);
   assert.match(p, /status: 409/);
   assert.ok(!/UPDATE|INSERT|DELETE|unifi/i.test(p), 'die Pruefung schreibt nichts und fasst UniFi nicht an');
 });
