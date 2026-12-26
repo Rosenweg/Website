@@ -2,9 +2,9 @@
 //
 // 1. portOptionen(): EINE Stelle, die aus einem Anschluss (isp_subscribers) die Optionen fuer
 //    switchPortSetzen macht. Vorher bauten portFreigabeNachziehen (Reservierungen, Gastnetz) und
-//    syncSubscriberToUnifi (Technik speichert) sie je selbst zusammen. Kommt spaeter die Wahl
-//    «Netze an der Dose» dazu, muss sie nur hier hinein – sonst setzte die naechste Reservierung
-//    die Wahl still zurueck (~/status/isp-dose-netze.md, Abschnitt 5).
+//    syncSubscriberToUnifi (Technik speichert) sie je selbst zusammen. Auch die Wahl «Netze an
+//    der Dose» (lib/dose-netze.js) kommt nur hier hinein – sonst setzte die naechste Reservierung
+//    sie still zurueck (~/status/isp-dose-netze.md, Abschnitt 5).
 // 2. unifiPortEintrag(): bringt den port_overrides-Eintrag eines UniFi-Ports auf den Soll-Zustand
 //    (MAC-Sperre, ungetaggtes Netz oder Port-Profil, getaggte Netze).
 // 3. unifiSwitchFinden(): Switch nach Namen, auch wenn in UniFi ein Leerzeichen am Rand steht.
@@ -25,10 +25,12 @@ const MAC_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
  * Optionen fuer switchPortSetzen aus einem Anschluss.
  * anschluss: Zeile aus isp_subscribers (mac_dot1x, vlan, port_profile_id, gastnetz)
  * zusatzMacs: MACs der Reservierungen an der Dose
+ * dose: Wahl «Netze an der Dose» als VLAN-Nummern (lib/dose-netze.js vlans) oder undefined, wenn
+ *   es fuer den Anschluss keine gibt – dann gilt das Hausnetz ungetaggt wie bisher.
  * gastnetz bleibt undefined, wenn die Zeile es nicht nennt (dann laesst der Port sein
  * Gast-Tagging, wie es ist); sonst true/false.
  */
-function portOptionen(anschluss, zusatzMacs = []) {
+function portOptionen(anschluss, zusatzMacs = [], dose = undefined) {
   const a = anschluss || {};
   return {
     mac: a.mac_dot1x,
@@ -36,6 +38,7 @@ function portOptionen(anschluss, zusatzMacs = []) {
     portProfileId: a.port_profile_id,
     zusatzMacs: Array.isArray(zusatzMacs) ? zusatzMacs : [],
     gastnetz: a.gastnetz === undefined ? undefined : !!a.gastnetz,
+    ...(dose ? { dose } : {}),
   };
 }
 
@@ -63,7 +66,7 @@ function unifiSwitchFinden(geraete, switchName) {
  * (z. B. getaggte Netze von Hand eingestellt und darum nicht angefasst).
  * Wirft bei Eingaben, die sich nicht umsetzen lassen.
  */
-function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, gastnetz } = {}, gastVlan) {
+function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, gastnetz, dose } = {}, gastVlan) {
   const hinweise = [];
   const getaggtVorher = entry.tagged_vlan_mgmt;
 
@@ -126,6 +129,50 @@ function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, 
     delete entry.tagged_vlan_mgmt;
     delete entry.excluded_networkconf_ids;
     delete entry.forward;
+  } else if (vlan && dose) {
+    // Wahl «Netze an der Dose»: die Datenbank ist der Soll-Zustand und wird immer ganz geschrieben.
+    // Nur beim ersten Mal gehoert eine Auswahl am Port noch der Technik: dann ablehnen.
+    if (dose.erstmals && getaggtVorher === 'custom' && !warEigenesGast) {
+      throw new HandarbeitAmPort('Die getaggten Netze dieses Ports sind in UniFi von Hand eingestellt (Custom). Bitte dort zuerst auf «Block All» stellen.');
+    }
+    const finde = nr => netzeAlle.find(x => x.vlan && Number(x.vlan) === Number(nr));
+    const erlaubt = new Map();
+    for (const nr of dose.getaggt || []) {
+      const net = finde(nr);
+      if (net) erlaubt.set(net._id, net);
+      else if (dose.streng) throw new Error(`VLAN ${nr} ist in UniFi nicht angelegt`);
+      else hinweise.push(`VLAN ${nr} ist in UniFi nicht angelegt – nicht getaggt zugelassen`);
+    }
+    if (gastnetz === true) {
+      if (!gastNetz) throw new Error(`Gastnetz (VLAN ${gastVlan}) ist in UniFi nicht angelegt`);
+      erlaubt.set(gastNetz._id, gastNetz);
+    }
+    let nativ = '';
+    if (dose.ungetaggt == null) {
+      // Kein ungetaggtes Netz: in UniFi ein LEERER Text, nie ein fehlendes Feld (= Vorgabenetz).
+      if (!dose.ohneUngetaggtErlaubt) throw new Error('Port ganz ohne ungetaggtes Netz ist an UniFi noch gesperrt');
+      if (!erlaubt.size) throw new Error('Kein Netz fuer diesen Port');
+    } else {
+      const net = finde(dose.ungetaggt);
+      if (!net) throw new Error(`VLAN ${dose.ungetaggt} ist in UniFi nicht angelegt`);
+      if (gastNetz && net._id === gastNetz._id) throw new Error('Das Gastnetz liegt nie ungetaggt an einer Wohnungsdose');
+      nativ = net._id;
+    }
+    erlaubt.delete(nativ);
+    delete entry.portconf_id;
+    entry.native_networkconf_id = nativ;
+    if (!erlaubt.size) sperren();
+    else {
+      // Ausschlussliste = alle Netze ausser den erlaubten, auch das Vorgabenetz.
+      entry.tagged_vlan_mgmt = 'custom';
+      entry.forward = 'customize';
+      const aus = netzeAlle.map(x => x._id).filter(id => !erlaubt.has(id) && id !== nativ);
+      const vorherAus = new Set(getaggtVorher === 'custom' ? entry.excluded_networkconf_ids : null);
+      if (getaggtVorher !== 'custom' || aus.length !== vorherAus.size || aus.some(id => !vorherAus.has(id))) {
+        hinweise.push(`getaggte Netze nach der Wahl an der Dose gesetzt: ${[...erlaubt.values()].map(x => x.vlan).join(', ')}`);
+      }
+      entry.excluded_networkconf_ids = aus;
+    }
   } else if (vlan) {
     // Fehlt das VLAN in UniFi, nichts aendern (fail-closed): sonst bliebe das bisherige
     // ungetaggte Netz stehen oder, bei einem neuen Port, das Vorgabenetz von UniFi.
@@ -170,7 +217,24 @@ function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, 
     entry.native_networkconf_id = gastNetz._id;
     hinweise.push('Port freigegeben: liefert nur noch das Gastnetz');
   }
+  if (!entry.portconf_id) nieVorgabenetz(entry, netzeAlle);
   return { hinweis: hinweise.length ? hinweise.join('; ') : null };
+}
+
+// Letzte Pruefung vor dem Schreiben, fuer jeden Weg ohne Port-Profil: ungetaggt liegt immer ein
+// Netz MIT VLAN-Nummer an. Fehlt native_networkconf_id, nimmt UniFi das Vorgabenetz (Verwaltung) –
+// das darf an einer Wohnungsdose nie passieren. Leerer Text («keines») nur, wenn die getaggten
+// Netze einzeln ausgewaehlt sind und jedes Netz ohne VLAN-Nummer ausgeschlossen ist.
+function nieVorgabenetz(entry, netze) {
+  const id = entry.native_networkconf_id;
+  const aus = new Set(entry.excluded_networkconf_ids || []);
+  const offenOhneVlan = () => netze.some(x => !x.vlan && !ohneWirkung(x) && !aus.has(x._id));
+  if (id === '') {
+    if (entry.tagged_vlan_mgmt === 'custom' && !offenOhneVlan()) return;
+    throw new Error('Port ohne ungetaggtes Netz liesse das Vorgabenetz von UniFi durch – nicht geschrieben');
+  }
+  const net = id ? netze.find(x => x._id === id) : null;
+  if (!net || !net.vlan) throw new Error('Port haette ungetaggt das Vorgabenetz von UniFi – nicht geschrieben');
 }
 
 // Netz-Eintraege, die an keinem Switch-Port anliegen koennen: WAN und VPN ohne VLAN.
@@ -210,7 +274,9 @@ function netzGleich(alt, neu) {
   const a = alt || {}, n = neu || {};
   const gleich = (x, y) => (x == null ? '' : String(x)) === (y == null ? '' : String(y));
   const menge = e => [...new Set(e.excluded_networkconf_ids || [])].sort().join(',');
-  return gleich(a.native_networkconf_id, n.native_networkconf_id) && gleich(a.portconf_id, n.portconf_id)
+  // Leerer Text (kein ungetaggtes Netz) und fehlendes Feld (Vorgabenetz) sind NICHT dasselbe.
+  const nativ = e => (e.native_networkconf_id == null ? null : String(e.native_networkconf_id));
+  return nativ(a) === nativ(n) && gleich(a.portconf_id, n.portconf_id)
     && gleich(a.tagged_vlan_mgmt, n.tagged_vlan_mgmt) && menge(a) === menge(n)
     && (a.forward == null || gleich(a.forward, n.forward));
 }
@@ -220,7 +286,9 @@ function netzGleich(alt, neu) {
  * nicht um. Der Text sagt der Technik, was sie in UniFi von Hand einstellen muss (nur die
  * Felder, die abweichen). netze: Liste aus rest/networkconf.
  */
-class PortNichtUmgestellt extends Error {}
+class PortNichtUmgestellt extends Error { constructor(text) { super(text); this.code = 'port_geschuetzt'; } }
+// Getaggte Netze am Port sind Handarbeit der Technik und werden nicht ueberschrieben.
+class HandarbeitAmPort extends Error { constructor(text) { super(text); this.code = 'handarbeit'; } }
 function vonHandText(alt, neu, netze) {
   const a = alt || {}, n = neu || {};
   const name = id => {
@@ -249,4 +317,18 @@ function vonHandText(alt, neu, netze) {
   return `Bitte in UniFi von Hand einstellen: ${teile.join('; ') || 'die Netz-Einstellungen des Ports prüfen'}. Danach den Anschluss noch einmal speichern.`;
 }
 
-module.exports = { PortNichtUmgestellt, vonHandText, portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, netzGleich, ohneWirkung };
+/**
+ * Wo fuehrt UniFi dieses Netz noch ungetaggt? ['Switch Port 2', 'Port-Profil «X»', …].
+ * Ein Port-Profil zaehlt immer, auch wenn es gerade an keinem Port steht.
+ */
+function portsMitNativ(geraete, netzId, profile = []) {
+  const aus = (netzId ? profile : []).filter(x => x && x.native_networkconf_id === netzId).map(x => `Port-Profil «${String(x.name || x._id).trim()}»`);
+  for (const g of Array.isArray(geraete) ? geraete : []) {
+    for (const o of (g && g.port_overrides) || []) {
+      if (netzId && o && o.native_networkconf_id === netzId) aus.push(`${String(g.name || g.mac || '?').trim()} Port ${o.port_idx}`);
+    }
+  }
+  return aus;
+}
+
+module.exports = { portsMitNativ, PortNichtUmgestellt, HandarbeitAmPort, nieVorgabenetz, vonHandText, portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, netzGleich, ohneWirkung };

@@ -220,15 +220,16 @@ test('server.js: beide Abgleich-Wege nehmen die Optionen aus lib/port-soll.js', 
   const stueck = (von, bis) => { const a = src.indexOf(von); assert.ok(a > 0, von); return src.slice(a, src.indexOf(bis, a)); };
   const nachziehen = stueck('async function portFreigabeNachziehen(', '\n}\n');
   const sync = stueck('async function syncSubscriberToUnifi(', '\n}\n');
-  assert.match(nachziehen, /switchPortSetzen\(s\.switch_name, s\.switch_port, portSoll\.portOptionen\(s, /);
-  assert.match(sync, /switchPortSetzen\(newSw, newPort, portSoll\.portOptionen\(newRow, zusatzMacs\)\)/);
+  // Der Stand wird erst gelesen, wenn der Port an der Reihe ist, und enthaelt die Wahl «Netze an der Dose».
+  assert.match(nachziehen, /switchPortSetzen\(s\.switch_name, s\.switch_port, async \(\) => \{[\s\S]*portSoll\.portOptionen\(jetzt, await reservierteMacs\(jetzt\.id\), await doseSoll\(jetzt, dosenWahl\)\)/);
+  assert.match(sync, /switchPortSetzen\(newSw, newPort, async \(\) => portSoll\.portOptionen\(newRow,\s+newRow\.id \? await reservierteMacs\(newRow\.id\) : \[\], newRow\.id \? await doseSoll\(newRow\) : undefined\)\)/);
   // ausser dem Freigeben des alten Ports ({}) baut niemand mehr eigene Optionen
   const aufrufe = [...src.matchAll(/switchPortSetzen\(([^\n]*)/g)].map(m => m[1]).filter(a => !a.startsWith('switchName, port, opts'));
   assert.equal(aufrufe.length, 3, aufrufe.join('\n'));
   assert.ok(aufrufe.some(a => a.startsWith('oldSw, oldPort, {})')));
   assert.match(setzen0(src), /portSoll\.unifiPortGeschuetzt\(sw, idx, d\.data\)[\s\S]*port_overrides: overrides/, 'Schutz vor dem Schreiben');
   assert.match(setzen0(src), /schutz\.art === 'uplink'\) throw/);
-  assert.match(setzen0(src), /if \(schutz\) \{\s+if \(!vlan && !portProfileId\) throw[^\n]*\n\s+if \(!portSoll\.netzGleich\(vorher, entry\)\) \{\s+throw[\s\S]*uebersprungen: 'unifi_geraet'[\s\S]*\}\s+await unifiCall\('PUT'/, 'UniFi-Geraet am Port: nie schreiben');
+  assert.match(setzen0(src), /if \(schutz\) \{\s+if \(!vlan && !portProfileId\) throw[^\n]*\n\s+if \(!portSoll\.netzGleich\(vorher, entry\)\) \{\s+throw[\s\S]*uebersprungen: 'unifi_geraet'[\s\S]*\}\s+[\s\S]*try \{ await unifiCall\('PUT'/, 'UniFi-Geraet am Port: nie schreiben');
   assert.match(setzen0(src), /keine Portliste/);
   const setzen = stueck('async function unifiSetPortConfigJetzt(', '\n}\n');
   assert.match(setzen, /portSoll\.unifiSwitchFinden\(d\.data, switchName\)/);

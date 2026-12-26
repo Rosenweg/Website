@@ -272,9 +272,11 @@ test('server.js: jeder Weg, der eine MAC vergibt, prueft und schreibt unter mitM
   assert.equal([...ueb.matchAll(/await unterUebernahmeSperre\(/g)].length, 2);
   assert.match(ueb, /SET mac_dot1x = NULL[^']*AND LOWER\(mac_dot1x\) = LOWER\(\$2\)'/, 'leert nur die umgezogene MAC');
   // AP-Verwaltung und allgemeine Ports
-  assert.match(stueck('async function apReservieren('), /mitMacSperre\(mac, \(\) => apReservierenJetzt\(mac, ip, name\)\)/);
-  assert.match(stueck('async function apReservierenJetzt('), /\(await doseGeraete\.macZeilen\(pool, mac\)\)\.length\) return \{ ok: false/);
-  assert.equal([...src.matchAll(/apReservierenJetzt\(/g)].length, 2, 'nur ueber apReservieren');
+  const ap = stueck('async function apReservieren(');
+  assert.match(ap, /mitMacSperre\(mac, async \(\) => \(\(await doseGeraete\.macZeilen\(pool, mac\)\)\.length\s+\? \{ skipped: [^\n]*\n\s+: unifiSetStaticDhcp\(mac, ip, netz\._id, name, eigen \|\| null\)/);
+  assert.ok(ap.indexOf("unifiHolen('rest/user')") < ap.indexOf('mitMacSperre(') && ap.indexOf("unifiGet('rest/networkconf')") < ap.indexOf('mitMacSperre('), 'UniFi wird vor der Sperre gelesen');
+  assert.match(ueb, /const bis = Date\.now\(\) \+ 4000;/, 'Obergrenze fuer den ganzen Lauf');
+  assert.match(src, /wartenMs: Math\.max\(0, Math\.min\(2000, bis - Date\.now\(\)\)\)/);
   assert.match(src, /schonReserviert: async \(mac, ip\) => \(await doseGeraete\.macZeilen\(/);
   assert.match(src, /mitMacSperre: \(mac, fn\) => mitMacSperre\(mac, fn\)/);
   // ausserhalb der Sperre fuegt niemand in die drei Orte ein

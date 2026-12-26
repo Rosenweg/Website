@@ -162,10 +162,11 @@ async function mitSperreJetzt(pool, schluessel, fn, { wartenMs = WARTEN_MS, schl
 }
 class SperreBelegt extends Error {}
 const macSchluessel = mac => `isp-mac:${String(mac).toLowerCase()}`;
+const doseNetzeSchluessel = id => `isp-dose-netze:${Number(id)}`;
 const doseSchluessel = id => `isp-dose:${Number(id)}`;
 const TEXT_SPERRE_NICHT_GESETZT = 'Das Gerät ist eingetragen. Die Netzwerkdose konnte die Sperre aber nicht setzen – bitte melden Sie das der Technik.';
 
 module.exports = {
   HOECHSTENS_JE_DOSE, eingabePruefen, VERGEBEN_SQL, macVergeben, macZeilen, vergebenText, anschlussMacFehler, uebernahmeHindernis, grenzeFehler,
-  sperreWechsel, TEXT_SPERRE_NEU, TEXT_SPERRE_OFFEN, TEXT_SPERRE_NICHT_GESETZT, mitSperre, mitSperreInnen: mitSperreJetzt, SperreBelegt, macSchluessel, doseSchluessel, GLEICHZEITIG,
+  sperreWechsel, TEXT_SPERRE_NEU, TEXT_SPERRE_OFFEN, TEXT_SPERRE_NICHT_GESETZT, mitSperre, mitSperreInnen: mitSperreJetzt, SperreBelegt, macSchluessel, doseSchluessel, doseNetzeSchluessel, GLEICHZEITIG,
 };
