@@ -50,8 +50,8 @@ test('server.js: eine Funktion fuer alle Wege, keine zweite Fassung', () => {
   const p = server.slice(server.indexOf('async function technikMacPruefen('), server.indexOf("app.put('/api/isp/subscribers/me/:id/mac'"));
   assert.match(p, /technikMacEingabe\(roh\)/);
   assert.match(p, /status: 400/);
-  // dieselbe Doppel-Pruefung wie der Bewohner-Weg
-  assert.match(p, /SELECT id FROM isp_subscribers WHERE LOWER\(mac_dot1x\) = \$1 AND id <> \$2/);
+  // dieselbe Doppel-Pruefung wie der Bewohner-Weg, gegen alle drei Orte einer MAC (lib/dose-geraete.js)
+  assert.match(p, /doseGeraete\.anschlussMacFehler\(await doseGeraete\.macZeilen\(pool, e\.mac\), eigeneId\)/);
   assert.match(p, /status: 409/);
   assert.ok(!/UPDATE|INSERT|DELETE|unifi/i.test(p), 'die Pruefung schreibt nichts und fasst UniFi nicht an');
 });
@@ -60,8 +60,10 @@ test('POST /api/isp/subscribers: nur Technik, MAC geprueft, gespeichert wird die
   const r = stueck("app.post('/api/isp/subscribers', authMiddleware");
   const i = r.indexOf('ispIsAdmin(req)'), j = r.indexOf('technikMacPruefen(b.mac_dot1x, null)'), k = r.indexOf('INSERT INTO isp_subscribers');
   assert.ok(i >= 0 && j > i && k > j, 'erst Berechtigung, dann MAC-Pruefung, dann speichern');
-  assert.match(r, /if \(macP\.error\) return res\.status\(macP\.status\)\.json\(\{ error: macP\.error \}\);/);
-  assert.match(r, /b\.bandbreite_up_mbps \|\| null, macP\.mac,/);
+  // Pruefen und speichern laufen unter der Sperre der MAC (lib/dose-geraete.js)
+  assert.match(r, /if \(mp\.error\) throw new MacAbgelehnt\(mp\.status, mp\.error\);/);
+  assert.match(r, /if \(macFehlerAntwort\(res, e\)\) return;/);
+  assert.match(r, /b\.bandbreite_up_mbps \|\| null, mp\.mac,/);
   assert.ok(!r.includes('b.mac_dot1x || null'), 'die rohe Eingabe wird nicht mehr gespeichert');
 });
 

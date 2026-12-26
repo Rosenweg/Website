@@ -1033,6 +1033,7 @@
             <div><label class="block text-xs text-gray-600">Datum</label><input id="s-eig-d" type="date" value="${esc(s.eigenleistung_datum ? String(s.eigenleistung_datum).slice(0,10) : '')}" class="w-full border rounded px-2 py-1"></div>
           </div>
           <div id="s-adressen" class="border rounded p-2 bg-gray-50 text-sm">${s.id ? 'Adressen werden geladen …' : 'Adressen: erst nach dem Anlegen des Anschlusses.'}</div>
+          <div id="s-dose-geraete" class="border rounded p-2 bg-gray-50 text-sm ${s.id ? '' : 'hidden'}">Geräte ohne feste Adresse werden geladen …</div>
           <div id="s-alt" class="grid grid-cols-2 gap-2 hidden">
             <div>
               <label class="block text-xs text-gray-600">MAC (alt, sperrt die Dose)</label>
@@ -1059,7 +1060,7 @@
     </div>`;
     document.body.insertAdjacentHTML('beforeend', modal);
     updatePortDropdown(); // initial Port-Liste fuer den ggf. vorausgewaehlten Switch
-    if (s.id) adminAdressenLaden(s.id); else document.getElementById('s-alt').classList.remove('hidden');
+    if (s.id) { adminAdressenLaden(s.id); adminDoseGeraeteLaden(s.id); } else document.getElementById('s-alt').classList.remove('hidden');
   }
 
   // Adressen eines Anschlusses wie in Mein Zugang: Adressblock der Einheit,
@@ -1095,6 +1096,48 @@
     box.innerHTML = `<div class="font-medium mb-1">Adressen · ${esc(blk.netz)} (VLAN ${esc(blk.vlan)})</div>
       <table class="w-full text-xs"><tbody>${zeilen}</tbody></table>
       <p class="text-xs text-gray-400 mt-1">Sobald es Reservierungen gibt, ist der Port auf die reservierten Geräte gesperrt (alle anderen MACs kommen nicht durch).</p>`;
+  }
+  // Geräte ohne feste Adresse: stehen nur auf der Freigabeliste der Dose (MAC-Sperre).
+  async function adminDoseGeraeteLaden(id) {
+    const box = document.getElementById('s-dose-geraete');
+    if (!box) return;
+    let d = null;
+    try {
+      const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/${id}/geraete`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      d = await r.json();
+    } catch (e) { box.textContent = 'Geräte ohne feste Adresse nicht ladbar: ' + e.message; return; }
+    const zeilen = (d.geraete || []).map(g => `<tr class="border-t"><td class="font-mono pr-2 text-xs">${esc(g.mac)}</td><td class="pr-2 text-xs">${esc(g.bezeichnung)}</td>
+      <td class="pr-2 text-xs text-gray-400">${esc(g.erstellt_von || '')}</td>
+      <td><button onclick="adminDoseGeraetEntfernen(${id}, ${Number(g.id)})" class="text-xs text-red-600 hover:underline">entfernen</button></td></tr>`).join('');
+    box.innerHTML = `<div class="font-medium mb-1">Geräte ohne feste Adresse · ${Number(d.eingetragen) || 0} von ${Number(d.hoechstens) || 0} an der Dose eingetragen</div>
+      ${zeilen ? `<table class="w-full text-xs"><tbody>${zeilen}</tbody></table>` : '<p class="text-xs text-gray-500">Keine.</p>'}
+      <div class="flex gap-2 mt-2">
+        <input id="s-dg-mac" placeholder="MAC-Adresse" class="border rounded px-2 py-1 text-xs font-mono w-44" oninput="normalizeMacInput(this)">
+        <input id="s-dg-name" placeholder="Name des Geräts" maxlength="80" class="border rounded px-2 py-1 text-xs flex-1">
+        <button onclick="adminDoseGeraetEintragen(${id})" class="text-xs px-2 py-1 border rounded bg-white hover:bg-gray-100">Gerät eintragen</button>
+      </div>
+      <p class="text-xs text-gray-400 mt-1">Für Geräte, die keine feste Adresse im Hausnetz brauchen (z. B. in einem eigenen Netz). Sobald ein Gerät eingetragen oder reserviert ist, lässt die Dose nur noch eingetragene Geräte zu.</p>`;
+  }
+  async function adminDoseGeraetEintragen(id) {
+    const mac = document.getElementById('s-dg-mac').value.trim();
+    const bezeichnung = document.getElementById('s-dg-name').value.trim();
+    const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/${id}/geraete`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mac, bezeichnung }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    const meldung = [d.sperre_text, d.hinweis].filter(Boolean).join('\n');
+    if (meldung) alert(meldung);
+    adminDoseGeraeteLaden(id);
+  }
+  async function adminDoseGeraetEntfernen(id, gid) {
+    if (!confirm('Gerät entfernen?')) return;
+    const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/${id}/geraete/${gid}`, { method: 'DELETE' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    const meldung = [d.warnung, d.sperre_text].filter(Boolean).join('\n');
+    if (meldung) alert(meldung);
+    adminDoseGeraeteLaden(id);
   }
   function adminMacSauber(m) {
     const s = String(m || '').toLowerCase();
@@ -1133,8 +1176,12 @@
   async function adminReservierungLoesen(id, rid) {
     if (!confirm('Reservierung lösen?')) return;
     const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/${id}/reservierungen/${rid}`, { method: 'DELETE' });
-    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    const meldung = [d.warnung, d.sperre_text].filter(Boolean).join('\n');
+    if (meldung) alert(meldung);
     adminAdressenLaden(id);
+    adminDoseGeraeteLaden(id);
   }
   function normalizeMacInput(el) {
     // Akzeptiert aa:bb:cc:dd:ee:ff, AA-BB-CC-DD-EE-FF, aabb.ccdd.eeff, aabbccddeeff
@@ -1211,7 +1258,10 @@
   }
   async function delSub(id) {
     if (!confirm('Anschluss löschen?')) return;
-    await AuthentikAuth.apiFetch('/api/isp/subscribers/' + id, { method: 'DELETE' });
+    const r = await AuthentikAuth.apiFetch('/api/isp/subscribers/' + id, { method: 'DELETE' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) alert(d.error || `Der Anschluss wurde nicht gelöscht (HTTP ${r.status}). Bitte versuchen Sie es später noch einmal.`);
+    else if (d.warnung) alert(d.warnung);
     await loadSubs();
   }
 

@@ -115,14 +115,14 @@ test('eigenes Gast-Tagging: WAN/VPN ohne VLAN zaehlen nicht, andere Netze ohne V
   assert.equal(p.ohneWirkung({ purpose: 'remote-user-vpn', vlan: 20 }), false);
 });
 
-test('Port-Profil: wie bisher, eigenes Gast-Tagging weg, Handarbeit bleibt', () => {
-  const prof = neu(eigenesGast(), NETZE, { portProfileId: 'prof-1', gastnetz: false });
-  assert.equal(prof.e.portconf_id, 'prof-1');
-  assert.equal('native_networkconf_id' in prof.e, false);
-  assert.equal(prof.e.tagged_vlan_mgmt, 'block_all');
-  const hand = neu(handarbeit(), NETZE, { portProfileId: 'prof-1' });
-  assert.equal(hand.e.tagged_vlan_mgmt, 'custom');
-  assert.equal(hand.hinweis, null);
+test('Port-Profil: eigene Netz-Einstellungen am Port gehen weg, auch eine alte Sperre', () => {
+  for (const alt of [eigenesGast(), handarbeit(), { port_idx: 2, native_networkconf_id: 'n-haus', tagged_vlan_mgmt: 'block_all', excluded_networkconf_ids: [], forward: 'native' }]) {
+    const { e, hinweis } = neu(alt, NETZE, { portProfileId: 'prof-1', gastnetz: false, mac: MAC });
+    assert.equal(e.portconf_id, 'prof-1');
+    for (const feld of ['native_networkconf_id', 'tagged_vlan_mgmt', 'excluded_networkconf_ids', 'forward']) assert.equal(feld in e, false, feld);
+    assert.equal(e.port_security_enabled, true);
+    assert.equal(hinweis, null);
+  }
 });
 
 test('Freigeben: nur noch das Gastnetz ungetaggt, getaggt nichts, MAC-Sperre aus', () => {
@@ -175,9 +175,9 @@ test('unifiPortGeschuetzt: Uplink und Port mit UniFi-Geraet werden nicht umgeste
   const funk = { type: 'uap', name: 'AP per Funk', uplink: { uplink_mac: 'aa:aa:aa:00:00:01', type: 'wireless' } };
   const alle = [sw, ap, fremd, funk];
   assert.equal(p.unifiPortGeschuetzt(sw, 1, alle), null);
-  assert.match(p.unifiPortGeschuetzt(sw, 2, alle), /an Port 2 hängt das UniFi-Gerät "AP Keller"/);
-  assert.match(p.unifiPortGeschuetzt(sw, '8', alle), /Port 8 ist ein Uplink von "PoE-Switch1"/);
-  assert.match(p.unifiPortGeschuetzt(sw, 9, alle), /Uplink/, 'aus dem uplink-Feld des Switch');
+  assert.deepEqual(p.unifiPortGeschuetzt(sw, 2, alle), { art: 'geraet', text: 'an Port 2 hängt das UniFi-Gerät "AP Keller"' });
+  assert.deepEqual(p.unifiPortGeschuetzt(sw, '8', alle), { art: 'uplink', text: 'Port 8 ist ein Uplink von "PoE-Switch1"' });
+  assert.equal(p.unifiPortGeschuetzt(sw, 9, alle).art, 'uplink', 'aus dem uplink-Feld des Switch');
   assert.equal(p.unifiPortGeschuetzt({ type: 'usw', name: 'x' }, 1, null), null);
   assert.equal(p.unifiPortGeschuetzt({ type: 'usw', name: 'x', port_table: [{ port_idx: 1, is_uplink: false }] }, 1, [{ uplink: { uplink_remote_port: 1 } }]), null, 'ohne MAC kein Treffer');
 });
@@ -227,6 +227,9 @@ test('server.js: beide Abgleich-Wege nehmen die Optionen aus lib/port-soll.js', 
   assert.equal(aufrufe.length, 3, aufrufe.join('\n'));
   assert.ok(aufrufe.some(a => a.startsWith('oldSw, oldPort, {})')));
   assert.match(setzen0(src), /portSoll\.unifiPortGeschuetzt\(sw, idx, d\.data\)[\s\S]*port_overrides: overrides/, 'Schutz vor dem Schreiben');
+  assert.match(setzen0(src), /schutz\.art === 'uplink'\) throw/);
+  assert.match(setzen0(src), /if \(schutz\) \{\s+if \(\(!vlan && !portProfileId\) \|\| !portSoll\.netzGleich\(vorher, entry\)\) throw[\s\S]*uebersprungen: 'unifi_geraet'[\s\S]*\}\s+await unifiCall\('PUT'/, 'UniFi-Geraet am Port: nie schreiben');
+  assert.match(setzen0(src), /keine Portliste/);
   const setzen = stueck('async function unifiSetPortConfigJetzt(', '\n}\n');
   assert.match(setzen, /portSoll\.unifiSwitchFinden\(d\.data, switchName\)/);
   assert.match(setzen, /portSoll\.unifiPortEintrag\(entry, /);
@@ -273,7 +276,7 @@ test('server.js: Nachziehen merkt den Stand auch bei Dauerfehlern und wiederholt
 test('server.js: Reservierung loesen meldet, wenn die MAC an der Dose freigegeben bleibt', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(src, /steht noch auf der Freigabeliste der Dose/);
-  assert.match(src, /return \[200, warnung \? \{ ok: true, warnung \} : \{ ok: true \}\];/);
+  assert.match(src, /return \[200, \{ ok: true, \.\.\.\(warnung \? \{ warnung \} : \{\}\), /);
   assert.doesNotMatch(src, /nurFreigeben/, 'Freigeben ohne Netzliste gibt es nicht mehr');
 });
 
@@ -285,4 +288,29 @@ test('server.js: Anschluss loeschen meldet einen nicht freigegebenen Port', () =
   assert.match(f, /sync\.errors\.filter\(e => e\.step === 'clear_old_port'\)/);
   assert.match(f, /console\.error\(/);
   assert.match(f, /warnung: `Der Anschluss ist gelöscht, der Port /);
+});
+
+test('netzGleich: nur Netz-Einstellungen zaehlen, MAC-Sperre nicht', () => {
+  const alt = { port_idx: 2, native_networkconf_id: 'n-haus', tagged_vlan_mgmt: 'block_all', excluded_networkconf_ids: [] };
+  // typischer Fall: Reservierung an einer Dose mit Access Point – Netz stimmt, nur die MAC-Liste waere neu
+  const { e } = neu(alt, NETZE, { vlan: 113, gastnetz: false, zusatzMacs: [MAC] });
+  assert.equal(e.port_security_enabled, true);
+  assert.equal(p.netzGleich(alt, e), true, 'forward fehlt im alten Eintrag und zaehlt dann nicht');
+  assert.equal(p.netzGleich({ ...alt, forward: 'all' }, e), false);
+  assert.equal(p.netzGleich({ ...alt, forward: 'native' }, e), true);
+  // anderes Netz, anderes Tagging, Profil, Freigeben
+  assert.equal(p.netzGleich(alt, neu(alt, NETZE, { vlan: 901, gastnetz: false }).e), false);
+  assert.equal(p.netzGleich(alt, neu(alt, NETZE, { vlan: 113, gastnetz: true }).e), false);
+  assert.equal(p.netzGleich(alt, neu(alt, NETZE, { portProfileId: 'prof-1' }).e), false);
+  assert.equal(p.netzGleich(alt, neu(alt, NETZE, {}).e), false);
+  assert.equal(p.netzGleich({ port_idx: 2 }, neu({ port_idx: 2 }, NETZE, { vlan: 113 }).e), false, 'neuer Port: Netz muesste gesetzt werden');
+  // Reihenfolge der Ausschlussliste ist gleichgueltig
+  assert.equal(p.netzGleich({ tagged_vlan_mgmt: 'custom', excluded_networkconf_ids: ['a', 'b'] }, { tagged_vlan_mgmt: 'custom', excluded_networkconf_ids: ['b', 'a'] }), true);
+});
+
+test('isp-admin.html: Löschen und Reservierung lösen zeigen die Warnung des Servers', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', '..', 'isp-admin.html'), 'utf8');
+  const stueck = name => { const a = html.indexOf(`async function ${name}(`); assert.ok(a > 0, name); return html.slice(a, html.indexOf('\n  }\n', a)); };
+  assert.match(stueck('delSub'), /if \(d\.warnung\) alert\(d\.warnung\)/);
+  assert.match(stueck('adminReservierungLoesen'), /\[d\.warnung, d\.sperre_text\]/);
 });
