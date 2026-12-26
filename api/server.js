@@ -25544,15 +25544,26 @@ async function unifiSetPortConfigJetzt(switchName, portIdx, { mac, vlan, portPro
   const sw = portSoll.unifiSwitchFinden(d.data, switchName);
   if (!sw) throw new Error(`Switch "${switchName}" nicht in UniFi gefunden`);
   // Uplinks und Ports mit einem UniFi-Geraet daran nie umstellen.
+  if (!Array.isArray(sw.port_table)) console.warn(`[isp] UniFi liefert für "${String(sw.name || '').trim()}" keine Portliste – Uplink-Schutz für Port ${idx} nicht prüfbar`);
   const schutz = portSoll.unifiPortGeschuetzt(sw, idx, d.data);
-  if (schutz) throw new Error(`${schutz} – wird nicht umgestellt`);
+  if (schutz && schutz.art === 'uplink') throw new Error(`${schutz.text} – wird nicht umgestellt`);
   const overrides = Array.isArray(sw.port_overrides) ? sw.port_overrides.map(o => ({ ...o })) : [];
   let entry = overrides.find(o => o.port_idx === idx);
   if (!entry) { entry = { port_idx: idx }; overrides.push(entry); }
 
   // MAC-Sperre, ungetaggtes Netz bzw. Port-Profil und getaggte Netze: lib/port-soll.js
+  const vorher = { ...entry };
   const { hinweis } = portSoll.unifiPortEintrag(entry, n.data,
     { mac, vlan, portProfileId, zusatzMacs, gastnetz }, ISP_GAST_VLAN);
+
+  // UniFi-Geraet (z. B. Access Point) am Port: das Netz nie umstellen und keine MAC-Sperre
+  // setzen. Stimmt das Netz schon, bleibt der Port, wie er ist – ohne Fehler, damit
+  // Reservierungen gelingen und der Anschluss «aktiv» bleibt. Freigeben ist ein Fehler.
+  if (schutz) {
+    if ((!vlan && !portProfileId) || !portSoll.netzGleich(vorher, entry)) throw new Error(`${schutz.text} – wird nicht umgestellt`);
+    const text = `MAC-Sperre nicht gesetzt: ${schutz.text}` + (vorher.port_security_enabled ? ' (die bestehende MAC-Sperre des Ports bleibt unverändert)' : '');
+    return { ok: true, switch: switchName, port: idx, uebersprungen: 'unifi_geraet', hinweis: text };
+  }
 
   await unifiCall('PUT', `rest/device/${sw._id}`, { port_overrides: overrides });
   return { ok: true, switch: switchName, port: idx, mac: mac || null, vlan: vlan || null, portProfileId: portProfileId || null, gastnetz: gastnetz ?? null, hinweis: hinweis || null };

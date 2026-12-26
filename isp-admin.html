@@ -1133,7 +1133,9 @@
   async function adminReservierungLoesen(id, rid) {
     if (!confirm('Reservierung lösen?')) return;
     const r = await AuthentikAuth.apiFetch(`/api/isp/subscribers/${id}/reservierungen/${rid}`, { method: 'DELETE' });
-    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { alert(d.error || `Fehler (HTTP ${r.status})`); return; }
+    if (d.warnung) alert(d.warnung);
     adminAdressenLaden(id);
   }
   function normalizeMacInput(el) {
@@ -1211,7 +1213,10 @@
   }
   async function delSub(id) {
     if (!confirm('Anschluss löschen?')) return;
-    await AuthentikAuth.apiFetch('/api/isp/subscribers/' + id, { method: 'DELETE' });
+    const r = await AuthentikAuth.apiFetch('/api/isp/subscribers/' + id, { method: 'DELETE' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) alert(d.error || `Der Anschluss wurde nicht gelöscht (HTTP ${r.status}). Bitte versuchen Sie es später noch einmal.`);
+    else if (d.warnung) alert(d.warnung);
     await loadSubs();
   }
 

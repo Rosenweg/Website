@@ -116,18 +116,16 @@ function unifiPortEintrag(entry, netze, { mac, vlan, portProfileId, zusatzMacs, 
     }
     entry.tagged_vlan_mgmt = 'block_all'; entry.excluded_networkconf_ids = []; entry.forward = 'native';
   };
-  const gastTaggingWeg = () => {
-    // Ohne Netzliste laesst sich eigenes Tagging nicht erkennen: beim
-    // Freigeben dann jedes custom-Tagging schliessen (fail-closed).
-    if (warEigenesGast || (ohneListe && entry.tagged_vlan_mgmt === 'custom')) sperren();
-  };
-
   // VLAN / Port-Profile sind alternativ: Profile gewinnt wenn beides gesetzt.
   if (portProfileId) {
     if (gastnetz === true) throw new Error('Gastnetz geht nur mit VLAN, nicht mit Port-Profil');
-    gastTaggingWeg();
+    // Das Profil bestimmt Netz und getaggte Netze allein: eigene Einstellungen am Port
+    // (auch eine alte Sperre) duerfen es nicht ueberlagern.
     entry.portconf_id = portProfileId;
     delete entry.native_networkconf_id;
+    delete entry.tagged_vlan_mgmt;
+    delete entry.excluded_networkconf_ids;
+    delete entry.forward;
   } else if (vlan) {
     // Fehlt das VLAN in UniFi, nichts aendern (fail-closed): sonst bliebe das bisherige
     // ungetaggte Netz stehen oder, bei einem neuen Port, das Vorgabenetz von UniFi.
@@ -183,21 +181,38 @@ function ohneWirkung(netz) {
 }
 
 /**
- * Darf die Kern-API diesen Port umstellen? Liefert null oder den Grund, warum nicht:
- * der Port ist ein Uplink des Switch, oder ein UniFi-Geraet (Access Point, Switch, Gateway)
- * haengt daran. Ein falsches Netz an so einem Port trennt ganze Hausteile.
+ * Darf die Kern-API diesen Port umstellen? Liefert null oder { art, text }:
+ *   art 'uplink': der Port ist ein Uplink des Switch – nie umstellen.
+ *   art 'geraet': ein UniFi-Geraet (Access Point, Switch, Gateway) haengt daran. Netz nie
+ *     umstellen und keine MAC-Sperre setzen (sie sperrte die WLAN-Clients des Access Points aus).
  * sw: Geraet aus stat/device; geraete: alle Geraete aus stat/device.
  */
 function unifiPortGeschuetzt(sw, portIdx, geraete) {
   const idx = Number(portIdx);
   const zeile = (Array.isArray(sw && sw.port_table) ? sw.port_table : []).find(x => Number(x.port_idx) === idx);
   const up = sw && sw.uplink;
-  if ((zeile && zeile.is_uplink === true) || (up && Number(up.port_idx) === idx)) return `Port ${idx} ist ein Uplink von "${String(sw.name || '').trim()}"`;
+  if ((zeile && zeile.is_uplink === true) || (up && Number(up.port_idx) === idx)) {
+    return { art: 'uplink', text: `Port ${idx} ist ein Uplink von "${String(sw.name || '').trim()}"` };
+  }
   const mac = String((sw && sw.mac) || '').toLowerCase();
   const dran = (Array.isArray(geraete) ? geraete : []).find(g => g && g !== sw && g.uplink && mac
     && String(g.uplink.uplink_mac || '').toLowerCase() === mac && Number(g.uplink.uplink_remote_port) === idx);
-  if (dran) return `an Port ${idx} hängt das UniFi-Gerät "${String(dran.name || dran.mac || '?').trim()}"`;
+  if (dran) return { art: 'geraet', text: `an Port ${idx} hängt das UniFi-Gerät "${String(dran.name || dran.mac || '?').trim()}"` };
   return null;
 }
 
-module.exports = { portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, ohneWirkung };
+/**
+ * Sind die Netz-Einstellungen zweier Port-Eintraege gleich (ungetaggtes Netz, Port-Profil,
+ * getaggte Netze)? MAC-Sperre und 802.1X zaehlen nicht. forward zaehlt nur, wenn der alte
+ * Eintrag es schon traegt (aeltere Eintraege der Kern-API haben es nicht).
+ */
+function netzGleich(alt, neu) {
+  const a = alt || {}, n = neu || {};
+  const gleich = (x, y) => (x == null ? '' : String(x)) === (y == null ? '' : String(y));
+  const menge = e => [...new Set(e.excluded_networkconf_ids || [])].sort().join(',');
+  return gleich(a.native_networkconf_id, n.native_networkconf_id) && gleich(a.portconf_id, n.portconf_id)
+    && gleich(a.tagged_vlan_mgmt, n.tagged_vlan_mgmt) && menge(a) === menge(n)
+    && (a.forward == null || gleich(a.forward, n.forward));
+}
+
+module.exports = { portOptionen, unifiSwitchFinden, unifiPortEintrag, unifiPortGeschuetzt, netzGleich, ohneWirkung };
