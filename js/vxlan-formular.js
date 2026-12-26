@@ -112,7 +112,7 @@
   async function aktion(fn) { try { const d = await fn(); const t = abgleichText(d); if (t) alert(t); } catch (e) { alert('Fehler: ' + e.message); } await neuLaden(); }
 
   const annehmen = (id, w) => aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/annehmen`, json('POST', { wohnung_id: w }))));
-  const austreten = (id, w) => confirm('Aus dem VXLAN austreten? Deine Netze fallen heraus.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/wohnungen/${w}`, json('DELETE'))));
+  const austreten = (id, w) => confirm('Aus dem VXLAN austreten? Ihre Netze fallen heraus.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/wohnungen/${w}`, json('DELETE'))));
   const zurueckziehen = (id, w) => confirm('Einladung zurückziehen? Die Netze dieser Wohnung fallen aus dem VXLAN.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/wohnungen/${w}`, json('DELETE'))));
   const loeschen = id => confirm('VXLAN löschen? Alle Netze fallen heraus.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}`, json('DELETE'))));
   const abgleich = id => aktion(async () => ({ abgleich: await antwort(await api(`/api/isp/vxlans/${id}/abgleich`, json('POST'))) }));
@@ -125,7 +125,7 @@
   // Übergabe anbieten; die neue Besitzerin nimmt an und wählt dabei ihre Quelle
   const besitzUebergeben = (id, w) => confirm('Besitz übergeben? Die Wohnung muss die Übergabe annehmen.') && aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/besitz`, json('PUT', { wohnung_id: w }))));
   function besitzAnnehmen(id, w) {
-    const q = prompt('Quelle aus deinem Hausblock (leer = deine .n0):', '');
+    const q = prompt('Quelle aus Ihrem Hausblock (leer = Ihre .n0):', '');
     if (q === null) return;
     aktion(async () => antwort(await api(`/api/isp/vxlans/${id}/besitz/annehmen`, json('POST', { wohnung_id: w, quelle: q.trim() || undefined }))));
   }
@@ -178,7 +178,7 @@
         <h2 class="font-bold">${x ? `VXLAN «${esc(x.name || 'VXLAN')}» (VNI ${esc(x.vni)})` : 'Neues VXLAN'}</h2>
         <p class="text-xs text-gray-500">Der Usernetz-Router legt eine Brücke zwischen den gewählten Netzen und dem VXLAN an. Adressen, Routing und Sicherheit im Netz gehören dir: der Router macht kein Gateway, kein DHCP und kein NAT.${daten.router ? ` Router: ${esc(daten.router.bezeichnung || '')}.` : ''}</p>
         ${daten.hinweis ? `<p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">${esc(daten.hinweis)}</p>` : ''}
-        ${besitz ? '' : '<p class="text-xs text-gray-600 bg-gray-50 border rounded p-2">Die Einstellungen des VXLANs bestimmt die Besitzerin. Änderst du sie hier, geht ein Antrag an sie; deine Netze setzt du direkt.</p>'}
+        ${besitz ? '' : '<p class="text-xs text-gray-600 bg-gray-50 border rounded p-2">Die Einstellungen des VXLANs bestimmt die Besitzerin. Ändern Sie sie hier, geht ein Antrag an sie; Ihre Netze setzen Sie direkt.</p>'}
         ${!x && admin ? '<label class="flex items-center gap-2 text-xs"><input id="vx-technik" type="checkbox"> Besitz: Technik (die Wohnung wird eingeladen und hängt nach der Annahme ihre Netze an)</label>' : ''}
         <div><label class="block text-xs font-medium text-gray-700">Name</label>
           <input id="vx-name" maxlength="32" value="${esc(x ? x.name || '' : '')}" ${ro} placeholder="z. B. Juro" class="w-full border rounded px-2 py-1"></div>

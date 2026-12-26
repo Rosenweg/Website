@@ -972,7 +972,7 @@ window.RosenwegSearch = RosenwegSearch;
     bar.id = 'rw-cookie-notice';
     bar.setAttribute('role', 'note');
     bar.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:9998;background:#1f2937;color:#fff;padding:12px 16px;font:14px/1.5 system-ui,-apple-system,sans-serif;display:flex;gap:14px;align-items:center;flex-wrap:wrap;box-shadow:0 -2px 12px rgba(0,0,0,.25)';
-    bar.innerHTML = '<span style="flex:1 1 280px">🍪 Diese Seite verwendet nur ein <strong>technisch notwendiges Cookie</strong>, um dich über alle Bereiche hinweg eingeloggt zu halten — kein Tracking, keine Werbung, keine Drittanbieter-Cookies.</span>';
+    bar.innerHTML = '<span style="flex:1 1 280px">🍪 Diese Seite verwendet nur ein <strong>technisch notwendiges Cookie</strong>, um Sie über alle Bereiche hinweg eingeloggt zu halten — kein Tracking, keine Werbung, keine Drittanbieter-Cookies.</span>';
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = 'Verstanden';

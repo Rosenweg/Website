@@ -28,7 +28,7 @@
     bar.innerHTML =
       '<span style="font-size:18px;flex:0 0 auto">📲</span>' +
       '<div style="flex:1 1 auto">' +
-        '<div>Du bist im <strong>In-App-Browser</strong> (z.B. WhatsApp/Mail) — hier lässt sich die App <strong>nicht</strong> installieren.</div>' +
+        '<div>Sie sind im <strong>In-App-Browser</strong> (z.B. WhatsApp/Mail) — hier lässt sich die App <strong>nicht</strong> installieren.</div>' +
         '<div style="margin-top:4px">Oben/unten auf das <strong>⋯-Menü</strong> tippen → <strong>„In Safari öffnen"</strong>. Dort dann Teilen-Symbol → „Zum Home-Bildschirm".</div>' +
         '<button id="pwaCopyLink" style="margin-top:8px;background:#fff;color:#1d4ed8;border:0;border-radius:6px;padding:6px 11px;font-weight:600;cursor:pointer;font-size:13px">🔗 Link kopieren (in Safari einfügen)</button>' +
       '</div>' +

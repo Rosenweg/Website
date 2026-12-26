@@ -152,7 +152,7 @@
             return ok;
         }
         const folgen = es => [
-            es.some(e => e.quelle === 'telefon') ? 'Deine Nummer klingelt dort dann nicht mehr.' : '',
+            es.some(e => e.quelle === 'telefon') ? 'Ihre Nummer klingelt dort dann nicht mehr.' : '',
             es.some(e => e.quelle === 'messenger') ? 'Der Messenger löscht dort beim nächsten Kontakt seine Chats.' : '',
             'Neu anmelden geht jederzeit in der App.',
         ].filter(Boolean).join(' ');

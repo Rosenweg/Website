@@ -25,12 +25,12 @@
     <img src="/logo-rosenweg.png" alt="Rosenweg" class="w-24 h-24 mx-auto">
 
     <div id="gate" class="hidden space-y-4">
-        <p>Melde dich zuerst mit deinem Rosenweg-Konto an. Danach kannst du die App freigeben.</p>
+        <p>Melden Sie sich zuerst mit Ihrem Rosenweg-Konto an. Danach können Sie die App freigeben.</p>
         <button class="knopf" style="background:#2563eb" onclick="anmelden()">Mit Rosenweg-Konto anmelden</button>
     </div>
 
     <div id="eingabe" class="hidden space-y-3">
-        <p>Gib den Code ein, der am Computer unter dem QR-Code steht.</p>
+        <p>Geben Sie den Code ein, der am Computer unter dem QR-Code steht.</p>
         <input id="feld" class="code w-full text-center text-2xl rounded-xl px-3 py-3 text-slate-900" maxlength="9" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters">
         <button class="knopf" style="background:#2563eb" onclick="weiter()">Weiter</button>
     </div>
@@ -43,15 +43,15 @@
             <div><span class="text-blue-200">Adresse:</span> <span id="ip"></span></div>
             <div><span class="text-blue-200">Code:</span> <span class="code" id="codeAnzeige"></span></div>
         </div>
-        <p class="text-sm text-blue-200">Gib die App nur frei, wenn du <b class="text-white">jetzt selbst</b> vor diesem Gerät sitzt und derselbe Code dort steht.
-            Hat dir jemand diesen Link oder Code geschickt: <b class="text-white">Ablehnen</b>.</p>
+        <p class="text-sm text-blue-200">Geben Sie die App nur frei, wenn Sie <b class="text-white">jetzt selbst</b> vor diesem Gerät sitzen und derselbe Code dort steht.
+            Hat Ihnen jemand diesen Link oder Code geschickt: <b class="text-white">Ablehnen</b>.</p>
         <button class="knopf" style="background:#16a34a" onclick="entscheiden('bestaetigen')">Anmelden</button>
         <button class="knopf" style="background:#1e40af" onclick="entscheiden('ablehnen')">Ablehnen</button>
     </div>
 
     <div id="ergebnis" class="hidden rounded-2xl p-4 text-lg"></div>
     <div id="meldung" class="hidden rounded-xl px-4 py-3 text-sm bg-red-100 text-red-800"></div>
-    <p class="text-xs text-blue-200">Alle angemeldeten Apps siehst und beendest du unter <a class="underline" href="/profil.html#app-sitzungen">Profil → Deine Handys mit Rosenweg-Apps</a>.</p>
+    <p class="text-xs text-blue-200">Alle angemeldeten Apps sehen und beenden Sie unter <a class="underline" href="/profil.html#app-sitzungen">Profil → Ihre Handys mit Rosenweg-Apps</a>.</p>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -101,7 +101,7 @@ async function entscheiden(wahl) {
         const { status, d } = await api('/api/apps/handy-code/' + encodeURIComponent(code) + '/' + wahl, { method: 'POST' });
         if (status !== 200) { melde(d.error || 'Das hat nicht geklappt.'); return; }
         ergebnis(wahl === 'bestaetigen'
-            ? '✓ ' + (d.app_name || 'Die App') + ' auf ' + (d.geraet_name || 'dem Computer') + ' wird angemeldet. Du kannst diese Seite schliessen.'
+            ? '✓ ' + (d.app_name || 'Die App') + ' auf ' + (d.geraet_name || 'dem Computer') + ' wird angemeldet. Sie können diese Seite schliessen.'
             : 'Abgelehnt. Die App am Computer bleibt abgemeldet.', wahl === 'bestaetigen');
     } catch (e) { if (e.message !== 'auth') melde('Keine Verbindung zum Portal.'); }
 }

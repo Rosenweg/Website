@@ -23,7 +23,7 @@
 
     <nav id="main-nav" class="bg-white shadow-lg sticky top-0 z-50"></nav>
     <script src="/js/nav.js?v=4"></script>
-    <script src="/js/meine-geraete.js?v=3"></script>
+    <script src="/js/meine-geraete.js?v=4"></script>
     <script src="/js/phone-helpers.js?v=1"></script>
 
     <div class="max-w-4xl mx-auto px-4 py-8 space-y-6">
@@ -95,8 +95,8 @@
                 Desktop an den Stationen
             </h2>
             <p class="text-sm text-gray-500 mb-4">
-                Wie der Bildschirm aufgeteilt ist, wenn du dich an einem Gerät im Haus anmeldest.
-                Die Wahl gilt an <strong>allen</strong> Stationen und nur für dich.
+                Wie der Bildschirm aufgeteilt ist, wenn Sie sich an einem Gerät im Haus anmelden.
+                Die Wahl gilt an <strong>allen</strong> Stationen und nur für Sie.
             </p>
 
             <div id="desktop-stil-message" class="hidden mb-4 p-3 rounded-lg text-sm font-medium"></div>
@@ -134,12 +134,12 @@
             <p class="text-sm text-gray-500 mb-4">
                 Öffentliche Schlüssel für die Anmeldung an den Hosts im Haus. Hinterlege sie von Hand,
                 lass sie aus einem GitHub-Konto holen — oder beides, die Listen ergänzen sich.
-                Wohin du damit kommst, entscheidet die Zugriffsmatrix.
+                Wohin Sie damit kommen, entscheidet die Zugriffsmatrix.
             </p>
 
             <div id="ssh-message" class="hidden mb-4 p-3 rounded-lg text-sm font-medium"></div>
 
-            <h3 class="text-sm font-semibold text-gray-700 mb-2">Deine Schlüssel</h3>
+            <h3 class="text-sm font-semibold text-gray-700 mb-2">Ihre Schlüssel</h3>
             <div id="ssh-liste" class="space-y-2"></div>
             <div id="ssh-leer" class="hidden text-gray-400 italic text-sm text-center py-5 border border-dashed rounded">
                 Noch kein Schlüssel hinterlegt.
@@ -158,7 +158,7 @@
                     </div>
                     <p class="text-xs text-gray-500">
                         Der <strong>öffentliche</strong> Schlüssel — der Inhalt von <code>~/.ssh/id_ed25519.pub</code>.
-                        Der private bleibt auf deinem Gerät.
+                        Der private bleibt auf Ihrem Gerät.
                     </p>
                 </div>
             </details>
@@ -177,7 +177,7 @@
                 Leeren und übernehmen entfernt sie wieder. Von Hand hinterlegte Schlüssel bleiben davon unberührt.
             </p>
 
-            <h3 class="text-sm font-semibold text-gray-700 mt-6 mb-2">Wo du damit hinkommst</h3>
+            <h3 class="text-sm font-semibold text-gray-700 mt-6 mb-2">Wo Sie damit hinkommen</h3>
             <div id="ssh-hosts" class="text-sm"></div>
         </div>
 
@@ -261,7 +261,7 @@
                         <button type="button" id="btn-add-email" class="text-xs bg-blue-600 text-white rounded px-3 py-1 hover:bg-blue-700">+ E-Mail</button>
                     </div>
                     <div id="extra-emails" class="space-y-2"></div>
-                    <p class="text-xs text-gray-500 mt-2">Wird für die Zuordnung von Notifications verwendet, falls deine Authentik-Login-Adresse anders ist als die hinterlegte Hauptadresse.</p>
+                    <p class="text-xs text-gray-500 mt-2">Wird für die Zuordnung von Notifications verwendet, falls Ihre Authentik-Login-Adresse anders ist als die hinterlegte Hauptadresse.</p>
                     <p id="emails-status" class="text-xs mt-2"></p>
                 </div>
 
@@ -323,7 +323,7 @@
             <h2 class="text-lg font-semibold text-gray-800 mb-2 flex items-center gap-2">
                 📱 Ihre Handys mit Rosenweg-Apps
             </h2>
-            <p class="text-sm text-gray-500 mb-4">Jedes eigene Handy steht hier einmal, darunter die Rosenweg-Apps, die darauf angemeldet sind (Telefon, Messenger und die Apps, in denen du dich mit der Karte oder dem Anmelde-QR angemeldet hast). Kennst du ein Handy nicht: alle Apps darauf abmelden und der Technik melden, damit sie die Karte sperrt. Eine App ohne Karte anmelden: in der App „QR-Code scannen“ und den App-QR unter <a href="/smartphones#app-qr" class="text-blue-600 hover:underline">Smartphones</a> zeigen; dort auch die geteilten Telefone.</p>
+            <p class="text-sm text-gray-500 mb-4">Jedes eigene Handy steht hier einmal, darunter die Rosenweg-Apps, die darauf angemeldet sind (Telefon, Messenger und die Apps, in denen Sie sich mit der Karte oder dem Anmelde-QR angemeldet haben). Kennen Sie ein Handy nicht: alle Apps darauf abmelden und der Technik melden, damit sie die Karte sperrt. Eine App ohne Karte anmelden: in der App „QR-Code scannen“ und den App-QR unter <a href="/smartphones#app-qr" class="text-blue-600 hover:underline">Smartphones</a> zeigen; dort auch die geteilten Telefone.</p>
             <div class="flex flex-wrap items-center gap-3 mb-3">
                 <label id="aks-alle-wahl" class="hidden text-sm text-gray-700 flex items-center gap-2">
                     <input type="checkbox" id="aks-alle" onchange="ladeAppSitzungen()"> Alle Personen (Technik)
@@ -331,7 +331,7 @@
                 <button onclick="alleAppSitzungenAbmelden()" class="text-sm text-red-600 hover:underline">Alle meine Karten-Anmeldungen abmelden</button>
             </div>
             <div id="aks-liste" class="space-y-2"></div>
-            <div id="aks-leer" class="hidden text-gray-400 italic text-sm text-center py-6 border border-dashed rounded">Keine App ist mit deiner Karte angemeldet.</div>
+            <div id="aks-leer" class="hidden text-gray-400 italic text-sm text-center py-6 border border-dashed rounded">Keine App ist mit Ihrer Karte angemeldet.</div>
         </div>
 
         <!-- API-Tokens (Personal Access Tokens) -->
@@ -358,7 +358,7 @@
             <details class="mt-4">
                 <summary class="text-xs text-gray-500 cursor-pointer hover:text-gray-700">Wie verwende ich einen Token?</summary>
                 <div class="text-xs text-gray-600 mt-2 space-y-1 bg-gray-50 p-3 rounded">
-                    <p>Sende den Token als <code class="bg-white px-1">Authorization: Bearer rw_pat_…</code> Header bei jedem API-Aufruf.</p>
+                    <p>Senden Sie den Token als <code class="bg-white px-1">Authorization: Bearer rw_pat_…</code> Header bei jedem API-Aufruf.</p>
                     <p>Beispiel: <code class="bg-white px-1">curl -H "Authorization: Bearer rw_pat_xxx" https://www.rosenweg4303.ch/api/me</code></p>
                     <p>Für MCP/Hermes/OpenClaw: Token in der Agent-Konfiguration eintragen, der Agent setzt den Header automatisch.</p>
                 </div>
@@ -370,13 +370,13 @@
             <h2 class="text-lg font-semibold text-gray-800 mb-2 flex items-center gap-2">
                 🧰 Agent verbinden
             </h2>
-            <p class="text-sm text-gray-500 mb-4">Claude und andere Assistenten können das Portal über <span class="font-mono">mcp.rosenweg4303.ch</span> bedienen — mit deinem Token, in deinen Rechten. Freie Werkzeuge (Waschküche, Schadensmeldung, Adressmutation) laufen sofort; alles, was sendet, öffnet oder löscht, fragt zuerst.</p>
+            <p class="text-sm text-gray-500 mb-4">Claude und andere Assistenten können das Portal über <span class="font-mono">mcp.rosenweg4303.ch</span> bedienen — mit Ihrem Token, in Ihren Rechten. Freie Werkzeuge (Waschküche, Schadensmeldung, Adressmutation) laufen sofort; alles, was sendet, öffnet oder löscht, fragt zuerst.</p>
             <p class="text-xs text-gray-500 mb-1">Claude Code:</p>
             <pre class="text-xs bg-gray-50 border rounded p-3 overflow-x-auto"><code>claude mcp add rosenweg --transport http https://mcp.rosenweg4303.ch --header "Authorization: Bearer <span id="mcp-snippet-token">rw_pat_…</span>"</code></pre>
             <p class="text-xs text-gray-500 mt-3 mb-1">Claude Desktop / andere Clients (<span class="font-mono">mcpServers</span>):</p>
             <pre class="text-xs bg-gray-50 border rounded p-3 overflow-x-auto"><code>{ "rosenweg": { "type": "http", "url": "https://mcp.rosenweg4303.ch",
                "headers": { "Authorization": "Bearer <span id="mcp-snippet-token2">rw_pat_…</span>" } } }</code></pre>
-            <p class="text-xs text-gray-500 mt-3">Erstellst du oben einen Token, erscheint er hier eingesetzt — nur solange die Seite offen ist. Welche Werkzeuge ein Token sieht, bestimmen seine Scopes; ohne Scopes sieht er alle, die dir zustehen.</p>
+            <p class="text-xs text-gray-500 mt-3">Erstellen Sie oben einen Token, erscheint er hier eingesetzt — nur solange die Seite offen ist. Welche Werkzeuge ein Token sieht, bestimmen seine Scopes; ohne Scopes sieht er alle, die Ihnen zustehen.</p>
         </div>
 
     </div>
@@ -656,7 +656,7 @@
             if (!keys.length) {
                 ziel.innerHTML = '<p class="text-gray-500">Erst mit einem hinterlegten Schlüssel wird daraus ein Zugang.</p>';
             } else if (!hosts.length) {
-                ziel.innerHTML = '<p class="text-gray-500">Für dich ist zurzeit kein Host freigegeben. Das regelt die Technik über die Zugriffsmatrix.</p>';
+                ziel.innerHTML = '<p class="text-gray-500">Für Sie ist zurzeit kein Host freigegeben. Das regelt die Technik über die Zugriffsmatrix.</p>';
             } else {
                 ziel.innerHTML = '<div class="flex flex-wrap gap-2">' + hosts.map(h =>
                     `<span class="border rounded px-2 py-1 text-xs">
@@ -997,7 +997,7 @@
                 const data = await r.json();
                 const list = data.wohnungen || [];
                 if (!list.length) {
-                    container.innerHTML = '<p class="text-sm text-gray-400">Du bist in der Verwaltung mit deiner Email/deinem Namen nicht als Kontakt einer Wohnung erfasst. Wende dich an den Ausschuss falls das nicht stimmt.</p>';
+                    container.innerHTML = '<p class="text-sm text-gray-400">Sie sind in der Verwaltung mit Ihrer Email/Ihrem Namen nicht als Kontakt einer Wohnung erfasst. Wenden Sie sich an den Ausschuss falls das nicht stimmt.</p>';
                     return;
                 }
                 const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
@@ -1558,7 +1558,7 @@
         }
 
         async function alleAppSitzungenAbmelden() {
-            if (!confirm('Alle Apps abmelden, in denen du dich mit der Karte angemeldet hast?')) return;
+            if (!confirm('Alle Apps abmelden, in denen Sie sich mit der Karte angemeldet haben?')) return;
             const r = await AuthentikAuth.apiFetch('/api/apps/sitzungen/alle-abmelden', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
             if (!r.ok) alert('Fehler: ' + (await r.text()));

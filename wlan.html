@@ -29,7 +29,7 @@
 
             <div id="no-wifi" class="hidden bg-yellow-50 border border-yellow-200 rounded-xl p-6">
                 <h2 class="text-lg font-semibold text-yellow-800 mb-2">Kein WLAN-Zugang konfiguriert</h2>
-                <p class="text-sm text-yellow-700">Das Haus-WLAN bekommen Personen, die in einer Wohnung im Haus wohnen, ab dem Einzugsdatum. Für dich ist keine solche Wohnung erfasst, oder für dein Haus ist noch kein WLAN-Passwort hinterlegt. Stimmt das nicht, melde dich bei der Verwaltung oder der Technik. Für Besuch gibt es das Gast-WLAN unten.</p>
+                <p class="text-sm text-yellow-700">Das Haus-WLAN bekommen Personen, die in einer Wohnung im Haus wohnen, ab dem Einzugsdatum. Für Sie ist keine solche Wohnung erfasst, oder für Ihr Haus ist noch kein WLAN-Passwort hinterlegt. Stimmt das nicht, melden Sie sich bei der Verwaltung oder der Technik. Für Besuch gibt es das Gast-WLAN unten.</p>
             </div>
 
             <div class="bg-white rounded-xl shadow-sm border p-6">
@@ -92,15 +92,15 @@
                 : `Rosenweg ${esc(w.hausNr)}`;
             const subtitle = isUserVlan
                 ? (w.rolle === 'antragsteller'
-                    ? 'Dein eigenes Netzwerk — du bist Antragsteller'
+                    ? 'Ihr eigenes Netzwerk — Sie sind Antragsteller'
                     : `Mitnutzer-Zugang (Antragsteller: ${esc(w.ownerEmail || '?')})`)
-                : 'WLAN-Zugang für dein Gebäude';
+                : 'WLAN-Zugang für Ihr Gebäude';
             const banner = isUserVlan
                 ? `<div class="mb-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded p-2 text-xs">
-                       🔒 Privates Netz: nur du und deine Mitnutzer hier drin, isoliert von den anderen Bewohnern.
+                       🔒 Privates Netz: nur Sie und Ihre Mitnutzer hier drin, isoliert von den anderen Bewohnern.
                    </div>`
                 : `<div class="mb-3 bg-amber-50 border border-amber-200 text-amber-900 rounded p-2 text-xs">
-                       ⚠ Achtung: dieses WLAN ist <strong>mit allen anderen Bewohnern deines Hauses geteilt</strong>.
+                       ⚠ Achtung: dieses WLAN ist <strong>mit allen anderen Bewohnern Ihres Hauses geteilt</strong>.
                        Geräte sehen sich gegenseitig im Netz. Für private Geräte (z.B. NAS, Smart-Home) lieber ein
                        <a href="/isp-mein-zugang.html" class="underline">eigenes Netzwerk beantragen</a>.
                    </div>`;

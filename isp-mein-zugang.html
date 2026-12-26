@@ -9,7 +9,7 @@
   <script src="/js/authentik-auth.js?v=6"></script>
   <script src="/js/nav.js?v=isp6"></script>
   <script src="/js/qrious.min.js"></script>
-  <script src="/js/vxlan-formular.js?v=6"></script>
+  <script src="/js/vxlan-formular.js?v=7"></script>
   <style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap'); body { font-family: 'Inter', sans-serif; }</style>
 </head>
 <body class="bg-gray-50 min-h-screen">
@@ -57,7 +57,7 @@
           <h2 class="text-lg font-semibold">🔀 Portweiterleitungen</h2>
           <button id="pf-neu" onclick="pfDialog()" class="text-sm bg-indigo-600 text-white px-3 py-1.5 rounded disabled:opacity-40">+ Portweiterleitung beantragen</button>
         </div>
-        <p class="text-xs text-gray-500 mb-2">Ein Gerät mit reservierter Adresse oder ein Gerät in deinem Usernetz von aussen erreichbar machen — nur im Rosenweg-Netz (GBT) oder auch aus dem Internet. Die Technik bewilligt jeden Antrag, erst dann wird er eingerichtet. Löschen wirkt sofort. Was für IPv4 gilt, gilt auch für IPv6 (dort ohne Umsetzung direkt auf die Adresse des Geräts).</p>
+        <p class="text-xs text-gray-500 mb-2">Ein Gerät mit reservierter Adresse oder ein Gerät in Ihrem Usernetz von aussen erreichbar machen — nur im Rosenweg-Netz (GBT) oder auch aus dem Internet. Die Technik bewilligt jeden Antrag, erst dann wird er eingerichtet. Löschen wirkt sofort. Was für IPv4 gilt, gilt auch für IPv6 (dort ohne Umsetzung direkt auf die Adresse des Geräts).</p>
         <p id="pf-hinweis" class="text-xs text-amber-700 mb-2 hidden"></p>
         <div id="pf-liste" class="space-y-2"></div>
       </section>
@@ -68,7 +68,7 @@
           <h2 class="text-lg font-semibold">🌐 IPv6 für eigenen Router</h2>
           <button id="v6c-neu" onclick="v6cDialog()" class="text-sm bg-indigo-600 text-white px-3 py-1.5 rounded disabled:opacity-40">IPv6-Präfix für eigenen Router beantragen</button>
         </div>
-        <p class="text-xs text-gray-500 mb-2">Betreibst du hinter deinem Anschluss einen eigenen Router (z. B. eine eigene UniFi-Konsole), bekommt er ein eigenes IPv6-Netz (/60, also 16 Netze à /64), fest an ihn geroutet. Wähle dafür das Gerät aus deinen Reservierungen; die Technik bestätigt jeden Antrag.</p>
+        <p class="text-xs text-gray-500 mb-2">Betreiben Sie hinter Ihrem Anschluss einen eigenen Router (z. B. eine eigene UniFi-Konsole), bekommt er ein eigenes IPv6-Netz (/60, also 16 Netze à /64), fest an ihn geroutet. Wählen Sie dafür das Gerät aus Ihren Reservierungen; die Technik bestätigt jeden Antrag.</p>
         <p id="v6c-hinweis" class="text-xs text-amber-700 mb-2 hidden"></p>
         <div id="v6c-liste" class="space-y-2"></div>
       </section>
@@ -80,7 +80,7 @@
           <h2 class="text-lg font-semibold">🔌 Gerät an einem allgemeinen Anschluss</h2>
           <button id="allg-neu" onclick="allgDialog()" class="text-sm bg-indigo-600 text-white px-3 py-1.5 rounded disabled:opacity-40">Gerät anmelden</button>
         </div>
-        <p class="text-xs text-gray-500 mb-2">Steht ein eigenes Gerät an einer Netzwerkdose, die nicht zu deiner Wohnung gehört (z. B. ein Access Point im Keller oder im Zivilschutzraum)? Melde es hier an. Es bekommt eine feste Adresse aus dem Block deiner Wohnung, sobald die Technik es freigegeben hat.</p>
+        <p class="text-xs text-gray-500 mb-2">Steht ein eigenes Gerät an einer Netzwerkdose, die nicht zu Ihrer Wohnung gehört (z. B. ein Access Point im Keller oder im Zivilschutzraum)? Melden Sie es hier an. Es bekommt eine feste Adresse aus dem Block Ihrer Wohnung, sobald die Technik es freigegeben hat.</p>
         <div id="allg-liste" class="space-y-2"></div>
       </section>
 
@@ -108,7 +108,7 @@
           <h2 class="text-lg font-semibold">🔗 VXLAN</h2>
           <button onclick="RosenwegVxlan.neu({ wohnungen: vxWohnungen })" class="text-sm bg-blue-600 text-white px-3 py-1.5 rounded">+ VXLAN anlegen</button>
         </div>
-        <p class="text-xs text-gray-500 mb-2">Deine Netze über ein VXLAN zu eigenen Gegenstellen bringen (z. B. eigener Router oder Server im Haus). Der Usernetz-Router legt nur die Brücke an — Adressen, Routing und Sicherheit im Netz bestimmst du. Andere Wohnungen kannst du einladen; sie hängen dann ihre eigenen Netze an.</p>
+        <p class="text-xs text-gray-500 mb-2">Ihre Netze über ein VXLAN zu eigenen Gegenstellen bringen (z. B. eigener Router oder Server im Haus). Der Usernetz-Router legt nur die Brücke an — Adressen, Routing und Sicherheit im Netz bestimmen Sie. Andere Wohnungen können Sie einladen; sie hängen dann ihre eigenen Netze an.</p>
         <div id="vx-liste" class="space-y-2"></div>
       </section>
 
@@ -122,7 +122,7 @@
           </div>
         </div>
         <div class="bg-gray-50 border border-gray-200 rounded p-3 mb-3 text-xs text-gray-700 space-y-1">
-          <p><strong>Reverse-Proxy</strong> = wir holen den Inhalt von deinem Server (intern oder extern) und liefern ihn unter deiner Wunsch-Subdomain aus. TLS, Auth und Caching erledigen wir am Edge. Der Backend-Server muss nicht oeffentlich erreichbar sein.</p>
+          <p><strong>Reverse-Proxy</strong> = wir holen den Inhalt von Ihrem Server (intern oder extern) und liefern ihn unter Ihrer Wunsch-Subdomain aus. TLS, Auth und Caching erledigen wir am Edge. Der Backend-Server muss nicht oeffentlich erreichbar sein.</p>
           <p><strong>Umleitung</strong> = Browser bekommt nur einen 301/302 zu einer anderen URL. Schnell für Marketing-Links oder Domain-Umzug. Backend bleibt direkt vom User erreichbar.</p>
         </div>
         <div id="rp-list" class="space-y-2"></div>
@@ -134,7 +134,7 @@
           <h2 class="text-lg font-semibold">✉ Mail-Relays</h2>
           <button onclick="openRelayModal()" class="text-sm bg-blue-600 text-white px-3 py-1.5 rounded">+ Domain hinzufügen</button>
         </div>
-        <p class="text-xs text-gray-500 mb-2">Eigene Mail-Domain durch PMG filtern lassen und an deinen eigenen Mailserver weiterleiten. MX auf <code class="bg-gray-100 px-1 rounded">pmg.rosenweg4303.ch</code> setzen.</p>
+        <p class="text-xs text-gray-500 mb-2">Eigene Mail-Domain durch PMG filtern lassen und an Ihren eigenen Mailserver weiterleiten. MX auf <code class="bg-gray-100 px-1 rounded">pmg.rosenweg4303.ch</code> setzen.</p>
         <div id="relay-list" class="space-y-2"></div>
       </section>
 
@@ -197,7 +197,7 @@
     box.classList.remove('hidden');
     document.getElementById('erschl-neu').disabled = !erschlDaten.objekte.length;
     document.getElementById('erschl-text').textContent = erschlDaten.objekte.length
-      ? 'Noch ohne Anschluss: ' + erschlDaten.objekte.map(o => o.bezeichnung).join(', ') + '. Anschlüsse und Dosen legt die Technik an – hier kannst du die Erschliessung beantragen.'
+      ? 'Noch ohne Anschluss: ' + erschlDaten.objekte.map(o => o.bezeichnung).join(', ') + '. Anschlüsse und Dosen legt die Technik an – hier können Sie die Erschliessung beantragen.'
       : 'Anschlüsse und Dosen legt die Technik an.';
     document.getElementById('erschl-liste').innerHTML = erschlDaten.antraege.map(a => {
       const [cls, lbl] = ERSCHL_STATUS[a.status] || ['bg-gray-100 text-gray-700', esc(a.status)];
@@ -319,7 +319,7 @@
                 ${st.domain ? `<dt class="text-gray-500 font-sans">Domäne</dt><dd>${esc(st.domain)}</dd>` : ''}
                 ${v6Zeilen(st.ipv6).filter(([, w]) => w).map(([k, w]) => `<dt class="text-gray-500 font-sans">${esc(k)}</dt><dd class="break-all">${esc(w)}</dd>`).join('')}
               </dl>
-              <p class="text-gray-500 mt-2 font-sans">Per DHCP bekommst du dieselbe Adresse automatisch — von Hand ist nur nötig, wenn das Gerät kein DHCP kann.</p>
+              <p class="text-gray-500 mt-2 font-sans">Per DHCP bekommen Sie dieselbe Adresse automatisch — von Hand ist nur nötig, wenn das Gerät kein DHCP kann.</p>
               ${v6Zeilen(st.ipv6).length ? `<p class="text-gray-500 mt-1 font-sans">${esc(V6_HINWEIS)}</p>` : ''}
             </div>
           </details>` : ''}
@@ -497,7 +497,7 @@
           <div><span class="text-xs bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded">${esc(v.backend)}</span>
             ${v.username ? `<span class="ml-2 font-mono text-sm">${esc(v.username)}</span>` : ''}
             ${v.gesperrt ? '<span class="text-xs bg-red-100 text-red-800 px-2 py-0.5 rounded ml-2">gesperrt</span>' : v.active ? '<span class="text-xs bg-green-100 text-green-800 px-2 py-0.5 rounded ml-2">aktiv</span>' : '<span class="text-xs bg-red-100 text-red-800 px-2 py-0.5 rounded ml-2">inaktiv</span>'}
-            ${v.schluessel === 'geraet' ? '<span class="text-xs bg-green-50 text-green-800 px-2 py-0.5 rounded ml-2" title="Der private Schlüssel ist nur auf deinem Gerät">🔒 Schlüssel auf dem Gerät</span>' : ''}
+            ${v.schluessel === 'geraet' ? '<span class="text-xs bg-green-50 text-green-800 px-2 py-0.5 rounded ml-2" title="Der private Schlüssel ist nur auf Ihrem Gerät">🔒 Schlüssel auf dem Gerät</span>' : ''}
             ${v.schluessel === 'server' ? '<span class="text-xs bg-amber-50 text-amber-800 px-2 py-0.5 rounded ml-2" title="Rückfall für ältere Geräte: der private Schlüssel liegt auch auf dem Server">Schlüssel auf dem Server (Rückfall)</span>' : ''}
           </div>
           <div class="flex gap-1">
@@ -543,7 +543,7 @@
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-2xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-2">VPN-Konto — IP ${esc(v.assigned_ip || '?')}${v.vlan ? ' (VLAN ' + v.vlan + ')' : ''}</h2>
         <p class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 mb-3">
-          ⚠ Die Client-Config enthaelt den Private-Key des Geraets. Speichere sie sicher oder importiere sie sofort in den WG-Client.
+          ⚠ Die Client-Config enthaelt den Private-Key des Geraets. Speichern Sie sie sicher oder importieren Sie sie sofort in den WG-Client.
         </p>
         <div class="grid md:grid-cols-2 gap-3">
           <div>
@@ -574,14 +574,14 @@
     loadQrIntoImg(v.id, qrImgId);
   }
   function showVorlage(v) {
-    const vorlage = String(v.config_vorlage || '').replace(v.platzhalter || '%PRIVATKEY%', '<privater Schlüssel deines Geräts>');
+    const vorlage = String(v.config_vorlage || '').replace(v.platzhalter || '%PRIVATKEY%', '<privater Schlüssel Ihres Geräts>');
     const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-2xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-2">VPN-Konto — IP ${esc(v.assigned_ip || '?')}${v.vlan ? ' (VLAN ' + v.vlan + ')' : ''}</h2>
         <p class="text-xs text-green-800 bg-green-50 border border-green-200 rounded p-2 mb-3">
-          🔒 Der private Schlüssel bleibt auf deinem Gerät. Übernimm in der WireGuard-App die Angaben unten
-          (Adresse, DNS, Gegenstelle); die Zeile <code>PrivateKey</code> hat dein Gerät schon.
-          Diese Angaben kommen nur jetzt; später gibt es hier keine Konfiguration, weil der Server deinen Schlüssel nicht kennt.
+          🔒 Der private Schlüssel bleibt auf Ihrem Gerät. Übernehmen Sie in der WireGuard-App die Angaben unten
+          (Adresse, DNS, Gegenstelle); die Zeile <code>PrivateKey</code> hat Ihr Gerät schon.
+          Diese Angaben kommen nur jetzt; später gibt es hier keine Konfiguration, weil der Server Ihren Schlüssel nicht kennt.
         </p>
         <textarea readonly class="w-full border rounded px-2 py-1 font-mono text-xs h-72" onclick="this.select()">${esc(vorlage)}</textarea>
         <div class="flex justify-end mt-4">
@@ -617,7 +617,7 @@
     const kindIcon = { wohnung: '🏠', hobbyraum: '🔧', parkplatz: '🅿️' };
     const kindLabel = { wohnung: 'Wohnung', hobbyraum: 'Hobbyraum', parkplatz: 'Parkplatz' };
     const optHtml = opts.length === 0
-      ? `<p class="text-xs text-red-600 italic">VPN ins Hausnetz gibt es nur für Personen, die in einer Wohnung (oder einem Hobbyraum bzw. Parkplatz) wohnen bzw. sie nutzen, ab dem Einzugsdatum. Für dich ist keine solche Einheit erfasst. Stimmt das nicht, melde dich bei der Verwaltung.</p>`
+      ? `<p class="text-xs text-red-600 italic">VPN ins Hausnetz gibt es nur für Personen, die in einer Wohnung (oder einem Hobbyraum bzw. Parkplatz) wohnen bzw. sie nutzen, ab dem Einzugsdatum. Für Sie ist keine solche Einheit erfasst. Stimmt das nicht, melden Sie sich bei der Verwaltung.</p>`
       : opts.length === 1
         ? `<p class="text-xs text-gray-500 italic">Heim-Netz: ${kindIcon[opts[0].kind]||''} ${esc(opts[0].bezeichnung)} (VLAN ${esc(opts[0].vlan)})</p><input type="hidden" id="v-vlan" value="${esc(opts[0].vlan)}">`
         : `<div><label class="block text-xs text-gray-600">Heim-Netz auswaehlen (Wohnung > Hobbyraum > Parkplatz)</label>
@@ -627,7 +627,7 @@
     const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">Neues WireGuard-Konto</h2>
-        <p class="text-xs text-gray-500 mb-3"><strong>Empfohlen:</strong> den Schlüssel auf dem Gerät erzeugen (WireGuard-App: „+" → „Leer erstellen", dort wird ein Schlüsselpaar erzeugt) und hier nur den <em>öffentlichen</em> Schlüssel eintragen. Dann bleibt der private Schlüssel auf deinem Gerät.<br>
+        <p class="text-xs text-gray-500 mb-3"><strong>Empfohlen:</strong> den Schlüssel auf dem Gerät erzeugen (WireGuard-App: „+" → „Leer erstellen", dort wird ein Schlüsselpaar erzeugt) und hier nur den <em>öffentlichen</em> Schlüssel eintragen. Dann bleibt der private Schlüssel auf Ihrem Gerät.<br>
           Leer lassen = Rückfall für ältere Geräte: der Server erzeugt den Schlüssel und liefert Konfiguration und QR-Code; der private Schlüssel liegt dann auch auf dem Server.</p>
         <div class="space-y-2 text-sm">
           ${optHtml}
@@ -688,7 +688,7 @@
     box.classList.remove('hidden');
     document.getElementById('pf-neu').disabled = !ziele;
     const hinweis = document.getElementById('pf-hinweis');
-    hinweis.textContent = ziele ? '' : 'Zuerst beim Anschluss deiner Wohnung eine Adresse für das Gerät reservieren oder ein Usernetz einrichten lassen.';
+    hinweis.textContent = ziele ? '' : 'Zuerst beim Anschluss Ihrer Wohnung eine Adresse für das Gerät reservieren oder ein Usernetz einrichten lassen.';
     hinweis.classList.toggle('hidden', ziele);
     const liste = document.getElementById('pf-liste');
     if (!pfDaten.portfreigaben.length) { liste.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Portweiterleitungen.</p>'; return; }
@@ -768,7 +768,7 @@
             <p id="pf-umfang-info" class="hidden text-xs text-amber-800 mt-0.5">Dieses Gerät hängt an einem allgemeinen Anschluss: Weiterleitungen dorthin gibt es nur im Rosenweg-Netz, nicht aus dem Internet.</p></div>
           <div><label id="pf-haeuser-titel" class="block text-xs font-medium text-gray-700"></label>
             ${pfHaeuserHtml()}
-            <p class="text-[11px] text-gray-500 mt-0.5">Gilt für IPv4 und IPv6. Geräte im selben Haus-Netz wie dein Gerät erreichen es direkt, ohne Router dazwischen.</p></div>
+            <p class="text-[11px] text-gray-500 mt-0.5">Gilt für IPv4 und IPv6. Geräte im selben Haus-Netz wie Ihr Gerät erreichen es direkt, ohne Router dazwischen.</p></div>
           <div><label class="block text-xs font-medium text-gray-700">IPv6-Adresse des Geräts <span class="text-gray-400">(optional; gleiche Freigabe für IPv6)</span></label>
             <input id="pf-ip6" list="pf-ip6-vorschlaege" class="w-full border rounded px-2 py-1 font-mono text-xs" placeholder="2a02:16a:1400:…" autocomplete="off" spellcheck="false">
             <datalist id="pf-ip6-vorschlaege"></datalist>
@@ -804,7 +804,7 @@
       ipZeile.classList.remove('hidden');
       document.getElementById('pf-ip-info').textContent = u ? `Netz ${u.subnet_v4 || '?'}; von aussen über ${u.ausgang || '?'}:<Port>` : '';
       v.innerHTML = '';
-      info6.textContent = u && u.subnet_v6 ? `Aus deinem Usernetz ${u.subnet_v6} (am Gerät nachsehen).` : 'Dein Usernetz hat noch kein IPv6.';
+      info6.textContent = u && u.subnet_v6 ? `Aus Ihrem Usernetz ${u.subnet_v6} (am Gerät nachsehen).` : 'Ihr Usernetz hat noch kein IPv6.';
     } else {
       ipZeile.classList.add('hidden');
       const a = pfDaten.anschluesse.find(x => x.id === Number(id));
@@ -868,7 +868,7 @@
     const geraete = v6cDaten.anschluesse.some(a => a.geraete.length);
     document.getElementById('v6c-neu').disabled = !geraete;
     const hinweis = document.getElementById('v6c-hinweis');
-    hinweis.textContent = geraete ? '' : 'Zuerst beim Anschluss deiner Wohnung eine Adresse für den Router reservieren (MAC des WAN-Anschlusses).';
+    hinweis.textContent = geraete ? '' : 'Zuerst beim Anschluss Ihrer Wohnung eine Adresse für den Router reservieren (MAC des WAN-Anschlusses).';
     hinweis.classList.toggle('hidden', geraete);
     const liste = document.getElementById('v6c-liste');
     if (!v6cDaten.antraege.length) { liste.innerHTML = '<p class="text-gray-400 italic text-sm">Keine Anträge.</p>'; return; }
@@ -876,13 +876,13 @@
       const [farbe, text] = V6C_STATUS[a.status] || V6C_STATUS.beantragt;
       const e = a.einrichtung;
       const details = e ? `<div class="mt-2 text-xs">
-          <p>Dein Präfix: <span class="font-mono font-semibold">${esc(e.praefix)}</span></p>
+          <p>Ihr Präfix: <span class="font-mono font-semibold">${esc(e.praefix)}</span></p>
           ${e.wan ? `<div class="mt-2 p-2 bg-white border rounded">
-            <p class="font-medium text-gray-700">WAN deines Routers (Hausnetz)</p>
+            <p class="font-medium text-gray-700">WAN Ihres Routers (Hausnetz)</p>
             <dl class="grid grid-cols-[9rem_1fr] gap-x-3 gap-y-0.5 font-mono mt-1">
               ${[['Adresse des Routers', e.wan.adresse], ...v6Zeilen(e.wan)].filter(([, w]) => w).map(([k, w]) => `<dt class="text-gray-500 font-sans">${esc(k)}</dt><dd class="break-all">${esc(w)}</dd>`).join('')}
             </dl>
-            <p class="text-gray-500 mt-1">${e.wan.adresse ? 'An die «Adresse des Routers» ist dein Präfix geroutet – sie muss so bleiben. ' : ''}${e.wan.gateway ? 'Per SLAAC kommen Gateway und DNS von selbst; eintragen musst du sie nur bei einem von Hand eingerichteten WAN.' : ''}</p>
+            <p class="text-gray-500 mt-1">${e.wan.adresse ? 'An die «Adresse des Routers» ist Ihr Präfix geroutet – sie muss so bleiben. ' : ''}${e.wan.gateway ? 'Per SLAAC kommen Gateway und DNS von selbst; eintragen müssen Sie sie nur bei einem von Hand eingerichteten WAN.' : ''}</p>
           </div>` : ''}
           <details class="mt-1"><summary class="cursor-pointer text-indigo-700">Die 16 Netze (/64) daraus</summary>
             <ul class="font-mono grid sm:grid-cols-2 gap-x-4 mt-1">${e.praefixe64.map(p => `<li>${esc(p)}</li>`).join('')}</ul></details>
@@ -913,7 +913,7 @@
     const html = `<div data-modal="v6c" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">IPv6-Präfix für eigenen Router beantragen</h2>
-        <p class="text-xs text-gray-500 mb-3">Der Router bekommt ein /60 aus dem Block deines Hauses (2a02:16a:1400:f200::/56 … ff00::/56), statisch an seine WAN-Adresse geroutet. Wähle das Gerät, dessen WAN-Anschluss du reserviert hast.</p>
+        <p class="text-xs text-gray-500 mb-3">Der Router bekommt ein /60 aus dem Block Ihres Hauses (2a02:16a:1400:f200::/56 … ff00::/56), statisch an seine WAN-Adresse geroutet. Wählen Sie das Gerät, dessen WAN-Anschluss Sie reserviert haben.</p>
         <label class="block text-xs font-medium text-gray-700">Router</label>
         <select id="v6c-geraet" class="w-full border rounded px-2 py-1 text-sm">${optionen.join('')}</select>
         <p class="text-[11px] text-gray-500 mt-1">Der Router muss sein WAN per IPv6 (SLAAC) im Hausnetz beziehen, mit fester Adresse (EUI-64, keine Privacy-Adresse).</p>
@@ -1006,7 +1006,7 @@
         <label class="block text-xs font-medium text-gray-700 mt-2">MAC-Adresse des Geräts</label>
         <input id="allg-mac" oninput="vrMac(this)" maxlength="17" placeholder="aa:bb:cc:dd:ee:ff" class="w-full border rounded px-2 py-1 text-sm font-mono">
         <p class="text-[11px] text-gray-500 mt-1">Steht meist auf einem Kleber am Gerät.</p>
-        <label class="block text-xs font-medium text-gray-700 mt-2">Adresse aus dem Block deiner Wohnung</label>
+        <label class="block text-xs font-medium text-gray-700 mt-2">Adresse aus dem Block Ihrer Wohnung</label>
         <select id="allg-ip" class="w-full border rounded px-2 py-1 text-sm font-mono"></select>
         <p class="text-[11px] text-gray-500 mt-1">Die Technik kann beim Freigeben eine andere Adresse wählen.</p>
         <p id="allg-fehler" class="text-xs mt-2 text-red-600"></p>
@@ -1113,14 +1113,14 @@
             ['IPv6-Netz', v.einstellungen.ipv6_praefix],
             ['IPv6-Gateway', v.einstellungen.ipv6_gateway],
             ['IPv6-DNS', (v.einstellungen.ipv6_dns || []).join(', ')],
-          ], 'Das sind die Werte deines Netzes. Per DHCP (IPv4) und SLAAC (IPv6) bekommen die Geräte sie automatisch.') : ''}
+          ], 'Das sind die Werte Ihres Netzes. Per DHCP (IPv4) und SLAAC (IPv6) bekommen die Geräte sie automatisch.') : ''}
           ${v.ablehnung_grund ? ` · <span class="text-red-700">Ablehnung: ${esc(v.ablehnung_grund)}</span>` : ''}
         </div>
         ${mits.length > 0 ? `<div class="text-xs text-gray-500 mt-1">Mitnutzer: ${mits.map(e => `<span class="font-mono">${esc(e)}</span>`).join(', ')}</div>` : ''}
         ${v.art === 'vxlan' ? `<div class="text-xs text-gray-600 mt-1">VXLAN: <strong>${esc(v.vxlan_name || 'VXLAN')}</strong> (VNI ${esc(v.vxlan_vni)}) · innen <code>${esc(v.vxlan_innen === 'untagged' ? 'ungetaggt' : 'tag ' + v.vxlan_innen)}</code> — der Router macht hier kein Gateway und kein DHCP</div>` : ''}
         ${v.kind === 'subnet' && v.art !== 'vxlan' && ['pending', 'approved', 'deployed'].includes(v.status) ? `<div class="text-xs text-gray-600 mt-1">VRF: <strong>${esc(v.vrf_name || 'eigenes (für sich allein)')}</strong>
           ${v.is_owner && v.wohnung_id ? ` <button onclick="vrfWechselDialog(${v.id})" class="text-blue-600 hover:underline ml-1">ändern</button>` : ''}
-          ${v.status === 'deployed' && v.router_art !== 'routeros' ? '<span class="text-gray-400 ml-1">(wirkt, sobald dein Haus auf den neuen Router umgestellt ist)</span>' : ''}</div>` : ''}
+          ${v.status === 'deployed' && v.router_art !== 'routeros' ? '<span class="text-gray-400 ml-1">(wirkt, sobald Ihr Haus auf den neuen Router umgestellt ist)</span>' : ''}</div>` : ''}
         ${v.is_owner && v.status === 'pending' ? `<div class="mt-2"><button onclick="editVlanMitnutzer(${v.id})" class="text-xs text-blue-600 hover:underline">✎ Mitnutzer bearbeiten</button></div>` : ''}
         ${wlanHtml(v)}
       </div>`;
@@ -1150,7 +1150,7 @@
       </div>
       <div id="wqr-box-${v.id}" class="hidden pt-2">
         <canvas id="wqr-${v.id}"></canvas>
-        <p class="text-gray-500 mt-1">Mit der Handy-Kamera scannen, um dich mit diesem Netz zu verbinden.</p>
+        <p class="text-gray-500 mt-1">Mit der Handy-Kamera scannen, um sich mit diesem Netz zu verbinden.</p>
       </div>
     </div>`;
   }
@@ -1232,7 +1232,7 @@
   // erscheint gar kein Aufklapper.
   // IPv6-Angaben eines Netzes (Server: statisch.ipv6, adressblock.angaben.ipv6,
   // einrichtung.wan) als Zeilen fuer die Angaben-Kaesten. Leer, wenn der Server nichts kennt.
-  const V6_HINWEIS = 'IPv6 richtet sich von selbst ein (SLAAC): Adresse, Gateway und DNS kommen automatisch. Eintragen musst du die IPv6-Werte nur, wenn dein Gerät das nicht kann. Als Gateway geht jede der beiden Adressen.';
+  const V6_HINWEIS = 'IPv6 richtet sich von selbst ein (SLAAC): Adresse, Gateway und DNS kommen automatisch. Eintragen müssen Sie die IPv6-Werte nur, wenn Ihr Gerät das nicht kann. Als Gateway geht jede der beiden Adressen.';
   function v6Zeilen(v6) {
     if (!v6 || !v6.gateway) return [];
     return [
@@ -1290,7 +1290,7 @@
     const html = `<div data-modal="vlan-antrag" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Netz beantragen</h2>
-        <p class="text-xs text-gray-500 mb-3">Eine einzelne Adresse für ein Gerät reservierst du oben beim Anschluss deiner Wohnung.</p>
+        <p class="text-xs text-gray-500 mb-3">Eine einzelne Adresse für ein Gerät reservieren Sie oben beim Anschluss Ihrer Wohnung.</p>
         <div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs">
           <p class="font-semibold text-blue-900 mb-1">📋 Numerierungs-Schema</p>
           <p class="text-blue-800">User-VLANs nach <code class="bg-white px-1 rounded">&lt;HausNr&gt;&lt;NN&gt;</code>:</p>
@@ -1305,16 +1305,16 @@
           <div>
             <label class="block text-xs font-medium text-gray-700">Art *</label>
             <select id="vl-kind" class="w-full border rounded px-2 py-1" onchange="vlKindChange()">
-              <option value="vlan">VLAN-Tag — du machst Router/DHCP selbst</option>
-              <option value="subnet">Subnet mit Router+DHCP — wir machen das für dich</option>
-              <option value="vxlan">VXLAN — Brücke zu deinen Gegenstellen, ohne Router/DHCP</option>
+              <option value="vlan">VLAN-Tag — Sie machen Router/DHCP selbst</option>
+              <option value="subnet">Subnet mit Router+DHCP — wir machen das für Sie</option>
+              <option value="vxlan">VXLAN — Brücke zu Ihren Gegenstellen, ohne Router/DHCP</option>
             </select>
-            <p class="text-xs text-gray-500 mt-0.5">VLAN-Tag = nur der Tag, du verwaltest Router/DHCP. Subnet = wir betreiben einen Router-LXC für dich mit DHCP+NAT, du steckst nur Geräte rein.</p>
+            <p class="text-xs text-gray-500 mt-0.5">VLAN-Tag = nur der Tag, Sie verwalten Router/DHCP. Subnet = wir betreiben einen Router-LXC für Sie mit DHCP+NAT, Sie stecken nur Geräte rein.</p>
           </div>
           <div id="vl-vxlan-feld" class="hidden space-y-2">
             <div><label class="block text-xs font-medium text-gray-700">VXLAN *</label>
               <select id="vl-vxlan" class="w-full border rounded px-2 py-1"></select>
-              <p class="text-xs text-gray-500 mt-0.5">Ein VXLAN legst du unten unter «VXLAN» an (oder nimmst eine Einladung an).</p></div>
+              <p class="text-xs text-gray-500 mt-0.5">Ein VXLAN legen Sie unten unter «VXLAN» an (oder nehmen eine Einladung an).</p></div>
             <div><label class="block text-xs font-medium text-gray-700">Lage innen</label>
               <label class="mr-3 text-sm"><input type="radio" name="vl-lage" value="untagged" onchange="vlLageChange()"> ungetaggt</label>
               <label class="text-sm"><input type="radio" name="vl-lage" value="tag" checked onchange="vlLageChange()"> Tag innen</label>
@@ -1328,7 +1328,7 @@
           </div>
           <div>
             <label class="flex items-center gap-2 text-sm"><input id="vl-wlan" type="checkbox" class="rounded"> WLAN-Passwort für dieses Netz</label>
-            <p class="text-xs text-gray-500 mt-0.5 ml-6">An: ein PPSK wird im 'Rosenweg'-WLAN angelegt, Geräte die's tippen landen in deinem Netz. Aus: nur Kabel/Switch-Port.</p>
+            <p class="text-xs text-gray-500 mt-0.5 ml-6">An: ein PPSK wird im 'Rosenweg'-WLAN angelegt, Geräte die's tippen landen in Ihrem Netz. Aus: nur Kabel/Switch-Port.</p>
           </div>
           <div><label class="block text-xs font-medium text-gray-700">Wunsch-Name</label><input id="vl-name" placeholder="z.B. Smart-Home" maxlength="32" pattern="[A-Za-z0-9 ._\\-]{1,32}" class="w-full border rounded px-2 py-1"><p class="text-xs text-gray-500 mt-0.5">Max. 32 Zeichen: Buchstaben (ohne Umlaute), Ziffern, Leerzeichen und . _ -</p></div>
           <div><label class="block text-xs font-medium text-gray-700">Zweck *</label><textarea id="vl-zweck" rows="2" placeholder="Wofür wird das Netz gebraucht?" class="w-full border rounded px-2 py-1"></textarea></div>
@@ -1698,9 +1698,9 @@
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Reverse-Proxy-Route</h2>
         <div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs space-y-1">
-          <p class="font-semibold text-blue-900">📋 DNS-Eintrag bei deinem Provider:</p>
+          <p class="font-semibold text-blue-900">📋 DNS-Eintrag bei Ihrem Provider:</p>
           ${dnsInfo.cname_target ? `<p><strong>Empfohlen — CNAME auf</strong> <code class="bg-white px-1 rounded">${esc(dnsInfo.cname_target)}</code></p>
-          <p class="text-blue-700">Unsere öffentliche Adresse ist dynamisch. Ein CNAME folgt ihr von selbst; feste Einträge musst du bei jedem Wechsel einzeln nachziehen.</p>` : ''}
+          <p class="text-blue-700">Unsere öffentliche Adresse ist dynamisch. Ein CNAME folgt ihr von selbst; feste Einträge müssen Sie bei jedem Wechsel einzeln nachziehen.</p>` : ''}
           <details class="pt-1"><summary class="cursor-pointer text-blue-800">Nur wenn kein CNAME möglich ist (z. B. Zonenwurzel)</summary>
             <div class="pt-1 space-y-0.5">
               ${(() => {
@@ -1721,7 +1721,7 @@
         <div class="space-y-3 text-sm">
           <div>
             <label class="block text-xs font-medium text-gray-700">Hostname *</label>
-            <input id="r-host" placeholder="cloud.dein-name.rosenweg4303.ch" class="w-full border rounded px-2 py-1">
+            <input id="r-host" placeholder="cloud.ihr-name.rosenweg4303.ch" class="w-full border rounded px-2 py-1">
             <p class="text-xs text-gray-500 mt-0.5">Die Adresse die der User in den Browser tippt. Wenn die Subdomain "rosenweg" oder "r&lt;Nr&gt;." enthaelt geht's in Admin-Prüfung.</p>
           </div>
           <div>
@@ -1887,9 +1887,9 @@
             <button onclick="recheckRelaySmarthost(${m.id})" class="text-[11px] bg-white border border-gray-300 px-2 py-0.5 rounded hover:bg-gray-50">Recheck</button>
           </div>
           ${!allOk && records.length ? `
-            <p class="text-[11px] text-amber-700 mt-1">Trag diese CNAMEs in deiner DNS-Zone ein:</p>
+            <p class="text-[11px] text-amber-700 mt-1">Tragen Sie diese CNAMEs in Ihrer DNS-Zone ein:</p>
             <table class="mt-1 text-[11px] w-full"><tbody>${recRows}</tbody></table>` : `
-            <p class="text-[11px] text-gray-600 mt-1">Auf deinem Mailserver: <code class="bg-white px-1 rounded">relayhost = [pmg.rosenweg4303.ch]:25</code></p>`}
+            <p class="text-[11px] text-gray-600 mt-1">Auf Ihrem Mailserver: <code class="bg-white px-1 rounded">relayhost = [pmg.rosenweg4303.ch]:25</code></p>`}
         </div>` : '';
       return `
       <div class="border rounded p-3 bg-gray-50">
@@ -1924,21 +1924,21 @@
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Mail-Relay erfassen</h2>
         <div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs space-y-1">
-          <p class="font-semibold text-blue-900">📋 DNS-Konfig für deine Domain:</p>
+          <p class="font-semibold text-blue-900">📋 DNS-Konfig für Ihre Domain:</p>
           <p><strong>MX 10:</strong> <code class="bg-white px-1 rounded">${esc(pmgMx)}.</code></p>
-          <p class="text-blue-700 pt-1">PMG nimmt Mails an, filtert (Spam/Antivirus) und reicht weiter an dein <code>Ziel-Host</code>. Prüfung alle 5 Min.</p>
+          <p class="text-blue-700 pt-1">PMG nimmt Mails an, filtert (Spam/Antivirus) und reicht weiter an Ihren <code>Ziel-Host</code>. Prüfung alle 5 Min.</p>
         </div>
         <div class="space-y-3 text-sm">
           <div>
             <label class="block text-xs font-medium text-gray-700">Domain *</label>
             <input id="rel-dom" placeholder="meinedomain.ch" class="w-full border rounded px-2 py-1">
-            <p class="text-xs text-gray-500 mt-0.5">Die Domain für die wir Mails empfangen sollen. Setze den MX-Record dieser Domain auf <code class="bg-gray-100 px-1 rounded">${esc(pmgMx)}</code>.</p>
+            <p class="text-xs text-gray-500 mt-0.5">Die Domain für die wir Mails empfangen sollen. Setzen Sie den MX-Record dieser Domain auf <code class="bg-gray-100 px-1 rounded">${esc(pmgMx)}</code>.</p>
           </div>
           <div class="grid grid-cols-3 gap-2">
             <div class="col-span-2">
               <label class="block text-xs font-medium text-gray-700">Ziel-Host *</label>
               <input id="rel-host" placeholder="mail.meinedomain.ch" class="w-full border rounded px-2 py-1">
-              <p class="text-xs text-gray-500 mt-0.5">Wohin PMG die gefilterten Mails weiterreicht (dein eigener Server).</p>
+              <p class="text-xs text-gray-500 mt-0.5">Wohin PMG die gefilterten Mails weiterreicht (Ihr eigener Server).</p>
             </div>
             <div>
               <label class="block text-xs font-medium text-gray-700">Port</label>
@@ -1953,12 +1953,12 @@
           <div>
             <label class="block text-xs font-medium text-gray-700">DKIM-Selector <span class="text-gray-400 font-normal">(optional)</span></label>
             <input id="rel-dkim" placeholder="default" class="w-full border rounded px-2 py-1">
-            <p class="text-xs text-gray-500 mt-0.5">Wenn du DKIM-Signing willst: hier Selector + Private-Key in den nächsten Schritt. Leer = kein DKIM-Sign.</p>
+            <p class="text-xs text-gray-500 mt-0.5">Wenn Sie DKIM-Signing wollen: hier Selector + Private-Key in den nächsten Schritt. Leer = kein DKIM-Sign.</p>
           </div>
 
           <details class="border rounded p-2 bg-gray-50">
             <summary class="text-xs text-gray-700 font-semibold cursor-pointer">📡 Optional: User-Submission &amp; IMAP via Rosenweg-Infrastruktur</summary>
-            <p class="text-xs text-gray-500 mt-2">User connecten dann zu unserer Public-IP statt direkt zu deinem Server. Voraussetzung: dein Server hat ein gueltiges TLS-Zert (das wird durch TLS-Passthrough zum User durchgereicht).</p>
+            <p class="text-xs text-gray-500 mt-2">User connecten dann zu unserer Public-IP statt direkt zu Ihrem Server. Voraussetzung: Ihr Server hat ein gueltiges TLS-Zert (das wird durch TLS-Passthrough zum User durchgereicht).</p>
             <div class="grid grid-cols-3 gap-2 mt-2">
               <div class="col-span-2"><label class="block text-xs text-gray-600">IMAPS Hostname (SNI)</label><input id="rel-imap-sni" placeholder="mail.meinedomain.ch" class="w-full border rounded px-2 py-1"></div>
               <div><label class="block text-xs text-gray-600">Port</label><input id="rel-imap-port" type="number" value="993" class="w-full border rounded px-2 py-1"></div>
@@ -2038,7 +2038,7 @@
     wrap.innerHTML = mailboxRequests.map(m => {
       const pwBlock = m.initial_password
         ? `<div class="mt-2 p-2 bg-emerald-50 border border-emerald-200 rounded text-xs">
-             <div class="font-semibold text-emerald-800">🔐 Dein Initial-Passwort — bitte jetzt notieren!</div>
+             <div class="font-semibold text-emerald-800">🔐 Ihr Initial-Passwort — bitte jetzt notieren!</div>
              <div class="font-mono text-sm mt-1 select-all bg-white border rounded px-2 py-1">${esc(m.initial_password)}</div>
              <div class="text-emerald-700 mt-1">Login: <span class="font-mono">${esc(m.local_part)}@${esc(m.domain)}</span> · Webmail: <a href="https://webmail.rosenweg9.ch" target="_blank" class="underline">webmail.rosenweg9.ch</a></div>
              <button onclick="clearMailboxPw(${m.id})" class="mt-1 text-xs text-emerald-800 underline">Hab ich notiert — verbergen</button>
@@ -2109,7 +2109,7 @@
     const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">Mailbox beantragen</h2>
-        <p class="text-xs text-gray-500 mb-3">Mit Standard-Vorgaben (1024 MB Quota, ohne Notiz) wird die Mailbox <strong>sofort</strong> angelegt — du siehst das Initial-Passwort direkt nach dem Antrag.</p>
+        <p class="text-xs text-gray-500 mb-3">Mit Standard-Vorgaben (1024 MB Quota, ohne Notiz) wird die Mailbox <strong>sofort</strong> angelegt — Sie sehen das Initial-Passwort direkt nach dem Antrag.</p>
         <div class="space-y-2 text-sm">
           <div><label class="block text-xs text-gray-600">Domain *</label>${relayOpts}</div>
           <div><label class="block text-xs text-gray-600">Anzeigename (Vor- und Nachname)</label><input id="mb-name" value="${esc(fullNameDefault)}" class="w-full border rounded px-2 py-1"></div>
@@ -2142,18 +2142,18 @@
       document.querySelector('.fixed')?.remove();
       await loadMailboxes();
       if (d.auto_approved && d.initial_password) {
-        alert(`✓ Mailbox ${d.username} wurde sofort eingerichtet. Dein Initial-Passwort steht unter "Meine Mailboxen" zum Notieren bereit.`);
+        alert(`✓ Mailbox ${d.username} wurde sofort eingerichtet. Ihr Initial-Passwort steht unter "Meine Mailboxen" zum Notieren bereit.`);
       } else {
-        alert('Antrag eingereicht (custom Quota/Notiz). Du wirst informiert sobald die Mailbox bereit ist.');
+        alert('Antrag eingereicht (custom Quota/Notiz). Sie werden informiert sobald die Mailbox bereit ist.');
       }
     } catch (e) { alert('Fehler: ' + e.message); }
   }
   async function resetMailboxPw(id) {
-    if (!confirm('Passwort zurücksetzen? Du bekommst ein neues Initial-Passwort.')) return;
+    if (!confirm('Passwort zurücksetzen? Sie bekommen ein neues Initial-Passwort.')) return;
     const r = await AuthentikAuth.apiFetch('/api/isp/mailbox-requests/' + id + '/reset-password', { method: 'POST' });
     if (!r.ok) { alert('Fehler: ' + await r.text()); return; }
     const d = await r.json();
-    if (d.new_password) alert(`Dein neues Initial-Passwort steht unter "Meine Mailboxen" — bitte notieren und beim ersten Webmail-Login ändern.`);
+    if (d.new_password) alert(`Ihr neues Initial-Passwort steht unter "Meine Mailboxen" — bitte notieren und beim ersten Webmail-Login ändern.`);
     await loadMailboxes();
   }
   async function clearMailboxPw(id) {

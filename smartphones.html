@@ -8,7 +8,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="/js/authentik-auth.js?v=6"></script>
     <script src="/js/nav.js?v=4"></script>
-    <script src="/js/meine-geraete.js?v=3"></script>
+    <script src="/js/meine-geraete.js?v=4"></script>
     <style>
         .qr { background:#fff; border-radius:14px; padding:12px; width:min(100%, 300px); aspect-ratio:1; margin:0 auto; }
         .qr svg { width:100%; height:100%; display:block; }
@@ -37,7 +37,7 @@
     </div>
 
     <div id="meldung" class="hidden rounded-lg px-4 py-3 text-sm"></div>
-    <div class="rounded-lg px-4 py-3 text-sm bg-blue-50 text-blue-900">Deine Nummer, deine Geräte und die Weiterleitung findest du jetzt unter
+    <div class="rounded-lg px-4 py-3 text-sm bg-blue-50 text-blue-900">Ihre Nummer, Ihre Geräte und die Weiterleitung finden Sie jetzt unter
         <a href="/mein-telefon" class="underline font-medium">Mein Telefon</a>.</div>
 
     <div id="gate" class="hidden bg-white rounded-xl shadow p-5">
@@ -48,7 +48,7 @@
     <div id="inhalt" class="hidden space-y-5">
         <div class="grid md:grid-cols-2 gap-5">
             <section class="bg-white rounded-xl shadow p-5">
-                <h2 class="font-semibold mb-2">Dein Anmelde-QR</h2>
+                <h2 class="font-semibold mb-2">Ihr Anmelde-QR</h2>
                 <!-- Zwei Codes, nicht austauschbar: geteilte Telefone (Anlage, RWTEL1) und Apps auf dem
                      eigenen Handy (Website-API, RWAPP1; api/routes/app-karte.js) -->
                 <div class="wahl" role="group" aria-label="Anmelde-QR für">
@@ -61,14 +61,14 @@
                 <div class="hidden text-center text-sm mt-2 rounded-lg px-3 py-2 bg-green-100 text-green-800" id="qrOk"></div>
             </section>
             <section class="bg-white rounded-xl shadow p-5">
-                <h2 class="font-semibold mb-2">Hier bist du angemeldet</h2>
+                <h2 class="font-semibold mb-2">Hier sind Sie angemeldet</h2>
                 <!-- geteilte Telefone; eigene Handys je Handy einmal mit ihren Apps (js/meine-geraete.js) -->
                 <ul id="meine" class="divide-y text-sm"></ul>
                 <div id="meineHandys" class="space-y-3 mt-1"></div>
                 <div class="text-sm text-slate-600 mt-5 pt-3 border-t space-y-1">
                     <p><b>Rosenweg-Apps auf dem eigenen Handy:</b> von der <a href="/apps" class="text-red-700 underline">Apps-Seite</a> laden.
                         Jede App beim Öffnen anmelden: Rosenweg-Karte hinten ans Handy halten oder „Mit Rosenweg-Konto anmelden“ tippen.
-                        Bei Rosenweg Telefon klingelt deine Nummer danach auch dort.</p>
+                        Bei Rosenweg Telefon klingelt Ihre Nummer danach auch dort.</p>
                     <p>Handy weg? Hier „Alle Apps auf diesem Handy abmelden“ – der Messenger löscht dort dann seine Chats.</p>
                 </div>
             </section>
@@ -245,7 +245,7 @@ async function messengerAbmelden(id, name, technik) {
 // (Website-API, /api/apps/qr-ausweis) und bekommt ihre eigene Sitzung. Beide einmalig und kurz gueltig.
 const QR_TEXT = {
     telefon: 'Vor die Kamera eines gesperrten Telefons halten („QR-Code scannen“). Gilt einmal und nur kurz, die Seite holt von selbst einen neuen. Einfacher: Rosenweg-Karte hinten ans Telefon halten.',
-    app: 'In der Rosenweg-App auf deinem Handy „QR-Code scannen“ tippen und die Kamera auf diesen Code halten. Jede App meldet sich einzeln an; der Code gilt einmal und nur kurz, danach kommt von selbst ein neuer. Diese Seite ist auf dem Handy selbst offen? Dann in der App einfach „Mit Rosenweg-Konto anmelden“ tippen.',
+    app: 'In der Rosenweg-App auf Ihrem Handy „QR-Code scannen“ tippen und die Kamera auf diesen Code halten. Jede App meldet sich einzeln an; der Code gilt einmal und nur kurz, danach kommt von selbst ein neuer. Diese Seite ist auf dem Handy selbst offen? Dann in der App einfach „Mit Rosenweg-Konto anmelden“ tippen.',
 };
 let art = 'telefon', telefonDarf = true, qrId = null, qrStandHolt = false, nurAppGezeigt = false;
 try { if (localStorage.getItem('rw-qr-art') === 'app') art = 'app'; } catch (e) {}
@@ -260,7 +260,7 @@ function qrArt(neu) {
     $('wahlApp').setAttribute('aria-pressed', String(art === 'app'));
     $('qrText').textContent = QR_TEXT[art];
     if (anders) { $('qrOk').classList.add('hidden'); $('qr').innerHTML = ''; $('frist').textContent = ''; bisMs = 0; qrId = null; }
-    if (art === 'telefon' && !telefonDarf) { $('frist').textContent = 'Dein Konto ist für geteilte Telefone nicht freigeschaltet.'; return; }
+    if (art === 'telefon' && !telefonDarf) { $('frist').textContent = 'Ihr Konto ist für geteilte Telefone nicht freigeschaltet.'; return; }
     if (anders) holeQr();
 }
 async function holeQr() {
@@ -292,7 +292,7 @@ async function qrStand() {
         const d = await json(await web('/api/apps/qr-ausweis/' + encodeURIComponent(id)));
         if (d.eingeloest && id === qrId) {
             qrId = null;
-            $('qrOk').textContent = '✓ ' + (d.app_name || 'App') + ' auf ' + (d.geraet_name || 'deinem Handy') + ' ist angemeldet.';
+            $('qrOk').textContent = '✓ ' + (d.app_name || 'App') + ' auf ' + (d.geraet_name || 'Ihrem Handy') + ' ist angemeldet.';
             $('qrOk').classList.remove('hidden');
             bisMs = 0;
             holeQr();

@@ -660,7 +660,7 @@
     // Bisherige Anhänge werden dabei NICHT öffentlich, sie werden einzeln (🌐) freigegeben.
     async function oeffentlichUmschalten() {
         const an = !currentProject.public_access;
-        if (an && !confirm('Projekt öffentlich schalten?\n\nOhne Anmeldung sichtbar sind dann: Titel, Beschreibung, Status, Zeitachse und die Firmennamen der Kandidaten — ohne Offertbeträge, Offertdetails, Bewertungen, Kontakte, Notizen und Kommentare.\n\nAnhänge bleiben privat. Einzelne verknüpfte Anhänge gibst du danach mit 🌐 frei.')) return;
+        if (an && !confirm('Projekt öffentlich schalten?\n\nOhne Anmeldung sichtbar sind dann: Titel, Beschreibung, Status, Zeitachse und die Firmennamen der Kandidaten — ohne Offertbeträge, Offertdetails, Bewertungen, Kontakte, Notizen und Kommentare.\n\nAnhänge bleiben privat. Einzelne verknüpfte Anhänge geben Sie danach mit 🌐 frei.')) return;
         if (!an && !confirm('Projekt nicht mehr öffentlich anzeigen?')) return;
         const r = await AuthentikAuth.apiFetch(`/api/projects/${currentProject.slug}/public`, { method: 'PUT', body: { public_access: an, bestaetigt: an } });
         if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || 'Fehler'); return; }

@@ -263,7 +263,7 @@
                         </div>
                     </div>
                     <label class="block"><span class="text-sm font-medium text-gray-700">Anzeigen bis</span>
-                        <span class="block text-xs text-gray-500">Leer heisst: bis du sie ausblendest oder entfernst. Danach verschwindet sie von selbst (spätestens 5 Minuten später).</span>
+                        <span class="block text-xs text-gray-500">Leer heisst: bis Sie sie ausblenden oder entfernen. Danach verschwindet sie von selbst (spätestens 5 Minuten später).</span>
                         <input id="ank-bis" type="datetime-local" class="mt-1 border rounded-lg px-3 py-2 text-sm"></label>
                     <label class="flex items-center gap-2 text-sm text-gray-600">
                         <input id="disp-lauf" type="checkbox"> Laufschrift (scrollen)
@@ -1350,7 +1350,7 @@
             // Wer eine abgelaufene wieder einblendet, will sie sehen: das alte
             // Ende fällt weg, ein neues lässt sich danach setzen.
             if (an && a.bis && new Date(a.bis) <= new Date()) {
-                if (!confirm('Das Ende ist schon vorbei. Ohne Ende wieder einblenden?\n\nEin neues Ende kannst du danach mit „Ende ändern“ setzen.')) return;
+                if (!confirm('Das Ende ist schon vorbei. Ohne Ende wieder einblenden?\n\nEin neues Ende können Sie danach mit „Ende ändern“ setzen.')) return;
                 body.bis = null;
             }
             return ankAendern(id, body);
@@ -2324,7 +2324,7 @@
                 const hw = k.hardware || {};
                 box.innerHTML = `<div class="font-medium text-gray-800">📺 ${escape([hw.hersteller, hw.modell].filter(Boolean).join(' ') || 'Fernseher')}${hw.android ? ` · Android ${escape(hw.android)}` : ''}${hw.app_version ? ` · Kiosk ${escape(hw.app_version)}` : ''}</div>
                     <div class="text-gray-600">wartet seit ${escape(new Date(k.erstellt).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }))}, Code gültig bis ${escape(new Date(k.gueltig_bis).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }))}</div>
-                    <div class="${k.aus_dem_hausnetz ? 'text-gray-600' : 'text-orange-700'}">Anfrage von ${escape(k.quelle_ip || '?')}${k.aus_dem_hausnetz ? ' (Hausnetz)' : ' — nicht aus dem Hausnetz! Nur koppeln, wenn du vor diesem Fernseher stehst.'}</div>`;
+                    <div class="${k.aus_dem_hausnetz ? 'text-gray-600' : 'text-orange-700'}">Anfrage von ${escape(k.quelle_ip || '?')}${k.aus_dem_hausnetz ? ' (Hausnetz)' : ' — nicht aus dem Hausnetz! Nur koppeln, wenn Sie vor diesem Fernseher stehen.'}</div>`;
                 box.classList.remove('hidden');
                 document.getElementById('kiosk-felder').classList.remove('hidden');
                 document.getElementById('kiosk-pin-pflicht').textContent = k.hat_pin ? 'freiwillig' : 'nötig';
@@ -2380,7 +2380,7 @@
         function kioskPinAnzeigen(id) {
             dialogOeffnen(
                 `PIN von „${id}" anzeigen`,
-                'Das Ansehen wird mit deinem Namen im Ereignisprotokoll der Station vermerkt.',
+                'Das Ansehen wird mit Ihrem Namen im Ereignisprotokoll der Station vermerkt.',
                 'Anzeigen', 'bg-blue-600 hover:bg-blue-700',
                 async () => {
                     try {
@@ -2719,7 +2719,7 @@
                 `SSH-Wartung für „${id}"`,
                 `Zwei Stunden lang kommt man mit den hinterlegten Wartungsschlüsseln als rwadmin auf die Station. `
                 + 'Sie übernimmt das beim nächsten Lebenszeichen (bis zu fünf Minuten) und schliesst danach von selbst. '
-                + 'Die Freigabe wird mit deinem Namen protokolliert.',
+                + 'Die Freigabe wird mit Ihrem Namen protokolliert.',
                 'Freigeben', 'bg-orange-600 hover:bg-orange-700',
                 async () => tuUnd(`/api/stations/admin/${encodeURIComponent(id)}/ssh-wartung`,
                     { method: 'POST' }, `SSH-Wartung für „${id}" freigegeben — die Station öffnet innerhalb von fünf Minuten.`),

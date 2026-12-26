@@ -275,9 +275,9 @@
         ${p.ort ? '<p class="text-slate-500 mt-1">📍 ' + escapeHtml(p.ort) + '</p>' : ''}
         ${p.beschreibung ? '<p class="mt-2 whitespace-pre-line">' + escapeHtml(p.beschreibung) + '</p>' : ''}
         ${closed ? '<div class="mt-3 bg-slate-100 rounded-lg p-3 text-sm">' + (p.status !== 'offen' ? 'Diese Umfrage ist geschlossen.' : 'Die Abstimm-Frist ist abgelaufen.') + '</div>' : `
-          <h3 class="font-semibold mt-4 mb-1">Dein Name</h3>
+          <h3 class="font-semibold mt-4 mb-1">Ihr Name</h3>
           <input id="pub-name" value="${escapeHtml(PUB.name || '')}" placeholder="Vor- und Nachname" class="border rounded-lg px-3 py-2 w-full mb-3">
-          <h3 class="font-semibold mb-2">Deine Verfügbarkeit</h3>
+          <h3 class="font-semibold mb-2">Ihre Verfügbarkeit</h3>
           <div class="space-y-2">
             ${opts.map(o => { const c = cnt[o.id]; const best = c.ja === maxJa && maxJa > 0; const mine = PUBVOTE[o.id]; return `<div class="border rounded-lg p-3 ${best ? 'bg-green-50 border-green-200' : ''}">
               <div class="flex items-center justify-between gap-3 flex-wrap">
@@ -356,8 +356,8 @@
           ${p.deadline && !closed ? '<p class="text-sm ' + (expired ? 'text-red-600' : 'text-slate-400') + ' mt-1">⏰ Frist: ' + fmtDate(p.deadline) + (expired ? ' — abgelaufen, keine Stimmabgabe mehr' : '') + '</p>' : ''}
           ${closed && finalId ? (() => { const fo = opts.find(o => o.id === finalId) || {}; return '<div class="mt-3 bg-green-50 border border-green-200 rounded-lg p-3">✅ <b>Termin steht fest:</b> ' + escapeHtml(fo.label || '') + (fo.starts_at ? ' — <b>' + fmtDate(fo.starts_at) + '</b>' : '') + '</div>'; })() : ''}
 
-          <h3 class="font-semibold mt-5 mb-2">${voting ? 'Deine Stimme' : 'Ergebnis'}</h3>
-          ${needName && voting ? '<input id="voter-name" placeholder="Dein Name" class="border rounded-lg px-3 py-2 mb-3 w-full max-w-xs">' : ''}
+          <h3 class="font-semibold mt-5 mb-2">${voting ? 'Ihre Stimme' : 'Ergebnis'}</h3>
+          ${needName && voting ? '<input id="voter-name" placeholder="Ihr Name" class="border rounded-lg px-3 py-2 mb-3 w-full max-w-xs">' : ''}
           <div class="space-y-2">
             ${opts.map(o => {
               const c = cnt[o.id]; const best = c.ja === maxJa && maxJa > 0;
