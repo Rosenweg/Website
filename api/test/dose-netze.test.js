@@ -23,8 +23,8 @@ const NETZE = [
   { _id: 'n-wan', name: 'WAN', purpose: 'wan' },
 ];
 const EIGEN = [
-  { id: 11, wohnung_id: 5, status: 'deployed', vlan_id: 901, gewuenschter_name: 'Labor', kind: 'subnet', art: 'vlan' },
-  { id: 12, wohnung_id: 5, status: 'deployed', vlan_id: 902, gewuenschter_name: 'Kameras', kind: 'vlan', art: 'vlan' },
+  { id: 11, wohnung_id: 5, status: 'deployed', vlan_id: 901, gewuenschter_name: 'Labor', kind: 'subnet', art: 'vlan', antragsteller_email: 'Erika@Beispiel.example', mitnutzer_emails: [] },
+  { id: 12, wohnung_id: 5, status: 'deployed', vlan_id: 902, gewuenschter_name: 'Kameras', kind: 'vlan', art: 'vlan', antragsteller_email: 'vermieter@beispiel.example', mitnutzer_emails: ['erika@beispiel.example'] },
 ];
 const ANSCHLUSS = { id: 1, wohnung_id: 5, vlan: 139, switch_name: 'sw', switch_port: '2', port_profile_id: null, dose_fest: false, gastnetz: false };
 const BEWOHNER = { email: 'erika@beispiel.example', technik: false };
@@ -232,17 +232,17 @@ const wechseln = async w => {
 
 test('ansehen: Vorgabe ohne Zeile, Abschnitt erst mit eigenem Netz', async () => {
   const w = welt({ gastnetz: true });
-  const [s, a] = await ablauf.ansehen(w.d, 1);
+  const [s, a] = await ablauf.ansehen(w.d, BEWOHNER, 1);
   assert.equal(s, 200);
   assert.deepEqual([a.anzeigen, a.aenderbar, a.gastnetz, a.probe, a.ohne_ungetaggt_moeglich], [true, true, true, null, false]);
   assert.deepEqual(a.netze.map(n => [n.id, n.lage]), [['haus', 'ungetaggt'], [11, 'aus'], [12, 'aus']]);
   w.antraege = [];
-  assert.equal((await ablauf.ansehen(w.d, 1))[1].anzeigen, false, 'das Gastnetz zaehlt nicht');
+  assert.equal((await ablauf.ansehen(w.d, BEWOHNER, 1))[1].anzeigen, false, 'das Gastnetz zaehlt nicht');
   const ros = welt({ switch_name: 'r9-wohnungen' });
-  const c = (await ablauf.ansehen(ros.d, 1))[1];
+  const c = (await ablauf.ansehen(ros.d, BEWOHNER, 1))[1];
   assert.deepEqual([c.aenderbar, c.grund, c.netze[0].lage], [false, 'An dieser Dose noch nicht möglich.', null]);
   w.anschluss = null;
-  assert.equal((await ablauf.ansehen(w.d, 1))[0], 404);
+  assert.equal((await ablauf.ansehen(w.d, BEWOHNER, 1))[0], 404);
 });
 
 test('getaggt zuschalten gilt sofort, ohne Probe', async () => {
@@ -288,7 +288,7 @@ test('ohne Bestaetigung stellt der Server zurueck, auch nach einem Neustart', as
   assert.equal((await ablauf.bestaetigen(w.d, BEWOHNER, 1))[0], 409, 'genau ab Ablauf nicht mehr bestaetigbar');
   await ablauf.faelligeZurueck(w.d);   // alles steht in der Datenbank, nichts im Speicher
   assert.deepEqual([nativ(w), erlaubt(w.port)], ['n-haus', [902]], 'ganz der Stand davor');
-  const [, a] = await ablauf.ansehen(w.d, 1);
+  const [, a] = await ablauf.ansehen(w.d, BEWOHNER, 1);
   assert.equal(a.probe, null); assert.equal(a.zurueckgestellt_am, 300);
   assert.deepEqual(w.gemeldet, []);
 });
@@ -300,7 +300,7 @@ test('Rueckweg scheitert: eine Meldung an die Technik, jede Minute neuer Versuch
   await new Promise(x => setImmediate(x));
   assert.equal(w.gemeldet.length, 1);
   assert.equal(w.zeile.versuche, 3);
-  assert.deepEqual((await ablauf.ansehen(w.d, 1))[1].probe, { rest_sekunden: 0, rueckweg: true });
+  assert.deepEqual((await ablauf.ansehen(w.d, BEWOHNER, 1))[1].probe, { rest_sekunden: 0, rueckweg: true });
   assert.equal((await ablauf.bestaetigen(w.d, BEWOHNER, 1))[0], 409);
   w.portFehler = null; await ablauf.faelligeZurueck(w.d);
   assert.equal(nativ(w), 'n-haus'); assert.equal(w.zeile.vorher, null);
@@ -404,6 +404,46 @@ test('Netz wird abgebaut: zuerst die Dose, bei Fehler darf UniFi es nicht loesch
   const z = welt(); await wechseln(z); z.portFehler = () => unklar({ verloren: true });
   assert.deepEqual(await ablauf.netzEntfernen(z.d, 11), [1]);
   assert.deepEqual(z.spaeter, [1]);
+});
+
+test('nur eigene Netze: fremde unsichtbar und nicht waehlbar, die Technik darf alle', async () => {
+  const w = welt();
+  w.antraege[1].mitnutzer_emails = null;   // «Kameras» gehoert jetzt nur noch der Vermieterschaft
+  const text = async wer => JSON.stringify((await ablauf.ansehen(w.d, wer, 1))[1]);
+  assert.doesNotMatch(await text(BEWOHNER), /Kameras|902|"id":12/);
+  assert.match(await text(TECHNIK), /Kameras/);
+  assert.doesNotMatch(await text(TECHNIK) + await text(BEWOHNER), /beispiel\.example/, 'keine Adressen in der Antwort');
+  const fremd = await setzen(w, { ungetaggt: 'haus', getaggt: [12] });
+  const unbekannt = await setzen(w, { ungetaggt: 'haus', getaggt: [77] });
+  assert.deepEqual(fremd, unbekannt, 'nicht unterscheidbar von einem Netz, das es nicht gibt');
+  assert.equal(fremd[0], 409); assert.equal(w.zeile, null);
+  // nur fremde Netze: kein Abschnitt
+  const n = welt(); for (const a of n.antraege) { a.antragsteller_email = 'x@y.example'; a.mitnutzer_emails = []; }
+  assert.equal((await ablauf.ansehen(n.d, BEWOHNER, 1))[1].anzeigen, false);
+  assert.match((await setzen(n, { ungetaggt: 'haus', getaggt: [11] }))[1].error, /kein eigenes Netz/);
+  for (const email of ['', null, undefined]) assert.equal(r.istBeteiligt({ antragsteller_email: '', mitnutzer_emails: [null] }, email), false);
+});
+
+test('fremdes Netz, das schon an der Dose liegt: bleibt, ohne Namen, nur belassen oder wegnehmen', async () => {
+  const w = welt(); w.antraege[1].mitnutzer_emails = [];
+  assert.equal((await setzen(w, { ungetaggt: 'haus', getaggt: [12] }, TECHNIK))[0], 200);
+  const [, a] = await ablauf.ansehen(w.d, BEWOHNER, 1);
+  assert.deepEqual(a.netze[2], { id: 12, art: 'fremd', name: 'Ein weiteres Netz', vlan: null, lage: 'getaggt' });
+  assert.doesNotMatch(JSON.stringify(a), /Kameras|902/);
+  // eigenes dazu, fremdes belassen
+  assert.equal((await setzen(w, { ungetaggt: 'haus', getaggt: [11, 12] }))[0], 200);
+  assert.deepEqual(erlaubt(w.port), [901, 902]);
+  // fremdes ungetaggt nehmen: nein, auch keine Warnung mit Namen
+  const [s, b] = await setzen(w, { ungetaggt: 12, getaggt: ['haus', 11] });
+  assert.equal(s, 409); assert.equal(b.code, undefined); assert.doesNotMatch(b.error, /Kameras/);
+  // wegnehmen: ja, danach nicht mehr waehlbar
+  assert.equal((await setzen(w, { ungetaggt: 'haus', getaggt: [11] }))[0], 200);
+  assert.equal((await setzen(w, { ungetaggt: 'haus', getaggt: [11, 12] }))[0], 409);
+  assert.deepEqual(erlaubt(w.port), [901]);
+  // Mitnutzer entfernt: das gesetzte Netz bleibt beim Abgleich
+  const m = welt(); await setzen(m, { ungetaggt: 'haus', getaggt: [12] });
+  m.antraege[1].mitnutzer_emails = []; await m.d.port(1, {});
+  assert.deepEqual(erlaubt(m.port), [902]);
 });
 
 test('Texte in der Sie-Form', () => {

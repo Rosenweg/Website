@@ -12887,15 +12887,11 @@ async function apMacZuIp(ip) {
 // Feste AP-Adresse in UniFi reservieren (nur rest/user, keine ISP-Reservierung, also keine Port-Sperre).
 // Fremdes wird nie angefasst: MAC eines Anschlusses/einer ISP-Reservierung, MAC mit anderer fester
 // Adresse oder Adresse schon für eine andere MAC fest vergeben -> ablehnen.
-// Pruefen und Setzen laufen unter der Sperre der MAC (mitMacSperre), wie jeder Weg, der eine vergibt.
+// UniFi wird vor der Sperre gelesen; unter der Sperre der MAC (mitMacSperre) bleiben die Pruefung
+// in der Datenbank und EIN Schreibaufruf – sonst hielte sie bis 20 s einen der zwei Plaetze.
 async function apReservieren(mac, ip, name) {
   mac = String(mac || '').toLowerCase();
   if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(mac) || !/^100\.64\.9\.(1[5-9]\d)$/.test(ip)) return { ok: false, grund: 'MAC oder Adresse ungültig' };
-  try { return await mitMacSperre(mac, () => apReservierenJetzt(mac, ip, name)); }
-  catch (e) { if (e instanceof doseGeraete.SperreBelegt) return { ok: false, grund: e.message }; throw e; }
-}
-async function apReservierenJetzt(mac, ip, name) {
-  if ((await doseGeraete.macZeilen(pool, mac)).length) return { ok: false, grund: 'MAC gehört zu einem Anschluss, einer ISP-Reservierung oder einem Gerät an einer Wohnungsdose' };
   const stationWlan = require('./lib/stationwlan');
   const user = (await stationWlan.unifiHolen('rest/user')) || [];
   const eigen = user.find((u) => String(u.mac).toLowerCase() === mac);
@@ -12904,7 +12900,12 @@ async function apReservierenJetzt(mac, ip, name) {
   const n = await unifiGet('rest/networkconf');
   const netz = (n?.data || []).find((x) => Number(x.vlan) === 9);
   if (!netz) return { ok: false, grund: 'VLAN 9 in UniFi nicht gefunden' };
-  const r = await unifiSetStaticDhcp(mac, ip, netz._id, name);
+  let r;
+  try {
+    r = await mitMacSperre(mac, async () => ((await doseGeraete.macZeilen(pool, mac)).length
+      ? { skipped: 'MAC gehört zu einem Anschluss, einer ISP-Reservierung oder einem Gerät an einer Wohnungsdose' }
+      : unifiSetStaticDhcp(mac, ip, netz._id, name, eigen || null)));
+  } catch (e) { if (e instanceof doseGeraete.SperreBelegt) return { ok: false, grund: e.message }; throw e; }
   return r?.ok ? { ok: true } : { ok: false, grund: r?.skipped || 'UniFi' };
 }
 // Nur aufheben, was noch unsere Reservierung ist (gleiche MAC, gleiche feste Adresse).
@@ -25650,12 +25651,13 @@ async function switchPortSetzen(switchName, port, opts = {}) {
 }
 
 // UniFi: Static-DHCP-Reservation fuer eine MAC. UniFi-User-Record patchen.
-async function unifiSetStaticDhcp(mac, fixedIp, networkconfId, name) {
+// eintrag: der Aufrufer hat rest/user schon gelesen (Eintrag oder null) – dann nicht nochmals lesen.
+async function unifiSetStaticDhcp(mac, fixedIp, networkconfId, name, eintrag) {
   if (!mac || !/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac)) return { skipped: 'mac_invalid' };
   const macLower = mac.toLowerCase();
   // User-Record existiert evtl. schon — sonst anlegen
-  const list = await unifiGet(`rest/user?mac=${macLower}`).catch(() => null);
-  const found = list?.data?.find(u => u.mac === macLower);
+  const list = eintrag === undefined ? await unifiGet(`rest/user?mac=${macLower}`).catch(() => null) : null;
+  const found = eintrag === undefined ? list?.data?.find(u => u.mac === macLower) : eintrag;
   const body = fixedIp
     ? { mac: macLower, use_fixedip: true, fixed_ip: fixedIp, ...(networkconfId ? { network_id: networkconfId } : {}), ...(name ? { name } : {}) }
     : { mac: macLower, use_fixedip: false };
@@ -25735,7 +25737,7 @@ const doseNetzImAbbau = new Set();
 async function doseAntraege(wohnungId) {
   if (wohnungId == null) return [];
   return (await pool.query(
-    `SELECT id, vlan_id, gewuenschter_name, kind, art, status, wohnung_id FROM isp_vlan_requests
+    `SELECT id, vlan_id, gewuenschter_name, kind, art, status, wohnung_id, antragsteller_email, mitnutzer_emails FROM isp_vlan_requests
       WHERE wohnung_id = $1 AND status = 'deployed' AND vlan_id IS NOT NULL ORDER BY id`, [wohnungId])).rows.filter(v => !doseNetzImAbbau.has(v.id));
 }
 // Wahl eines Anschlusses als VLAN-Nummern fuer portOptionen; undefined = keine Wahl oder sie ruht.
@@ -26334,13 +26336,15 @@ function uebernahmeUebersprungen(id, mac, ip, grund) {
   uebernahmeGemeldet.set(k, jetzt);
   console.warn(`[isp] UniFi-Reservierung ${ip} (${mac}) an Anschluss ${id} nicht uebernommen: ${grund}`);
 }
-async function unterUebernahmeSperre(id, mac, ip, opt, einfuegen) {
+// bis: gemeinsame Grenze des ganzen Laufs. Ist sie erreicht, wird jede Sperre nur noch einmal
+// versucht, ohne zu warten; Ausgelassenes holt das naechste Anzeigen nach.
+async function unterUebernahmeSperre(id, mac, ip, { bis, ...opt }, einfuegen) {
   try {
     return await mitMacSperre(mac, async () => {
       const grund = doseGeraete.uebernahmeHindernis(await doseGeraete.macZeilen(pool, String(mac).toLowerCase()), id, opt);
       if (grund) { uebernahmeUebersprungen(id, mac, ip, `MAC schon eingetragen (${grund})`); return { rows: [] }; }
       return einfuegen();
-    }, { wartenMs: 2000 });
+    }, { wartenMs: Math.max(0, Math.min(2000, bis - Date.now())) });
   } catch (e) {
     if (!(e instanceof doseGeraete.SperreBelegt)) throw e;
     uebernahmeUebersprungen(id, mac, ip, 'MAC wird gerade bearbeitet');
@@ -26348,6 +26352,7 @@ async function unterUebernahmeSperre(id, mac, ip, opt, einfuegen) {
   }
 }
 async function fremdeUebernehmen(zeilen, sicht, eigene) {
+  const bis = Date.now() + 4000;   // Warten auf Sperren im ganzen Lauf
   for (const z of zeilen) {
     const block = adressblock.blockBerechnen(z.haus, z.einheit_nr);
     const liste = eigene.get(z.id) || [];
@@ -26356,7 +26361,7 @@ async function fremdeUebernehmen(zeilen, sicht, eigene) {
     // Adresse im Block, wird sie zur normalen Reservierung an der Dose.
     if (block && z.mac && z.fixed_ip && block.adressen.some(a => !a.technik && a.ip === String(z.fixed_ip))
         && !liste.some(e => String(e.ip) === String(z.fixed_ip))) {
-      const r = await unterUebernahmeSperre(z.id, z.mac, z.fixed_ip, { eigeneAnschlussMac: true }, async () => {
+      const r = await unterUebernahmeSperre(z.id, z.mac, z.fixed_ip, { bis, eigeneAnschlussMac: true }, async () => {
         const ins = await pool.query(
           `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
            VALUES ($1, $2, $3, 'Gerät an der Dose', 'geraete-mac-umzug', TRUE) ON CONFLICT (ip) DO NOTHING
@@ -26379,7 +26384,7 @@ async function fremdeUebernehmen(zeilen, sicht, eigene) {
       const anDose = !!(cl && cl.is_wired !== false && cl.sw_mac && z.switch_name && z.switch_port != null
         && String(cl.sw_port) === String(z.switch_port)
         && switchNamen.get(String(cl.sw_mac).toLowerCase()) === String(z.switch_name).trim().toLowerCase());
-      const r = await unterUebernahmeSperre(z.id, f.mac, f.ip, {}, () => pool.query(
+      const r = await unterUebernahmeSperre(z.id, f.mac, f.ip, { bis }, () => pool.query(
         `INSERT INTO isp_adress_reservierungen (subscriber_id, ip, mac, bezeichnung, erstellt_von, port_freigabe)
          VALUES ($1, $2, $3, $4, 'unifi-uebernahme', $5) ON CONFLICT (ip) DO NOTHING
          RETURNING id, subscriber_id, HOST(ip) AS ip, mac, bezeichnung`, [z.id, f.ip, f.mac, f.bezeichnung, anDose]));
@@ -26616,7 +26621,7 @@ function doseNetzeWeg(ablauf, technik) {
   };
 }
 for (const [pfad, technik] of [['/api/isp/subscribers/me/:id/dose-netze', false], ['/api/isp/subscribers/:id/dose-netze', true]]) {
-  app.get(pfad, authMiddleware, doseNetzeWeg((wer, id) => doseNetzeAblauf.ansehen(doseNetzeDienste, id), technik));
+  app.get(pfad, authMiddleware, doseNetzeWeg((wer, id) => doseNetzeAblauf.ansehen(doseNetzeDienste, wer, id), technik));
   app.put(pfad, authMiddleware, doseNetzeWeg((wer, id, body) => doseNetzeAblauf.setzen(doseNetzeDienste, wer, id, body), technik));
   app.post(`${pfad}/bestaetigen`, authMiddleware, doseNetzeWeg((wer, id) => doseNetzeAblauf.bestaetigen(doseNetzeDienste, wer, id), technik));
   app.post(`${pfad}/zurueck`, authMiddleware, doseNetzeWeg((wer, id) => doseNetzeAblauf.zurueck(doseNetzeDienste, wer, id), technik));

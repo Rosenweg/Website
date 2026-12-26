@@ -18,7 +18,7 @@
 //     nachWegfall(id, { wahl, vorher | null })      Netz abgebaut; vorher null beendet die Probe
 //     v6Aktiv(id)            -> bool                eigener Router mit aktivem IPv6-/60 im Hausnetz
 //     betroffen(id)          -> { reservierungen, portfreigaben }
-//   },
+//   },                                antraege mit antragsteller_email und mitnutzer_emails
 //   port(id, { streng })             Port nach dem Stand der Datenbank setzen; wirft bei Fehler.
 //                                    Fehler mit schreibenUnklar = der Switch kann es angenommen haben.
 //   sperre(id, fn)                   nacheinander je Dose (Datenbank); wirft SperreBelegt
@@ -33,9 +33,10 @@ const { SperreBelegt } = require('./dose-geraete');
 
 const FEHLT = [404, { error: 'Anschluss nicht gefunden' }];
 
-function sichtAus(d, s) {
-  const netze = regeln.waehlbareNetze(s.anschluss, s.antraege, d.vergebeneVlans);
-  const wahl = regeln.wirksam(s.zeile && s.zeile.wahl, netze);
+function sichtAus(d, wer, s) {
+  const alle = regeln.waehlbareNetze(s.anschluss, s.antraege, d.vergebeneVlans);
+  const wahl = regeln.wirksam(s.zeile && s.zeile.wahl, alle);
+  const netze = regeln.fuerPerson(alle, s.antraege, wahl, wer);
   const grund = regeln.sperrGrund(s.anschluss, d.istRouteros);
   const ruht = !!regeln.ruhtGrund(s.anschluss, d.istRouteros);
   const z = s.zeile;
@@ -53,9 +54,9 @@ function sichtAus(d, s) {
   };
 }
 
-async function ansehen(d, id) {
+async function ansehen(d, wer, id) {
   const s = await d.db.laden(id);
-  return s ? [200, sichtAus(d, s)] : FEHLT;
+  return s ? [200, sichtAus(d, wer, s)] : FEHLT;
 }
 
 async function unterSperre(d, id, fn) {
@@ -77,12 +78,14 @@ async function setzen(d, wer, id, body) {
       return [409, { code: 'probe_laeuft', error: 'An dieser Dose läuft noch ein Wechsel. Bitte bestätigen Sie ihn zuerst oder stellen Sie die Dose zurück.' }];
     }
     const netze = regeln.waehlbareNetze(s.anschluss, s.antraege, d.vergebeneVlans);
-    if (netze.length < 2) return [409, { error: 'An diesem Anschluss läuft kein eigenes Netz.' }];
-    const e = regeln.eingabePruefen(body, netze);
-    if (e.fehler) return [e.status, { error: e.fehler, ...(e.code ? { code: e.code } : {}) }];
     const alt = regeln.wirksam(s.zeile && s.zeile.wahl, netze);
+    const sichtbar = regeln.fuerPerson(netze, s.antraege, alt, wer);
+    if (sichtbar.length < 2) return [409, { error: 'An diesem Anschluss läuft kein eigenes Netz.' }];
+    const e = regeln.eingabePruefen(body, sichtbar);
+    if (e.fehler) return [e.status, { error: e.fehler, ...(e.code ? { code: e.code } : {}) }];
     const neu = e.wahl;
-    if (regeln.gleich(alt, neu)) return [200, { ok: true, ...sichtAus(d, s) }];
+    if (regeln.fremdesVeraendert(sichtbar, alt, neu)) return [409, { error: regeln.TEXT.nicht_waehlbar }];
+    if (regeln.gleich(alt, neu)) return [200, { ok: true, ...sichtAus(d, wer, s) }];
     if (!regeln.enthaelt(neu, regeln.HAUS) && await d.db.v6Aktiv(id)) {
       return [409, { code: 'ipv6_praefix', error: 'An dieser Dose hängt ein eigener Router mit einem IPv6-Präfix im Hausnetz. Das Hausnetz muss darum an der Dose bleiben, mindestens mit Kennzeichnung (getaggt).' }];
     }
@@ -104,7 +107,7 @@ async function umstellen(d, wer, s, alt, neu, probe) {
   catch (err) { return zuruecknehmen(d, wer, s, alt, err); }
   if (probe) await d.db.fristNeu(id).catch(err => d.log.warn(`[dose-netze] Anschluss ${id}: Frist nicht verlaengert:`, err.message));
   d.log.log(`[dose-netze] Anschluss ${id}: ${JSON.stringify(alt)} -> ${JSON.stringify(neu)} durch ${wer.email}${probe ? ' (Probe)' : ''}`);
-  return [200, { ok: true, ...sichtAus(d, await d.db.laden(id)) }];
+  return [200, { ok: true, ...sichtAus(d, wer, await d.db.laden(id)) }];
 }
 
 async function zuruecknehmen(d, wer, s, alt, fehler) {
@@ -140,7 +143,7 @@ async function bestaetigen(d, wer, id) {
     return [409, { code: 'keine_probe', error: 'Es läuft kein Wechsel mehr. Die Frist ist abgelaufen oder der Wechsel ist schon erledigt.' }];
   }
   d.log.log(`[dose-netze] Anschluss ${id}: Wechsel bestaetigt durch ${wer.email}`);
-  const [, sicht] = await ansehen(d, id);
+  const [, sicht] = await ansehen(d, wer, id);
   return [200, { ok: true, ...sicht }];
 }
 
@@ -153,13 +156,13 @@ async function zurueck(d, wer, id) {
     if (s.zeile && s.zeile.vorher) {
       const r = await rueckwegJetzt(d, id, true);
       if (r === false) return [502, { error: 'Der Switch hat das Zurückstellen noch nicht angenommen. Wir versuchen es jede Minute erneut.' }];
-      return [200, { ok: true, ...sichtAus(d, await d.db.laden(id)) }];
+      return [200, { ok: true, ...sichtAus(d, wer, await d.db.laden(id)) }];
     }
     const grund = regeln.sperrGrund(s.anschluss, d.istRouteros);
     if (grund) return [409, { error: grund.text, code: grund.code }];
     const netze = regeln.waehlbareNetze(s.anschluss, s.antraege, d.vergebeneVlans);
     const alt = regeln.wirksam(s.zeile && s.zeile.wahl, netze);
-    if (alt.ungetaggt === regeln.HAUS) return [200, { ok: true, ...sichtAus(d, s) }];
+    if (alt.ungetaggt === regeln.HAUS) return [200, { ok: true, ...sichtAus(d, wer, s) }];
     return umstellen(d, wer, s, alt, regeln.normal({ ungetaggt: regeln.HAUS, getaggt: alt.getaggt }), false);
   });
 }

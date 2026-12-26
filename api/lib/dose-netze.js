@@ -25,6 +25,7 @@ const TEXT = {
   ohne_port: 'Dieser Anschluss hat noch keinen Switch-Port. Bitte melden Sie sich bei der Technik.',
   routeros: 'An dieser Dose noch nicht möglich.',
   fest: 'Diese Dose hat die Technik fest eingestellt.',
+  nicht_waehlbar: 'Eines dieser Netze gehört nicht zu diesem Anschluss, läuft noch nicht oder ist nicht für Sie eingetragen.',
   ohne_hausnetz: 'An dieser Dose ist kein Hausnetz eingestellt. Bitte melden Sie sich bei der Technik.',
 };
 
@@ -67,6 +68,30 @@ function waehlbareNetze(anschluss, antraege, vergebeneVlans = []) {
   return netze;
 }
 
+// Antragsteller oder eingetragener Mitnutzer eines Netzes?
+function istBeteiligt(antrag, email) {
+  const ich = String(email || '').trim().toLowerCase();
+  return !!ich && [antrag.antragsteller_email, ...(antrag.mitnutzer_emails || [])].some(x => String(x || '').trim().toLowerCase() === ich);
+}
+
+/**
+ * Was diese Person von den Netzen sieht und waehlen darf. Entscheid Stefan 26.12.2026 («Nur eigene
+ * Netze»): Bewohner nur Netze, die sie beantragt haben oder bei denen sie Mitnutzer sind; die
+ * Technik alle. Ein fremdes Netz, das schon an der Dose liegt, bleibt – es erscheint ohne Namen
+ * und VLAN und laesst sich nur belassen oder wegnehmen. Fremde Netze, die nicht an der Dose
+ * liegen, erscheinen gar nicht.
+ */
+function fuerPerson(netze, antraege, wahl, wer) {
+  if (wer.technik) return netze;
+  const eigen = new Set((antraege || []).filter(v => istBeteiligt(v, wer.email)).map(v => Number(v.id)));
+  return netze.flatMap(n => {
+    if (n.id === HAUS || eigen.has(n.id)) return [n];
+    return lage(wahl, n.id) === 'aus' ? [] : [{ id: n.id, art: 'fremd', name: 'Ein weiteres Netz', vlan: null }];
+  });
+}
+/** Bekaeme ein fremdes Netz eine andere Lage als bisher (ausser «nicht an der Dose»)? */
+const fremdesVeraendert = (sichtbar, alt, neu) => sichtbar.some(n => n.art === 'fremd' && ![lage(alt, n.id), 'aus'].includes(lage(neu, n.id)));
+
 const kennung = x => (x === HAUS ? HAUS : (Number.isInteger(x) && x > 0 ? x : undefined));
 
 /** Wahl in Normalform (ohne Doppelte, sortiert, das ungetaggte nie zugleich getaggt) oder null. */
@@ -105,7 +130,7 @@ function eingabePruefen(eingabe, netze, { ohneUngetaggt = OHNE_UNGETAGGT_UNIFI }
   }
   const da = new Set(netze.map(n => n.id));
   if ([w.ungetaggt, ...w.getaggt].some(id => id !== null && !da.has(id))) {
-    return { status: 409, fehler: 'Eines dieser Netze gehört nicht zu diesem Anschluss oder läuft noch nicht.' };
+    return { status: 409, fehler: TEXT.nicht_waehlbar };
   }
   if (w.ungetaggt === null && !w.getaggt.length) return { status: 409, fehler: 'Mindestens ein Netz muss an der Dose bleiben.' };
   if (w.ungetaggt === null && !ohneUngetaggt) return { status: 409, code: 'ohne_ungetaggt', fehler: 'Eine Dose ganz ohne ungetaggtes Netz ist hier noch nicht möglich.' };
@@ -138,6 +163,6 @@ function wechselText(neu, netze, betroffen) {
 }
 
 module.exports = {
-  HAUS, PROBE_MINUTEN, OHNE_UNGETAGGT_UNIFI, standard, ruhtGrund, sperrGrund, waehlbareNetze, normal, ohne, wirksam,
+  HAUS, TEXT, istBeteiligt, fuerPerson, fremdesVeraendert, PROBE_MINUTEN, OHNE_UNGETAGGT_UNIFI, standard, ruhtGrund, sperrGrund, waehlbareNetze, normal, ohne, wirksam,
   eingabePruefen, gleich, enthaelt, vlans, lage, wechselText,
 };
