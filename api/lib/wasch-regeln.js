@@ -126,9 +126,9 @@ function sperrMeldung({ name, raum, grund, von, bis, reservationen, url }) {
   const betreff = `Waschküche: ${n === 1 ? 'Reservation storniert' : `${n} Reservationen storniert`} (${grund})`;
   const text = `Hallo ${name || ''}`.trim() + ',\n\n'
     + `${raum} ist gesperrt: ${grund}\nGesperrt: ${zeitraumText(von, bis)}\n\n`
-    + `Darum ${n === 1 ? 'ist diese Reservation' : 'sind diese Reservationen'} von dir storniert:\n${liste}\n\n`
-    + `Bitte reserviere eine andere Zeit${url ? `: ${url}` : '.'}\n\nDiese E-Mail wurde automatisch versendet.`;
-  const kurz = `${raum}: ${n === 1 ? 'deine Reservation' : `${n} Reservationen`} storniert – ${grund}`;
+    + `Darum ${n === 1 ? 'ist diese Reservation' : 'sind diese Reservationen'} von Ihnen storniert:\n${liste}\n\n`
+    + `Bitte reservieren Sie eine andere Zeit${url ? `: ${url}` : '.'}\n\nDiese E-Mail wurde automatisch versendet.`;
+  const kurz = `${raum}: ${n === 1 ? 'Ihre Reservation' : `${n} Reservationen`} storniert – ${grund}`;
   return { betreff, text, kurz };
 }
 
@@ -142,9 +142,9 @@ const SPERR_VORLAGE = {
   body_template:
     'Hallo {{user_name}},\n\n'
     + '{{raum}} ist gesperrt: {{grund}}\nGesperrt: {{zeitraum}}\n\n'
-    + 'Darum {{diese_reservationen}} von dir storniert:\n'
+    + 'Darum {{diese_reservationen}} von Ihnen storniert:\n'
     + '{{#each reservationen}}  – {{text}}\n{{/each}}\n'
-    + 'Bitte reserviere eine andere Zeit: {{url}}\n\nDiese E-Mail wurde automatisch versendet.',
+    + 'Bitte reservieren Sie eine andere Zeit: {{url}}\n\nDiese E-Mail wurde automatisch versendet.',
   notiz: 'An Bewohner, deren Reservationen eine neue Sperrzeit storniert hat (eine Mail je Person). '
     + 'Variablen: user_name, raum, grund, zeitraum, gesperrt_von, gesperrt_bis (Text, z. B. „Mo 30.11.2026 08:00“), '
     + 'anzahl, storniert_text („Reservation storniert“ / „2 Reservationen storniert“), '

@@ -15,5 +15,5 @@ appId: ch.rosenweg4303.salz
     env:
       APP: ch.rosenweg4303.salz
 - extendedWaitUntil:
-    visible: "Du bist angemeldet als App Test.*|.*Bestand.*"
+    visible: "(Du bist|Sie sind) angemeldet als App Test.*|.*Bestand.*"
     timeout: 30000

@@ -417,7 +417,7 @@ function salzRouter({ rateLimitGuard }) {
   };
   const schreiben = grenze('schreiben', 120);
 
-  const KEIN_RECHT = 'Für den Salzvorrat bist du nicht freigeschaltet. Bitte bei der Technik melden.';
+  const KEIN_RECHT = 'Für den Salzvorrat sind Sie nicht freigeschaltet. Bitte bei der Technik melden.';
   // Mindestens ein Lager; welche genau, steht danach in req.salzLager.
   const nurBuchende = async (req, res, next) => {
     try {
@@ -427,7 +427,7 @@ function salzRouter({ rateLimitGuard }) {
   };
   const fuerLager = (id, req, res) => {
     if (req.salzLager.has(id)) return true;
-    res.status(403).json({ error: 'In diesem Lager darfst du nicht buchen.' });
+    res.status(403).json({ error: 'In diesem Lager dürfen Sie nicht buchen.' });
     return false;
   };
   // Verwalter-Aktionen mit der Karte: Protokoll + Quittung (Befund W26); Buchungen
@@ -488,7 +488,7 @@ function salzRouter({ rateLimitGuard }) {
         rueckgaengig: darfRueckgaengig(b, ich, verwalter),
         // Wer gebucht hat, sieht nur die Technik (Name, sonst Mail); die
         // anderen nur ihre eigenen Buchungen als solche.
-        von: verwalter ? (b.von_name || b.gebucht_von) : (String(b.gebucht_von || '').toLowerCase() === ich ? (b.von_name || 'du') : null),
+        von: verwalter ? (b.von_name || b.gebucht_von) : (String(b.gebucht_von || '').toLowerCase() === ich ? (b.von_name || 'Sie') : null),
       })) });
     } catch (e) { fehler(res, e, 'verlauf'); }
   });

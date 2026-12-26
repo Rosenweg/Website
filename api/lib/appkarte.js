@@ -131,7 +131,7 @@ function qrToken(roh) {
 function qrAnmeldungPruefen(body) {
   const b = body && typeof body === 'object' ? body : {};
   if (String(b.token || '').trim().startsWith(QR_PRAEFIX_TELEFON)) {
-    return { ok: false, fehler: 'Das ist der QR für geteilte Telefone. Wähle auf rosenweg4303.ch/smartphones „App auf eigenem Handy“.' };
+    return { ok: false, fehler: 'Das ist der QR für geteilte Telefone. Wählen Sie auf rosenweg4303.ch/smartphones „App auf eigenem Handy“.' };
   }
   const token = qrToken(b.token);
   if (!token) return { ok: false, fehler: 'Das ist kein Rosenweg-Anmeldecode' };
@@ -238,17 +238,17 @@ function entzugMail({ name, anzeige, sitzungen, portal }) {
   const zeilen = (sitzungen || []).map(x => `  • ${x.app_name || x.app || 'App'} auf ${x.geraet_name || 'unbekanntem Gerät'}`
     + (x.art && x.art !== 'karte' ? ' (aus einem Anmelde-QR)' : ''));
   return {
-    subject: 'Rosenweg-Karte entzogen: deine App-Anmeldungen sind abgemeldet',
+    subject: 'Rosenweg-Karte entzogen: Ihre App-Anmeldungen sind abgemeldet',
     text: [
       `Hallo ${name || ''}`.trim() + ',',
       '',
-      `deine Rosenweg-Karte${anzeige ? ' ' + anzeige : ''} wurde entzogen, gesperrt oder entfernt. Darum sind diese`,
+      `Ihre Rosenweg-Karte${anzeige ? ' ' + anzeige : ''} wurde entzogen, gesperrt oder entfernt. Darum sind diese`,
       'Anmeldungen jetzt abgemeldet, auch die aus einem Anmelde-QR, der mit der Karte ausgestellt wurde:',
       '',
       ...zeilen,
       '',
-      'Mit dem Rosenweg-Konto oder einer neuen Karte kannst du dich jederzeit wieder anmelden.',
-      'Warst du das nicht oder ist die Karte verloren? Melde dich bei der Technik (technik@rosenweg4303.ch).',
+      'Mit dem Rosenweg-Konto oder einer neuen Karte können Sie sich jederzeit wieder anmelden.',
+      'Waren Sie das nicht oder ist die Karte verloren? Melden Sie sich bei der Technik (technik@rosenweg4303.ch).',
       `Übersicht: ${portal || 'https://www.rosenweg4303.ch'}/profil.html#app-sitzungen`,
       '',
       'Rosenweg 4303',

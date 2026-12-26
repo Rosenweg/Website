@@ -210,7 +210,7 @@ test('doodle.js: Projekt-Umfragen und Projektliste nur für Leser des Projekts',
   assert.match(src, /projekteRechte\.lesbareProjekte\(/);
   assert.equal((src.match(/conds\.push\(projektBedingung\(await lesbareProjektSlugs\(/g) || []).length, 2); // /polls und /next
   assert.match(src, /slugs\.includes\(poll\.project_slug\)/);  // Einzelansicht/Abstimmen
-  assert.match(src, /Dieses Projekt darfst du nicht lesen/);   // Anlegen
+  assert.match(src, /Dieses Projekt dürfen Sie nicht lesen/);   // Anlegen
 });
 
 // ─── Rosenweg Projekte (App, Entscheide Stefan 28.11.2026) ───

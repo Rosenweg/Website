@@ -120,10 +120,10 @@ test('Quittung gebuendelt: erste nach kurzer Zeit, weitere hoechstens alle 10 Mi
 
 test('Quittungs-Mail: Aktion, Herkunft, Link zum Abmelden; abschaltbar', async () => {
   const m = ka.quittungMail('a@x', [{ zeit: Date.UTC(2026, 10, 27, 13, 0), text: 'Stationen: gesperrt', ok: true, app: 'Rosenweg Profil', geraet: 'Galaxy', ip: '1.2.3.4' }], 'https://p');
-  assert.match(m.subject, /Mit deiner Rosenweg-Karte: Stationen: gesperrt/);
-  assert.match(m.text, /Mit deiner Rosenweg-Karte wurde im Portal ausgeführt/);
+  assert.match(m.subject, /Mit Ihrer Rosenweg-Karte: Stationen: gesperrt/);
+  assert.match(m.text, /Mit Ihrer Rosenweg-Karte wurde im Portal ausgeführt/);
   assert.match(m.text, /27\.11\.2026.*14:00.*Stationen: gesperrt — App Rosenweg Profil, Gerät Galaxy, IP 1\.2\.3\.4/);
-  assert.match(m.text, /Warst du das nicht\? Karte sofort sperren: alle Apps abmelden unter https:\/\/p\/profil\.html#app-sitzungen/);
+  assert.match(m.text, /Waren Sie das nicht\? Karte sofort sperren: alle Apps abmelden unter https:\/\/p\/profil\.html#app-sitzungen/);
   assert.match(m.html, /technik@rosenweg4303\.ch/);
 });
 
@@ -137,7 +137,7 @@ test('Heikle Aktion mit der Karte: 202, Mail mit Link, Eintrag; nichts ausgefueh
   assert.equal(res.body.bestaetigung, 'email');
   assert.match(res.body.id, /^kb_[0-9a-f]{24}$/);
   assert.ok(Date.parse(res.body.ablauf) > Date.now());
-  assert.match(res.body.hinweis, /Bitte bestätige in der E-Mail/);
+  assert.match(res.body.hinweis, /Bitte bestätigen Sie in der E-Mail/);
   assert.equal(res.body.email, 'e…@example.org');
   assert.equal(u.mails.length, 1);
   assert.equal(u.mails[0].to, 'erika@example.org');

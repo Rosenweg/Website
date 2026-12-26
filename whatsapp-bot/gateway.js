@@ -335,7 +335,7 @@ function startGateway(botCore) {
       to: row.sender,
       headers: OWN_MAIL_HEADERS,
       subject: `WhatsApp ${stage}: ${row.subject || row.target}`,
-      text: `Deine WhatsApp-Nachricht an ${row.target} wurde ${stage}.\n\nZeit: ${ts}\n${row.subject ? 'Betreff: ' + row.subject + '\n' : ''}\n— Rosenweg WhatsApp-Gateway`,
+      text: `Ihre WhatsApp-Nachricht an ${row.target} wurde ${stage}.\n\nZeit: ${ts}\n${row.subject ? 'Betreff: ' + row.subject + '\n' : ''}\n— Rosenweg WhatsApp-Gateway`,
     }).then(() => {
       q.markNotified.run({ id: row.id, nd: wantDelivered ? nowIso() : null, nr: wantRead ? nowIso() : null });
     }).catch(e => console.warn('[Gateway] Status-Mail fehlgeschlagen:', e.message));

@@ -8,7 +8,7 @@
       "paket": "ch.rosenweg4303.anmeldung",
       "logo": "/img/apps/rosenweg-anmeldung.png?v=20261201",
       "reihenfolge": 5,
-      "text": "Einmal anmelden, dann sind alle Rosenweg-Apps auf deinem Handy angemeldet: mit der Rosenweg-Karte, dem Rosenweg-Konto oder dem QR-Code vom Portal. Hier siehst du, welche Apps Zugang haben, kannst ihn einer App entziehen und dich für alle Apps zugleich abmelden.",
+      "text": "Einmal anmelden, dann sind alle Rosenweg-Apps auf Ihrem Handy angemeldet: mit der Rosenweg-Karte, dem Rosenweg-Konto oder dem QR-Code vom Portal. Hier sehen Sie, welche Apps Zugang haben, können ihn einer App entziehen und sich für alle Apps zugleich abmelden.",
       "fuer": "Für alle mit einem eigenen Android-Handy (mit Bildschirmsperre). Nicht für die geteilten Telefone: dort meldet Rosenweg Gerät an.",
       "nur_privat": true,
       "_notiz": "Rosenweg Anmeldung, Welle 3 (Plan docs/plans/rosenweg-anmeldung-sso.md): Begleit-App nur für private Android-Handys (nur_privat), nicht im Katalog der geteilten Telefone; Rosenweg Gerät entfernt sie dort still. Gruppenfarbe Bewohner (rot), Zeichen Schlüssel. Authentik-Rücksprung ch.rosenweg4303.anmeldung:/anmeldung legt scripts/authentik-apps-ruecksprung.py an."
@@ -72,7 +72,7 @@
       "paket": "ch.rosenweg4303.meintelefon",
       "logo": "/img/apps/rosenweg-mein-telefon.png",
       "reihenfolge": 35,
-      "text": "Die eigene Rosenweg-Nummer einstellen: Weiterleitung und Voicemail, wo du angemeldet bist (geteilte Telefone, eigene Handys), Anmelde-QR für geteilte Telefone und Apps. Telefoniert wird mit Rosenweg Telefon.",
+      "text": "Die eigene Rosenweg-Nummer einstellen: Weiterleitung und Voicemail, wo Sie angemeldet sind (geteilte Telefone, eigene Handys), Anmelde-QR für geteilte Telefone und Apps. Telefoniert wird mit Rosenweg Telefon.",
       "fuer": "Für alle mit einer Rosenweg-Nummer.",
       "_notiz": "Plan Flutter-Apps Welle 1 (27.11.2026): bündelt mein-telefon.html, pbx/web/telefon.html und den Teil „eigenes Handy“ von smartphones.html; die Web-Seiten bleiben. Kennung ohne Unterstrich (Rücksprung-Schema, iOS-Bundle-ID).",
       "logos": {
@@ -125,7 +125,7 @@
       "paket": "ch.rosenweg4303.termine",
       "logo": "/img/apps/rosenweg-termine.png?v=20261128",
       "reihenfolge": 80,
-      "text": "Versammlungen, Sitzungen, Wartungen und weitere Termine deiner STWEG an einem Ort: in den eigenen Kalender übernehmen und rechtzeitig erinnern lassen.",
+      "text": "Versammlungen, Sitzungen, Wartungen und weitere Termine Ihrer STWEG an einem Ort: in den eigenen Kalender übernehmen und rechtzeitig erinnern lassen.",
       "fuer": "Für alle Bewohner und Eigentümer (Termine ihrer STWEG). Eintragen und ändern: Ausschuss und Verwaltung für ihre STWEG, Technik und Präsident.",
       "logos": {
         "blau": "/img/apps/rosenweg-termine-blau.png?v=20261128",
@@ -138,7 +138,7 @@
       "paket": "ch.rosenweg4303.zev",
       "logo": "/img/apps/rosenweg-zev.png?v=20261128",
       "reihenfolge": 90,
-      "text": "Stromrechnungen aus dem ZEV deines Hauses: ansehen, als bezahlt markieren, PDF teilen; Verbrauch und Solaranteil je Jahr, mit dem Netzstrompreis zum Vergleich.",
+      "text": "Stromrechnungen aus dem ZEV Ihres Hauses: ansehen, als bezahlt markieren, PDF teilen; Verbrauch und Solaranteil je Jahr, mit dem Netzstrompreis zum Vergleich.",
       "fuer": "Für Bewohner und Eigentümer in Häusern mit ZEV (heute Haus 9). Zuordnen, Umhängen und Konfiguration: Ausschuss und Verwaltung ihrer STWEG, Technik und Präsident.",
       "_notiz": "Flutter, alle Plattformen. Rechnungen stellt smart-me/Axova aus; die App zeigt, ordnet zu und meldet Wechsel (Entscheid Stefan 28.11.2026). Web-Seiten stweg3/pages/zev-*.html bleiben.",
       "logos": {
@@ -173,7 +173,7 @@
       "paket": "ch.rosenweg4303.energie",
       "logo": "/img/apps/rosenweg-energie.png?v=20261128",
       "reihenfolge": 85,
-      "text": "Strom live, Verbrauch, Kosten und die Solaranlage – für dein Haus am Rosenweg.",
+      "text": "Strom live, Verbrauch, Kosten und die Solaranlage – für Ihr Haus am Rosenweg.",
       "fuer": "Für alle Bewohner und Eigentümer mit Zähler; die Solaranlage auch ohne Anmeldung. Ausschuss und Verwaltung sehen die Zähler ihrer STWEG, die Technik verwaltet die Zähler.",
       "_notiz": "Flutter, alle Plattformen. Bündelt Energie-Monitor, Mein Zähler, Solaranlage live, Zähler-Technik und Zählerverwaltung. Live über MQTT (Rückfall HTTP), Widget „Solar jetzt“ (Android, iOS). Rechnungen bleiben in Rosenweg ZEV. Web-Seiten bleiben vorerst.",
       "logos": {
@@ -187,7 +187,7 @@
       "paket": "ch.rosenweg4303.unterlagen",
       "logo": "/img/apps/rosenweg-unterlagen.png?v=20261128",
       "reihenfolge": 110,
-      "text": "Die Unterlagen der Gemeinschaft: Ordner von Allgemein und deiner STWEG ansehen, suchen und sehen, was neu ist; PDF, Bilder und Office-Dateien direkt in der App. Einzelne Dateien für unterwegs merken.",
+      "text": "Die Unterlagen der Gemeinschaft: Ordner von Allgemein und Ihrer STWEG ansehen, suchen und sehen, was neu ist; PDF, Bilder und Office-Dateien direkt in der App. Einzelne Dateien für unterwegs merken.",
       "fuer": "Für alle Bewohner und Eigentümer (Mieter sehen in ihrer STWEG den Ordner „bewohner“). Ablegen, ordnen, Kamera-Scan als PDF und Papierkorb: Ausschuss für Allgemein und seine STWEG, Technik und Präsident überall.",
       "_notiz": "Flutter, alle Plattformen. Löst index.html#dokumente nicht ab (die Seite bleibt). Entscheide Stefan 28.11.2026: offizielle Ablage, Bearbeiten über Nextcloud, Projektordner pflegt Rosenweg Projekte.",
       "logos": {
@@ -201,7 +201,7 @@
       "paket": "ch.rosenweg4303.projekte",
       "logo": "/img/apps/rosenweg-projekte.png?v=20261128",
       "reihenfolge": 120,
-      "text": "Projekte deiner STWEG und der Kooperation begleiten: Zeitachse, Offerten, Unterlagen, Budget und Kommentare. Neuigkeiten kommen als Benachrichtigung.",
+      "text": "Projekte Ihrer STWEG und der Kooperation begleiten: Zeitachse, Offerten, Unterlagen, Budget und Kommentare. Neuigkeiten kommen als Benachrichtigung.",
       "fuer": "Für Eigentümer (Projekte ihrer STWEG und der Kooperation), Ausschuss und Verwaltung. Anlegen und bearbeiten: Ausschuss, Verwaltung mit Recht Projekte = schreiben, Technik und Präsident. Mieter sehen keine Projekte.",
       "_notiz": "Flutter, alle Plattformen. Löst projekte.html ab (Entscheide Stefan 28.11.2026, P1-P12). Farbe: grün Technik/Präsident, blau Ausschuss und Verwaltung mit Schreibrecht, sonst rot.",
       "logos": {
@@ -229,7 +229,7 @@
       "paket": "ch.rosenweg4303.stweg",
       "logo": "/img/apps/rosenweg-stweg.png?v=20261128",
       "reihenfolge": 110,
-      "text": "Meine Gemeinschaft: Mitteilungen deiner STWEG (auch die wichtigen als Benachrichtigung), Kontaktliste, Hausverwaltung, Ausschuss, Wohnungen und bei der MEG die Einstellplätze, mit Sprüngen zu Termine, Unterlagen, Projekte, Reparatur und Waschküche. Mitteilungen schreiben mit Text, Bild und Sichtbarkeit.",
+      "text": "Meine Gemeinschaft: Mitteilungen Ihrer STWEG (auch die wichtigen als Benachrichtigung), Kontaktliste, Hausverwaltung, Ausschuss, Wohnungen und bei der MEG die Einstellplätze, mit Sprüngen zu Termine, Unterlagen, Projekte, Reparatur und Waschküche. Mitteilungen schreiben mit Text, Bild und Sichtbarkeit.",
       "fuer": "Für alle Bewohner und Eigentümer. Mitteilungen schreiben: Ausschuss und Verwaltung ihrer STWEG; Kooperation: Technik und Präsident.",
       "_notiz": "Flutter, alle Plattformen (Klärung STWEG 28.11.2026). Ersetzt stwegN/index.html (Kontakte, Hausverwaltung) und den Seiten-Editor; Push ohne Server-Registrierung (Abfrage im Hintergrund, nur Mitteilungen mit „wichtig“, Opt-in je STWEG). Stationen: keine STWEG-Seite im Stationen-Menü, daher kein stationen_seite.",
       "logos": {
@@ -243,7 +243,7 @@
       "paket": "ch.rosenweg4303.internet",
       "logo": "/img/apps/rosenweg-internet.png?v=20261128",
       "reihenfolge": 110,
-      "text": "Dein Anschluss und das Rosenweg-Netz: Störungen im Haus, WLAN mit QR-Code (Haus und Gast), WireGuard-VPN mit Schlüssel auf dem Gerät, Speedtest ins Haus, Mailboxen.",
+      "text": "Ihr Anschluss und das Rosenweg-Netz: Störungen im Haus, WLAN mit QR-Code (Haus und Gast), WireGuard-VPN mit Schlüssel auf dem Gerät, Speedtest ins Haus, Mailboxen.",
       "fuer": "Für Bewohner mit Wohnung im Rosenweg, ab dem Einzug (Mieter, Mitbewohner, selbst bewohnende Eigentümer). Auf den geteilten Telefonen nur Übersicht und Gast-WLAN.",
       "_notiz": "Flutter, alle Plattformen. Immer rot, keine Verwaltung (die bleibt in der ISP-Verwaltung, Welle 4). Der WireGuard-Schlüssel entsteht auf dem Gerät, die API bekommt nur public_key (Entscheid Stefan 28.11.2026). Web-Seiten isp.html, isp-mein-zugang.html und wlan.html bleiben."
     },
@@ -253,7 +253,7 @@
       "paket": "ch.rosenweg4303.personen",
       "logo": "/img/apps/rosenweg-personen.png?v=20261128",
       "reihenfolge": 130,
-      "text": "Personen deiner STWEG pflegen: Kontaktdaten ändern, Dubletten mit Vorschau zusammenführen, Konto-Löschungen begleiten sowie Bewohner und Gruppen verwalten.",
+      "text": "Personen Ihrer STWEG pflegen: Kontaktdaten ändern, Dubletten mit Vorschau zusammenführen, Konto-Löschungen begleiten sowie Bewohner und Gruppen verwalten.",
       "fuer": "Für Ausschuss und Verwaltung ihrer STWEG sowie Technik und Präsident. „Sofort löschen“ nur Technik und Präsident, mit frischer Anmeldung mit dem Konto. Nicht für Bewohner.",
       "_notiz": "Immer blau, kein Wechsel nach Gruppe. Nicht auf den Stationen, nicht im Katalog der geteilten Telefone (Personendaten, nichts offline)."
     },
@@ -299,30 +299,30 @@
     "ch.rosenweg4303.calendar": {
       "repo": "Rosenweg/calendar-rosenweg",
       "logo": "/img/apps/rosenweg-kalender.png?v=20261127",
-      "text": "Deine Kalender aus der Rosenweg-Nextcloud: Termine ansehen, anlegen und erinnern lassen. Die Termine deiner STWEG lassen sich aus Rosenweg Termine übernehmen.",
+      "text": "Ihre Kalender aus der Rosenweg-Nextcloud: Termine ansehen, anlegen und erinnern lassen. Die Termine Ihrer STWEG lassen sich aus Rosenweg Termine übernehmen.",
       "fuer": "Für alle mit Rosenweg-Konto."
     },
     "ch.rosenweg4303.camera": {
       "repo": "Rosenweg/camera-rosenweg",
       "logo": "/img/apps/rosenweg-kamera.png?v=20261127",
-      "text": "Fotos und Videos; auf den geteilten Telefonen landen sie in deiner Nextcloud."
+      "text": "Fotos und Videos; auf den geteilten Telefonen landen sie in Ihrer Nextcloud."
     },
     "ch.rosenweg4303.clock": {
       "repo": "Rosenweg/clock-rosenweg",
       "logo": "/img/apps/rosenweg-uhr.png?v=20261127",
-      "text": "Wecker, Timer, Stoppuhr und Weltzeituhr. Wecker klingeln auch, wenn das Telefon lautlos ist; deine Wecker und Einstellungen folgen dir auf jedes geteilte Telefon, an dem du dich anmeldest.",
+      "text": "Wecker, Timer, Stoppuhr und Weltzeituhr. Wecker klingeln auch, wenn das Telefon lautlos ist; Ihre Wecker und Einstellungen folgen Ihnen auf jedes geteilte Telefon, an dem Sie sich anmelden.",
       "fuer": "Für alle. Auf den geteilten Telefonen schon installiert."
     },
     "ch.rosenweg4303.contacts": {
       "repo": "Rosenweg/contacts-rosenweg",
       "logo": "/img/apps/rosenweg-kontakte.png?v=20261127",
-      "text": "Dein Adressbuch aus der Rosenweg-Nextcloud. Neue Kontakte werden dort gespeichert und sind auf allen deinen Geräten und den geteilten Telefonen gleich. Rosenweg Telefon und Messenger nutzen dieses Adressbuch.",
+      "text": "Ihr Adressbuch aus der Rosenweg-Nextcloud. Neue Kontakte werden dort gespeichert und sind auf allen Ihren Geräten und den geteilten Telefonen gleich. Rosenweg Telefon und Messenger nutzen dieses Adressbuch.",
       "fuer": "Für alle mit Rosenweg-Konto."
     },
     "ch.rosenweg4303.documents": {
       "repo": "Rosenweg/documents-rosenweg",
       "logo": "/img/apps/rosenweg-dokumente.png?v=20261127",
-      "text": "Dokumente ansehen und bearbeiten, direkt aus deiner Rosenweg-Nextcloud: auf jedem Gerät derselbe Stand, nichts bleibt auf dem geteilten Telefon liegen.",
+      "text": "Dokumente ansehen und bearbeiten, direkt aus Ihrer Rosenweg-Nextcloud: auf jedem Gerät derselbe Stand, nichts bleibt auf dem geteilten Telefon liegen.",
       "fuer": "Für alle mit Rosenweg-Konto."
     },
     "ch.rosenweg4303.filemanager": {
@@ -333,7 +333,7 @@
     "ch.rosenweg4303.gallery": {
       "repo": "Rosenweg/gallery-rosenweg",
       "logo": "/img/apps/rosenweg-galerie.png?v=20261127",
-      "text": "Deine Fotos und Videos aus der Rosenweg-Nextcloud ansehen, ordnen, bearbeiten und teilen. Fotos der Rosenweg Kamera erscheinen hier automatisch. Auch beim „Foto auswählen“ in anderen Apps zeigt sie deine Nextcloud-Fotos.",
+      "text": "Ihre Fotos und Videos aus der Rosenweg-Nextcloud ansehen, ordnen, bearbeiten und teilen. Fotos der Rosenweg Kamera erscheinen hier automatisch. Auch beim „Foto auswählen“ in anderen Apps zeigt sie Ihre Nextcloud-Fotos.",
       "fuer": "Für alle mit Rosenweg-Konto."
     },
     "ch.rosenweg4303.home": {
@@ -355,26 +355,26 @@
     "ch.rosenweg4303.notes": {
       "repo": "Rosenweg/notes-rosenweg",
       "logo": "/img/apps/rosenweg-notizen.png?v=20261127",
-      "text": "Notizen und Checklisten, gespeichert als Dateien in deiner Rosenweg-Nextcloud. So sind sie auf jedem Telefon und am Computer gleich, auch nach dem Wechsel auf ein anderes geteiltes Telefon.",
+      "text": "Notizen und Checklisten, gespeichert als Dateien in Ihrer Rosenweg-Nextcloud. So sind sie auf jedem Telefon und am Computer gleich, auch nach dem Wechsel auf ein anderes geteiltes Telefon.",
       "fuer": "Für alle mit Rosenweg-Konto."
     },
     "ch.rosenweg4303.paint": {
       "repo": "Rosenweg/paint-rosenweg",
       "logo": "/img/apps/rosenweg-paint.png?v=20261127",
-      "text": "Skizzen und Zeichnungen mit Finger oder Stift, z. B. um einen Schaden oder einen Plan schnell aufzuzeichnen. Bilder werden in deiner Rosenweg-Nextcloud abgelegt.",
+      "text": "Skizzen und Zeichnungen mit Finger oder Stift, z. B. um einen Schaden oder einen Plan schnell aufzuzeichnen. Bilder werden in Ihrer Rosenweg-Nextcloud abgelegt.",
       "fuer": "Für alle mit Rosenweg-Konto."
     },
     "ch.rosenweg4303.phone": {
       "repo": "Rosenweg/phone-rosenweg",
       "logo": "/img/apps/rosenweg-telefon.png?v=20261127",
       "name": "Rosenweg Telefon",
-      "text": "Telefonieren über die Rosenweg-Telefonanlage, mit deiner Nummer."
+      "text": "Telefonieren über die Rosenweg-Telefonanlage, mit Ihrer Nummer."
     },
     "ch.rosenweg4303.voicerecorder": {
       "repo": "Rosenweg/voice-recorder-rosenweg",
       "logo": "/img/apps/rosenweg-diktiergeraet.png?v=20261127",
       "name": "Rosenweg Diktiergerät",
-      "text": "Sprachaufnahmen und Diktate mit einem Tipp. Die Aufnahmen landen sofort in deiner Rosenweg-Nextcloud (Persönlich/Diktiergerät) und lassen sich dort anhören, teilen oder weiterverarbeiten.",
+      "text": "Sprachaufnahmen und Diktate mit einem Tipp. Die Aufnahmen landen sofort in Ihrer Rosenweg-Nextcloud (Persönlich/Diktiergerät) und lassen sich dort anhören, teilen oder weiterverarbeiten.",
       "fuer": "Für alle mit Rosenweg-Konto."
     },
     "ch.rosenweg4303.keyboard": {
@@ -404,7 +404,7 @@
       "name": "Rosenweg Debug",
       "logo": "/img/apps/rosenweg-debug.png?v=20261221",
       "text": "Gibt das eigene Handy für die Fehlersuche frei: ADB und Bildschirm über einen festen Port, jede Verbindung wird am Handy bewilligt.",
-      "fuer": "Nur auf Anforderung der Technik – oder wenn du weisst, was du tust. Das Handy muss nicht im Rosenweg-Netz sein.",
+      "fuer": "Nur auf Anforderung der Technik – oder wenn Sie wissen, was Sie tun. Das Handy muss nicht im Rosenweg-Netz sein.",
       "_notiz": "Server CT 154 (debug.rosenweg4303.ch), Stefan 20./21.12.2026. Release v0.1.0 per release.yml."
     }
   },

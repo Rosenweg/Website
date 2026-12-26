@@ -40,10 +40,10 @@ test('Kontext und Wortlaut', () => {
   const m = vm.VORLAGEN.find((x) => x.source_type === 'vollmacht-bevollmaechtigt');
   const text = render(m.body_template, c);
   assert.match(text, /Hallo Carl/);
-  assert.match(text, /Anna Muster und Ben Muster hat dich bevollmächtigt/);
+  assert.match(text, /Anna Muster und Ben Muster hat Sie bevollmächtigt/);
   assert.match(text, /Wohnung: 3\.OG links/);
   assert.match(text, /https:\/\/x\.ch\/a\?t=1/);
-  assert.equal(render(m.subject_template, c), 'Du wurdest bevollmächtigt: Anna Muster und Ben Muster');
+  assert.equal(render(m.subject_template, c), 'Sie wurden bevollmächtigt: Anna Muster und Ben Muster');
   // ohne Ende: bis auf Widerruf; Weisung steht in keiner Mail
   assert.equal(vm.kontext(v({ gueltig_bis: null }), {}).gueltig_bis, 'bis auf Widerruf');
   for (const x of vm.VORLAGEN) assert.doesNotMatch(x.body_template, /weisung/i);

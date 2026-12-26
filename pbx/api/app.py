@@ -1953,7 +1953,7 @@ def telefon_ausweis():
     conn = db.connect()
     try:
         if not _telefon_darf(conn, user):
-            return jsonify({"error": "Dein Konto ist fuer geteilte Telefone nicht freigeschaltet"}), 403
+            return jsonify({"error": "Ihr Konto ist fuer geteilte Telefone nicht freigeschaltet"}), 403
         jetzt = _jetzt_iso()
         email = user.get("email") or ""
         # Pro Person gilt nur der neueste QR; alte und abgelaufene weg.
@@ -2083,7 +2083,7 @@ def telefon_karte():
         elif not k.get("assigned") or not person.get("email"):
             fehler = ({"error": "Karte gesperrt", "grund": "gesperrt"}, 403)
         elif not _telefon_darf(conn, {"groups": person.get("groups") or []}):
-            fehler = ({"error": "Dein Konto ist für geteilte Telefone nicht freigeschaltet",
+            fehler = ({"error": "Ihr Konto ist für geteilte Telefone nicht freigeschaltet",
                        "grund": "nicht_freigeschaltet"}, 403)
         if fehler:
             _karte_fehlversuch(ext)
@@ -5299,7 +5299,7 @@ def telefon_ich_erreichbarkeit():
     try:
         nummer = str(_nummer_der_person(conn, (user.get("email") or "").lower(), user.get("name")) or "")
         if not nummer:
-            return jsonify({"error": "Du hast keine persönliche Nummer"}), 404
+            return jsonify({"error": "Sie haben keine persönliche Nummer"}), 404
         e, fehler = _erreichbarkeit_speichern(conn, nummer, request.get_json(silent=True) or {}, "selbst")
     finally:
         conn.close()

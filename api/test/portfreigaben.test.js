@@ -50,11 +50,11 @@ test('Eingaben: Port, Protokoll, Umfang, Bezeichnung, IPv6', () => {
 
 test('Ziel im Usernetz und IPv6 des Usernetzes', () => {
   assert.equal(pf.zielImUsernetzFehler('192.168.99.5', '192.168.99.0/29', '192.168.99.1'), null);
-  assert.match(pf.zielImUsernetzFehler('192.168.99.9', '192.168.99.0/29', '192.168.99.1'), /nicht in deinem Usernetz/);
+  assert.match(pf.zielImUsernetzFehler('192.168.99.9', '192.168.99.0/29', '192.168.99.1'), /nicht in Ihrem Usernetz/);
   assert.match(pf.zielImUsernetzFehler('192.168.99.1', '192.168.99.0/29', '192.168.99.1'), /Gateway/);
   assert.match(pf.zielImUsernetzFehler('192.168.99.7', '192.168.99.0/29', null), /Broadcast/);
   assert.equal(pf.ip6UsernetzFehler('2a02:16a:1400:f090::5', '2a02:16a:1400:f090::/64'), null);
-  assert.match(pf.ip6UsernetzFehler('2a02:16a:1400:f091::5', '2a02:16a:1400:f090::/64'), /nicht in deinem Usernetz/);
+  assert.match(pf.ip6UsernetzFehler('2a02:16a:1400:f091::5', '2a02:16a:1400:f090::/64'), /nicht in Ihrem Usernetz/);
   assert.match(pf.ip6UsernetzFehler('2a02:16a:1400:f090::1', '2a02:16a:1400:f090::/64'), /Gateway/);
   assert.match(pf.ip6UsernetzFehler('2a02:16a:1400:f090::5', null), /kein IPv6/);
 });
@@ -69,7 +69,7 @@ test('IPv6 eines direkten Geraets: nur EUI-64 aus der MAC im Haus-/64', () => {
   // EUI-64 eines anderen Geraets
   assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99:a8bb:ccff:fedd:ee01', mac, { praefix64: P64 }), /EUI-64/);
   // richtige Kennung, falsches /64
-  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:139:962a:6fff:fe1c:3baf', mac, { praefix64: P64 }), /Netz deines Hauses/);
+  assert.match(pf.ip6GeraetFehler('2a02:16a:1400:139:962a:6fff:fe1c:3baf', mac, { praefix64: P64 }), /Netz Ihres Hauses/);
   // /64 unbekannt: beim Antrag ablehnen, beim Nachpruefen nur die Kennung zaehlt
   assert.match(pf.ip6GeraetFehler('2a02:16a:1400:99:962a:6fff:fe1c:3baf', mac), /nicht bekannt/);
   assert.equal(pf.ip6GeraetFehler('2a02:16a:1400:99:962a:6fff:fe1c:3baf', mac, { praefixPflicht: false }), null);
@@ -301,8 +301,8 @@ const route = (methode, pfad) => {
 test('Routen: Bewohner nur eigene Anschluesse/Usernetze, Technik-Routen nur Technik/Praesident', () => {
   const me = route('post', '/api/isp/portfreigaben/me');
   assert.match(me, /pfMeineZiele\(email\)/);
-  assert.match(me, /Das ist nicht dein Anschluss/);
-  assert.match(me, /Das ist nicht dein Usernetz/);
+  assert.match(me, /Das ist nicht Ihr Anschluss/);
+  assert.match(me, /Das ist nicht Ihr Usernetz/);
   assert.doesNotMatch(me, /pfEinrichten/, 'Bewohner-Antrag richtet nichts ein');
   assert.match(me, /notifyTechnik/);
   assert.match(route('delete', '/api/isp/portfreigaben/me/:id'), /pfGehoertMir/);
