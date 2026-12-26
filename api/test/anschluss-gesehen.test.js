@@ -82,6 +82,49 @@ test('Switch ohne Namen: der Vergleich faellt auf dessen MAC zurueck, nie auf «
   assert.deepEqual(g.geraeteAnDose(sub, { devices: [], clients: [kabel('02:00:00:00:00:0a', 12)] }, []).geraete, []);
 });
 
+test('Switch-Name nicht eindeutig (zwei UniFi-Geraete, nur anders geschrieben): nichts liefern', () => {
+  // Probe des Pruefers: «SW-Haus9» und «sw-haus9 » – am Port 12 beider haengen fremde Geraete
+  const sicht = {
+    devices: [{ mac: 'aa:aa:aa:00:00:09', name: 'SW-Haus9' }, { mac: 'bb:bb:bb:00:00:09', name: 'sw-haus9 ' }],
+    clients: [
+      { mac: '02:00:00:00:00:0a', is_wired: true, sw_mac: 'aa:aa:aa:00:00:09', sw_port: 12, last_seen: 1798275600 },
+      { mac: '02:00:00:00:00:0b', is_wired: true, sw_mac: 'bb:bb:bb:00:00:09', sw_port: 12, last_seen: 1798275600 },
+    ],
+  };
+  const r = g.geraeteAnDose({ switch_name: 'sw-haus9', switch_port: 12 }, sicht, []);
+  assert.deepEqual(r.geraete, []);
+  assert.match(r.text, /nicht eindeutig/);
+  assert.match(r.text, /von Hand/);
+  // auch wenn der Anschluss den Namen anders schreibt
+  const r2 = g.geraeteAnDose({ switch_name: 'SW-HAUS9', switch_port: 12 }, { devices: sicht.devices, clients: [sicht.clients[0]] }, []);
+  assert.deepEqual(r2.geraete, []);
+  // eindeutig: genau ein Geraet mit dem Namen -> wie bisher
+  const r3 = g.geraeteAnDose({ switch_name: 'sw-haus9', switch_port: 12 }, { devices: [sicht.devices[0], { mac: 'cc:cc:cc:00:00:01', name: 'sw-haus13' }], clients: sicht.clients }, []);
+  assert.deepEqual(r3.geraete.map(x => x.mac), ['02:00:00:00:00:0a']);
+});
+
+test('Alter des UniFi-Stands: nur eine gelungene Abfrage der letzten zwei Minuten gilt als Auskunft', () => {
+  const jetzt = 1798275600000;
+  assert.equal(g.standFrisch(jetzt, jetzt), true);
+  assert.equal(g.standFrisch(jetzt - g.STAND_MAX_MS, jetzt), true);
+  assert.equal(g.standFrisch(jetzt - g.STAND_MAX_MS - 1, jetzt), false);
+  assert.equal(g.standFrisch(undefined, jetzt), false); // nach einem Neustart nie gelungen
+  assert.equal(g.standFrisch(0, jetzt), false);
+  assert.equal(g.standFrisch(null, jetzt), false);
+  assert.equal(g.standFrisch(jetzt + 5000, jetzt), false);
+  // ohne Auskunft meldet die Bewertung «nicht erreichbar», nicht «kein Geraet»
+  const r = g.geraeteAnDose({ switch_name: 'sw-haus9', switch_port: 12 }, null, []);
+  assert.equal(r.geraete, null);
+  assert.match(r.text, /nicht erreichbar/);
+});
+
+test('Namen aus UniFi: Steuer- und Richtungszeichen (U+202E …) kommen nicht bis zum Bewohner', () => {
+  assert.equal(g.sauber('Dru\u202Ecker\u200F \u2066x\u2069\u0007', 60), 'Drucker x');
+  assert.equal(g.sauber('\u202E\u200B', 60), null);
+  const sicht = { devices, clients: [kabel('02:00:00:00:00:0a', 12, { name: '\u202Egpj.exe<b>' })] };
+  assert.equal(g.geraeteAnDose(sub, sicht, []).geraete[0].name, 'gpj.exe<b>'); // HTML bleibt Text: der Client zeigt nur Text
+});
+
 // --- Die Route: Berechtigung allein auf dem Server ---
 const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 const von = server.indexOf("app.get('/api/isp/subscribers/me/:id/gesehen'");
@@ -105,6 +148,11 @@ test('Route: nur Auskunft – schreibt nichts, gibt nur das Ergebnis der Bewertu
   assert.match(route, /res\.json\(anschlussGesehen\.geraeteAnDose\(sub, sicht, /);
   assert.match(route, /subscriber_id = \$1/);
   assert.match(route, /no-store/);
+  // schon eingetragen: Reservierungen UND die Geraete-MAC des Anschlusses
+  assert.match(route, /UNION SELECT mac_dot1x FROM isp_subscribers WHERE id = \$1/);
+  // alter oder nie gelungener UniFi-Stand = keine Auskunft
+  assert.match(route, /standFrisch\(unifiSichtCache\.erfolg, Date\.now\(\)\) \? stand : null/);
+  assert.match(server, /unifiSichtCache\.erfolg = Date\.now\(\);/);
   assert.ok(!route.includes('err.message'), 'kein roher Fehlertext an den Client');
   assert.match(route, /\^\\d\{1,9\}\$/);
 });

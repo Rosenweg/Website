@@ -11,11 +11,27 @@
 
 const MAX = 50;
 
-/** Text aus UniFi fuer die Anzeige: ohne Steuerzeichen, gekuerzt; leer -> null. */
+// Ist die letzte gelungene UniFi-Abfrage aelter, gilt der Stand als «keine Auskunft»: sonst laese der
+// Bewohner bei einer Stoerung (alter oder nach einem Neustart leerer Stand) «kein Geraet zu sehen».
+const STAND_MAX_MS = 2 * 60 * 1000;
+
+/** true, wenn die UniFi-Sicht auf einer gelungenen Abfrage der letzten zwei Minuten beruht. */
+function standFrisch(erfolgMs, jetztMs) {
+  const e = Number(erfolgMs);
+  const j = Number(jetztMs);
+  return Number.isFinite(e) && e > 0 && Number.isFinite(j) && j - e >= 0 && j - e <= STAND_MAX_MS;
+}
+
+/**
+ * Text aus UniFi fuer die Anzeige: ohne Steuerzeichen und ohne unsichtbare bzw. Richtungszeichen
+ * (U+202E dreht die Schrift um und taeuscht so einen anderen Namen vor), gekuerzt; leer -> null.
+ * HTML wird nicht entfernt: die Angabe ist Text und wird vom Client nur als Text gezeigt.
+ */
 function sauber(wert, laenge) {
   if (wert == null) return null;
   // eslint-disable-next-line no-control-regex
-  const s = String(wert).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  const s = String(wert).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/[\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '').replace(/\s+/g, ' ').trim();
   return s ? s.slice(0, laenge) : null;
 }
 
@@ -24,10 +40,11 @@ const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
 /**
  * sub:            { switch_name, switch_port } des Anschlusses
  * sicht:          { clients, devices } aus UniFi (stat/sta, stat/device); null/undefined = nicht erreichbar
- * eingetragen:    MACs, die an diesem Anschluss schon eingetragen sind (Reservierungen, alte Geraete-MAC)
+ * eingetragen:    MACs, die an diesem Anschluss schon eingetragen sind (Reservierungen und die
+ *                 Geraete-MAC des Anschlusses, mac_dot1x) – die Route gibt beides mit
  * Liefert { geraete, text }:
  *   geraete: null  = keine Auskunft moeglich (UniFi nicht erreichbar)
- *            []    = nichts gesehen bzw. Dose nicht erfasst (text sagt, warum)
+ *            []    = nichts gesehen, Dose nicht erfasst oder Switch nicht eindeutig (text sagt, warum)
  *            [{ mac, name, hersteller, zuletzt, eingetragen }] – zuletzt Gesehene zuerst
  */
 function geraeteAnDose(sub, sicht, eingetragen) {
@@ -41,6 +58,13 @@ function geraeteAnDose(sub, sicht, eingetragen) {
   }
   const switchNamen = new Map((sicht.devices || []).filter(d => d && d.mac)
     .map(d => [String(d.mac).toLowerCase(), String(d.name || d.mac).trim().toLowerCase()]));
+  // Der Anschluss kennt seinen Switch nur beim Namen. Tragen in UniFi mehrere Geraete diesen Namen
+  // (auch nur anders gross/klein geschrieben oder mit Leerzeichen am Ende), waeren am gleichnamigen
+  // Port die Geraete eines fremden Anschlusses zu sehen – dann lieber gar nichts liefern.
+  const gleiche = [...switchNamen.values()].filter(n => n === name).length;
+  if (gleiche > 1) {
+    return { geraete: [], text: 'Die Dose dieses Anschlusses lässt sich gerade nicht eindeutig zuordnen. Trage die MAC-Adresse von Hand ein und melde es bitte der Technik.' };
+  }
   const schon = new Set([...(eingetragen || [])].filter(Boolean).map(m => String(m).toLowerCase()));
   const nachMac = new Map();
   for (const c of sicht.clients) {
@@ -70,4 +94,4 @@ function geraeteAnDose(sub, sicht, eingetragen) {
   };
 }
 
-module.exports = { geraeteAnDose, sauber, MAX };
+module.exports = { geraeteAnDose, sauber, standFrisch, MAX, STAND_MAX_MS };

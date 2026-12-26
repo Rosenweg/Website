@@ -24802,6 +24802,7 @@ async function unifiSicht() {
       unifiGatewayNetze(),
     ]);
     unifiSichtCache.data = { clients: c.data || [], devices: d.data || [], networks: n, users: u.data || [], gwNetze: g };
+    unifiSichtCache.erfolg = Date.now(); // letzte gelungene Abfrage (fuer «gesehen»: alter Stand = keine Auskunft)
   } catch (e) { console.warn('[isp] unifiSicht:', e.message); }
   unifiSichtCache.at = Date.now();
   return unifiSichtCache.data;
@@ -26106,8 +26107,14 @@ app.get('/api/isp/subscribers/me/:id/gesehen', authMiddleware, async (req, res) 
     const id = parseInt(req.params.id, 10);
     const sub = await wohnAnschluss(req, id);
     if (!sub) return res.status(403).json({ error: 'Das ist nicht dein Anschluss' });
-    const schon = await pool.query('SELECT mac FROM isp_adress_reservierungen WHERE subscriber_id = $1 AND mac IS NOT NULL', [sub.id]);
-    const sicht = await unifiSicht();
+    // schon eingetragen: Reservierungen und die Geraete-MAC des Anschlusses selbst
+    const schon = await pool.query(
+      `SELECT mac FROM isp_adress_reservierungen WHERE subscriber_id = $1 AND mac IS NOT NULL
+       UNION SELECT mac_dot1x FROM isp_subscribers WHERE id = $1 AND mac_dot1x IS NOT NULL`, [sub.id]);
+    const stand = await unifiSicht();
+    // UniFi gerade nicht erreichbar: unifiSicht() liefert dann den letzten (oder nach einem Neustart
+    // leeren) Stand – das ist keine Auskunft, nicht «kein Geraet zu sehen».
+    const sicht = anschlussGesehen.standFrisch(unifiSichtCache.erfolg, Date.now()) ? stand : null;
     res.set('Cache-Control', 'no-store');
     res.json(anschlussGesehen.geraeteAnDose(sub, sicht, schon.rows.map(r => r.mac)));
   } catch (err) {
