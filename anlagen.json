@@ -20,11 +20,11 @@
       "schema": {
         "datei": "/img/anlagen/heizung-r9.svg",
         "breit": 1000,
-        "hoch": 600,
+        "hoch": 890,
         "hochformat": {
           "datei": "/img/anlagen/heizung-r9-hoch.svg",
           "breit": 400,
-          "hoch": 640
+          "hoch": 904
         }
       },
       "technik_link": "https://heizung.rosenweg9.ch/web.0/heizung/index.html?v=3",

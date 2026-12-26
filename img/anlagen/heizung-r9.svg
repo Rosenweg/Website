@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 600" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Anlagenschema Heizungsraum Rosenweg 9">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 890" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Anlagenschema Heizungsraum Rosenweg 9">
     <defs>
       <linearGradient id="tankgrad" x1="0" y1="0" x2="0" y2="1">
         <stop data-temp-wert="toben" offset="0" stop-color="#b45309"/>
@@ -78,5 +78,37 @@
     <text x="800" y="368" class="lbl" font-size="13">Hand: <tspan class="val" font-size="14" data-wert="heiz_hand">–</tspan></text>
     <text x="674" y="416" class="lbl" font-size="12">SmartFox regelt per PV-Überschuss</text>
 
-    <text x="20" y="586" class="unit">Live über die Kern-API · Heizstab nur Anzeige: SmartFox regelt per PV, manuelle Stellung nur am SmartFox-Gerät</text>
+    <!-- ===== Kessel und Heizkreis: gezeichnet nach dem Elco-Schema K 02.1.0007 (Thision-S2). Nur Zeichnung, keine Messwerte. ===== -->
+    <line x1="20" y1="612" x2="425" y2="612" stroke="#21385c" stroke-width="1.5"/>
+    <line x1="650" y1="612" x2="985" y2="612" stroke="#21385c" stroke-width="1.5"/>
+    <text x="20" y="602" class="cardttl" font-size="13">Kessel und Heizkreis · nur Zeichnung, keine Messwerte</text>
+    <path d="M 580 574 V 674 a 14 14 0 0 1 0 28 V 756 H 252" stroke="#3b82f6" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 680 806 H 252" stroke="#3b82f6" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 908 794 V 806 H 706" stroke="#3b82f6" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 252 688 H 680" stroke="#c2622d" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 480 688 V 574" stroke="#c2622d" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 706 688 H 908 V 706" stroke="#c2622d" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="480" cy="688" r="5" fill="#c2622d"/>
+    <path d="M 370 688 V 668" stroke="#c2622d" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="370" cy="652" r="16" fill="#101c33" stroke="#9fb4d2" stroke-width="2"/><path d="M 354 652 q 8 -7 16 0 t 16 0" stroke="#9fb4d2" stroke-width="2" fill="none"/>
+    <text x="346" y="656" class="lbl" font-size="12" text-anchor="end">Ausdehnungsgefäss</text>
+    <rect x="40" y="664" width="210" height="166" rx="8" class="card"/>
+    <text x="54" y="688" class="cardttl" font-size="13">🔥 Gaskessel</text>
+    <text x="54" y="708" class="lbl" font-size="12">Elco Thision-S2</text>
+    <path d="M 82 772 c -13 -9 -11 -20 -2 -31 c 0 8 4 9 6 5 c 9 9 10 19 -4 26 Z" fill="#fb923c"/>
+    <circle cx="130" cy="756" r="15" fill="#101c33" stroke="#9fb4d2" stroke-width="2"/><path d="M 123.2 747.0 L 141.2 756 L 123.2 765.0 Z" fill="#9fb4d2"/>
+    <path d="M 207 772 L 229 788 V 772 L 207 788 Z M 218 780 L 210 768 H 226 Z" fill="#9fb4d2"/>
+    <path d="M 252 756 H 218 V 766" stroke="#3b82f6" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 252 806 H 218 V 796" stroke="#3b82f6" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="54" y="820" class="lbl" font-size="11">Umschaltventil</text>
+    <text x="300" y="680" class="lbl" font-size="12">Vorlauf</text>
+    <text x="300" y="748" class="lbl" font-size="12">Rücklauf Speicher</text>
+    <text x="300" y="798" class="lbl" font-size="12">Rücklauf Heizung</text>
+    <rect x="680" y="668" width="26" height="158" rx="10" fill="#1b2b49" stroke="#9fb4d2" stroke-width="2"/>
+    <text x="693" y="842" class="lbl" font-size="12" text-anchor="middle">Hydraulische Weiche</text>
+    <circle cx="790" cy="688" r="15" fill="#101c33" stroke="#9fb4d2" stroke-width="2"/><path d="M 783.2 679.0 L 801.2 688 L 783.2 697.0 Z" fill="#9fb4d2"/>
+    <text x="790" y="664" class="lbl" font-size="12" text-anchor="middle">Heizkreispumpe</text>
+    <rect x="860" y="706" width="96" height="88" rx="6" fill="#101c33" stroke="#9fb4d2" stroke-width="2"/><line x1="879.2" y1="713" x2="879.2" y2="787" stroke="#9fb4d2" stroke-width="2"/><line x1="898.4" y1="713" x2="898.4" y2="787" stroke="#9fb4d2" stroke-width="2"/><line x1="917.6" y1="713" x2="917.6" y2="787" stroke="#9fb4d2" stroke-width="2"/><line x1="936.8" y1="713" x2="936.8" y2="787" stroke="#9fb4d2" stroke-width="2"/>
+    <text x="908" y="842" class="lbl" font-size="12" text-anchor="middle">Heizkreis</text>
+    <text x="20" y="872" class="unit">Live über die Kern-API · Heizstab nur Anzeige: SmartFox regelt per PV, manuelle Stellung nur am SmartFox-Gerät</text>
   </svg>
