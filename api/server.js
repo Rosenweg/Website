@@ -25834,11 +25834,19 @@ app.get('/api/isp/subscribers', authMiddleware, async (req, res) => {
 // Setzen und Aendern darf, wer an der Wohnung haengt; LEEREN nur der ISP-Admin,
 // denn eine leere MAC hebt die Port-Bindung auf und macht aus einem
 // kontrollierten Anschluss einen offenen Port.
-const MAC_MUSTER = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
-function macNormalisieren(roh) {
-  const nur = String(roh || '').toLowerCase().replace(/[^0-9a-f]/g, '');
-  if (nur.length !== 12) return null;
-  return nur.match(/.{2}/g).join(':');
+// Eine Schreibweise fuer alle Wege (Bewohner, Reservierungen, Technik): lib/mac-eingabe.js
+const { MAC_MUSTER, macNormalisieren, technikMacEingabe } = require('./lib/mac-eingabe');
+
+// Technik-Wege (POST/PUT /api/isp/subscribers): neue MAC wie im Bewohner-Weg pruefen – Schreibweise,
+// Format und «nicht schon an einem anderen Anschluss». Liefert { mac } oder { status, error }.
+async function technikMacPruefen(roh, eigeneId) {
+  const e = technikMacEingabe(roh);
+  if (e.fehler) return { status: 400, error: e.fehler };
+  if (e.mac) {
+    const doppelt = await pool.query('SELECT id FROM isp_subscribers WHERE LOWER(mac_dot1x) = $1 AND id <> $2', [e.mac, eigeneId ?? 0]);
+    if (doppelt.rows.length) return { status: 409, error: 'Diese MAC ist bereits einem anderen Anschluss zugeordnet.' };
+  }
+  return { mac: e.mac };
 }
 app.put('/api/isp/subscribers/me/:id/mac', authMiddleware, async (req, res) => {
   try {
@@ -26585,6 +26593,9 @@ app.post('/api/isp/subscribers', authMiddleware, async (req, res) => {
     if (!ispIsAdmin(req)) return res.status(403).json({ error: 'Nur Technik/Präsident' });
     const b = req.body || {};
     if (!b.wohnung_id) return res.status(400).json({ error: 'wohnung_id Pflicht' });
+    // MAC in einer Schreibweise speichern (aa:bb:…): sonst faellt sie still aus dem MAC-Filter des Ports.
+    const macP = await technikMacPruefen(b.mac_dot1x, null);
+    if (macP.error) return res.status(macP.status).json({ error: macP.error });
     const r = await pool.query(
       `INSERT INTO isp_subscribers (wohnung_id, status, anschluss_typ, switch_name, switch_port, vlan,
                                      bandbreite_down_mbps, bandbreite_up_mbps, mac_dot1x,
@@ -26592,7 +26603,7 @@ app.post('/api/isp/subscribers', authMiddleware, async (req, res) => {
                                      port_profile_id, fixed_ip, gastnetz)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
       [b.wohnung_id, b.status || 'geplant', b.anschluss_typ || null, b.switch_name || null, b.switch_port || null,
-       b.vlan || null, b.bandbreite_down_mbps || null, b.bandbreite_up_mbps || null, b.mac_dot1x || null,
+       b.vlan || null, b.bandbreite_down_mbps || null, b.bandbreite_up_mbps || null, macP.mac,
        b.eigenleistung_chf || null, b.eigenleistung_datum || null, b.notizen || null,
        b.port_profile_id || null, b.fixed_ip || null, b.gastnetz === true],
     );
@@ -26631,10 +26642,21 @@ app.put('/api/isp/subscribers/:id', authMiddleware, async (req, res) => {
       const v6 = await pool.query("SELECT COUNT(*)::int AS n FROM isp_ipv6_client_antraege WHERE subscriber_id = $1 AND LOWER(geraet_mac) = LOWER($2) AND status = 'aktiv'", [id, alt.mac_dot1x]);
       if (v6.rows[0].n > 0) return res.status(409).json({ error: 'Der Router am Anschluss hat ein aktives IPv6-Präfix — zuerst unter «IPv6 Client-Router» entziehen' });
     }
+    // Neue MAC: pruefen und in einer Schreibweise speichern (wie der Bewohner-Weg). Kommt der
+    // gespeicherte Wert unveraendert zurueck (das Formular schickt alle Felder), bleibt er, wie er ist:
+    // bestehende Eintraege werden hier nicht umgeschrieben.
+    let macNeu;
+    if (b.mac_dot1x !== undefined && String(b.mac_dot1x ?? '') !== String(alt.mac_dot1x ?? '')) {
+      const macP = await technikMacPruefen(b.mac_dot1x, id);
+      if (macP.error) return res.status(macP.status).json({ error: macP.error });
+      macNeu = macP.mac;
+    }
     const updates = []; const params = [];
     const push = (col, val) => { params.push(val); updates.push(`${col} = $${params.length}`); };
     for (const col of ['status','anschluss_typ','switch_name','switch_port','vlan','bandbreite_down_mbps','bandbreite_up_mbps','mac_dot1x','eigenleistung_chf','eigenleistung_datum','notizen','port_profile_id','fixed_ip','gastnetz']) {
-      if (b[col] !== undefined) push(col, b[col] === '' ? null : b[col]);
+      if (b[col] === undefined) continue;
+      if (col === 'mac_dot1x') { if (macNeu !== undefined) push(col, macNeu); continue; }
+      push(col, b[col] === '' ? null : b[col]);
     }
     if (updates.length === 0) return res.status(400).json({ error: 'Keine Änderungen' });
     push('updated_at', new Date());
