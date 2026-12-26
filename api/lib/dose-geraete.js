@@ -148,7 +148,8 @@ const macPlaetze = neuePlaetze(GLEICHZEITIG);
 // Switch nicht das Reservieren im ganzen Haus aufhaelt. Zusammen hoechstens 4 gehaltene Verbindungen.
 const dosePlaetze = neuePlaetze(GLEICHZEITIG);
 // Auch als mitSperreInnen: zweite Sperre INNERHALB einer mitSperre (nimmt keinen weiteren Platz –
-// sonst warteten zwei Halter gegenseitig auf den Platz des anderen).
+// sonst warteten zwei Halter gegenseitig auf den Platz des anderen), oder allein, wo der
+// Aufrufer selbst schon nur einen Lauf zugleich zulaesst.
 async function mitSperreJetzt(pool, schluessel, fn, { wartenMs = WARTEN_MS, schlaf = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   const bis = Date.now() + wartenMs;
   for (;;) {

@@ -25766,7 +25766,10 @@ const doseNetzeDb = {
       `SELECT wahl, vorher, rueckweg, zurueckgestellt_am, versuche, letzter_fehler,
               EXTRACT(EPOCH FROM naechster_versuch - NOW())::float8 AS naechster_sekunden, EXTRACT(EPOCH FROM probe_bis - NOW())::float8 AS rest_sekunden
          FROM isp_dose_netze WHERE subscriber_id = $1`, [id])).rows[0] || null;
-    return { anschluss, zeile, antraege: await doseAntraege(anschluss.wohnung_id) };
+    const auszug = (await pool.query(
+      `SELECT d.antrag_id, d.stand, d.fehlt_seit FROM isp_dose_wohnsitz d JOIN isp_vlan_requests v ON v.id = d.antrag_id
+        WHERE v.wohnung_id = $1 AND d.stand IS NOT NULL`, [anschluss.wohnung_id])).rows;
+    return { anschluss, zeile, antraege: await doseAntraege(anschluss.wohnung_id), auszug };
   },
   schreiben: (id, { wahl, vorher }, wer) => pool.query(
     `INSERT INTO isp_dose_netze (subscriber_id, wahl, vorher, probe_bis, gesetzt_von)
@@ -25863,6 +25866,7 @@ const doseWohnsitzDb = {
       const dran = dosen.filter(x => Number(x.wohnung_id) === Number(v.wohnung_id) && (doseNetze.enthaelt(x.wahl, v.id) || doseNetze.enthaelt(x.vorher, v.id)));
       v.an_dose = dran.length > 0;
       v.nur_fest = v.an_dose && dran.every(x => x.dose_fest);
+      v.ungetaggt = dran.some(x => x.wahl && x.wahl.ungetaggt === v.id);
     }
     const kontakte = (await pool.query(
       `SELECT k.wohnung_id, ${ispZugang.wohntSql('k', 'w')} AS wohnt, (k.archiviert_am IS NULL) AS aktiv,
@@ -25882,10 +25886,11 @@ const doseWohnsitzDb = {
      ON CONFLICT (antrag_id) DO UPDATE SET gesehen_am = COALESCE(isp_dose_wohnsitz.gesehen_am, EXCLUDED.gesehen_am), fehlt_seit = EXCLUDED.fehlt_seit, stand = EXCLUDED.stand`,
     [id, !!gesehen, fehlt_seit || null, stand || null]),
   entfernen: async (id) => {
-    const offen = await doseNetzeAblauf.netzEntfernen(doseNetzeDienste, id, { auszug: true });
+    const war = [];
+    const offen = await doseNetzeAblauf.netzEntfernen(doseNetzeDienste, id, { auszug: true, war });
     const rest = (await doseNetzeDb.dosenMit(id)).map(x => x.id);
     const fest = rest.length ? (await pool.query('SELECT id FROM isp_subscribers WHERE id = ANY($1::int[]) AND dose_fest', [rest])).rows.length : 0;
-    return { offen, fest: fest > 0, liegt_noch: rest.length > fest };
+    return { offen, war, fest: fest > 0, liegt_noch: rest.length > fest };
   },
 };
 let doseWohnsitzUnlesbar = 0;   // hoechstens eine Meldung am Tag
@@ -31459,11 +31464,13 @@ app.get('/api/isp/ipv6-client', authMiddleware, async (req, res) => {
 // Kern von Bestaetigen (auch fuer «Direkt anlegen»): vergibt das naechste /60 im Hausblock,
 // traegt es ein und legt die UDM-Route an. Liefert [HTTP-Status, Antwort].
 // Unter der Sperre der Dose: «Netze an der Dose» prueft umgekehrt, ob ein /60 aktiv ist, bevor
-// das Hausnetz wegfaellt – so kann nicht beides zugleich durchgehen.
+// das Hausnetz wegfaellt – so kann nicht beides zugleich durchgehen. Ohne einen der gemeinsamen
+// Plaetze (mitSperreInnen): der Aufruf an die UDM haelt so nur Wechsel an DIESER Dose auf. Es
+// bleibt bei hoechstens einer zusaetzlichen Verbindung, v6cExklusiv laesst nur eine Vergabe zugleich zu.
 async function v6cVergeben(id, nexthop, email) {
   const sid = ((await pool.query('SELECT subscriber_id FROM isp_ipv6_client_antraege WHERE id = $1', [id])).rows[0] || {}).subscriber_id;
   if (!sid) return [404, { error: 'Antrag nicht gefunden' }];
-  return v6cExklusiv(() => doseNetzeDienste.sperre(sid, async () => {
+  return v6cExklusiv(() => doseGeraete.mitSperreInnen(pool, doseGeraete.doseNetzeSchluessel(sid), async () => {
     if (!await doseNetzeAblauf.hausnetzLiegtAn(doseNetzeDienste, sid)) {
       return [409, { code: 'ohne_hausnetz', error: 'An der Dose dieses Anschlusses liegt das Hausnetz nicht an, oder ein laufender Wechsel nähme es weg. Der Router hätte dort keine Verbindung für das Präfix. Bitte zuerst das Hausnetz an die Dose legen, mindestens getaggt. Es wurde nichts vergeben.' }];
     }
@@ -33289,16 +33296,18 @@ async function mailcowApi(method, path, body) {
 
 // Notification an die WA-Gruppe "Rosenweg Technik" bei allen Mailbox-Vorgaengen.
 // Wirft nicht — Notify-Fehler darf den eigentlichen Vorgang nicht blockieren.
+// Liefert, ob die Nachricht eingereiht ist; wirft nie.
 async function notifyTechnik(text, sourceType = 'technik-event') {
   try {
     const groupId = await resolveTechnikWhatsappGroupId();
-    if (!groupId) { console.warn(`[${sourceType}-notify] keine Technik-Group gefunden`); return; }
+    if (!groupId) { console.warn(`[${sourceType}-notify] keine Technik-Group gefunden`); return false; }
     await queueWhatsappMessage({
       chatId: groupId,
       body: text.slice(0, 3500),
       sourceType,
     });
-  } catch (e) { console.warn(`[${sourceType}-notify]`, e.message); }
+    return true;
+  } catch (e) { console.warn(`[${sourceType}-notify]`, e.message); return false; }
 }
 const notifyTechnikMailbox = (text) => notifyTechnik(text, 'mailbox-event');
 
