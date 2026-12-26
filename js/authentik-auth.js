@@ -368,7 +368,7 @@ const AuthentikAuth = {
   bestaetigungsText(data) {
     let bis = '';
     try { bis = new Date(data.ablauf).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Zurich' }); } catch (_) {}
-    return 'Diese Aktion muss noch bestätigt werden – wir haben dir eine E-Mail mit einem Bestätigungslink geschickt'
+    return 'Diese Aktion muss noch bestätigt werden – wir haben Ihnen eine E-Mail mit einem Bestätigungslink geschickt'
       + (bis ? ' (gültig bis ' + bis + ')' : '') + '. Erst danach wird sie ausgeführt.';
   },
 
@@ -407,8 +407,8 @@ const AuthentikAuth = {
       const offen = (await r.json()).offen || [];
       if (!offen.length) return;
       const n = offen.length;
-      this._bestaetigungZeigen(`${n} ${n === 1 ? 'Aktion wartet' : 'Aktionen warten'} auf deine Bestätigung per E-Mail`
-        + ` (zuletzt: ${offen[0].text}). Ausgelöst mit deiner Rosenweg-Karte – warst du das nicht, im Link „Ablehnen – Karte sperren“ wählen.`, false);
+      this._bestaetigungZeigen(`${n} ${n === 1 ? 'Aktion wartet' : 'Aktionen warten'} auf Ihre Bestätigung per E-Mail`
+        + ` (zuletzt: ${offen[0].text}). Ausgelöst mit Ihrer Rosenweg-Karte – waren Sie das nicht, im Link „Ablehnen – Karte sperren“ wählen.`, false);
     } catch (_) {}
   },
 

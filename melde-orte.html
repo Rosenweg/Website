@@ -209,7 +209,7 @@
   function render() {
     const tb = document.getElementById('tbody');
     if (!orte.length) {
-      tb.innerHTML = '<tr><td colspan="5" class="text-gray-400 text-center p-6">Noch keine Orte. Lege oben den ersten an.</td></tr>';
+      tb.innerHTML = '<tr><td colspan="5" class="text-gray-400 text-center p-6">Noch keine Orte. Legen Sie oben den ersten an.</td></tr>';
       return;
     }
     tb.innerHTML = orte.map(o => `

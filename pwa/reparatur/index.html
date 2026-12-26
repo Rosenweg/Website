@@ -87,7 +87,7 @@
     <!-- Auswahl: Konto-Login ODER E-Mail-Code -->
     <section id="gate-choice" class="text-center">
       <h2 class="text-xl font-bold mb-1">🔧 Reparatur melden</h2>
-      <p class="text-slate-500 mb-8">Wie möchtest du eine Reparatur melden?</p>
+      <p class="text-slate-500 mb-8">Wie möchten Sie eine Reparatur melden?</p>
 
       <button type="button" id="gateLoginBtn"
         class="w-full bg-sky-700 text-white font-semibold text-lg rounded-2xl py-4 shadow active:bg-sky-800 mb-3">
@@ -109,7 +109,7 @@
     <section id="gate-code1" class="hidden">
       <button type="button" class="gate-back text-sky-700 text-sm font-medium mb-4 active:text-sky-900">← Zurück</button>
       <h2 class="text-xl font-bold mb-1">✉️ Ohne Konto melden</h2>
-      <p class="text-slate-500 mb-6 text-sm">Gib deine E-Mail-Adresse ein. Wir senden dir einen 8-stelligen Code.</p>
+      <p class="text-slate-500 mb-6 text-sm">Geben Sie Ihre E-Mail-Adresse ein. Wir senden Ihnen einen 8-stelligen Code.</p>
       <form id="codeReqForm" class="space-y-4">
         <div>
           <label for="codeEmail" class="block text-sm font-semibold mb-2">E-Mail-Adresse <span class="text-red-500">*</span></label>
@@ -254,7 +254,7 @@
     <section id="view-meine" class="hidden py-4">
       <!-- Web-Push Opt-in (nur eingeloggt; additiv) -->
       <div id="pushBox" class="hidden mb-4 bg-white rounded-2xl shadow-sm border border-slate-200 p-3">
-        <p id="pushState" class="text-sm text-slate-600 mb-2">🔔 Status-Benachrichtigungen zu deinen Meldungen.</p>
+        <p id="pushState" class="text-sm text-slate-600 mb-2">🔔 Status-Benachrichtigungen zu Ihren Meldungen.</p>
         <button id="pushBtn" type="button"
           class="hidden w-full bg-sky-700 text-white font-semibold rounded-xl py-2.5 active:bg-sky-800 disabled:opacity-50">
           🔔 Benachrichtigungen aktivieren
@@ -867,10 +867,10 @@
     let sub = null;
     try { const reg = await navigator.serviceWorker.ready; sub = await reg.pushManager.getSubscription(); } catch {}
     if (sub) {
-      pushSetState('🔔 Du wirst über den Status deiner Meldungen benachrichtigt.');
+      pushSetState('🔔 Sie werden über den Status Ihrer Meldungen benachrichtigt.');
       btn.textContent = '🔕 Abbestellen'; btn.dataset.mode = 'off';
     } else {
-      pushSetState('🔔 Status-Benachrichtigungen zu deinen Meldungen aktivieren?');
+      pushSetState('🔔 Status-Benachrichtigungen zu Ihren Meldungen aktivieren?');
       btn.textContent = '🔔 Benachrichtigungen aktivieren'; btn.dataset.mode = 'on';
     }
     btn.classList.remove('hidden');
@@ -1157,8 +1157,8 @@
         const j = await r.json().catch(() => ({}));
         const id = j.reklamation && j.reklamation.id;
         $('successText').textContent = id
-          ? `Deine Meldung #${id} ist eingegangen, die Technik kümmert sich darum.`
-          : 'Deine Meldung ist eingegangen, die Technik kümmert sich darum.';
+          ? `Ihre Meldung #${id} ist eingegangen, die Technik kümmert sich darum.`
+          : 'Ihre Meldung ist eingegangen, die Technik kümmert sich darum.';
         gateStep('success');
       } else {
         // 400/429: Fehlertext aus error. 429 heisst auch "Code nach zu vielen

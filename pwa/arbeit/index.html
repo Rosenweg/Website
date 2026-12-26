@@ -75,7 +75,7 @@
   <div id="noPerm" class="hidden max-w-md mx-auto px-5 py-16 text-center">
     <div class="text-5xl mb-3">🔒</div>
     <h2 class="text-xl font-bold mb-2">Keine Berechtigung</h2>
-    <p class="text-slate-600">Du hast keine Berechtigung für die Arbeitserfassung. Bitte beim Ausschuss melden.</p>
+    <p class="text-slate-600">Sie haben keine Berechtigung für die Arbeitserfassung. Bitte beim Ausschuss melden.</p>
   </div>
 
   <!-- App -->
@@ -757,7 +757,7 @@
       if (!navigator.onLine) throw Object.assign(new Error('offline'), { offline: true });
       await sendCreateOp(op);
     } catch (e) {
-      if (e.httpStatus === 403) { showFormMsg('Du hast keine Berechtigung für die Erfassung. Bitte beim Ausschuss melden.', 'err'); btn.disabled = false; btn.textContent = old; return; }
+      if (e.httpStatus === 403) { showFormMsg('Sie haben keine Berechtigung für die Erfassung. Bitte beim Ausschuss melden.', 'err'); btn.disabled = false; btn.textContent = old; return; }
       if (e.httpStatus && e.httpStatus >= 400 && e.httpStatus < 500) { showFormMsg('Konnte nicht gespeichert werden: ' + e.message, 'err'); btn.disabled = false; btn.textContent = old; return; }
       // offline / Netzwerk / Serverfehler → lokal puffern, automatisch senden sobald online
       try { await enqueue(op); queued = true; }

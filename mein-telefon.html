@@ -31,7 +31,7 @@
         <img src="/logo-rosenweg.png" alt="" class="w-12 h-12">
         <div>
             <h1 class="text-2xl font-bold">Mein Telefon</h1>
-            <div class="text-sm text-slate-500">Deine Rosenweg-Nummer, deine Geräte und wie man dich erreicht</div>
+            <div class="text-sm text-slate-500">Ihre Rosenweg-Nummer, Ihre Geräte und wie man Sie erreicht</div>
         </div>
     </div>
 
@@ -46,20 +46,20 @@
     </div>
 
     <div id="ohneNummer" class="hidden bg-white rounded-xl shadow p-5 text-sm">
-        <p class="font-medium mb-1">Du hast noch keine Rosenweg-Nummer.</p>
-        <p class="text-slate-600">Nummern bekommen alle, die mit E-Mail im Rosenweg eingetragen sind. Fehlt deine, melde dich bei der Technik.</p>
+        <p class="font-medium mb-1">Sie haben noch keine Rosenweg-Nummer.</p>
+        <p class="text-slate-600">Nummern bekommen alle, die mit E-Mail im Rosenweg eingetragen sind. Fehlt Ihre, melden Sie sich bei der Technik.</p>
     </div>
 
     <div id="inhalt" class="hidden space-y-5">
         <!-- Nummer -->
         <section class="bg-white rounded-xl shadow p-5">
-            <div class="text-sm text-slate-500">Deine Nummer</div>
+            <div class="text-sm text-slate-500">Ihre Nummer</div>
             <div class="flex items-baseline gap-3 flex-wrap">
                 <div class="text-3xl font-bold font-mono" id="nummer"></div>
                 <div class="text-slate-600" id="wer"></div>
             </div>
-            <p class="text-sm text-slate-600 mt-2">Wer im Rosenweg diese Nummer wählt, erreicht dich auf allen Geräten unten gleichzeitig –
-                am eigenen Handy mit Rosenweg Telefon und an jedem geteilten Telefon, an dem du gerade angemeldet bist.</p>
+            <p class="text-sm text-slate-600 mt-2">Wer im Rosenweg diese Nummer wählt, erreicht Sie auf allen Geräten unten gleichzeitig –
+                am eigenen Handy mit Rosenweg Telefon und an jedem geteilten Telefon, an dem Sie gerade angemeldet sind.</p>
         </section>
 
         <!-- Geräte -->
@@ -71,12 +71,12 @@
             <ul id="geraete" class="divide-y text-sm"></ul>
 
             <div id="assistent" class="hidden mt-4 border-t pt-4">
-                <div class="font-medium mb-2">Was willst du verbinden?</div>
+                <div class="font-medium mb-2">Was wollen Sie verbinden?</div>
                 <div class="grid sm:grid-cols-2 gap-3 text-sm">
                     <label class="wahl"><input type="radio" name="weg" value="handy" onchange="weg(this.value)" class="mt-1">
-                        <span><b>Mein Handy (Android)</b><br><span class="text-slate-500">Rosenweg Telefon installieren, dann klingelt deine Nummer auch dort.</span></span></label>
+                        <span><b>Mein Handy (Android)</b><br><span class="text-slate-500">Rosenweg Telefon installieren, dann klingelt Ihre Nummer auch dort.</span></span></label>
                     <label class="wahl"><input type="radio" name="weg" value="geteilt" onchange="weg(this.value)" class="mt-1">
-                        <span><b>An einem geteilten Telefon</b><br><span class="text-slate-500">Mit dem Anmelde-QR oder deiner Rosenweg-Karte anmelden.</span></span></label>
+                        <span><b>An einem geteilten Telefon</b><br><span class="text-slate-500">Mit dem Anmelde-QR oder Ihrer Rosenweg-Karte anmelden.</span></span></label>
                 </div>
                 <div id="weg-handy" class="hidden mt-4 text-sm space-y-2">
                     <ol class="list-decimal ml-5 space-y-1">
@@ -88,7 +88,7 @@
                 </div>
                 <div id="weg-geteilt" class="hidden mt-4 text-sm">
                     <p class="mb-3">Am gesperrten geteilten Telefon <b>„QR-Code scannen“</b> tippen und diesen Code vor die Kamera halten.
-                        Er gilt einmal und nur kurz; diese Seite holt von selbst einen neuen. Noch einfacher: deine Rosenweg-Karte hinten ans Telefon halten.</p>
+                        Er gilt einmal und nur kurz; diese Seite holt von selbst einen neuen. Noch einfacher: Ihre Rosenweg-Karte hinten ans Telefon halten.</p>
                     <div class="qr" id="qr"></div>
                     <div class="text-center text-slate-500 mt-2" id="frist"></div>
                 </div>
@@ -99,14 +99,14 @@
         <!-- Erreichbarkeit -->
         <section class="bg-white rounded-xl shadow p-5">
             <h2 class="font-semibold mb-1">Erreichbarkeit</h2>
-            <p class="text-sm text-slate-500 mb-3">Was passiert, wenn jemand deine Nummer anruft. Gilt ab dem nächsten Anruf.</p>
+            <p class="text-sm text-slate-500 mb-3">Was passiert, wenn jemand Ihre Nummer anruft. Gilt ab dem nächsten Anruf.</p>
             <div class="space-y-2 text-sm">
                 <label class="wahl"><input type="radio" name="wl" value="aus" onchange="zeigeZiel()" class="mt-1">
-                    <span><b>Keine Weiterleitung</b><br><span class="text-slate-500">Es klingelt nur auf deinen Geräten.</span></span></label>
+                    <span><b>Keine Weiterleitung</b><br><span class="text-slate-500">Es klingelt nur auf Ihren Geräten.</span></span></label>
                 <label class="wahl"><input type="radio" name="wl" value="nicht_erreichbar" onchange="zeigeZiel()" class="mt-1">
-                    <span><b>Weiterleiten, wenn ich nicht abnehme</b><br><span class="text-slate-500">Zuerst klingeln deine Geräte, danach die Nummer unten – auch wenn gerade keines deiner Geräte verbunden ist.</span></span></label>
+                    <span><b>Weiterleiten, wenn ich nicht abnehme</b><br><span class="text-slate-500">Zuerst klingeln Ihre Geräte, danach die Nummer unten – auch wenn gerade keines Ihrer Geräte verbunden ist.</span></span></label>
                 <label class="wahl"><input type="radio" name="wl" value="immer" onchange="zeigeZiel()" class="mt-1">
-                    <span><b>Immer weiterleiten</b><br><span class="text-slate-500">Deine Geräte klingeln nicht, nur die Nummer unten.</span></span></label>
+                    <span><b>Immer weiterleiten</b><br><span class="text-slate-500">Ihre Geräte klingeln nicht, nur die Nummer unten.</span></span></label>
             </div>
             <div id="zielBox" class="grid sm:grid-cols-2 gap-3 mt-3 text-sm">
                 <label class="block">An Nummer<input id="ziel" class="feld" inputmode="tel" placeholder="079 123 45 67 oder +49 …"></label>
@@ -115,9 +115,9 @@
                     <span class="text-xs text-slate-500">Sekunden Klingeln</span></label>
             </div>
             <label class="flex items-start gap-2 mt-4 text-sm"><input type="checkbox" id="vm" class="mt-1">
-                <span><b>Voicemail</b> – nimmt niemand ab, kann man dir eine Nachricht hinterlassen. Du hörst sie in Rosenweg Telefon.
+                <span><b>Voicemail</b> – nimmt niemand ab, kann man Ihnen eine Nachricht hinterlassen. Sie hören sie in Rosenweg Telefon.
                     <span class="text-slate-500">Nachrichten werden nach 90 Tagen gelöscht.</span></span></label>
-            <p class="text-xs text-slate-500 mt-3">In Gruppen (z.B. Ring-Group Technik) gilt deine Weiterleitung, deine Voicemail nicht – sonst nähme sie den Anruf für die ganze Gruppe an.
+            <p class="text-xs text-slate-500 mt-3">In Gruppen (z.B. Ring-Group Technik) gilt Ihre Weiterleitung, Ihre Voicemail nicht – sonst nähme sie den Anruf für die ganze Gruppe an.
                 Anrufe an Nummern ausserhalb des Rosenwegs kosten die Gemeinschaft Gebühren.</p>
             <div class="flex items-center gap-3 mt-4">
                 <button class="knopf blau" onclick="speichern()">Speichern</button>
@@ -128,7 +128,7 @@
         <!-- Hintergrund der geteilten Telefone (nur sichtbar, wenn einer gespeichert ist) -->
         <section class="bg-white rounded-xl shadow p-5 hidden" id="hintergrundBox">
             <h2 class="font-semibold mb-2">Hintergrundbild</h2>
-            <p class="text-sm text-slate-600">Dein Hintergrundbild folgt dir auf jedes geteilte Telefon. Ein neues setzt du einfach am Telefon, z.B. in der Galerie mit „Als Hintergrund“.</p>
+            <p class="text-sm text-slate-600">Ihr Hintergrundbild folgt Ihnen auf jedes geteilte Telefon. Ein neues setzen Sie einfach am Telefon, z.B. in der Galerie mit „Als Hintergrund“.</p>
             <div class="mt-3"><button class="knopf" onclick="hintergrundZuruecksetzen()">Hintergrund zurücksetzen</button></div>
         </section>
 
@@ -187,7 +187,7 @@ function zeigeGeraete(gs) {
         : `<li class="py-2 flex items-center gap-2"><div class="flex-1"><b>${esc(g.name)}</b>
              <div class="text-xs text-slate-500">${punkt(g.erreichbar)} Rosenweg Telefon · ${g.erreichbar ? 'verbunden' : 'gerade nicht verbunden'} · seit ${esc(zeit(g.seit))}</div></div>
              <button class="knopf rot" onclick="handyEntfernen(${Number(g.id)}, '${esc(g.name)}')">Entfernen</button></li>`).join('')
-        || '<li class="py-2 text-slate-500">Noch kein Gerät. Mit „+ Gerät“ verbindest du dein Handy oder meldest dich an einem geteilten Telefon an.</li>';
+        || '<li class="py-2 text-slate-500">Noch kein Gerät. Mit „+ Gerät“ verbinden Sie Ihr Handy oder melden sich an einem geteilten Telefon an.</li>';
 }
 
 function zeigeErreichbarkeit(e, zuletzt) {
@@ -195,7 +195,7 @@ function zeigeErreichbarkeit(e, zuletzt) {
     $('ziel').value = e.ziel || '';
     $('sek').value = String([10, 15, 20, 30, 45, 60].reduce((a, b) => Math.abs(b - e.sekunden) < Math.abs(a - e.sekunden) ? b : a));
     $('vm').checked = !!e.voicemail;
-    $('zuletzt').textContent = zuletzt ? 'Zuletzt geändert ' + zeit(zuletzt.zeit) + (zuletzt.durch && zuletzt.durch !== 'selbst' ? ' durch ' + zuletzt.durch : ' von dir') : '';
+    $('zuletzt').textContent = zuletzt ? 'Zuletzt geändert ' + zeit(zuletzt.zeit) + (zuletzt.durch && zuletzt.durch !== 'selbst' ? ' durch ' + zuletzt.durch : ' von Ihnen') : '';
     zeigeZiel();
 }
 function zeigeZiel() {
@@ -216,7 +216,7 @@ async function speichern() {
 
 function zeigeGruppen(gs) {
     $('gruppenBox').classList.toggle('hidden', !gs.length);
-    $('gruppen').innerHTML = gs.map(g => `<li>Du klingelst in der <b>${esc(g.name)} (${esc(g.nummer)})</b>` +
+    $('gruppen').innerHTML = gs.map(g => `<li>Sie klingeln in der <b>${esc(g.name)} (${esc(g.nummer)})</b>` +
         (g.dienste && g.dienste.length ? ` und damit für ${esc(g.dienste.join(' und '))}` : '') +
         (g.immer ? ', auch ausserhalb der Geschäftszeiten' : ', während der Geschäftszeiten') + '.</li>').join('');
 }
@@ -231,7 +231,7 @@ async function hintergrundZuruecksetzen() {
 
 // ── Geräte ──
 async function handyEntfernen(id, name) {
-    if (!confirm(name + ' entfernen? Deine Nummer klingelt dort dann nicht mehr. Wieder verbinden: in der App „Mit Rosenweg-Konto anmelden“.')) return;
+    if (!confirm(name + ' entfernen? Ihre Nummer klingelt dort dann nicht mehr. Wieder verbinden: in der App „Mit Rosenweg-Konto anmelden“.')) return;
     const r = await api('/api/telefon/privat/' + id, {method: 'DELETE'});
     melde(r.ok ? name + ' entfernt.' : ((await json(r)).error || 'Entfernen fehlgeschlagen.'), !r.ok);
     lade().catch(() => {});

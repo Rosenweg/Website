@@ -234,7 +234,7 @@
         const own = data.own, common = data.common;
         if (own.length) { $('grpOwn').style.display = 'block'; own.forEach(m => $('chipsOwn').appendChild(chip(m))); }
         if (common.length) { $('grpCommon').style.display = 'block'; common.forEach(m => $('chipsCommon').appendChild(chip(m))); }
-        if (!own.length && !common.length) { showErr('Dir sind noch keine Zähler zugeordnet.'); return; }
+        if (!own.length && !common.length) { showErr('Ihnen sind noch keine Zähler zugeordnet.'); return; }
         $('meterPick').style.display = 'block';
         refreshChipLive();
     }

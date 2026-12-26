@@ -133,8 +133,8 @@
         };
         symbol(app.logo, 'Rot', 'Standard');
         const mehrfarbig = app.logos || {};
-        if (mehrfarbig.blau) symbol(mehrfarbig.blau, 'Blau', 'wenn du in der Verwaltung oder im Ausschuss bist');
-        if (mehrfarbig.gruen) symbol(mehrfarbig.gruen, 'Grün', 'wenn du zur Technik gehörst');
+        if (mehrfarbig.blau) symbol(mehrfarbig.blau, 'Blau', 'wenn Sie in der Verwaltung oder im Ausschuss sind');
+        if (mehrfarbig.gruen) symbol(mehrfarbig.gruen, 'Grün', 'wenn Sie zur Technik gehören');
         if (logos.children.length > 1) logos.setAttribute('aria-label', 'Symbol je nach Gruppe: rot, blau, grün');
         logos.classList.toggle('mehrere', logos.children.length > 1);
         const kopf = el('div');
@@ -298,7 +298,7 @@
         const h = $('hinweisPlattform');
         const da = state.liste.some(a => (a.downloads || []).some(d => (PLATTFORM[d.plattform] || {}).familie === DEINS));
         h.textContent = da
-            ? `Du bist auf ${NAME[DEINS]}: die passenden Downloads sind blau hervorgehoben.`
+            ? `Sie sind auf ${NAME[DEINS]}: die passenden Downloads sind blau hervorgehoben.`
             : `Für ${NAME[DEINS]} gibt es noch keine Rosenweg-Apps zum Laden.`;
         h.hidden = false;
         const a = document.querySelector(`#anleitungen [data-plattform="${DEINS}"]`);

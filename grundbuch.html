@@ -26,7 +26,7 @@
         <div id="content" class="hidden">
             <div class="mb-6">
                 <h1 class="text-2xl font-bold text-gray-900">Grundbuch-Erfassung</h1>
-                <p class="text-sm text-gray-600 mt-1">Wir erfassen die Grundbuchauszüge aller Anteile gemeinsam. Logge dich auf <a href="https://auszug2web.ag.ch" target="_blank" class="text-blue-600 hover:underline">auszug2web.ag.ch</a> mit deiner BurgerID/AGOV ein, mache pro Anteil einen Screenshot, und lade ihn hier hoch (max. 10 Abfragen pro Tag pro Account beim Grundbuchamt).</p>
+                <p class="text-sm text-gray-600 mt-1">Wir erfassen die Grundbuchauszüge aller Anteile gemeinsam. Loggen Sie sich auf <a href="https://auszug2web.ag.ch" target="_blank" class="text-blue-600 hover:underline">auszug2web.ag.ch</a> mit Ihrer BurgerID/AGOV ein, machen Sie pro Anteil einen Screenshot, und laden Sie ihn hier hoch (max. 10 Abfragen pro Tag pro Account beim Grundbuchamt).</p>
             </div>
 
             <!-- Stats -->
@@ -141,7 +141,7 @@
                     <label class="block text-xs font-medium text-gray-600 mb-1">Bild des Auszugs hochladen (PNG/JPG/PDF)</label>
                     <input type="file" id="m-bild" accept="image/png,image/jpeg,application/pdf" class="block w-full text-sm border rounded px-2 py-1.5">
                     <div id="m-ocr-box" class="hidden mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
-                        <p><strong>Auslesen per KI (externer Dienst):</strong> Der Auszug mit Namen und Wohnadressen wird dafür an OpenRouter geschickt und von dort an Anthropic (Claude). Die Daten verlassen damit das Rosenweg-Netz. Ohne Auslesen füllst du die Felder einfach von Hand aus.</p>
+                        <p><strong>Auslesen per KI (externer Dienst):</strong> Der Auszug mit Namen und Wohnadressen wird dafür an OpenRouter geschickt und von dort an Anthropic (Claude). Die Daten verlassen damit das Rosenweg-Netz. Ohne Auslesen füllen Sie die Felder einfach von Hand aus.</p>
                         <button type="button" id="m-ocr-btn" onclick="ocrStarten()" class="mt-2 px-3 py-1 text-xs bg-purple-600 text-white rounded hover:bg-purple-700">🤖 Per KI auslesen (extern)</button>
                     </div>
                     <div id="m-ocr-status" class="text-xs text-gray-500 mt-1"></div>
@@ -218,7 +218,7 @@
         if (!RECHTE.erfassen) {
             const h = document.createElement('p');
             h.className = 'mb-4 rounded border border-gray-200 bg-gray-50 p-3 text-sm text-gray-700';
-            h.textContent = 'Grundbuchauszüge erfassen nur Eigentümerinnen und Eigentümer, der Ausschuss sowie Technik und Präsident. Du siehst hier den Stand der Erfassung.';
+            h.textContent = 'Grundbuchauszüge erfassen nur Eigentümerinnen und Eigentümer, der Ausschuss sowie Technik und Präsident. Sie sehen hier den Stand der Erfassung.';
             document.getElementById('content').prepend(h);
         }
     });
@@ -383,7 +383,7 @@
     async function ocrStarten() {
         const f = document.getElementById('m-bild').files[0];
         if (!f || !current) return;
-        if (!confirm('Auszug per KI auslesen?\n\nDas Bild des Grundbuchauszugs (mit Namen und Wohnadressen) wird dafür an einen externen Dienst geschickt: OpenRouter, von dort an Anthropic (Claude). Die Daten verlassen damit das Rosenweg-Netz.\n\nNur fortfahren, wenn du einverstanden bist. Sonst die Felder von Hand ausfüllen.')) return;
+        if (!confirm('Auszug per KI auslesen?\n\nDas Bild des Grundbuchauszugs (mit Namen und Wohnadressen) wird dafür an einen externen Dienst geschickt: OpenRouter, von dort an Anthropic (Claude). Die Daten verlassen damit das Rosenweg-Netz.\n\nNur fortfahren, wenn Sie einverstanden sind. Sonst die Felder von Hand ausfüllen.')) return;
         document.getElementById('m-ocr-box').classList.add('hidden');
         await runOcr(f);
     }

@@ -241,7 +241,7 @@
         try {
             const r = await AuthentikAuth.apiFetch(`/api/zev/wohnungen/${STWEG}`, { cache: 'no-store' });
             if (r.status === 401) { showGate(); return; }
-            if (r.status === 403) { showGate('Dein Konto ist nicht für die Wohnungsverwaltung freigeschaltet.'); return; }
+            if (r.status === 403) { showGate('Ihr Konto ist nicht für die Wohnungsverwaltung freigeschaltet.'); return; }
             if (!r.ok) throw new Error(await fehlerText(r));
             const data = await r.json();
             fillConfig(data.config || {});

@@ -37,7 +37,7 @@
         <div id="step-login" class="hidden text-center py-12">
             <div class="bg-white rounded-xl shadow p-8 max-w-md mx-auto">
                 <h2 class="text-xl font-semibold mb-4">Anmeldung erforderlich</h2>
-                <p class="text-gray-600 mb-6">Bitte melde dich an, um das E-Mail-Archiv zu sehen.</p>
+                <p class="text-gray-600 mb-6">Bitte melden Sie sich an, um das E-Mail-Archiv zu sehen.</p>
                 <div id="sso-login-container"></div>
             </div>
         </div>
@@ -434,7 +434,7 @@
                 deletionInfo.classList.remove('hidden');
                 const isOwnRequest = !!email.eigener_antrag;
                 deletionInfo.textContent = isOwnRequest
-                    ? 'Dein Löschantrag wartet auf Bestätigung durch eine zweite Person.'
+                    ? 'Ihr Löschantrag wartet auf Bestätigung durch eine zweite Person.'
                     : `Löschantrag von ${email.requested_by} - Grund: ${email.reason}`;
             } else {
                 deleteBtn.classList.toggle('hidden', email.darf_loeschantrag === false);

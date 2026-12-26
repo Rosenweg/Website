@@ -1112,7 +1112,7 @@ app.post('/api/ki-search', authMiddleware, async (req, res) => {
           model: 'anthropic/claude-haiku-4.5',
           max_tokens: 400,
           messages: [
-            { role: 'system', content: `Du bist die Suchhilfe der STWEG-Kooperation Rosenweg. Beantworte die User-Suche kurz (1-2 Sätze), nenne die wichtigsten 1-3 Treffer beim Namen. Wenn unklar was der User will, frag nach. Bei keinen relevanten Treffern: sag das ehrlich.
+            { role: 'system', content: `Du bist die Suchhilfe der STWEG-Kooperation Rosenweg. Beantworte die User-Suche kurz (1-2 Sätze), sprich die Person mit «Sie» an (nie mit «du»), nenne die wichtigsten 1-3 Treffer beim Namen. Wenn unklar was der User will, frag nach. Bei keinen relevanten Treffern: sag das ehrlich.
 
 Antworte als JSON:
 {

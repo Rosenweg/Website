@@ -9,7 +9,7 @@
   <script src="/js/authentik-auth.js?v=6"></script>
   <script src="/js/noc-cockpit.js?v=13"></script>
   <script src="/js/nav.js?v=isp6"></script>
-  <script src="/js/vxlan-formular.js?v=6"></script>
+  <script src="/js/vxlan-formular.js?v=7"></script>
   <style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap'); body { font-family: 'Inter', sans-serif; }</style>
 </head>
 <body class="bg-gray-50 min-h-screen">
@@ -1984,7 +1984,7 @@
       return;
     }
     const pveBanner = routersPveError
-      ? `<div class="bg-amber-50 border-b border-amber-200 px-3 py-2 text-xs text-amber-800">⚠ PVE-Cluster nicht abfragbar (${esc(routersPveError)}). Setze <code>PVE_API_TOKEN</code> auf rosenweg_api, um Live-Host + Status zu sehen.</div>`
+      ? `<div class="bg-amber-50 border-b border-amber-200 px-3 py-2 text-xs text-amber-800">⚠ PVE-Cluster nicht abfragbar (${esc(routersPveError)}). Setzen Sie <code>PVE_API_TOKEN</code> auf rosenweg_api, um Live-Host + Status zu sehen.</div>`
       : '';
     const statusBadge = s => {
       if (s === 'running')  return '<span class="bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded text-[10px]">running</span>';
@@ -2059,7 +2059,7 @@
           <div id="cvr-lxc-feld" class="${r.art === 'routeros' ? 'hidden' : ''}">
             <label class="block text-xs text-gray-600">LXC-ID (Proxmox CT) *</label>
             <input id="cvr-lxc" type="number" min="100" value="${esc(r.lxc_id ?? '')}" placeholder="z.B. 290" class="w-full border rounded px-2 py-1">
-            <p class="text-xs text-gray-400 mt-0.5">Du legst die CT-ID fest, Auto-Provisioning kommt in Phase 3.</p>
+            <p class="text-xs text-gray-400 mt-0.5">Sie legen die CT-ID fest, Auto-Provisioning kommt in Phase 3.</p>
           </div>
           <div>
             <label class="block text-xs text-gray-600">PVE-Host</label>
@@ -2720,7 +2720,7 @@
             <input id="vpn-bez" type="text" placeholder="z.B. Homeoffice, Ferienhaus" class="w-full border rounded px-2 py-1">
           </div>
           <div>
-            <label class="block text-xs text-gray-600">User-E-Mail (leer = du selbst; Admin darf für andere)</label>
+            <label class="block text-xs text-gray-600">User-E-Mail (leer = Sie selbst; Admin darf für andere)</label>
             <input id="vpn-email" type="email" placeholder="optional" class="w-full border rounded px-2 py-1">
           </div>
           <p class="text-xs text-gray-500 italic">Heim-VLAN wird automatisch aus der Objektverwaltung ermittelt (anhand der Wohnung des Users).</p>
@@ -2783,7 +2783,7 @@
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-2xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-2">VPN-Konto erstellt — IP ${esc(v.assigned_ip)} (VLAN ${esc(String(v.vlan || vpnVlanFromNotizen(v.notizen)))})</h2>
         <p class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 mb-3">
-          ⚠ Die Client-Config enthaelt den Private-Key des Geraets. Speichere sie sicher oder importiere sie sofort in den WG-Client. Sie ist auch danach via "<strong>.conf</strong>" / "<strong>QR</strong>" wieder abrufbar.
+          ⚠ Die Client-Config enthaelt den Private-Key des Geraets. Speichern Sie sie sicher oder importieren Sie sie sofort in den WG-Client. Sie ist auch danach via "<strong>.conf</strong>" / "<strong>QR</strong>" wieder abrufbar.
         </p>
         <div class="grid md:grid-cols-2 gap-3">
           <div>
@@ -2947,10 +2947,10 @@
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">${isEdit ? 'Mail-Relay bearbeiten' : 'Mail-Relay erfassen'}</h2>
         ${isEdit ? '' : `<div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs space-y-1">
-          <p class="font-semibold text-blue-900">📋 DNS-Konfig für deine Domain:</p>
+          <p class="font-semibold text-blue-900">📋 DNS-Konfig für Ihre Domain:</p>
           <p><strong>MX 10:</strong> <code class="bg-white px-1 rounded">${esc(pmgMx)}.</code></p>
           ${dnsAdressen(dnsInfo, pmgMx)}
-          <p class="text-blue-700 pt-1">PMG nimmt Mails an, filtert (Spam/Antivirus) und reicht weiter an dein <code>target_host</code>. Prüfung alle 5 Min.</p>
+          <p class="text-blue-700 pt-1">PMG nimmt Mails an, filtert (Spam/Antivirus) und reicht weiter an Ihren <code>target_host</code>. Prüfung alle 5 Min.</p>
         </div>`}
         <div class="space-y-2 text-sm">
           <div><label class="block text-xs text-gray-600">Domain *</label><input id="rel-dom" value="${esc(m.domain || '')}" ${isEdit && !user?.isAdmin ? 'disabled' : ''} placeholder="meinedomain.ch" class="w-full border rounded px-2 py-1"></div>
@@ -2967,7 +2967,7 @@
           <details class="border rounded p-2 bg-gray-50" ${(m.imap_sni_hostname || m.smtps_sni_hostname || m.mailcow_managed) ? 'open' : ''}>
             <summary class="cursor-pointer text-xs font-semibold text-gray-700">⚙ TCP-Relay (IMAPS/SMTPS) + Rosenweg-managed (Admin)</summary>
             <div class="mt-2 space-y-2">
-              <p class="text-xs text-gray-500">Traefik routet :993/:465 per SNI-Passthrough an deinen Ziel-Host. Felder leer → kein TCP-Routing.</p>
+              <p class="text-xs text-gray-500">Traefik routet :993/:465 per SNI-Passthrough an Ihren Ziel-Host. Felder leer → kein TCP-Routing.</p>
               <div class="grid grid-cols-3 gap-2">
                 <div class="col-span-2"><label class="block text-xs text-gray-600">IMAPS SNI-Hostname</label><input id="rel-imap-sni" value="${esc(m.imap_sni_hostname || '')}" placeholder="imap.meinedomain.ch" class="w-full border rounded px-2 py-1 text-xs"></div>
                 <div><label class="block text-xs text-gray-600">Port</label><input id="rel-imap-port" type="number" value="${esc(m.imap_port || 993)}" class="w-full border rounded px-2 py-1 text-xs"></div>
@@ -3188,7 +3188,7 @@
     const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">Mailbox direkt erstellen</h2>
-        <p class="text-xs text-gray-500 mb-3">Ohne User-Zuordnung = Shared-Mailbox (Du siehst das Initial-PW). Mit Zuordnung = persoenlich, das PW landet beim User unter "Meine Mailboxen".</p>
+        <p class="text-xs text-gray-500 mb-3">Ohne User-Zuordnung = Shared-Mailbox (Sie sehen das Initial-PW). Mit Zuordnung = persoenlich, das PW landet beim User unter "Meine Mailboxen".</p>
         <div class="space-y-2 text-sm">
           <div><label class="block text-xs text-gray-600">Domain *</label><select id="acm-relay" class="w-full border rounded px-2 py-1">${opts}</select></div>
           <div><label class="block text-xs text-gray-600">Local-Part * (vor @)</label><input id="acm-local" placeholder="info" class="w-full border rounded px-2 py-1"></div>

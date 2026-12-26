@@ -128,7 +128,7 @@
     function renderListe() {
       var el = $('liste');
       if (!liste.length) {
-        el.innerHTML = '<p class="text-sm" style="color:var(--lbl)">' + (angemeldet ? 'Für deine Gruppe ist keine Anlage freigegeben.' : 'Bitte anmelden, um alle Anlagen zu sehen.') + '</p>';
+        el.innerHTML = '<p class="text-sm" style="color:var(--lbl)">' + (angemeldet ? 'Für Ihre Gruppe ist keine Anlage freigegeben.' : 'Bitte anmelden, um alle Anlagen zu sehen.') + '</p>';
         return;
       }
       if (mq.matches) {
@@ -277,7 +277,7 @@
       var a = liste.filter(function (x) { return x.id === aktiv; })[0];
       if (mq.matches && !aktiv) { d.innerHTML = ''; return; }
       if (!aktiv) { d.innerHTML = '<p class="text-sm" style="color:var(--lbl)">Bitte links eine Anlage wählen.</p>'; return; }
-      if (!a) { d.innerHTML = '<div class="pcard"><b>Keine Berechtigung oder unbekannte Anlage.</b><p class="text-sm mt-1" style="color:var(--lbl)">' + (angemeldet ? 'Für deine Gruppe ist diese Anlage nicht freigegeben.' : 'Bitte anmelden.') + '</p></div>'; return; }
+      if (!a) { d.innerHTML = '<div class="pcard"><b>Keine Berechtigung oder unbekannte Anlage.</b><p class="text-sm mt-1" style="color:var(--lbl)">' + (angemeldet ? 'Für Ihre Gruppe ist diese Anlage nicht freigegeben.' : 'Bitte anmelden.') + '</p></div>'; return; }
       var m = meta[aktiv], s = stand[aktiv];
       if (!m) { d.innerHTML = '<p class="text-sm" style="color:var(--lbl)">Lade …</p>'; return; }
       var mob = mq.matches;

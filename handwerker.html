@@ -657,8 +657,8 @@
         if (neuStweg) hwStwegAuswahl($('firma-stweg'), 'gemeinsamer Stamm (alle STWEG)');
         const hinweis = !canWrite ? ''
             : (h && !stammOk) ? (hwKannEintragen()
-                ? 'Diese Firma gehört zu einer anderen STWEG. Ihre Stammdaten ändert deren Verwaltung; du pflegst hier Notfall-Zuordnungen, Verträge und Einsätze deiner STWEG.'
-                : 'Du kannst diese Firma nur ansehen.')
+                ? 'Diese Firma gehört zu einer anderen STWEG. Ihre Stammdaten ändert deren Verwaltung; Sie pflegen hier Notfall-Zuordnungen, Verträge und Einsätze Ihrer STWEG.'
+                : 'Sie können diese Firma nur ansehen.')
             : (h && !h.stweg && !hwRechte.alle)
                 ? 'Firma des gemeinsamen Stamms: Änderungen gelten für alle STWEG und werden protokolliert. Archivieren und Löschen machen Technik und Präsident.'
             : '';
@@ -901,7 +901,7 @@
         if (zuw.length === 0) {
             body.innerHTML = `
                 <p class="text-gray-500 mb-4">${esc(e.beschreibung || 'Noch keine Handwerker für diesen Event-Typ zugewiesen.')}</p>
-                <p class="text-sm text-gray-600">Bearbeite einen Handwerker und füge unter „Notfall-zuständig für" eine Zuordnung hinzu.</p>`;
+                <p class="text-sm text-gray-600">Bearbeiten Sie einen Handwerker und fügen Sie unter „Notfall-zuständig für" eine Zuordnung hinzu.</p>`;
         } else {
             body.innerHTML = (e.beschreibung ? `<p class="text-sm text-gray-600 mb-3">${esc(e.beschreibung)}</p>` : '') +
                 zuw.map(z => {
@@ -1426,7 +1426,7 @@
         const user = await AuthentikAuth.init({ requireAuth: true });
         if (!user) return;
         if (!AuthentikAuth.hasPermission('handwerker', 'read')) {
-            $('auth-gate').innerHTML = '<p class="text-red-600">Du hast keine Berechtigung für diese Seite.</p>';
+            $('auth-gate').innerHTML = '<p class="text-red-600">Sie haben keine Berechtigung für diese Seite.</p>';
             return;
         }
         canWrite = AuthentikAuth.hasPermission('handwerker', 'write');

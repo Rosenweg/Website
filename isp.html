@@ -81,7 +81,7 @@
         <div class="flex items-baseline justify-between flex-wrap gap-2 mb-4">
             <div>
                 <h2 id="mein-anschluss-titel" class="text-2xl font-bold tracking-tight">🏠 Anschluss</h2>
-                <p class="text-sm text-slate-500 mt-1">Dein persönlicher Glasfaser-Anschluss und alles was dazu gehört.</p>
+                <p class="text-sm text-slate-500 mt-1">Ihr persönlicher Glasfaser-Anschluss und alles was dazu gehört.</p>
             </div>
             <a href="/isp-mein-zugang.html" class="text-sm text-indigo-600 hover:text-indigo-800 font-medium">Alle meine Zugänge →</a>
         </div>
@@ -162,7 +162,7 @@
                 <div class="action-icon bg-emerald-100 text-emerald-700">📧</div>
                 <div>
                     <div class="font-semibold">Eigene Domain registrieren</div>
-                    <p class="text-xs text-slate-500 mt-1">PMG-Filter für deine Mail-Domain.</p>
+                    <p class="text-xs text-slate-500 mt-1">PMG-Filter für Ihre Mail-Domain.</p>
                 </div>
             </a>
             <a href="/isp-mein-zugang.html#mailbox" class="action-card-large">
@@ -342,7 +342,7 @@
     const greeting = document.getElementById('hero-greeting');
     if (user) {
         const first = (user.name || '').split(' ')[0];
-        greeting.innerHTML = `Hallo${first ? ', ' + esc(first) : ''}.<br><span class="text-blue-100 text-2xl sm:text-3xl font-medium">Dein Self-Service-Portal.</span>`;
+        greeting.innerHTML = `Hallo${first ? ', ' + esc(first) : ''}.<br><span class="text-blue-100 text-2xl sm:text-3xl font-medium">Ihr Self-Service-Portal.</span>`;
     } else {
         greeting.innerHTML = `Rosenweg ISP<br><span class="text-blue-100 text-2xl sm:text-3xl font-medium">Internet, Mail & Netzwerk für die Kooperation.</span>`;
     }
@@ -425,13 +425,13 @@ async function loadWlan() {
           let header, banner;
           if (isPriv) {
             header = `🔒 Mein WLAN — ${esc(w.network || ('VLAN ' + w.vlan))}`;
-            banner = `<div class="text-[10px] bg-emerald-50 border border-emerald-200 text-emerald-800 rounded px-2 py-1">🔒 Privates Netz: nur du${w.rolle === 'mitnutzer' ? ' (Mitnutzer)' : ''} + deine Mitnutzer, isoliert von anderen Bewohnern.</div>`;
+            banner = `<div class="text-[10px] bg-emerald-50 border border-emerald-200 text-emerald-800 rounded px-2 py-1">🔒 Privates Netz: nur Sie${w.rolle === 'mitnutzer' ? ' (Mitnutzer)' : ''} + Ihre Mitnutzer, isoliert von anderen Bewohnern.</div>`;
           } else if (isRk) {
             header = `🅿️ Kooperations-WLAN — RK-Clients`;
             banner = `<div class="text-[10px] bg-amber-50 border border-amber-200 text-amber-900 rounded px-2 py-1">⚠ Geteiltes Koop-Netz für Tiefgarage & allgemeine Geräte — sichtbar für alle Parkplatzbesitzer.</div>`;
           } else {
             header = `🏠 Haus WLAN — Rosenweg ${esc(w.hausNr)}`;
-            banner = `<div class="text-[10px] bg-amber-50 border border-amber-200 text-amber-900 rounded px-2 py-1">⚠ Mit allen Bewohnern deines Hauses geteilt — Geräte sehen sich gegenseitig. Privat? <a href="/isp-mein-zugang.html" class="underline">eigenes Netzwerk beantragen</a>.</div>`;
+            banner = `<div class="text-[10px] bg-amber-50 border border-amber-200 text-amber-900 rounded px-2 py-1">⚠ Mit allen Bewohnern Ihres Hauses geteilt — Geräte sehen sich gegenseitig. Privat? <a href="/isp-mein-zugang.html" class="underline">eigenes Netzwerk beantragen</a>.</div>`;
           }
           return `
           <div class="bg-white border rounded-2xl shadow-sm p-5 grid grid-cols-[1fr_auto] gap-4 items-center">

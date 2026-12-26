@@ -171,7 +171,7 @@
                 if (resp.status === 401) { showGate(); return; }
                 if (resp.status === 403) {
                     $('gate').style.display = 'block';
-                    $('gate').innerHTML = '<h2>⛔ Kein Zugriff</h2><p>Dein Konto ist nicht für die Zähler-Technik freigeschaltet (nur Technik, Verwaltung, Rosenweg-9-Eigentümer).</p>';
+                    $('gate').innerHTML = '<h2>⛔ Kein Zugriff</h2><p>Ihr Konto ist nicht für die Zähler-Technik freigeschaltet (nur Technik, Verwaltung, Rosenweg-9-Eigentümer).</p>';
                     $('content').style.display = 'none';
                     return;
                 }

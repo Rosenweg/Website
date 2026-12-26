@@ -84,7 +84,7 @@
       const el = $('#doors'); if (!silent) el.innerHTML = '<div class="text-slate-400 text-sm">Lade…</div>';
       try {
         const { doors } = await api('/me/doors');
-        if (!doors.length) { el.innerHTML = '<div class="text-slate-400 text-sm bg-white rounded-2xl border p-4">Aktuell keine Türen für dich freigegeben.</div>'; return; }
+        if (!doors.length) { el.innerHTML = '<div class="text-slate-400 text-sm bg-white rounded-2xl border p-4">Aktuell keine Türen für Sie freigegeben.</div>'; return; }
         el.innerHTML = doors.map(d => {
           const off = !(d.online === true || d.online === 'true');
           const s = doorState(d);
@@ -113,7 +113,7 @@
       try {
         const me = await api('/me');
         if (!me.found) {
-          banner.innerHTML = '<div class="bg-amber-50 text-amber-800 rounded-2xl px-4 py-3 text-sm">⚠️ Du bist eingeloggt, aber im Zutrittssystem ist <strong>kein Benutzer mit deiner E-Mail</strong> hinterlegt. NFC-Karten/Kennzeichen sind nicht möglich — bitte bei der Technik melden.</div>';
+          banner.innerHTML = '<div class="bg-amber-50 text-amber-800 rounded-2xl px-4 py-3 text-sm">⚠️ Sie sind eingeloggt, aber im Zutrittssystem ist <strong>kein Benutzer mit Ihrer E-Mail</strong> hinterlegt. NFC-Karten/Kennzeichen sind nicht möglich — bitte bei der Technik melden.</div>';
           banner.classList.remove('hidden');
           el.innerHTML = '<div class="text-slate-400 text-sm bg-white rounded-2xl border p-4">Kein Zutritts-Benutzer angelegt.</div>';
           return;
