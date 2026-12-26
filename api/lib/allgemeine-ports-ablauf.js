@@ -10,7 +10,7 @@
 //     anschluss(id)                      -> { id, haus, einheit_nr, … } | null
 //     ports({ nurAktive })               -> [port]
 //     port(id)                           -> port | null
-//     schonReserviert(mac, ip)           -> bool   (Reservierung oder Geraete-MAC eines Anschlusses)
+//     schonReserviert(mac, ip)           -> bool   (Reservierung, MAC eines Anschlusses oder Geraet an einer Dose)
 //     antragAnlegen(neu, wer)            -> { id } | { konflikt }   (Pruefen + Einfuegen in EINEM Schritt)
 //     antrag(id)                         -> Zeile | null
 //     antraege(subscriberIds | null)     -> Zeilen (null = alle, Technik)
@@ -23,6 +23,7 @@
 //     portAnlegen(p, wer) / portAendern(id, p) -> port | null | { doppelt: true }
 //     portLoeschen(id)                   -> 'ok' | 'fehlt' | 'belegt'
 //   },
+//   mitMacSperre(mac, fn)                -> Ergebnis von fn     (eine MAC nur an einem Ort, lib/dose-geraete.js)
 //   reservieren(sub, eingabe, wer, opt)  -> [status, antwort]   (server.js reservierungAnlegen)
 //   loesen(subscriberId, rid, wer, opt)  -> [status, antwort]   (server.js reservierungLoesen)
 //   limit(name, schluessel, anzahl, ms)  -> bool                (true = erlaubt)
@@ -34,6 +35,7 @@
 
 const regeln = require('./allgemeine-ports');
 const adressblock = require('./adressblock');
+const { SperreBelegt } = require('./dose-geraete');
 
 const NUR_TECHNIK = [403, { error: 'Nur Technik/Präsident' }];
 const STUNDE = 60 * 60 * 1000;
@@ -92,10 +94,18 @@ async function beantragen(d, wer, body) {
     const p = await d.db.port(neu.port_id);
     if (!p || !p.aktiv) return [400, { error: 'Diesen allgemeinen Anschluss gibt es nicht (mehr)' }];
   }
-  if (await d.db.schonReserviert(neu.mac, neu.ip)) return [409, { error: 'Diese MAC oder diese Adresse ist schon reserviert' }];
+  // Unter der Sperre der MAC: waehrend der Antrag entsteht, vergibt sie niemand anderswo.
   // Pruefen (Begrenzung, gleiche MAC, gleiche Adresse) und Einfuegen geschehen in der
   // Datenbank in einem Schritt – zwei gleichzeitige Antraege kommen nicht beide durch (N1).
-  const r = await d.db.antragAnlegen(neu, wer.email);
+  let r;
+  try {
+    r = await d.mitMacSperre(neu.mac, async () => (await d.db.schonReserviert(neu.mac, neu.ip)
+      ? { konflikt: 'Diese MAC oder diese Adresse ist schon reserviert' }
+      : d.db.antragAnlegen(neu, wer.email)));
+  } catch (err) {
+    if (err instanceof SperreBelegt) return [409, { error: err.message }];
+    throw err;
+  }
   if (r.konflikt) return [409, { error: r.konflikt }];
   const z = await d.db.antrag(r.id);
   if (d.limit('isp-allgemein-meldung', 'alle', MELDUNGEN_JE_STUNDE, STUNDE)) {

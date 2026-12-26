@@ -7,6 +7,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const ablauf = require('../lib/allgemeine-ports-ablauf');
+const { SperreBelegt } = require('../lib/dose-geraete');
 const regeln = require('../lib/allgemeine-ports');
 
 const ERIKA = { email: 'Erika@Beispiel.example', technik: false };
@@ -48,8 +49,9 @@ function welt() {
       anschluss: async (id) => w.anschluesse.find(s => s.id === id) || null,
       ports: async ({ nurAktive }) => w.ports.filter(p => !nurAktive || p.aktiv),
       port: async (id) => w.ports.find(p => p.id === id) || null,
-      schonReserviert: async (mac, ip) => w.reservierungen.some(r => r.mac === mac || r.ip === ip),
+      schonReserviert: async (mac, ip) => { assert.equal(w.unterSperre, mac, 'nur unter der Sperre der MAC'); return w.reservierungen.some(r => r.mac === mac || r.ip === ip); },
       antragAnlegen: async (neu, wer) => {
+        assert.equal(w.unterSperre, neu.mac, 'nur unter der Sperre der MAC');
         const konflikt = regeln.antragKonflikt(w.antraege, neu);
         if (konflikt) return { konflikt };
         const a = { id: w.naechste++, ...neu, status: 'beantragt', ablehnung_grund: null, reservierung_id: null, erstellt_von: wer, bearbeitet_von: null, bearbeitet_am: null };
@@ -102,6 +104,12 @@ function welt() {
         if (w.antraege.some(a => a.port_id === id)) return 'belegt';
         w.ports = w.ports.filter(p => p.id !== id); return 'ok';
       },
+    },
+    mitMacSperre: async (mac, fn) => {
+      w.sperren = (w.sperren || 0) + 1;
+      if (w.sperreBelegt) throw new SperreBelegt('wird gerade bearbeitet');
+      w.unterSperre = mac;
+      try { return await fn(); } finally { w.unterSperre = null; }
     },
     // wie server.js reservierungAnlegen: legt die Reservierung an und liefert ihre id
     reservieren: async (sub, eingabe, wer, opt) => {
@@ -530,4 +538,17 @@ test('Bewohner: aktives Gerät bekommt die Angaben des Hausnetzes der Wohnung, e
   assert.strictEqual((await ablauf.liste(w.d, ERIKA))[1].antraege[0].angaben, null);
   delete w.d.einrichtung;
   assert.strictEqual('angaben' in (await ablauf.liste(w.d, ERIKA))[1].antraege[0], false);
+});
+
+test('Antrag: Pruefen und Einfuegen unter der Sperre der MAC; belegte Sperre gibt 409', async () => {
+  const w = welt();
+  const body = antrag();
+  const [ok] = await ablauf.beantragen(w.d, ERIKA, body);
+  assert.equal(ok, 200);
+  assert.equal(w.sperren, 1);
+  const w2 = welt(); w2.sperreBelegt = true;
+  const [status, antwort] = await ablauf.beantragen(w2.d, ERIKA, body);
+  assert.equal(status, 409);
+  assert.match(antwort.error, /gerade bearbeitet/);
+  assert.equal(w2.antraege.length, 0);
 });
