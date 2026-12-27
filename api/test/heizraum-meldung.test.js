@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const express = require('express');
-const { technikMeldungRouter } = require('../routes/technik-meldung');
+const { technikMeldungRouter, voicemailMeldung } = require('../routes/technik-meldung');
 
 async function mitApi(fn, { schluessel = 'mg_x', frei = true } = {}) {
   const rufe = [];
@@ -43,6 +43,30 @@ test('Endpunkt: nur mit Schlüssel, nur bekannte Vorgänge, Ziel und Schlüssel 
   });
   await mitApi(async (senden) => assert.equal((await senden({ vorgang: 'sensor', text: 'x' }, ''))[0], 503), { schluessel: '' });
   await mitApi(async (senden) => assert.equal((await senden({ vorgang: 'sensor', text: 'x' }))[0], 429), { frei: false });
+});
+
+test('Scheitert das Melden, kommt sofort 500 statt keiner Antwort (Heizraum und Voicemail)', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const wirft = async () => { throw new Error('geheimes Detail'); };
+  const app = express();
+  app.use(express.json());
+  app.use('/api/technik', technikMeldungRouter({ schluessel: 'mg_x', rateLimitGuard: () => ({ ok: true }), technik: { technikMelden: wirft, technikEntwarnen: wirft } }));
+  app.post('/voicemail', voicemailMeldung({ technikMelden: wirft }));
+  app.post('/voicemail-gut', voicemailMeldung({ technikMelden: async (m) => ({ whatsapp: m.text === 'Hallo', messenger: false }) }));
+  const s = app.listen(0, '127.0.0.1');
+  await new Promise((r) => s.once('listening', r));
+  const senden = async (weg, body) => {
+    const r = await fetch(`http://127.0.0.1:${s.address().port}${weg}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Messaging-Key': 'mg_x' }, body: JSON.stringify(body), signal: AbortSignal.timeout(3000) });
+    return [r.status, await r.text()];
+  };
+  try {
+    for (const [weg, body] of [['/api/technik/heizraum', { vorgang: 'sensor', text: 'x' }], ['/api/technik/heizraum', { vorgang: 'sensor', text: 'x', entwarnung: true }], ['/voicemail', { text: 'x' }]]) {
+      const [status, text] = await senden(weg, body);
+      assert.equal(status, 500, weg); assert.doesNotMatch(text, /geheimes Detail/);
+    }
+    assert.equal((await senden('/voicemail', { text: ' ' }))[0], 400);
+    assert.deepEqual(await senden('/voicemail-gut', { text: 'Hallo' }), [200, '{"ok":true,"whatsapp":true}']);
+  } finally { s.closeAllConnections(); s.close(); }
 });
 
 // Das ioBroker-Script mit nachgestellten ioBroker-Funktionen
