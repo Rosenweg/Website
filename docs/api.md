@@ -151,7 +151,7 @@ Schnittstelle zu (fail closed).
 |---|---|---|---|---|
 | `POST /api/email/inbound` | `X-Email-Secret` | `EMAIL_INBOUND_SECRET` | 401/403 | 401/403 |
 | `POST /api/scan-upload` | `X-Api-Key`, Datei in `X-Filename` | `SCAN_API_KEY` | 401 | 401 |
-| `/api/pbx/voicemail`, `call-notify`, `voicemail-reklamation`, `cnam/:nr`, `hours/check`, `ring-members/active`, `call-event` | `X-Pbx-Secret` | `PBX_SHARED_SECRET` | 401 | 503 |
+| `/api/pbx/voicemail`, `call-notify`, `voicemail-meldung`, `voicemail-reklamation`, `cnam/:nr`, `hours/check`, `ring-members/active`, `call-event` | `X-Pbx-Secret` | `PBX_SHARED_SECRET` | 401 | 503 |
 | `/api/whatsapp/inbound`, `backfill`, `outbox-poll`, `status`, `delete-poll`, `delete-status`, `heartbeat`, `qr`; `/api/technik-bot/resolve/:id` | `X-Wa-Secret` | `WHATSAPP_SHARED_SECRET` | 401 | 503 |
 | `GET /api/traefik/dynamic`, `GET /api/isp/traefik-config` | `X-Traefik-Secret` | `TRAEFIK_CONFIG_SECRET` | 403 | 403 |
 | `POST /api/isp/relay-status/ingest`, `POST /api/isp/outbound-usage/ingest`, `GET /api/verteiler/mailcow-gate` | `X-Tracker-Secret` | `TRACKER_SHARED_SECRET` | 403 | 403 |

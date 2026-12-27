@@ -170,8 +170,9 @@ Wenn die PBX-API produktiv ist: die `/api/pbx/*`-Endpoints (Ring/Config/Trunk/Ca
 
 ## Voicemail-KI (autark)
 - `transcribe_voicemail.py` postet die WAV an die **lokale** PBX-API → Whisper (Groq)
-  → Claude-Analyse → **WhatsApp direkt via Gateway** (`/gateway/send`, keyed) an
-  „Rosenweg Technik" (Text + Audio) → Speicherung im Call-Log. Auto-Reklamation nur
+  → Claude-Analyse → Gruppe Technik: Text über die Haupt-API (`VOICEMAIL_MELDUNG_URL`,
+  WhatsApp + Messenger), sonst direkt; Audio **direkt via Gateway** (`/gateway/send`, keyed) →
+  Speicherung im Call-Log. Auto-Reklamation nur
   wenn `FORWARD_VOICEMAIL_URL` gesetzt ist (sonst bleibt die PBX autark).
 
 ## Verifikation (ohne echte Sends an Bewohner)
@@ -181,7 +182,8 @@ Wenn die PBX-API produktiv ist: die `/api/pbx/*`-Endpoints (Ring/Config/Trunk/Ca
 - SIP-Telefon registrieren → `asterisk -rx "pjsip show contacts"` zeigt es als `Avail`.
 - **1000** wählen → Echo. **100** → Konferenz. **\*100** im laufenden Test-Inbound-Call.
 - Voicemail: Testanruf ausserhalb der Zeit auf eine **Testnummer** → Nachricht →
-  WhatsApp-Push in einer **Test-Gruppe** (Gateway-Alias temporär umbiegen), NICHT
+  WhatsApp-Push in einer **Test-Gruppe** (`VOICEMAIL_WA_TARGET` vorübergehend auf sie
+  setzen; den Gateway-Alias umbiegen reicht nicht mehr), NICHT
   in die echte Bewohner-/Technik-Gruppe.
 - **Hinweis:** `*100`-Eskalation (ConfBridge-Menu + Dial-G + DTMF vom Handy über
   peoplefone) am Gerät live testen — DTMF-Erkennung hängt vom Carrier-RTP ab.
