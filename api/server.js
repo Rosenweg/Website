@@ -27783,6 +27783,12 @@ require('./routes/isp-apps-stand').ispAppsStandRoutes(app, {
   authMiddleware, requireTechnikOrPraesident, pbxUrl: PBX_API_URL, pbxGeheimnis: () => PBX_SHARED_SECRET,
 });
 
+// Rosenweg ISP im Browser: Messung vom Rosenweg ins Internet, ausgefuehrt vom Messdienst auf CT 146
+// (routes/internet-messung.js, speedtest-lxc/README.md). Ohne MESSDIENST_TOKEN antwortet sie 503.
+require('./routes/internet-messung').internetMessungRoutes(app, {
+  authMiddleware, url: process.env.MESSDIENST_URL || '', token: process.env.MESSDIENST_TOKEN || '',
+});
+
 app.post('/api/isp/vpn-accounts', authMiddleware, async (req, res) => {
   try {
     if (!WG_CONTROL_TOKEN) return res.status(503).json({ error: 'wg-control nicht konfiguriert (WG_CONTROL_TOKEN fehlt)' });

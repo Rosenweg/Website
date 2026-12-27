@@ -493,6 +493,7 @@ nie im Repo.**
 | WhatsApp-Gateway (CT 116) | `GW_SMTP_STRENG_IPS` (Standard PMG `100.64.2.31`), `GW_NOTIFY_TLS_VERIFY` |
 | Syslog-Collector | `SYSLOG_ALLOWED_SOURCES`, `SYSLOG_TCP_IDLE_TIMEOUT` (600 s), `SYSLOG_MAX_TCP_CLIENTS` (20) |
 | wg-control (CT 113) | `WG_CONTROL_BIND`, `WG_CONTROL_TOKEN` |
+| Messdienst (CT 146) | `MESSDIENST_ADRESSE`, `MESSDIENST_TOKEN` (mindestens 32 Zeichen, sonst startet er nicht); Haupt-API: `MESSDIENST_URL`, `MESSDIENST_TOKEN` |
 | vm-gateway (eigener CT, Repo rosenweg-vm/gateway) | `GW_STEUER_BIND`, `GW_STEUER_TOKEN`, `PVE_TOKEN`; Haupt-API: `VM_GATEWAY_URL`, `VM_GATEWAY_TOKEN` |
 | Z-Push (CT 115) | `RW_LDAP_URI` (für LDAPS) |
 | Avatar-Sync (CT 108) | `AUTHENTIK_URL`, `AUTHENTIK_API_TOKEN`, `AVATAR_HOSTS` |

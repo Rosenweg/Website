@@ -72,6 +72,9 @@ jobs:
       - name: Zugriff-Sammler (full_audit- und admin_audit-Zeilen, Versand an eine Attrappe der API)
         run: python3 -m unittest fileserver-lxc/zugriff-sammler/test_zugriff_sammler.py -v
 
+      - name: Messdienst des Speedtests (iperf3 ist eine Attrappe, ohne Netz)
+        run: python3 -m unittest speedtest-lxc/messdienst/test_internet_messung.py -v
+
       - name: PBX-API (Kartenverwaltung ohne Geraet, Fernwartung ohne Zentrale)
         run: |
           python3 -m venv "$RUNNER_TEMP/pbx"

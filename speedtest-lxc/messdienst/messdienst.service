@@ -1,0 +1,46 @@
+# Messung vom Rosenweg ins Internet (iperf3) auf CT 146; Ausrollen: speedtest-lxc/README.md
+[Unit]
+Description=Rosenweg ISP: Messung ins Internet (iperf3)
+Documentation=https://github.com/Rosenweg/website/tree/main/speedtest-lxc
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+# MESSDIENST_TOKEN, MESSDIENST_ADRESSE; Datei gehoert root, 0600
+EnvironmentFile=/etc/messdienst.env
+# Pause, Tagesgrenze und letztes Ergebnis ueberleben einen Neustart
+StateDirectory=messdienst
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I /opt/messdienst/internet_messung.py
+Restart=always
+RestartSec=5
+# Ein laufendes iperf3 endet mit dem Dienst
+KillMode=control-group
+TimeoutStopSec=15
+
+# Der Speedtest ins Haus im selben Container geht vor
+Nice=5
+MemoryMax=128M
+TasksMax=64
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+# IPv4 und IPv6 (nie nur eines), AF_UNIX fuer die Namensaufloesung
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
