@@ -53,9 +53,12 @@ Rauch, Gas und Wasser werden nie zurückgenommen; dort kommt die Entwarnung als 
 Die Kanalwacht prüft jede Minute und meldet einmal je Ausfall:
 
 - **WhatsApp:** Bot seit 15 Minuten stumm oder nicht verbunden, Nachrichten an die Gruppe Technik warten
-  seit 15 Minuten, oder die letzten drei an sie sind gescheitert → Meldung im Messenger. Die Mails des Bot-Wächters bleiben.
+  seit 15 Minuten, oder die letzten drei an sie sind gescheitert. Fehler von vor der letzten Verbindung des Bots
+  (`ready_at` im Lebenszeichen) zählen nicht; nach einer neuen Kopplung verschwindet der Hinweis von selbst → Meldung im Messenger. Die Mails des Bot-Wächters bleiben.
 - **Messenger:** seit 15 Minuten nicht erreichbar, oder Meldungen bleiben liegen → Meldung in
   WhatsApp; ist unsicher, ob sie dort ankommt, zusätzlich Mail.
+- **Einzelne Meldung:** lehnt der Messenger sie bis zuletzt ab (HTTP 400, oder 6 Stunden lang z. B. 500),
+  kommt einmal ein Hinweis auf demselben Weg.
 
 ## Broker
 
