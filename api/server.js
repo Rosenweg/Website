@@ -22666,6 +22666,7 @@ messengerSystem.starten();
 const kanalWacht = require('./lib/kanalwacht').erstelle({
   pool, messenger: messengerSystem,
   whatsappStand: () => ({ start: WA_WATCHDOG_START, heartbeat: waBotHeartbeat, nichtBereitSeit: waBotNotReadySince }),
+  technikGruppe: resolveTechnikWhatsappGroupId,
   technikWhatsapp: async (text) => {
     try {
       const gid = await resolveTechnikWhatsappGroupId();
@@ -22712,7 +22713,8 @@ async function alertMeter(m, unreachable, isReminder) {
   const body = unreachable
     ? `⚠️ *${label} ${isReminder ? 'weiterhin ' : ''}nicht erreichbar*\n${m.id}${where}\nModbus ${m.host}:${m.port || 502} antwortet nicht.\n\n🔧 *Neustart:*\n${METER_RESTART_HINT}\n\n— Rosenweg Energie-Watchdog`
     : `✅ *${label} wieder erreichbar*\n${m.id}${where} liefert wieder Daten. Entwarnung.`;
-  // Entwarnung nimmt im Messenger alle Meldungen zu diesem Zähler zurück (lib/technik-melden.js)
+  // Im Messenger ersetzt die 2h-Erinnerung die vorige Meldung zu diesem Zähler, die Entwarnung
+  // nimmt sie zurück (lib/messenger-system.js)
   const meldung = { text: body, sourceType: 'meter-watchdog', schluessel: `zaehler:${m.id}` };
   await (unreachable ? technikMelden(meldung) : technikEntwarnen(meldung));
   // Zähler-Alerts nur noch via WhatsApp und Messenger — E-Mail-Benachrichtigung entfernt (User-Wunsch)

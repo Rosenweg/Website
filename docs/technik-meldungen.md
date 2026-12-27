@@ -13,7 +13,9 @@ await technikMelden({ text, sourceType: 'meter-watchdog', schluessel: `zaehler:$
 await technikEntwarnen({ text: 'wieder da', sourceType: 'meter-watchdog', schluessel: `zaehler:${id}` });
 ```
 
-`schluessel` nur setzen, wenn es zu genau diesem Vorgang eine verlässliche Entwarnung gibt.
+`schluessel` nur setzen, wenn es zu genau diesem Vorgang eine verlässliche Entwarnung gibt. Eine neue
+Meldung mit demselben Schlüssel, zum Beispiel die 2-Stunden-Erinnerung eines Zählers, ersetzt im
+Messenger die vorige, sobald sie zugestellt ist.
 
 ## Weg zum Messenger
 
@@ -30,6 +32,8 @@ await technikEntwarnen({ text: 'wieder da', sourceType: 'meter-watchdog', schlue
   Ab 10 Minuten steht «(verspätet, Meldung von HH:MM)» davor. Die Kennung bleibt dieselbe, eine
   Wiederholung ergibt deshalb keine zweite Nachricht. Nach der Zustellung wird der Text in der
   Warteschlange gelöscht.
+- Scheitert nur eine einzelne Meldung (z. B. HTTP 500), gehen die übrigen trotzdem hinaus; sie selbst
+  wird später erneut versucht. Bei 401, 403, 404, 408, 429, 502 bis 504 oder ohne Verbindung wartet der ganze Lauf.
 
 ## Entwarnung
 
@@ -48,10 +52,10 @@ Rauch, Gas und Wasser werden nie zurückgenommen; dort kommt die Entwarnung als 
 
 Die Kanalwacht prüft jede Minute und meldet einmal je Ausfall:
 
-- **WhatsApp:** Bot stumm oder nicht verbunden, Nachrichten warten seit 15 Minuten, oder die letzte
-  Gruppennachricht ist gescheitert → Meldung im Messenger. Die Mails des Bot-Wächters bleiben.
+- **WhatsApp:** Bot seit 15 Minuten stumm oder nicht verbunden, Nachrichten an die Gruppe Technik warten
+  seit 15 Minuten, oder die letzten drei an sie sind gescheitert → Meldung im Messenger. Die Mails des Bot-Wächters bleiben.
 - **Messenger:** seit 15 Minuten nicht erreichbar, oder Meldungen bleiben liegen → Meldung in
-  WhatsApp; ist WhatsApp auch gestört, zusätzlich Mail.
+  WhatsApp; ist unsicher, ob sie dort ankommt, zusätzlich Mail.
 
 ## Broker
 

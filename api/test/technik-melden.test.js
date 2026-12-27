@@ -100,7 +100,8 @@ test('WhatsApp-Zustand: gestört erst nach 15 Minuten, in Ordnung nur mit Beleg,
   assert.equal(z({ heartbeat: { is_ready: false, received_at: vor(1) }, nichtBereitSeit: vor(16) }), true);
   assert.equal(z({ wartetSeit: vor(3), wartend: 1 }), null);
   assert.equal(z({ wartetSeit: vor(16), wartend: 4 }), true);
-  assert.equal(z({ letzteGescheitert: true }), true, 'verbunden, aber es kommt nichts an (19.–27.12.2026)');
+  assert.equal(z({ gescheitert: 2 }), false, 'einzelne Fehler sind kein Ausfall');
+  assert.equal(z({ gescheitert: 3 }), true, 'verbunden, aber es kommt nichts an (19.–27.12.2026)');
 });
 
 test('Einbau: niemand schreibt mehr direkt in die Technik-Gruppe; Rauch und Gas ohne Schlüssel', () => {
@@ -197,13 +198,14 @@ test('Zeitgrenze: verspätet mit Hinweis, nach 6 Stunden verworfen', mitDb, () =
   assert.match(sichtbar()[0], /^\(verspätet, Meldung von \d\d:\d\d\)\nspät$/);
 }));
 
-test('Entwarnung nimmt alle Meldungen des Vorgangs zurück, andere bleiben', mitDb, () => umgebung(async ({ m, sichtbar }) => {
+test('Erinnerung ersetzt die vorige Meldung des Vorgangs, Entwarnung nimmt den Rest zurück, andere bleiben', mitDb, () => umgebung(async ({ m, sichtbar }) => {
   await m.melden({ text: 'A1', schluessel: 'a' }); await m.melden({ text: 'A2', schluessel: 'a' });
   await m.melden({ text: 'B', schluessel: 'b' }); await m.melden({ text: 'ohne' });
   await m.lauf();
-  assert.equal(sichtbar().length, 4);
+  await m.lauf();
+  assert.deepEqual(sichtbar(), ['A2', 'B', 'ohne'], 'A2 ersetzt A1');
   assert.equal(await m.istOffen('a'), true);
-  assert.equal(await m.erledigt('a'), 2);
+  assert.equal(await m.erledigt('a'), 1);
   await m.lauf();
   assert.deepEqual(sichtbar(), ['B', 'ohne']);
   assert.equal(await m.istOffen('a'), false);
@@ -237,6 +239,32 @@ test('ungültige Meldung blockiert die Schlange nicht; ein falscher Schlüssel h
   assert.equal((await pool.query(`SELECT COUNT(*)::int n FROM messenger_meldungen WHERE status = 'wartet'`)).rows[0].n, 1);
 }));
 
+test('eine Meldung, die der Store mit 500 ablehnt, hält die anderen nicht auf und wird später zugestellt', mitDb, () => umgebung(async ({ pool, st, m, sichtbar }) => {
+  st.an = false;
+  await m.melden({ text: 'alt', schluessel: 'a' }); await m.lauf();
+  st.an = true; await m.lauf();
+  st.an = false;
+  await m.melden({ text: 'klemmt', schluessel: 'a' }); await m.melden({ text: 'zwei' }); await m.melden({ text: 'drei' }); await m.lauf();
+  st.an = true;
+  let kaputt = true;
+  st.vorher = async (c) => { if (kaputt && c.text === 'klemmt') st.antwort = () => { st.gespeichert.delete(c.id); return new Response('{"error":"db error"}', { status: 500 }); }; };
+  await m.lauf(); await m.lauf();
+  assert.deepEqual(sichtbar(), ['alt', 'zwei', 'drei'], 'die alte bleibt, bis die neue zugestellt ist');
+  assert.equal(await m.pruefen(), null, 'spätere kamen durch: kein Ausfall des Messengers');
+  kaputt = false; await m.lauf();
+  assert.deepEqual(sichtbar(), ['zwei', 'drei', 'klemmt']);
+  // 401/503 trifft alle: nach der ersten Ablehnung Schluss
+  for (const status of [401, 503]) {
+    st.an = false; await m.melden({ text: 'x' }); await m.melden({ text: 'y' }); await m.lauf(); st.an = true;
+    const vorher = st.anfragen.length;
+    st.antwort = () => { st.gespeichert.delete(st.anfragen.at(-1).id); return new Response('{}', { status }); };
+    await m.lauf();
+    assert.equal(st.anfragen.length, vorher + 1, String(status));
+    await m.lauf();
+  }
+  assert.equal((await pool.query(`SELECT COUNT(*)::int n FROM messenger_meldungen WHERE status = 'wartet'`)).rows[0].n, 0);
+}));
+
 test('Kanalwacht: WhatsApp-Ausfall einmal im Messenger und danach still weg; Messenger-Ausfall in WhatsApp und Mail', mitDb, () => umgebung(async ({ pool, st, m, sichtbar }) => {
   await pool.query(`CREATE TABLE whatsapp_messages (id SERIAL, direction TEXT, status TEXT, chat_id TEXT, created_at TIMESTAMPTZ DEFAULT NOW(), sent_at TIMESTAMPTZ)`);
   let uhr = Date.now();
@@ -244,11 +272,19 @@ test('Kanalwacht: WhatsApp-Ausfall einmal im Messenger und danach still weg; Mes
   const w = kw.erstelle({
     pool, messenger: m, log: still, jetzt: () => uhr,
     whatsappStand: () => ({ start: new Date(uhr - 3600e3), heartbeat: { is_ready: true, received_at: new Date(uhr) }, nichtBereitSeit: null }),
+    technikGruppe: async () => 'technik@g.us',
     technikWhatsapp: async (t) => { wa.push(t); return true; }, mail: async (b) => { mails.push(b); },
   });
   await w.lauf(); await m.lauf();
   assert.deepEqual([sichtbar(), wa], [[], []], 'alles gut: nichts melden');
-  await pool.query(`INSERT INTO whatsapp_messages (direction, status, chat_id) VALUES ('outbound','failed','x@g.us')`);
+  const nachricht = (status, chat = 'technik@g.us') => pool.query(
+    `INSERT INTO whatsapp_messages (direction, status, chat_id, created_at, sent_at) VALUES ('outbound',$1,$2, NOW() - INTERVAL '20 minutes', NOW() - INTERVAL '20 minutes')`, [status, chat]);
+  for (let i = 0; i < 4; i++) await nachricht('failed', 'andere@g.us');
+  await nachricht('queued', 'andere@g.us');
+  await nachricht('failed'); await nachricht('failed');
+  await w.lauf(); await m.lauf();
+  assert.deepEqual(sichtbar(), [], 'andere Gruppen und zwei einzelne Fehler zählen nicht');
+  await nachricht('sent', 'andere@g.us'); await nachricht('failed');
   await w.lauf(); await w.lauf(); await m.lauf();
   assert.equal(sichtbar().length, 1, 'nur eine Meldung je Ausfall');
   assert.match(sichtbar()[0], /WhatsApp-Meldungen kommen zurzeit nicht an/);
@@ -258,7 +294,7 @@ test('Kanalwacht: WhatsApp-Ausfall einmal im Messenger und danach still weg; Mes
   assert.equal(wa.length, 1);
   assert.equal(mails.length, 1, 'WhatsApp auch gestört: zusätzlich Mail');
   st.an = true;
-  await pool.query(`INSERT INTO whatsapp_messages (direction, status, chat_id, sent_at) VALUES ('outbound','sent','x@g.us', NOW() - INTERVAL '20 minutes')`);
+  await nachricht('sent');
   await w.lauf(); await m.lauf(); await w.lauf();
   assert.deepEqual(sichtbar(), []);
   assert.equal(wa.length, 2); assert.match(wa[1], /nimmt wieder/);

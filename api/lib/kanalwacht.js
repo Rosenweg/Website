@@ -3,6 +3,7 @@
 // für verbunden, nur jede Zustellung scheiterte. Darum zählt hier auch, ob Meldungen ankommen.
 // Die Mails des WhatsApp-Watchdogs (server.js) bleiben unverändert.
 const SCHWELLE_MS = 15 * 60 * 1000;
+const FEHLER_IN_FOLGE = 3; // eine einzelne gescheiterte Nachricht ist noch kein Ausfall
 const WHATSAPP_SCHLUESSEL = 'whatsapp-ausfall';
 
 /**
@@ -10,10 +11,10 @@ const WHATSAPP_SCHLUESSEL = 'whatsapp-ausfall';
  *  start            Start der API (Bezug, solange noch kein Lebenszeichen kam)
  *  heartbeat        letztes Lebenszeichen { is_ready, received_at } oder null
  *  nichtBereitSeit  Date, seit der Bot «nicht verbunden» meldet, oder null
- *  wartetSeit       älteste wartende Nachricht (Date|null), wartend = Anzahl
- *  letzteGescheitert  die jüngste abgeschlossene Gruppen-Nachricht kam nicht an
+ *  wartetSeit       älteste wartende Nachricht an die Gruppe Technik (Date|null), wartend = Anzahl
+ *  gescheitert      wie viele der jüngsten Nachrichten an die Gruppe Technik hintereinander scheiterten
  */
-function whatsappZustand({ start, heartbeat, nichtBereitSeit, wartetSeit, wartend = 0, letzteGescheitert = false, jetzt = Date.now() }) {
+function whatsappZustand({ start, heartbeat, nichtBereitSeit, wartetSeit, wartend = 0, gescheitert = 0, jetzt = Date.now() }) {
   const alter = (d) => (d ? jetzt - new Date(d).getTime() : 0);
   const stumm = alter(heartbeat?.received_at || start);
   if (stumm >= SCHWELLE_MS) return { gestoert: true, grund: 'Der WhatsApp-Bot meldet sich nicht.' };
@@ -21,13 +22,13 @@ function whatsappZustand({ start, heartbeat, nichtBereitSeit, wartetSeit, warten
   if (wartetSeit && alter(wartetSeit) >= SCHWELLE_MS) {
     return { gestoert: true, grund: wartend === 1 ? 'Eine Nachricht wartet seit über 15 Minuten.' : `${wartend} Nachrichten warten, die älteste seit über 15 Minuten.` };
   }
-  if (letzteGescheitert) return { gestoert: true, grund: 'Die letzte Meldung an eine WhatsApp-Gruppe kam nicht an.' };
+  if (gescheitert >= FEHLER_IN_FOLGE) return { gestoert: true, grund: `Die letzten ${gescheitert} Meldungen an die Gruppe Technik kamen nicht an.` };
   // In Ordnung nur mit frischem Lebenszeichen, Verbindung und leerer Warteschlange
   if (!heartbeat || stumm > 5 * 60 * 1000 || !heartbeat.is_ready || wartetSeit) return null;
   return { gestoert: false };
 }
 
-function erstelle({ pool, messenger, whatsappStand, technikWhatsapp, mail, jetzt = () => Date.now(), log = console }) {
+function erstelle({ pool, messenger, whatsappStand, technikGruppe, technikWhatsapp, mail, jetzt = () => Date.now(), log = console }) {
   let schema = null;
   const bereit = () => {
     schema = schema || pool.query(`CREATE TABLE IF NOT EXISTS kanal_wacht (
@@ -35,21 +36,25 @@ function erstelle({ pool, messenger, whatsappStand, technikWhatsapp, mail, jetzt
     return schema;
   };
 
+  // Nur die Gruppe Technik zählt; andere Gruppen und Personen sagen nichts über diesen Kanal.
   async function whatsappLesen() {
+    const gid = await technikGruppe();
     const [q, l] = await Promise.all([
-      pool.query(`SELECT MIN(created_at) AS seit, COUNT(*)::int AS n FROM whatsapp_messages WHERE direction = 'outbound' AND status = 'queued'`),
+      pool.query(`SELECT MIN(created_at) AS seit, COUNT(*)::int AS n FROM whatsapp_messages WHERE direction = 'outbound' AND status = 'queued' AND chat_id = $1`, [gid]),
       // 'sent' steht schon beim Abholen durch den Bot; ein Scheitern meldet er erst danach.
       pool.query(`SELECT status FROM whatsapp_messages
-                   WHERE direction = 'outbound' AND chat_id LIKE '%@g.us'
+                   WHERE direction = 'outbound' AND chat_id = $1
                      AND (status = 'failed' OR (status = 'sent' AND sent_at < NOW() - INTERVAL '10 minutes'))
-                   ORDER BY id DESC LIMIT 1`),
+                   ORDER BY id DESC LIMIT ${FEHLER_IN_FOLGE}`, [gid]),
     ]);
-    return { wartetSeit: q.rows[0]?.seit || null, wartend: q.rows[0]?.n || 0, letzteGescheitert: l.rows[0]?.status === 'failed' };
+    const gut = l.rows.findIndex((x) => x.status !== 'failed');
+    return { wartetSeit: q.rows[0]?.seit || null, wartend: q.rows[0]?.n || 0, gescheitert: gut < 0 ? l.rows.length : gut };
   }
 
   // WhatsApp gestört -> Messenger; wieder gut -> Meldung verschwindet still.
   async function whatsappPruefen() {
-    const z = whatsappZustand({ ...whatsappStand(), ...(await whatsappLesen()), jetzt: jetzt() });
+    const gelesen = await whatsappLesen();
+    const z = whatsappZustand({ ...whatsappStand(), ...gelesen, jetzt: jetzt() });
     if (z?.gestoert && !(await messenger.istOffen(WHATSAPP_SCHLUESSEL))) {
       await messenger.melden({
         schluessel: WHATSAPP_SCHLUESSEL, sourceType: 'kanalwacht',
@@ -57,10 +62,10 @@ function erstelle({ pool, messenger, whatsappStand, technikWhatsapp, mail, jetzt
           + 'Meldungen an die Technik kommen weiterhin hier im Messenger.\nPrüfen und koppeln: https://whatsapp.rosenweg4303.ch',
       });
     } else if (z && !z.gestoert) await messenger.erledigt(WHATSAPP_SCHLUESSEL);
-    return z;
+    return { sicher: z?.gestoert === false && !gelesen.gescheitert };
   }
 
-  // Messenger gestört -> WhatsApp, und wenn das auch nicht geht, per Mail.
+  // Messenger gestört -> WhatsApp, und wenn das nicht sicher ankommt, auch per Mail.
   async function messengerPruefen(wa) {
     const seit = await messenger.pruefen();
     await bereit();
@@ -70,7 +75,7 @@ function erstelle({ pool, messenger, whatsappStand, technikWhatsapp, mail, jetzt
       const text = '⚠️ *Rosenweg Messenger nimmt keine Technik-Meldungen an*\n'
         + `Seit ${seit.toLocaleString('de-CH', { timeZone: 'Europe/Zurich' })}. Prüfen: CT 131, docker compose ps in /opt/messenger.`;
       const ok = await technikWhatsapp(text);
-      if (!ok || !wa || wa.gestoert) await mail('⚠ Rosenweg Messenger nimmt keine Technik-Meldungen an', text.replace(/\*/g, ''));
+      if (!ok || !wa?.sicher) await mail('⚠ Rosenweg Messenger nimmt keine Technik-Meldungen an', text.replace(/\*/g, ''));
     } else if (!seit && gemeldet) {
       await pool.query(`DELETE FROM kanal_wacht WHERE kanal = 'messenger'`);
       await technikWhatsapp('✅ *Rosenweg Messenger nimmt wieder Technik-Meldungen an*');
@@ -90,4 +95,4 @@ function erstelle({ pool, messenger, whatsappStand, technikWhatsapp, mail, jetzt
   return { lauf };
 }
 
-module.exports = { erstelle, whatsappZustand, SCHWELLE_MS, WHATSAPP_SCHLUESSEL };
+module.exports = { erstelle, whatsappZustand, SCHWELLE_MS, FEHLER_IN_FOLGE, WHATSAPP_SCHLUESSEL };

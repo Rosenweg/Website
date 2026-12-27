@@ -9,7 +9,8 @@
 //
 // Schlüssel (schluessel) = fester Name eines Vorgangs, z. B. "zaehler:r9-haupt". Bei der
 // Entwarnung nimmt erledigt(schluessel) alle offenen Meldungen dazu zurück; sie verschwinden
-// still. Rauch, Gas und Wasser bekommen nie einen Schlüssel.
+// still. Eine neue Meldung zum selben Schlüssel (Erinnerung) ersetzt nach ihrer Zustellung die
+// früheren. Rauch, Gas und Wasser bekommen nie einen Schlüssel.
 //
 // Aus, solange MESSENGER_SYSTEM_URL oder MESSENGER_SERVICE_SECRET fehlt.
 const crypto = require('crypto');
@@ -19,6 +20,10 @@ const MAX_ALTER_H = 6;
 const TEXT_MAX = 3500;
 const LAUF_MS = 30 * 1000;
 const VERSPAETET_MS = 10 * 60 * 1000;
+
+// Antworten, die jede Meldung träfen (Schlüssel falsch, Weg oder Dienst weg): Lauf abbrechen.
+// Alles andere, z. B. 500, kann an dieser einen Meldung liegen und hält die übrigen nicht auf.
+const TRIFFT_ALLE = new Set([401, 403, 404, 408, 429, 502, 503, 504]);
 
 const b64u = (x) => Buffer.from(x).toString('base64url');
 
@@ -71,7 +76,8 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
     return schema;
   }
 
-  // -> { ok } | { ok:false, abgelehnt, fehler }. abgelehnt = Inhalt ungültig, Wiederholen sinnlos.
+  // -> { ok } | { ok:false, abgelehnt, nurDiese, fehler }. abgelehnt = Inhalt ungültig, Wiederholen
+  // sinnlos; nurDiese = später erneut versuchen, die anderen trotzdem senden.
   async function schicken(inhalt) {
     let fehler;
     try {
@@ -86,6 +92,7 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
       if (r.ok && j?.ok === true) { fehlerSeit = null; return { ok: true }; }
       if (r.status === 400) return { ok: false, abgelehnt: true, fehler: `HTTP 400 ${j?.error || ''}`.trim() };
       fehler = `HTTP ${r.status} ${j?.error || ''}`.trim();
+      if (!r.ok && !TRIFFT_ALLE.has(r.status)) return { ok: false, nurDiese: true, fehler };
     } catch (e) { fehler = e.message; }
     if (!fehlerSeit) fehlerSeit = new Date(jetzt());
     return { ok: false, fehler };
@@ -113,7 +120,14 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
         ? `(verspätet, Meldung von ${seit.toLocaleTimeString('de-CH', { timeZone: 'Europe/Zurich', hour: '2-digit', minute: '2-digit' })})\n` : '';
       const a = await schicken({ art: 'melden', id, text: vorspann + m.text });
       if (a.ok) {
-        await pool.query(`UPDATE messenger_meldungen SET status = 'gesendet', gesendet_am = NOW(), text = NULL, fehler = NULL WHERE id = $1`, [id]);
+        // Zugestellt; frühere Meldungen zum selben Vorgang sind damit ersetzt (Rücknahme unten)
+        await pool.query(
+          `WITH neu AS (UPDATE messenger_meldungen SET status = 'gesendet', gesendet_am = NOW(), text = NULL, fehler = NULL
+                         WHERE id = $1 RETURNING nr, schluessel)
+           UPDATE messenger_meldungen a SET erledigt_am = NOW(),
+                  status = CASE WHEN a.versuche = 0 THEN 'verworfen' ELSE a.status END,
+                  text = CASE WHEN a.versuche = 0 THEN NULL ELSE a.text END
+             FROM neu WHERE a.schluessel = neu.schluessel AND a.nr < neu.nr AND a.erledigt_am IS NULL`, [id]);
         continue;
       }
       log.warn(`[messenger-system] Meldung ${id}: ${a.fehler}`);
@@ -121,7 +135,7 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
         `UPDATE messenger_meldungen SET fehler = $2, status = CASE WHEN $3 THEN 'verworfen' ELSE status END,
                 text = CASE WHEN $3 THEN NULL ELSE text END WHERE id = $1`,
         [id, String(a.fehler).slice(0, 300), !!a.abgelehnt]);
-      if (!a.abgelehnt) return; // message-store nicht erreichbar: nächster Lauf
+      if (!a.abgelehnt && !a.nurDiese) return; // trifft alle: nächster Lauf
     }
 
     const weg = await pool.query(
@@ -204,8 +218,12 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
     } catch { if (!fehlerSeit) fehlerSeit = new Date(jetzt()); return fehlerSeit; }
     // Der Dienst lebt; gestört bleibt er, solange Meldungen liegen bleiben (z. B. Schlüssel falsch).
+    // Kam eine spätere durch, liegt es nur an der einen Meldung.
     await bereit();
-    const r = await pool.query(`SELECT MIN(erstellt_am) AS seit FROM messenger_meldungen WHERE status = 'wartet' AND erledigt_am IS NULL AND versuche > 0`);
+    const r = await pool.query(
+      `SELECT MIN(erstellt_am) AS seit FROM messenger_meldungen m
+        WHERE status = 'wartet' AND erledigt_am IS NULL AND versuche > 0
+          AND NOT EXISTS (SELECT 1 FROM messenger_meldungen s WHERE s.gesendet_am > m.erstellt_am)`);
     fehlerSeit = r.rows[0]?.seit ? new Date(r.rows[0].seit) : null;
     return fehlerSeit;
   }
