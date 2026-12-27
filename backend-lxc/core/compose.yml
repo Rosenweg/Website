@@ -17,6 +17,9 @@ services:
     env_file: .env
     environment:
       TECHNIK_WA_GROUP_ID: 120363407257445046@g.us
+      # Zweiter Kanal für Technik-Meldungen: Gruppe Technik im Messenger (CT 131, docs/technik-meldungen.md).
+      # Direkt und nicht über chat.rosenweg4303.ch: nginx dort lässt nur diese API durch. Leer = aus.
+      MESSENGER_SYSTEM_URL: "http://100.64.2.56:8095"
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_NAME: rosenweg

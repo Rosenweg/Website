@@ -13,18 +13,18 @@ const nr = require('../lib/nocrunner');
 const live = require('../lib/actionslive');
 const aw = require('./actionswebhook');
 const { loggedSendMail } = require('../lib/mail');
-const { queueWhatsappMessage, resolveTechnikWhatsappGroupId } = require('../lib/whatsapp');
+const technik = require('../lib/technik-melden');
 
 const TECHNIK_MAIL = process.env.RUNNER_STAU_MAIL || 'technik@rosenweg4303.ch';
 
 // Meldung an die Technik wie bei der Dienstwacht / dem Android-Dauertest:
-// WhatsApp-Gruppe Technik, ersatzweise Mail an technik@.
-async function technikMelden(text, betreff) {
-  try {
-    const gid = await resolveTechnikWhatsappGroupId();
-    if (gid) { await queueWhatsappMessage({ chatId: gid, body: text.slice(0, 3500), sourceType: 'runner-stau' }); return; }
-    console.warn('[nocrunner] keine Technik-Gruppe gefunden - Mail an technik@');
-  } catch (e) { console.warn('[nocrunner] WhatsApp:', e.message, '- Mail an technik@'); }
+// Gruppe Technik (WhatsApp und Messenger); nimmt WhatsApp nichts an, zusaetzlich Mail an technik@.
+// Die Entwarnung nimmt im Messenger die Stau-Meldung zurueck.
+async function technikMelden(text, betreff, entwarnung = false) {
+  const m = { text, sourceType: 'runner-stau', schluessel: 'runner-stau' };
+  const r = await (entwarnung ? technik.technikEntwarnen(m) : technik.technikMelden(m));
+  if (r.whatsapp) return;
+  console.warn('[nocrunner] WhatsApp nahm die Meldung nicht an - Mail an technik@');
   try { await loggedSendMail({ to: TECHNIK_MAIL, subject: betreff, text }, 'runner-stau'); }
   catch (e) { console.warn('[nocrunner] Mail:', e.message); }
 }
@@ -66,7 +66,7 @@ function annehmen(req, res) {
     if (was === 'alarm') {
       technikMelden(`\u{1F7E0} Runner-Stau: ${st.lange} Jobs warten laenger als ${nr.STAU_S / 60} Minuten (Grenze: mehr als ${nr.STAU_JOBS} oder ein Job ueber ${nr.STAU_EINZEL_S / 60} Min; insgesamt ${st.wartend} wartend, aeltester ${Math.round((st.aeltester_s || 0) / 60)} Min).\nDetails im NOC, Kachel Runner.`, 'Runner-Stau');
     } else if (was === 'entwarnung') {
-      technikMelden('\u2705 Runner-Stau abgebaut: die Warteschlange liegt wieder unter den Grenzen.', 'Runner-Stau abgebaut');
+      technikMelden('\u2705 Runner-Stau abgebaut: die Warteschlange liegt wieder unter den Grenzen.', 'Runner-Stau abgebaut', true);
     }
   }
 }
