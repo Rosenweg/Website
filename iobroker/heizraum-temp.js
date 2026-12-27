@@ -10,7 +10,7 @@ const SENSORS = [
 ];
 const WARN_C = 40, ALARM_C = 45, HYST = 2;
 const STALE_MS = 30 * 60 * 1000, REMIND_MS = 6 * 60 * 60 * 1000;
-const API_URL = 'http://100.64.2.52:3000/api/technik/heizraum';
+const API_URL = 'https://admin.rosenweg4303.ch/api/technik/heizraum';
 const GW_URL = 'http://100.64.2.39:8090/gateway/send';
 const GW_KEY = '<REDACTED — entspricht API GATEWAY_API_KEY, nur im deployten ioBroker-Script>';
 const TECHNIK = '120363407257445046@g.us';
