@@ -33,7 +33,12 @@ LAUF_LIMIT = 20       # Sekunden je iperf3-Aufruf, danach wird er beendet
 ORT_LIMIT = 60        # Sekunden je Ort, danach kein neuer Versuch
 PORTS_JE_ZIEL = 10    # Versuche je Ziel und IP-Version
 FRISCH = 10 * 60      # so lange gilt ein Ergebnis, bevor neu gemessen wird
-PAUSE = 60            # Mindestabstand nach Abbruch oder ganz ohne Ergebnis
+PAUSE = 60            # Mindestabstand, wenn gar nichts gemessen wurde
+TAG = 24 * 3600
+JE_TAG = 20           # Messungen in 24 Stunden, fuer alle zusammen (auch abgebrochene zaehlen)
+NUR_VON = "100.64.2.52"   # Kern-API (CT 128); andere Absender werden ohne Antwort getrennt
+VERBINDUNGEN = 8      # gleichzeitig offene Anfragen
+ANFRAGE_LIMIT = 5     # Sekunden, die eine Verbindung schweigen darf
 
 
 class Ziel(NamedTuple):
@@ -143,9 +148,10 @@ def richtung_messen(ziele, hinunter, halt, lauf, schluss, zuerst=None):
         for port in ports[:PORTS_JE_ZIEL]:
             if halt.is_set():
                 return {"stand": ABGEBROCHEN}, None, None
-            if time.monotonic() > schluss:
+            rest = schluss - time.monotonic()
+            if rest <= 0:
                 return {"stand": BESETZT if besetzt else NICHT_ERREICHBAR}, None, None
-            stand, mbit, ping = lauf(ziel, port, ip, hinunter, halt)
+            stand, mbit, ping = lauf(ziel, port, ip, hinunter, halt, limit=min(LAUF_LIMIT, rest))
             if stand == GEMESSEN:
                 return {"stand": stand, "mbit": mbit, "ip": ip, "ziel": ziel.host}, ping, (ziel, port, ip)
             if stand == ABGEBROCHEN:
@@ -162,25 +168,73 @@ def iso(t):
 
 
 class Messung:
-    """Haelt den Stand und sorgt dafuer, dass hoechstens eine Messung laeuft."""
+    """Haelt den Stand und sorgt dafuer, dass hoechstens eine Messung laeuft.
 
-    def __init__(self, lauf=iperf_lauf, orte=ORTE, uhr=time.time):
+    [datei] merkt Pause, Starts der letzten 24 Stunden und letztes Ergebnis ueber einen Neustart.
+    """
+
+    def __init__(self, lauf=iperf_lauf, orte=ORTE, uhr=time.time, datei=None):
         self._lauf, self._orte, self._uhr = lauf, orte, uhr
         self._schloss = threading.Lock()
         self._halt = threading.Event()
         self._faden = None
         self._id = None
-        self._neue_ab = 0
+        self._pause_bis = 0
+        self._starts = []
+        self._datei = datei
         self._d = {"stand": "bereit", "begonnen": None, "beendet": None, "orte": self._leer()}
+        self._laden()
+
+    def _laden(self):
+        if not self._datei:
+            return
+        try:
+            with open(self._datei, encoding="utf-8") as f:
+                j = json.load(f)
+            jetzt = self._uhr()
+            # Zeiten aus der Zukunft (Uhr verstellt) duerfen nicht laenger sperren als die Regeln
+            pause, starts = min(float(j["pause_bis"]), jetzt + FRISCH), [float(t) for t in j["starts"] if float(t) <= jetzt]
+            d = j["ergebnis"]
+            if d is not None and ([o["id"] for o in d["orte"]] != [o[0] for o in self._orte] or d["stand"] not in ("fertig", "abgebrochen")):
+                d = None
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f"Stand nicht lesbar, beginne neu: {type(e).__name__}", file=sys.stderr, flush=True)
+            return
+        self._pause_bis, self._starts = pause, starts
+        if d is not None:
+            self._d = d
+
+    def _merken(self):
+        """Mit gehaltenem Schloss aufrufen."""
+        if not self._datei:
+            return
+        try:
+            neu = f"{self._datei}.neu"
+            with open(neu, "w", encoding="utf-8") as f:
+                json.dump({"pause_bis": self._pause_bis, "starts": self._starts, "ergebnis": self._d if self._d["stand"] != "laeuft" else None}, f)
+            os.replace(neu, self._datei)
+        except OSError as e:
+            print(f"Stand nicht gespeichert: {e}", file=sys.stderr, flush=True)
+
+    def _frei_ab(self):
+        """(Zeitpunkt, ob die Tagesgrenze der Grund ist)"""
+        starts = [t for t in self._starts if t > self._uhr() - TAG]
+        grenze = starts[-JE_TAG] + TAG if len(starts) >= JE_TAG else 0
+        return max(self._pause_bis, grenze), grenze > self._uhr()
 
     def _leer(self):
         return [{"id": i, "name": n, "ping_ms": None, "download": {"stand": "offen"}, "upload": {"stand": "offen"}} for i, n, _ in self._orte]
 
     def _sicht(self):
         d = self._d
+        ab, grenze = self._frei_ab()
+        wartet = d["stand"] != "laeuft" and ab > self._uhr()
         return {
             "stand": d["stand"], "begonnen": iso(d["begonnen"]), "beendet": iso(d["beendet"]),
-            "neue_ab": iso(self._neue_ab) if d["stand"] != "laeuft" and self._neue_ab > self._uhr() else None,
+            "neue_ab": iso(ab) if wartet else None,
+            "tagesgrenze": wartet and grenze,
             "orte": [{**o, "download": dict(o["download"]), "upload": dict(o["upload"])} for o in d["orte"]],
         }
 
@@ -190,11 +244,14 @@ class Messung:
 
     def starten(self):
         with self._schloss:
-            if self._d["stand"] == "laeuft" or self._neue_ab > self._uhr():
+            if self._d["stand"] == "laeuft" or self._frei_ab()[0] > self._uhr():
                 return {**self._sicht(), "neu": False}
             self._halt = threading.Event()
             self._id = secrets.token_urlsafe(16)
             self._d = {"stand": "laeuft", "begonnen": self._uhr(), "beendet": None, "orte": self._leer()}
+            self._starts = [t for t in self._starts if t > self._uhr() - TAG] + [self._uhr()]
+            self._pause_bis = self._uhr() + FRISCH   # gilt, falls der Dienst mittendrin neu startet
+            self._merken()
             self._faden = threading.Thread(target=self._messen, args=(self._halt, self._d), daemon=True)
             self._faden.start()
             return {**self._sicht(), "neu": True, "lauf": self._id}
@@ -239,13 +296,15 @@ class Messung:
                             ort[r] = {"stand": ABGEBROCHEN}
                 d["beendet"] = self._uhr()
                 d["stand"] = "abgebrochen" if halt.is_set() else "fertig"
+                # Auch nach einem Abbruch: sonst liesse sich mit Starten und Abbrechen dauernd messen
                 etwas = any(o["download"]["stand"] == GEMESSEN for o in d["orte"])
-                self._neue_ab = d["beendet"] + (FRISCH if etwas and not halt.is_set() else PAUSE)
+                self._pause_bis = d["beendet"] + (FRISCH if etwas else PAUSE)
+                self._merken()
 
 
 def behandler(messung, token):
     class H(BaseHTTPRequestHandler):
-        timeout = 10
+        timeout = ANFRAGE_LIMIT
         server_version = "messdienst"
         sys_version = ""
 
@@ -287,13 +346,47 @@ def behandler(messung, token):
     return H
 
 
+class Server(ThreadingHTTPServer):
+    """Nimmt nur Verbindungen der Kern-API an und hoechstens VERBINDUNGEN zugleich."""
+
+    daemon_threads = True
+    request_queue_size = 32   # sonst 5: darueber warten neue Verbindungen auf einen zweiten Anlauf
+
+    def __init__(self, adresse, h, nur_von):
+        self._nur_von = nur_von
+        self._plaetze = threading.BoundedSemaphore(VERBINDUNGEN)
+        super().__init__(adresse, h)
+
+    def verify_request(self, request, client_address):
+        return client_address[0] == self._nur_von
+
+    def process_request(self, request, client_address):
+        if not self._plaetze.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._plaetze.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._plaetze.release()
+
+    def handle_error(self, request, client_address):   # abgerissene Verbindungen nicht als Traceback
+        print(f"Anfrage: {type(sys.exc_info()[1]).__name__}", file=sys.stderr, flush=True)
+
+
 def main():
     token = os.environ.get("MESSDIENST_TOKEN", "")
     if len(token) < 32:
         sys.exit("MESSDIENST_TOKEN fehlt oder ist kürzer als 32 Zeichen")
-    messung = Messung()
-    server = ThreadingHTTPServer((os.environ.get("MESSDIENST_ADRESSE", "127.0.0.1"), int(os.environ.get("MESSDIENST_PORT", "8098"))), behandler(messung, token))
-    server.daemon_threads = True
+    ordner = os.environ.get("STATE_DIRECTORY")   # setzt systemd (StateDirectory)
+    messung = Messung(datei=os.path.join(ordner, "stand.json") if ordner else None)
+    server = Server((os.environ.get("MESSDIENST_ADRESSE", "127.0.0.1"), int(os.environ.get("MESSDIENST_PORT", "8098"))), behandler(messung, token), NUR_VON)
 
     def schluss(*_):
         threading.Thread(target=server.shutdown, daemon=True).start()

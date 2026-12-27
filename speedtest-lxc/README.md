@@ -37,7 +37,10 @@ vom Rosenweg aus (höchstens 1 Gbit/s, Netzanschluss von pve2); die installierte
 | Ziele | fest in `ORTE`: Frankfurt, Amsterdam, London, Paris, USA Ostküste, je zwei Server. Aus der Anfrage wird nie ein Ziel oder Port übernommen. Dieselbe Liste steht in der App (`lib/internet_messung.dart`) |
 | Ablauf | Ort um Ort, Download dann Upload, je 5 s (1 s Anlauf zählt nicht), 4 Ströme. IPv6 vor IPv4 |
 | Besetzt | nächster Port, dann Ziel 2, danach Stand `besetzt` ohne Zahl |
-| Grenzen | nur eine Messung gleichzeitig; ein Ergebnis gilt 10 Minuten, nach Abbruch 1 Minute Pause; je iperf3 20 s, je Ort 60 s, danach wird der Prozess beendet |
+| Grenzen | nur eine Messung gleichzeitig; ein Ergebnis gilt 10 Minuten, auch nach einem Abbruch; ohne jeden Messwert 1 Minute Pause. Höchstens 20 Messungen in 24 Stunden für alle zusammen, abgebrochene zählen mit. Je iperf3 20 s, je Ort 60 s, danach wird der Prozess beendet |
+| Neustart | Pause, Tagesgrenze und letztes Ergebnis stehen in `/var/lib/messdienst/stand.json` |
+| Zugang | nur von der Kern-API (`NUR_VON` = `100.64.2.52`) und mit Token; höchstens 8 offene Verbindungen, 5 s Zeitlimit. Zieht die API um, `NUR_VON` nachführen |
+| Protokoll | wer gestartet oder abgebrochen hat: `admin_protokoll`, Bereich `isp` |
 | Datenmenge | bei vollem 1 Gbit/s rund 7,5 GB je Messung |
 
 ### Erstes Ausrollen

@@ -20,6 +20,9 @@ const LAUF_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const STAENDE = new Set(['bereit', 'laeuft', 'fertig', 'abgebrochen']);
 const RICHTUNG = new Set(['offen', 'laeuft', 'gemessen', 'besetzt', 'nicht_erreichbar', 'abgebrochen']);
 
+const HINWEIS_GRENZE = 'In den letzten 24 Stunden wurde schon so oft gemessen, wie es für alle zusammen vorgesehen ist. '
+  + 'Sie sehen das letzte Ergebnis. Bitte messen Sie später nochmals.';
+
 const text = (w, max) => (typeof w === 'string' ? w.slice(0, max) : '');
 const plus = (w) => (Number.isFinite(w) && w > 0 ? w : null);
 const zeit = (w) => (typeof w === 'string' && Number.isFinite(Date.parse(w)) ? w.slice(0, 40) : null);
@@ -43,6 +46,7 @@ function standFuerApp(roh) {
     begonnen: zeit(d.begonnen),
     beendet: zeit(d.beendet),
     neue_ab: zeit(d.neue_ab),
+    ...(d.tagesgrenze === true ? { tagesgrenze: true, hinweis: HINWEIS_GRENZE } : {}),
     orte: d.orte.filter((o) => o && typeof o === 'object').slice(0, 20).map((o) => ({
       id: text(o.id, 32), name: text(o.name, 64), ping_ms: plus(o.ping_ms), download: richtung(o.download), upload: richtung(o.upload),
     })),
@@ -79,7 +83,10 @@ function internetMessungRoutes(app, { authMiddleware, url, token, fetchFn = (...
   const stand = (methode) => mit(async (_req, res) => {
     const { status, daten } = await rufen(methode);
     if (status !== 200) throw new Error('Messdienst HTTP ' + status);
-    return res.json(standFuerApp(daten));
+    const antwort = standFuerApp(daten);
+    // Wer gestartet hat, steht im Protokoll (lib/isp-protokoll.js)
+    if (methode === 'POST' && antwort.neu && res.locals) res.locals.ispProtokollAktion = 'gestartet';
+    return res.json(antwort);
   });
 
   app.get(WEG, authMiddleware, stand('GET'));
@@ -89,6 +96,7 @@ function internetMessungRoutes(app, { authMiddleware, url, token, fetchFn = (...
     const { status } = await rufen('DELETE', `/${req.params.lauf}`);
     if (status === 404) return res.status(404).json({ error: 'Diese Messung läuft nicht mehr' });
     if (status !== 200) throw new Error('Messdienst HTTP ' + status);
+    if (res.locals) res.locals.ispProtokollAktion = 'abgebrochen';
     return res.json({ ok: true });
   }));
 }

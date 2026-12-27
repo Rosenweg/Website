@@ -1,6 +1,7 @@
 """python3 -m unittest speedtest-lxc/messdienst/test_internet_messung.py -v (ohne Netz, ohne iperf3)"""
 import json
 import os
+import socket
 import stat
 import sys
 import tempfile
@@ -9,7 +10,6 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import internet_messung as im  # noqa: E402
@@ -54,7 +54,7 @@ class Suche(unittest.TestCase):
     def suchen(self, antwort, hinunter=True, zuerst=None):
         rufe = []
 
-        def lauf(ziel, port, ip, runter, halt):
+        def lauf(ziel, port, ip, runter, halt, limit):
             rufe.append((ziel.host[0], port, ip))
             return antwort(ziel, port, ip)
         e, ping, t = im.richtung_messen((A, B), hinunter, threading.Event(), lauf, time.monotonic() + 60, zuerst)
@@ -90,6 +90,19 @@ class Suche(unittest.TestCase):
     def test_zeitlimit_je_ort(self):
         e, _, _ = im.richtung_messen((A,), True, threading.Event(), lambda *_: self.fail("kein Lauf mehr"), time.monotonic() - 1)
         self.assertEqual(e, {"stand": "nicht_erreichbar"})
+
+
+class Rest(unittest.TestCase):
+    def test_rest_der_ortszeit_begrenzt_den_versuch(self):
+        limits = []
+
+        def lauf(*_, limit):
+            limits.append(limit)
+            return gut()
+        for rest in (60, 3):
+            im.richtung_messen((A,), True, threading.Event(), lauf, time.monotonic() + rest)
+        self.assertEqual(limits[0], im.LAUF_LIMIT)
+        self.assertTrue(2 < limits[1] <= 3, limits)
 
 
 class Prozess(unittest.TestCase):
@@ -144,7 +157,7 @@ class Ablauf(unittest.TestCase):
         zeit = [1000.0]
         laeufe = []
 
-        def lauf(z, p, ip, runter, halt):
+        def lauf(z, p, ip, runter, halt, limit):
             laeufe.append(runter)
             return gut(900.0 if runter else 400.0, None if runter else 7.5)
         m = im.Messung(lauf, ORTE, lambda: zeit[0])
@@ -164,7 +177,7 @@ class Ablauf(unittest.TestCase):
     def test_nur_eine_gleichzeitig_und_abbrechen_nur_mit_kennung(self):
         gleichzeitig, hoechst = [0], [0]
 
-        def lauf(z, p, ip, runter, halt):
+        def lauf(z, p, ip, runter, halt, limit):
             gleichzeitig[0] += 1
             hoechst[0] = max(hoechst[0], gleichzeitig[0])
             halt.wait(5)
@@ -185,8 +198,72 @@ class Ablauf(unittest.TestCase):
         self.assertTrue(all(o[r] == {"stand": "abgebrochen"} for o in m.stand()["orte"] for r in ("download", "upload")))
         self.assertFalse(m.starten()["neu"])   # Mindestabstand
 
+    def test_abbruch_mit_messwerten_gibt_die_ganze_pause(self):
+        zeit = [1000.0]
+
+        def lauf(z, p, ip, runter, halt, limit):
+            if runter:
+                return gut()
+            halt.wait(5)
+            return im.ABGEBROCHEN, None, None
+        m = im.Messung(lauf, ORTE, lambda: zeit[0])
+        kennung = m.starten()["lauf"]
+        warten(lambda: m.stand()["orte"][0]["download"]["stand"] == "gemessen")
+        m.abbrechen(kennung)
+        warten(lambda: m.stand()["stand"] == "abgebrochen")
+        zeit[0] += im.PAUSE + 1
+        self.assertFalse(m.starten()["neu"])
+        zeit[0] += im.FRISCH
+        self.assertTrue(m.starten()["neu"])
+        m.beenden()
+
+    def test_tagesgrenze_und_neustart(self):
+        zeit = [1000.0]
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = os.path.join(ordner, "stand.json")
+
+            def neu():
+                return im.Messung(lambda *_, **__: gut(), ORTE, lambda: zeit[0], datei)
+            m = neu()
+            for i in range(im.JE_TAG):
+                self.assertTrue(m.starten()["neu"], i)
+                warten(lambda: m.stand()["stand"] == "fertig")
+                if i == 0:   # Neustart in der Pause: Pause und Ergebnis bleiben
+                    m = neu()
+                    s = m.starten()
+                    self.assertEqual((s["neu"], s["tagesgrenze"], s["orte"][0]["download"]["mbit"]), (False, False, 100.0))
+                zeit[0] += im.FRISCH + 1
+            for m in (m, neu()):
+                s = m.starten()
+                self.assertEqual((s["neu"], s["tagesgrenze"], s["stand"]), (False, True, "fertig"))
+                self.assertEqual(s["neue_ab"], im.iso(1000.0 + im.TAG))
+            zeit[0] = 1000.0 + im.TAG + 1   # die aelteste zaehlt nicht mehr
+            self.assertTrue(m.starten()["neu"])
+            warten(lambda: m.stand()["stand"] == "fertig")
+
+    def test_neustart_mitten_in_der_messung_und_kaputte_datei(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            datei = os.path.join(ordner, "stand.json")
+
+            def lauf(z, p, ip, runter, halt, limit):
+                halt.wait(5)
+                return im.ABGEBROCHEN, None, None
+            m = im.Messung(lauf, ORTE, datei=datei)
+            m.starten()
+            s = im.Messung(lauf, ORTE, datei=datei).starten()   # abgestuerzt, neu gestartet
+            self.assertEqual((s["neu"], s["stand"]), (False, "bereit"))
+            m.beenden()
+            for inhalt in ("", "[]", '{"pause_bis": "x"}', '{"pause_bis": 9e99, "starts": [], "ergebnis": 3}'):
+                with open(datei, "w") as f:
+                    f.write(inhalt)
+                self.assertEqual(im.Messung(lauf, ORTE, datei=datei).stand()["stand"], "bereit")
+            with open(datei, "w") as f:   # Uhr war verstellt: nicht ewig gesperrt
+                json.dump({"pause_bis": 9e11, "starts": [9e11] * 50, "ergebnis": None}, f)
+            m = im.Messung(lauf, ORTE, uhr=lambda: 5000.0, datei=datei)
+            self.assertEqual((m.stand()["neue_ab"], m.stand()["tagesgrenze"]), (im.iso(5000.0 + im.FRISCH), False))
+
     def test_fehler_im_lauf_laesst_nichts_haengen(self):
-        def lauf(*_):
+        def lauf(*_, **__):
             raise OSError("iperf3 fehlt")
         m = im.Messung(lauf, ORTE)
         m.starten()
@@ -196,8 +273,8 @@ class Ablauf(unittest.TestCase):
 
 class Http(unittest.TestCase):
     def test_token_und_wege(self):
-        m = im.Messung(lambda *_: gut(), ORTE)
-        s = ThreadingHTTPServer(("127.0.0.1", 0), im.behandler(m, TOKEN))
+        m = im.Messung(lambda *_, **__: gut(), ORTE)
+        s = im.Server(("127.0.0.1", 0), im.behandler(m, TOKEN), "127.0.0.1")
         threading.Thread(target=s.serve_forever, daemon=True).start()
         self.addCleanup(s.server_close)
         self.addCleanup(s.shutdown)
@@ -217,6 +294,44 @@ class Http(unittest.TestCase):
         self.assertTrue(ruf("POST", "/messung")[1]["neu"])
         self.assertEqual(ruf("DELETE", "/messung/x")[0], 404)
         self.assertEqual(ruf("POST", "/messung?ziel=boese.example.org")[0], 404)
+
+
+class Verbindungen(unittest.TestCase):
+    def server(self, nur_von):
+        s = im.Server(("127.0.0.1", 0), im.behandler(im.Messung(lambda *_, **__: gut(), ORTE), TOKEN), nur_von)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        return s
+
+    def antwort(self, s):
+        """Leer, wenn der Dienst ohne Antwort trennt."""
+        with socket.create_connection(("127.0.0.1", s.server_port), timeout=5) as c:
+            try:
+                c.sendall(f"GET /messung HTTP/1.0\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode())
+                return c.recv(100)
+            except (ConnectionResetError, BrokenPipeError):
+                return b""
+
+    def test_nur_die_kern_api(self):
+        self.assertEqual(im.NUR_VON, "100.64.2.52")
+        self.assertEqual(self.antwort(self.server(im.NUR_VON)), b"")
+        self.assertIn(b"200", self.antwort(self.server("127.0.0.1")))
+
+    def test_schweigende_verbindungen_sind_begrenzt_und_laufen_ab(self):
+        limit = im.ANFRAGE_LIMIT
+        im.ANFRAGE_LIMIT = 1
+        self.addCleanup(setattr, im, "ANFRAGE_LIMIT", limit)
+        s = self.server("127.0.0.1")
+        offen = [socket.create_connection(("127.0.0.1", s.server_port)) for _ in range(im.VERBINDUNGEN)]
+        try:
+            warten(lambda: s._plaetze._value == 0)
+            self.assertEqual(self.antwort(s), b"")
+            warten(lambda: s._plaetze._value == im.VERBINDUNGEN)
+            self.assertIn(b"200", self.antwort(s))
+        finally:
+            for c in offen:
+                c.close()
 
 
 class Liste(unittest.TestCase):

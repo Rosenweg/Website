@@ -32,7 +32,7 @@ function aufbauen({ antwort = { status: 200, text: JSON.stringify(STAND) }, wirf
   });
   const rufen = async (route, { angemeldet = true, params = {}, body, query } = {}) => {
     const req = { angemeldet, user: angemeldet ? user : undefined, params, body, query };
-    const res = { code: 200, kopf: {}, status(c) { this.code = c; return this; }, json(d) { this.daten = d; return this; }, set(k, v) { this.kopf[k] = v; return this; } };
+    const res = { code: 200, kopf: {}, locals: {}, status(c) { this.code = c; return this; }, json(d) { this.daten = d; return this; }, set(k, v) { this.kopf[k] = v; return this; } };
     for (const h of routen[route]) {
       let weiter = false;
       await h(req, res, () => { weiter = true; });
@@ -99,6 +99,26 @@ test('nicht eingerichtet 503, Messdienst weg oder unverständlich 502 ohne Einze
       assert.ok(!JSON.stringify(res.daten).includes('100.64'));
     }
   } finally { console.warn = warn; }
+});
+
+test('Tagesgrenze: klarer Text mit dem letzten Ergebnis', () => {
+  const d = standFuerApp({ stand: 'fertig', tagesgrenze: true, neue_ab: '2026-12-28T09:00:00Z', orte: [] });
+  assert.equal(d.tagesgrenze, true);
+  assert.match(d.hinweis, /letzten 24 Stunden.*Sie sehen das letzte Ergebnis/);
+  assert.ok(!('hinweis' in standFuerApp({ stand: 'fertig', tagesgrenze: false, orte: [] })));
+});
+
+test('Protokoll: wer startet oder abbricht, nicht wer nur das Ergebnis bekommt; Kennung bleibt draussen', async () => {
+  const { eintrag } = require('../lib/isp-protokoll');
+  const start = await aufbauen().rufen(`POST ${WEG}`);
+  assert.deepEqual(eintrag('POST', '/internet-messung', {}, 200, start.locals.ispProtokollAktion),
+    { bereich: 'isp', aktion: 'gestartet', ziel: 'Messung ins Internet', detail: null });
+  const alt = await aufbauen({ antwort: { status: 200, text: JSON.stringify({ ...STAND, neu: false }) } }).rufen(`POST ${WEG}`);
+  assert.equal(eintrag('POST', '/internet-messung', {}, 200, alt.locals.ispProtokollAktion ?? null), null);
+  const ab = await aufbauen({ antwort: { status: 200, text: '{"ok":true}' } }).rufen(`DELETE ${WEG}/:lauf`, { params: { lauf: LAUF } });
+  const e = eintrag('DELETE', `/internet-messung/${LAUF}`, undefined, 200, ab.locals.ispProtokollAktion);
+  assert.equal(e.aktion, 'abgebrochen');
+  assert.ok(!JSON.stringify(e).includes(LAUF));
 });
 
 test('server.js bindet die Route mit der Anmeldung ein', () => {

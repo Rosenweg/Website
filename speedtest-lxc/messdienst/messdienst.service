@@ -10,6 +10,9 @@ Type=simple
 DynamicUser=yes
 # MESSDIENST_TOKEN, MESSDIENST_ADRESSE; Datei gehoert root, 0600
 EnvironmentFile=/etc/messdienst.env
+# Pause, Tagesgrenze und letztes Ergebnis ueberleben einen Neustart
+StateDirectory=messdienst
+StateDirectoryMode=0700
 ExecStart=/usr/bin/python3 -I /opt/messdienst/internet_messung.py
 Restart=always
 RestartSec=5

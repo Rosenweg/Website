@@ -44,6 +44,8 @@ const REGELN = [
   [/^\/portfreigaben\/(\d+)\/ablehnen$/, 'Portweiterleitung', 'abgelehnt'],
   [/^\/portfreigaben\/abgleich$/, 'Portweiterleitung', 'abgeglichen'],
   [/^\/portfreigaben(?:\/me)?(?:\/(\d+))?$/, 'Portweiterleitung'],
+  // Nur wer wirklich gestartet bzw. abgebrochen hat: wer das letzte Ergebnis bekommt, steht nicht im Protokoll
+  [/^\/internet-messung(?:\/[A-Za-z0-9_-]+)?$/, 'Messung ins Internet', { nur: ['gestartet', 'abgebrochen'] }],
 ];
 
 const AKTION_JE_METHODE = { POST: 'angelegt', PUT: 'geaendert', PATCH: 'geaendert', DELETE: 'geloescht' };
@@ -71,7 +73,8 @@ function bodyText(body) {
  * Eintrag fuer eine Anfrage oder null. pfad = Pfad nach /api/isp (ohne Query).
  * status = HTTP-Status der Antwort; nur Erfolge (< 400) werden protokolliert.
  * ausgang = was der Weg tatsaechlich getan hat; zaehlt nur bei Regeln mit einer Liste
- *           moeglicher Aktionen und nur, wenn er in dieser Liste steht.
+ *           moeglicher Aktionen und nur, wenn er in dieser Liste steht. Bei { nur: […] } gibt es
+ *           ohne passenden Ausgang keinen Eintrag.
  */
 function eintrag(methode, pfad, body, status, ausgang) {
   const m = String(methode || '').toUpperCase();
@@ -80,10 +83,11 @@ function eintrag(methode, pfad, body, status, ausgang) {
   for (const [muster, bereichName, feste] of REGELN) {
     const t = muster.exec(p);
     if (!t) continue;
+    if (feste?.nur && !feste.nur.includes(ausgang)) return null;
     const id = t[1];
     const name = body && typeof body === 'object' ? NAMENSFELDER.map(f => body[f]).find(v => typeof v === 'string' && v) : null;
     const ziel = [bereichName + (id ? ` #${id}` : ''), t[2] ? `Eintrag #${t[2]}` : null, name].filter(Boolean).join(' · ');
-    const aktion = Array.isArray(feste)
+    const aktion = feste?.nur ? ausgang : Array.isArray(feste)
       ? (feste.includes(ausgang) ? ausgang : feste.join('-oder-'))
       : feste
         ? (feste === 'reservierung' ? `reservierung-${AKTION_JE_METHODE[m]}` : feste)
