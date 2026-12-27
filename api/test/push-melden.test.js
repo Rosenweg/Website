@@ -277,10 +277,11 @@ function block(src, ab) {
 test('Erledigung: Löschen, Stoppen, Bezahlen und Umhängen stossen an', () => {
   const src = quelle('server.js');
   for (const r of ["app.put('/api/admin/pending-deletions/:id/cancel'", "app.put('/api/admin/pending-deletions/:id/reactivate'",
-    "app.delete('/api/admin/pending-deletions/:id'", "app.post('/api/admin/pending-deletions/:id/sofort'",
-    'async function nochAktiverKontakt', 'async function processAuthentiKDeletions']) {
+    "app.delete('/api/admin/pending-deletions/:id'", "app.post('/api/admin/pending-deletions/:id/sofort'"]) {
     assert.match(block(src, r), /loeschungMelden\(row\.stweg\)/, r);
   }
+  assert.match(block(src, "app.delete('/api/documents/:path(*)'"), /unterlagenMelden\(filePath\)/);
+  assert.match(block(src, "app.post('/api/documents/move'"), /unterlagenMelden\(from, to\)/);
   assert.match(block(src, "app.post('/api/zev/rechnung/:id/bezahlt'"), /zevRechnungMelden\(id\)/);
   const zuordnen = block(src, "app.post('/api/zev/rechnung/:id/zuordnen'");
   assert.match(zuordnen, /zevRechnungMelden\(id, vorher\)/);
@@ -350,6 +351,49 @@ test('Vollmacht löschen: Scheitern der Empfänger-Suche hält das Löschen nich
     pushMelden: { empfaenger }, vmZeilen: async () => [], vmKontext: async () => ({}), console: { warn() {} } });
   assert.deepEqual(await bauen(async () => [4, 5])(1), [4, 5]);
   assert.deepEqual(await bauen(async () => { throw new Error('weg'); })(1), []);
+});
+
+test('Vollmacht löschen: läuft die Zeit ab, geht der Push an die bis dahin Gefundenen', async () => {
+  let geprueft = 0;
+  const f = ausServer('async function vollmachtEmpfaenger', 'vollmachtEmpfaenger', {
+    pushMelden: { empfaenger: async ({ wer }) => { for (let id = 1; id < 50; id++) await wer({ id }); return ['zu spät']; } },
+    vmKontext: async () => ({}), console: { warn() {} },
+    vmZeilen: async () => { geprueft++; await new Promise(r => setTimeout(r, 20)); return [{}]; } });
+  const uids = await f(1, 70);
+  assert.ok(uids.length >= 1 && uids.length < 10, String(uids));
+  assert.deepEqual(uids, uids.map((_, i) => i + 1));
+  const danach = geprueft;
+  await new Promise(r => setTimeout(r, 60));
+  assert.ok(geprueft <= danach + 1, 'prüft danach nicht weiter');
+});
+
+test('Löschlauf: ein Anstoss für alle betroffenen STWEGs, ohne Änderung keiner', async () => {
+  const gemeldet = [];
+  const melden = ausServer('function loeschungMelden', 'loeschungMelden', {
+    pushMelden: { APPS: pm.APPS, melden: (m) => gemeldet.push(m) },
+    stwegSichtLib: { stwegSicht: (g) => g, sichtErlaubt: (g, s) => g.includes(s) } });
+  const lauf = async (zeilen, scheitert) => {
+    gemeldet.length = 0;
+    const umgebung = {
+      AUTHENTIK_API_TOKEN: 'x', loeschungMelden: melden, console: { log() {}, warn() {}, error() {} },
+      kontoLoeschung: { bereit: async () => {} }, kontoAutoLoeschbar: () => true, authentikAPI: async () => {}, lokalesKontoNachLoeschung: async () => {},
+      authentikKontoPerEmail: async (e) => { if (e === scheitert) throw new Error('weg'); return { pk: 1 }; },
+      nochAktiverKontakt: async (row, betroffen) => { if (row.aktiv) betroffen.add(row.stweg); return !!row.aktiv; },
+      pool: { query: async (sql) => ({ rows: /scheduled_at <= NOW/.test(sql) ? zeilen : [] }) },
+    };
+    await ausServer('async function processAuthentiKDeletions', 'processAuthentiKDeletions', umgebung)();
+  };
+  await lauf([{ id: 1, email: 'a', stweg: 3 }, { id: 2, email: 'b', stweg: 3 }, { id: 3, email: 'c', stweg: 5, aktiv: true }, { id: 4, email: 'd', stweg: 7 }], 'd');
+  assert.equal(gemeldet.length, 1);
+  assert.deepEqual([3, 5, 7].map(s => gemeldet[0].wer({ groups: [s] })), [true, true, false]);
+  await lauf([]);
+  assert.equal(gemeldet.length, 0);
+});
+
+test('WhatsApp-Bot: ein QR-Code heisst nicht gekoppelt', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'whatsapp-bot', 'index.js'), 'utf8');
+  const qr = block(src, "client.on('qr'");
+  assert.ok(qr.indexOf('isReady = false;') > 0 && qr.indexOf('isReady = false;') < qr.indexOf('await '), 'vor dem ersten await');
 });
 
 test('empfaenger(): bestimmt die Personen ohne zu senden', async () => {

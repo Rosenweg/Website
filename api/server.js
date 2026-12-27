@@ -7629,9 +7629,11 @@ const loeschungenLesen = [requirePermission('loeschungen', 'read')];
 // `loeschungen`), prüft weiterhin GET /api/admin/pending-deletions – der Push verrät nichts.
 // Auch beim Stoppen, Entfernen und Löschen: die App räumt dann ihre Benachrichtigung ab
 // (Entscheid Stefan 27.12.2026).
-function loeschungMelden(stweg) {
+// Laeufe mit mehreren Konten melden am Schluss einmal fuer alle STWEGs (ein Push je Person).
+function loeschungMelden(...stwegs) {
+  if (!stwegs.length) return;
   pushMelden.melden({ app: pushMelden.APPS.personen, art: 'loeschung',
-    wer: (p) => stwegSichtLib.sichtErlaubt(stwegSichtLib.stwegSicht(p.groups), stweg) });
+    wer: (p) => { const sicht = stwegSichtLib.stwegSicht(p.groups); return stwegs.some(s => stwegSichtLib.sichtErlaubt(sicht, s)); } });
 }
 const loeschungenSchreiben = [requirePermission('loeschungen', 'write'), kartenAdmin.mitKarteProtokollieren];
 
@@ -7960,18 +7962,19 @@ taeglichUm(2, 30, personenAufraeumen, { name: 'Personen-Aufraeumen' });
 // Eine Vormerkung gilt nur, solange die Adresse an keiner Wohnung mehr aktiv ist.
 // trackRemovedKontakte laeuft ausserhalb der Speicher-Transaktion: wurde diese danach
 // zurueckgerollt (z. B. 409), ist der Kontakt noch da -> Vormerkung stornieren.
-async function nochAktiverKontakt(row) {
+async function nochAktiverKontakt(row, betroffen) {
   const r = await pool.query(
     'SELECT 1 FROM wohnungen_kontakte WHERE LOWER(email) = LOWER($1) AND archiviert_am IS NULL LIMIT 1', [row.email]);
   if (!r.rows.length) return false;
   await pool.query('UPDATE authentik_pending_deletions SET cancelled = true WHERE id = $1', [row.id]);
   console.warn(`[Authentik] Loeschung ${row.email} storniert: Adresse ist wieder aktiver Kontakt`);
-  loeschungMelden(row.stweg);
+  betroffen.add(row.stweg);
   return true;
 }
 
 async function processAuthentiKDeletions() {
   if (!AUTHENTIK_API_TOKEN) return;
+  const betroffen = new Set();   // STWEGs mit geaenderten Vormerkungen
   try {
     await kontoLoeschung.bereit(pool);
     // 1. Send reminders (7 days before deletion, i.e. scheduled_at - 7 days <= NOW)
@@ -7987,7 +7990,7 @@ async function processAuthentiKDeletions() {
     );
     for (const row of reminders.rows) {
       try {
-        if (await nochAktiverKontakt(row)) continue;
+        if (await nochAktiverKontakt(row, betroffen)) continue;
         const deleteDate = new Date(row.scheduled_at);
         const formattedDate = `${deleteDate.getDate()}.${deleteDate.getMonth() + 1}.${deleteDate.getFullYear()}`;
         await loggedSendMail({
@@ -8026,7 +8029,7 @@ async function processAuthentiKDeletions() {
     );
     for (const row of deletions.rows) {
       try {
-        if (await nochAktiverKontakt(row)) continue;
+        if (await nochAktiverKontakt(row, betroffen)) continue;
         // Find user in Authentik by email
         const user = await authentikKontoPerEmail(row.email);
         // Gruppen koennen sich seit der Vormerkung geaendert haben: nur reine
@@ -8035,7 +8038,7 @@ async function processAuthentiKDeletions() {
         if (user && !kontoAutoLoeschbar(user, row.stweg)) {
           console.warn(`[Authentik] Loeschung ${row.email} abgebrochen: Konto nicht nur Bewohner/Eigentuemer STWEG ${row.stweg}`);
           await pool.query(`UPDATE authentik_pending_deletions SET manuell_pruefen = true, grund = 'Konto hat weitere Gruppen' WHERE id = $1`, [row.id]);
-          loeschungMelden(row.stweg);
+          betroffen.add(row.stweg);
           continue;
         }
         if (user) {
@@ -8045,13 +8048,15 @@ async function processAuthentiKDeletions() {
           await lokalesKontoNachLoeschung(row.email, { name: row.name, stweg: row.stweg });
         }
         await pool.query('DELETE FROM authentik_pending_deletions WHERE id = $1', [row.id]);
-        loeschungMelden(row.stweg);
+        betroffen.add(row.stweg);
       } catch (err) {
         console.error(`[Authentik] Failed to delete ${row.email}:`, err.message);
       }
     }
   } catch (err) {
     console.error('[Authentik] Deletion processing error:', err.message);
+  } finally {
+    loeschungMelden(...betroffen);
   }
 }
 
@@ -13261,6 +13266,8 @@ async function docDarf(req) {
 }
 // Push an Rosenweg Unterlagen (lib/push-melden.js), ohne Inhalt: neue, ersetzte, verschobene
 // oder zurueckgeholte Datei an alle, die sie lesen duerfen (docDarf wie /api/documents-neu).
+// Auch beim Loeschen und fuer den alten Ort beim Verschieben: die App raeumt dann ihre
+// Benachrichtigung ab (Entscheid Stefan 27.12.2026).
 // Was ueber Samba/Nextcloud kommt, sieht die API nicht: das findet weiter die Abfrage der App.
 function unterlagenMelden(...pfade) {
   const liste = [...new Set(pfade.filter(x => typeof x === 'string' && x))];
@@ -13438,7 +13445,9 @@ app.get('/api/documents-kennung/:id', authMiddleware, async (req, res) => {
     const darf = pfad ? await docDarf(req) : null;
     if (!pfad || !darf.lesen(pfad)) return res.status(404).json({ error: 'Dokument nicht gefunden' });
     const voll = safeDocPath(pfad);
-    const st = voll ? await fs.stat(voll).catch(() => null) : null;
+    // Nur „gibt es nicht“ ist weg; Lesefehler der Ablage gehen als 500 hinaus (die App
+    // raeumt auf 404 ihre Benachrichtigung ab)
+    const st = voll ? await fs.stat(voll).catch(e => { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null; throw e; }) : null;
     if (!st || !st.isFile()) return res.status(404).json({ error: 'Dokument nicht gefunden', weg: true });
     res.json({ id: req.params.id, ...unterlagen.dateiEintrag({ pfad, groesse: st.size, geaendert: st.mtimeMs }), schreiben: darf.schreiben(pfad) });
   } catch (err) {
@@ -13847,6 +13856,7 @@ app.delete('/api/documents/:path(*)', authMiddleware, canManageDocs, async (req,
     previewCache.delete(filePath);
     docVerzeichnis.leeren();
     res.json({ success: true, papierkorb: true, id: e.id, tage: papierkorb.TAGE });
+    unterlagenMelden(filePath);
   } catch (err) {
     if (err.code === 'ENOENT') return res.status(404).json({ error: 'Dokument nicht gefunden' });
     if (err.code === 'EISDIR') return res.status(400).json({ error: 'Nur Dateien können gelöscht werden' });
@@ -13939,7 +13949,7 @@ app.post('/api/documents/move', authMiddleware, canManageDocs, async (req, res) 
     // Kennung und Projekt-Verknuepfungen ziehen mit (L5)
     await unterlagen.verschoben(pool, from, to).catch(e => console.warn('[DOCS] Kennung nachfuehren:', e.message));
     res.json({ success: true, from, to });
-    unterlagenMelden(to);
+    unterlagenMelden(from, to);
   } catch (err) {
     if (err.code === 'ENOENT') return res.status(404).json({ error: 'Quelldatei nicht gefunden' });
     console.error('Document move error:', err.message);
@@ -34293,15 +34303,24 @@ function vollmachtMelden(id) {
 }
 // Beim Loeschen sind die Empfaenger danach nicht mehr bestimmbar: vorher ermitteln, danach
 // melden (die App raeumt „Bitte unterschreiben“ usw. ab, Entscheid Stefan 27.12.2026).
-// Hoechstens 5 s und nie ein Fehler: das Loeschen selbst haengt nicht daran.
-async function vollmachtEmpfaenger(id) {
+// Hoechstens 1 s (die Person wartet auf die Antwort) und nie ein Fehler. Reicht die Zeit
+// nicht, bekommen die bis dahin Gefundenen den Push, die uebrigen Apps raeumen bei ihrer
+// naechsten Abfrage ab.
+async function vollmachtEmpfaenger(id, hoechstensMs = 1000) {
+  const gefunden = [];
   let uhr;
+  let vorbei = false;
   try {
     return await Promise.race([
-      pushMelden.empfaenger({ wer: async (p) => (await vmZeilen(await vmKontext({ user: p, headers: {} }), { id })).length > 0 }),
-      new Promise((_, nein) => { uhr = setTimeout(() => nein(new Error('Zeit abgelaufen')), 5000); }),
+      pushMelden.empfaenger({ wer: async (p) => {
+        if (vorbei) return false;
+        const sieht = (await vmZeilen(await vmKontext({ user: p, headers: {} }), { id })).length > 0;
+        if (sieht) gefunden.push(p.id);
+        return sieht;
+      } }),
+      new Promise((fertig) => { uhr = setTimeout(() => { vorbei = true; fertig([...gefunden]); }, hoechstensMs); }),
     ]);
-  } catch (e) { console.warn('[vollmachten] Push-Empfänger:', e.message); return []; } finally { clearTimeout(uhr); }
+  } catch (e) { console.warn('[vollmachten] Push-Empfänger:', e.message); return gefunden; } finally { clearTimeout(uhr); }
 }
 app.use('/api/vollmachten', (req, res, next) => {
   const m = req.method === 'GET' ? null : VM_PUSH_PFAD.exec(req.path);

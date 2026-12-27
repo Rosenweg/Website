@@ -85,6 +85,10 @@ let isReady = false;
 
 const QR_PNG_PATH = path.join(DATA_DIR, 'qr.png');
 client.on('qr', async (qr) => {
+  // Wer einen QR-Code zeigt, ist nicht gekoppelt. Kommt er ohne „disconnected“ davor, meldete
+  // das Lebenszeichen sonst weiter „verbunden“, und die Kanalwacht der API hielte jeden neuen
+  // QR-Code fuer frisch gekoppelt (sie zaehlt dann nie bis drei).
+  isReady = false;
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('SCAN QR CODE mit WhatsApp → Einstellungen → Verknüpfte Geräte:');
   console.log(`(QR als PNG: ${QR_PNG_PATH} im Container | URL: /api/whatsapp/qr.png)`);
