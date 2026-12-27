@@ -9,7 +9,8 @@
 // ─────────────────────────────────────────────────────────────────────────
 const crypto = require('crypto');
 const { pool } = require('./db');
-const { queueWhatsappMessage, resolveTechnikWhatsappGroupId } = require('./whatsapp');
+const { queueWhatsappMessage } = require('./whatsapp');
+const { technikMelden } = require('./technik-melden');
 const { loggedSendMail } = require('./mail');
 const { fehlerFuerClient } = require('./utils');
 
@@ -112,11 +113,10 @@ async function readSensor(s) {
 }
 
 // ── Eskalation ────────────────────────────────────────────────────────────
+// WhatsApp und Messenger. Bewusst ohne Schluessel: Rauch- und Gasmeldungen werden nie
+// automatisch zurueckgenommen, die Entwarnung kommt als eigene Nachricht.
 async function notifyTechnik(body) {
-  try {
-    const gid = await resolveTechnikWhatsappGroupId();
-    if (gid) await queueWhatsappMessage({ chatId: gid, body, sourceType: 'alarmpanel' });
-  } catch (e) { console.warn('[alarm] technik-notify:', e.message); }
+  await technikMelden({ text: body, sourceType: 'alarmpanel' });
 }
 
 function escalator(resolveBroadcastRecipients) {

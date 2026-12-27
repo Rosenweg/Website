@@ -1,0 +1,242 @@
+// node --test api/test/technik-melden.test.js — Technik-Meldungen über WhatsApp und Messenger.
+// Nichts geht an echte Gruppen: WhatsApp, HTTP und Mail sind Attrappen. Die Tests der
+// Warteschlange brauchen Postgres: RW_TEST_DATABASE_URL=postgres://… (sonst übersprungen).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const ms = require('../lib/messenger-system');
+const tm = require('../lib/technik-melden');
+const kw = require('../lib/kanalwacht');
+
+const still = { log() {}, warn() {}, error() {} };
+const lies = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+
+test('Text für den Messenger: WhatsApp-Sternchen und Code-Zeichen weg, Rechnungen und Listen bleiben', () => {
+  assert.equal(ms.ohneWhatsappFormat('⚠️ *Zähler nicht erreichbar*\n🔧 *Neustart:*\n`pct exec 116`'), '⚠️ Zähler nicht erreichbar\n🔧 Neustart:\npct exec 116');
+  assert.equal(ms.ohneWhatsappFormat('3*4*5 = 60, * offen'), '3*4*5 = 60, * offen');
+});
+
+test('Auftrag: Unterschrift mit abgeleitetem Schlüssel, 60 s gültig, Geheimnis nicht enthalten', () => {
+  const t = ms.auftragToken({ art: 'melden', id: 'x', text: 'y', iss: 'gefälscht' }, 'geheim', 1000);
+  const [k, r, s] = t.split('.');
+  const key = crypto.createHmac('sha256', 'geheim').update('rosenweg-messenger-system-v1').digest();
+  assert.equal(s, crypto.createHmac('sha256', key).update(`${k}.${r}`).digest('base64url'));
+  assert.deepEqual(JSON.parse(Buffer.from(r, 'base64url')), { art: 'melden', id: 'x', text: 'y', iss: 'rosenweg-api', aud: 'rosenweg-messenger-system', iat: 1000, exp: 1060 });
+});
+
+const attrappen = ({ gid = 'g@g.us', waFehler, waHaengt } = {}) => {
+  const wa = [], me = [], weg = [];
+  return {
+    wa, me, weg,
+    t: tm.erstelle({
+      log: still,
+      whatsapp: {
+        resolveTechnikWhatsappGroupId: async () => gid,
+        queueWhatsappMessage: (m) => { if (waHaengt) return new Promise(() => {}); if (waFehler) return Promise.reject(new Error('weg')); wa.push(m); return Promise.resolve(1); },
+      },
+      messenger: { melden: async (m) => { me.push(m); return true; }, erledigt: async (s) => { weg.push(s); return 1; } },
+    }),
+  };
+};
+
+test('jede Meldung geht an beide; fehlt oder hängt WhatsApp, geht der Messenger trotzdem', async () => {
+  const a = attrappen();
+  assert.deepEqual(await a.t.technikMelden({ text: 'x', sourceType: 's' }), { whatsapp: true, messenger: true });
+  assert.equal(a.wa.length, 1); assert.equal(a.me.length, 1);
+  for (const opt of [{ gid: null }, { waFehler: true }]) {
+    const b = attrappen(opt);
+    assert.deepEqual(await b.t.technikMelden({ text: 'x', sourceType: 's' }), { whatsapp: false, messenger: true });
+  }
+  const c = attrappen({ waHaengt: true });
+  c.t.technikMelden({ text: 'x', sourceType: 's' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(c.me.length, 1);
+});
+
+test('Entwarnung: WhatsApp bekommt sie als Nachricht, im Messenger wird nur zurückgenommen', async () => {
+  const a = attrappen();
+  await a.t.technikEntwarnen({ text: 'wieder da', sourceType: 's', schluessel: 'zaehler:1' });
+  assert.equal(a.wa[0].body, 'wieder da');
+  assert.deepEqual([a.me, a.weg], [[], ['zaehler:1']]);
+});
+
+test('Anhänge gehen als eigene WhatsApp-Nachricht, der Messenger sagt, dass sie fehlen', async () => {
+  const a = attrappen();
+  await a.t.technikMelden({ text: 'Voicemail', sourceType: 's', anhaenge: [{ filename: 'a.wav' }], messengerZusatz: 'Nur in WhatsApp.' });
+  assert.deepEqual(a.wa.map((m) => [m.body, !!m.attachments]), [['Voicemail', false], ['', true]]);
+  assert.equal(a.me[0].text, 'Voicemail\n\nNur in WhatsApp.');
+});
+
+test('ohne Adresse oder Geheimnis ist der Messenger-Weg aus und fasst die Datenbank nicht an', async () => {
+  const pool = { query() { throw new Error('nicht anfassen'); } };
+  for (const o of [{ url: '', serviceSecret: 'x' }, { url: 'http://x', serviceSecret: '' }]) {
+    const m = ms.erstelle({ pool, log: still, ...o });
+    assert.equal(m.aktiv, false);
+    assert.equal(await m.melden({ text: 'x' }), false);
+    assert.equal(await m.erledigt('x'), 0);
+    await m.lauf();
+  }
+});
+
+test('Datenbank weg: die Meldung geht einmal direkt hinaus', async () => {
+  let n = 0;
+  const m = ms.erstelle({ pool: { query: async () => { throw new Error('DB weg'); } }, url: 'http://x', serviceSecret: 'g', log: still,
+    holen: async () => { n++; return new Response('{"ok":true}'); } });
+  assert.equal(await m.melden({ text: 'x' }), true);
+  assert.equal(n, 1);
+});
+
+test('WhatsApp-Zustand: gestört erst nach 15 Minuten, in Ordnung nur mit Beleg, dazwischen unklar', () => {
+  const T = 1e12, vor = (min) => new Date(T - min * 60000);
+  const gut = { start: vor(100), heartbeat: { is_ready: true, received_at: vor(1) }, jetzt: T };
+  const z = (o) => { const r = kw.whatsappZustand({ ...gut, ...o }); return r && r.gestoert; };
+  assert.equal(z({}), false);
+  assert.equal(z({ start: vor(2), heartbeat: null }), null, 'kurz nach dem Start');
+  assert.equal(z({ start: vor(16), heartbeat: null }), true);
+  assert.equal(z({ heartbeat: { is_ready: true, received_at: vor(20) } }), true);
+  assert.equal(z({ heartbeat: { is_ready: false, received_at: vor(1) }, nichtBereitSeit: vor(5) }), null);
+  assert.equal(z({ heartbeat: { is_ready: false, received_at: vor(1) }, nichtBereitSeit: vor(16) }), true);
+  assert.equal(z({ wartetSeit: vor(3), wartend: 1 }), null);
+  assert.equal(z({ wartetSeit: vor(16), wartend: 4 }), true);
+  assert.equal(z({ letzteGescheitert: true }), true, 'verbunden, aber es kommt nichts an (19.–27.12.2026)');
+});
+
+test('Einbau: niemand schreibt mehr direkt in die Technik-Gruppe; Rauch und Gas ohne Schlüssel', () => {
+  for (const f of ['routes/ssh-zugang.js', 'routes/stations.js', 'routes/nocrunner.js', 'lib/alarmpanel.js']) {
+    assert.doesNotMatch(lies(f), /resolveTechnikWhatsappGroupId/, f);
+    assert.match(lies(f), /technikMelden/, f);
+  }
+  // server.js: nur noch der Import, der Verweis und der WhatsApp-Weg der Kanalwacht
+  assert.equal(lies('server.js').match(/resolveTechnikWhatsappGroupId\(\)/g).length, 1);
+  assert.doesNotMatch(lies('lib/alarmpanel.js'), /schluessel:|technikEntwarnen/);
+  assert.match(lies('server.js'), /schluessel: `zaehler:\$\{m\.id\}`/);
+});
+
+test('Broker: in Messenger-Gespräche schreibt nur der Messenger, auch die Technik nicht direkt', () => {
+  const s = lies('server.js');
+  const sup = s.slice(s.indexOf("app.post('/api/mqtt/superuser'"), s.indexOf("app.post('/api/mqtt/aclcheck'"));
+  assert.doesNotMatch(sup, /is_technik/);
+  const acl = s.slice(s.indexOf("app.post('/api/mqtt/aclcheck'"), s.indexOf('MQTT-Verwaltung + Publish'));
+  const sperre = acl.indexOf('messengerThema(topic)');
+  assert.ok(sperre > acl.indexOf('mj.pub_topics'), 'Messenger-JWT vorher');
+  assert.ok(sperre < acl.indexOf('mqttServiceUserByUsername') && sperre < acl.indexOf('u.is_technik'), 'alle anderen nachher');
+  const thema = new Function('return ' + s.match(/const messengerThema = (.*);/)[1])();
+  for (const t of ['group/technik/msg/system', 'group/technik/msg', 'dm/dm-1/msg/7', 'control/technik']) assert.equal(thema(t), true, t);
+  for (const t of ['bcast/notfall/msg', 'energy/r9/haupt', 'display/emergency', 'groups/x']) assert.equal(thema(t), false, t);
+});
+
+// ── Warteschlange mit Postgres ──────────────────────────────────────────
+const URL_DB = process.env.RW_TEST_DATABASE_URL;
+const mitDb = { skip: URL_DB ? false : 'RW_TEST_DATABASE_URL nicht gesetzt' };
+async function umgebung(fn) {
+  const { Pool } = require('pg');
+  const schema = 'tm_' + crypto.randomBytes(4).toString('hex');
+  const pool = new Pool({ connectionString: URL_DB, max: 1 }); // eine Verbindung: search_path gilt für alles
+  await pool.query(`CREATE SCHEMA ${schema}; SET search_path TO ${schema}`);
+  const st = { an: true, gespeichert: new Map(), anfragen: [], antwort: null };
+  const holen = async (url, o) => {
+    if (!st.an) throw new Error('ECONNREFUSED');
+    if (url.endsWith('/healthz')) return new Response('{"ok":true}');
+    const c = JSON.parse(Buffer.from(JSON.parse(o.body).token.split('.')[1], 'base64url'));
+    st.anfragen.push(c);
+    if (st.vorher) await st.vorher(c);
+    if (c.art === 'melden' && !st.gespeichert.has(c.id)) st.gespeichert.set(c.id, c.text);
+    if (c.art === 'zuruecknehmen') for (const id of c.ids) st.gespeichert.set(id, null);
+    if (st.antwort) { const a = st.antwort; st.antwort = null; return a(); }
+    return new Response('{"ok":true}');
+  };
+  const m = ms.erstelle({ pool, url: 'http://messenger/', serviceSecret: 'g', holen, log: still });
+  try { await fn({ pool, st, m, sichtbar: () => [...st.gespeichert.values()].filter((x) => x != null) }); }
+  finally { await pool.query(`DROP SCHEMA ${schema} CASCADE`); await pool.end(); }
+}
+
+test('Nachsenden: Messenger weg, dann wieder da; Antwort verloren ergibt keine zweite Nachricht', mitDb, () => umgebung(async ({ pool, st, m, sichtbar }) => {
+  st.an = false;
+  assert.equal(await m.melden({ text: 'eins' }), true);
+  await m.lauf();
+  assert.deepEqual(sichtbar(), []);
+  st.an = true;
+  st.antwort = () => new Response('kaputt', { status: 502 }); // angekommen, aber Antwort verloren
+  await m.lauf(); await m.lauf();
+  assert.deepEqual(sichtbar(), ['eins']);
+  assert.equal(new Set(st.anfragen.map((a) => a.id)).size, 1);
+  assert.deepEqual((await pool.query('SELECT status, text FROM messenger_meldungen')).rows, [{ status: 'gesendet', text: null }], 'Text nach der Zustellung weg');
+}));
+
+test('Zeitgrenze: verspätet mit Hinweis, nach 6 Stunden verworfen', mitDb, () => umgebung(async ({ pool, st, m, sichtbar }) => {
+  st.an = false;
+  await m.melden({ text: 'spät' }); await m.melden({ text: 'uralt' }); await m.lauf();
+  await pool.query(`UPDATE messenger_meldungen SET erstellt_am = NOW() - (CASE WHEN text = 'uralt' THEN INTERVAL '7 hours' ELSE INTERVAL '1 hour' END)`);
+  st.an = true; await m.lauf();
+  assert.equal(sichtbar().length, 1);
+  assert.match(sichtbar()[0], /^\(verspätet, Meldung von \d\d:\d\d\)\nspät$/);
+}));
+
+test('Entwarnung nimmt alle Meldungen des Vorgangs zurück, andere bleiben', mitDb, () => umgebung(async ({ m, sichtbar }) => {
+  await m.melden({ text: 'A1', schluessel: 'a' }); await m.melden({ text: 'A2', schluessel: 'a' });
+  await m.melden({ text: 'B', schluessel: 'b' }); await m.melden({ text: 'ohne' });
+  await m.lauf();
+  assert.equal(sichtbar().length, 4);
+  assert.equal(await m.istOffen('a'), true);
+  assert.equal(await m.erledigt('a'), 2);
+  await m.lauf();
+  assert.deepEqual(sichtbar(), ['B', 'ohne']);
+  assert.equal(await m.istOffen('a'), false);
+  await m.melden({ text: 'A3', schluessel: 'a' }); await m.lauf();
+  assert.deepEqual(sichtbar(), ['B', 'ohne', 'A3'], 'neuer Alarm zum gleichen Vorgang bleibt');
+}));
+
+test('Entwarnung vor der Zustellung: gar nicht erst senden; Entwarnung mitten im Senden: danach zurücknehmen', mitDb, () => umgebung(async ({ st, m, sichtbar }) => {
+  st.an = false;
+  await m.melden({ text: 'nie gesehen', schluessel: 'a' }); await m.lauf();
+  await m.erledigt('a');
+  st.an = true; await m.lauf();
+  assert.equal(st.anfragen.filter((a) => a.art === 'melden').length, 0);
+  st.vorher = async (c) => { if (c.art === 'melden') { st.vorher = null; await m.erledigt('b'); } };
+  await m.melden({ text: 'knapp', schluessel: 'b' });
+  await m.lauf(); await m.lauf();
+  assert.deepEqual(sichtbar(), []);
+}));
+
+test('ungültige Meldung blockiert die Schlange nicht; ein falscher Schlüssel hält sie an und fällt der Wacht auf', mitDb, () => umgebung(async ({ pool, st, m, sichtbar }) => {
+  st.an = false; await m.melden({ text: 'schlecht' }); await m.melden({ text: 'gut' }); await m.lauf(); st.an = true;
+  st.vorher = async () => { st.vorher = null; st.gespeichert.clear(); };
+  st.antwort = () => { st.gespeichert.clear(); return new Response('{"error":"x"}', { status: 400 }); };
+  await m.lauf();
+  assert.deepEqual(sichtbar(), ['gut']);
+  assert.equal(await m.pruefen(), null);
+  st.antwort = () => new Response('{"error":"invalid token"}', { status: 401 });
+  await m.melden({ text: 'x' });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(await m.pruefen() instanceof Date, 'healthz ist gut, aber es bleibt etwas liegen');
+  assert.equal((await pool.query(`SELECT COUNT(*)::int n FROM messenger_meldungen WHERE status = 'wartet'`)).rows[0].n, 1);
+}));
+
+test('Kanalwacht: WhatsApp-Ausfall einmal im Messenger und danach still weg; Messenger-Ausfall in WhatsApp und Mail', mitDb, () => umgebung(async ({ pool, st, m, sichtbar }) => {
+  await pool.query(`CREATE TABLE whatsapp_messages (id SERIAL, direction TEXT, status TEXT, chat_id TEXT, created_at TIMESTAMPTZ DEFAULT NOW(), sent_at TIMESTAMPTZ)`);
+  let uhr = Date.now();
+  const wa = [], mails = [];
+  const w = kw.erstelle({
+    pool, messenger: m, log: still, jetzt: () => uhr,
+    whatsappStand: () => ({ start: new Date(uhr - 3600e3), heartbeat: { is_ready: true, received_at: new Date(uhr) }, nichtBereitSeit: null }),
+    technikWhatsapp: async (t) => { wa.push(t); return true; }, mail: async (b) => { mails.push(b); },
+  });
+  await w.lauf(); await m.lauf();
+  assert.deepEqual([sichtbar(), wa], [[], []], 'alles gut: nichts melden');
+  await pool.query(`INSERT INTO whatsapp_messages (direction, status, chat_id) VALUES ('outbound','failed','x@g.us')`);
+  await w.lauf(); await w.lauf(); await m.lauf();
+  assert.equal(sichtbar().length, 1, 'nur eine Meldung je Ausfall');
+  assert.match(sichtbar()[0], /WhatsApp-Meldungen kommen zurzeit nicht an/);
+  st.an = false;
+  await w.lauf(); assert.equal(wa.length, 0, 'noch keine 15 Minuten');
+  uhr += 16 * 60e3; await w.lauf(); await w.lauf();
+  assert.equal(wa.length, 1);
+  assert.equal(mails.length, 1, 'WhatsApp auch gestört: zusätzlich Mail');
+  st.an = true;
+  await pool.query(`INSERT INTO whatsapp_messages (direction, status, chat_id, sent_at) VALUES ('outbound','sent','x@g.us', NOW() - INTERVAL '20 minutes')`);
+  await w.lauf(); await m.lauf(); await w.lauf();
+  assert.deepEqual(sichtbar(), []);
+  assert.equal(wa.length, 2); assert.match(wa[1], /nimmt wieder/);
+}));

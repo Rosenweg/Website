@@ -182,6 +182,7 @@ const SMTP2GO_API_KEY = process.env.SMTP2GO_API_KEY || '';
 const SMTP2GO_API_URL = 'https://eu-api.smtp2go.com/v3';
 // WhatsApp-Queue + Technik-Gruppen-Resolver -> lib/whatsapp.js
 const { queueWhatsappMessage, resolveTechnikWhatsappGroupId } = require('./lib/whatsapp');
+const { technikMelden, technikEntwarnen, messenger: messengerSystem } = require('./lib/technik-melden');
 const { otpAusstellen, otpPruefen, ausstellenErlaubt, normEmail, OTP_FEHLER, OTP_SCHEMA_SQL } = require('./lib/otp');
 const { mountAlarmpanel } = require('./lib/alarmpanel');
 const { mountDoodle } = require('./lib/doodle');
@@ -19171,6 +19172,9 @@ function msgTopicAllowed(prefixes, topic) {
   return prefixes.some((p) => p === '#' || t === p || t === p + '/msg' || t.startsWith(p + '/'));
 }
 
+// Themen, in die nur der Messenger schreibt (Personen unter ihrer ID, sonst der message-store)
+const messengerThema = (topic) => /^(group|dm|control|inbox|keys)(\/|$)/.test(String(topic || ''));
+
 // Messenger-Sitzungen (Stefan 25.11.2026): Clients melden sich mit dem JWT als PASSWORT und
 // dem neutralen Benutzernamen "msg-<sub>" an - Mosquitto loggt Benutzernamen (fuer CrowdSec
 // noetig), Passwoerter nie. go-auth schickt bei superuser/aclcheck nur den Benutzernamen, darum
@@ -19282,15 +19286,15 @@ app.post('/api/mqtt/getuser', mqttBrokerGuard, async (req, res) => {
   } catch (err) { console.error('[mqtt] getuser:', err.message); return res.status(500).end(); }
 });
 
-// superuser: technik darf alles.
+// superuser: nur das Messenger-Backend. Technik laeuft ueber aclcheck (messengerThema).
 app.post('/api/mqtt/superuser', mqttBrokerGuard, async (req, res) => {
   try {
     const { username, password } = req.body || {};
     // Messenger: nur das Backend-Token (backend:true) ist Superuser; per-User nein.
     const mj = messengerJwtClaims(username) || messengerJwtClaims(password) || await msgSitzungClaims(username);
     if (mj) return res.status(mj.backend === true && mj.mz == null ? 200 : 403).end();
-    const u = await mqttUserByUsername(username);
-    return res.status(u && u.is_technik ? 200 : 403).end();
+    // Technik darf alles ausser schreiben in den Messenger; das prueft aclcheck, darum hier kein Superuser.
+    return res.status(403).end();
   } catch (err) { console.error('[mqtt] superuser:', err.message); return res.status(500).end(); }
 });
 
@@ -19327,6 +19331,10 @@ app.post('/api/mqtt/aclcheck', mqttBrokerGuard, async (req, res) => {
       else ok = msgTopicAllowed(mj.sub_topics, topic);
       return res.status(ok ? 200 : 403).end();
     }
+    // In Messenger-Gespraeche schreibt nur der Messenger selbst (Zweig oben): dort steht der
+    // Absender im Thema, sonst koennte sich jemand als andere Person oder als «Rosenweg System»
+    // ausgeben (27.12.2026). Kanaele (bcast/) bleiben fuer die Alarm-Sensoren offen.
+    if (Number(acc) !== 1 && Number(acc) !== 4 && messengerThema(topic)) return res.status(403).end();
     // Service-User (nur Broker, technische Anwendungen): ACL = topic_filter + can_write
     const svc = await mqttServiceUserByUsername(username);
     if (svc) {
@@ -19335,7 +19343,7 @@ app.post('/api/mqtt/aclcheck', mqttBrokerGuard, async (req, res) => {
     }
     const u = await mqttUserByUsername(username);
     if (!u) return res.status(403).end();
-    if (u.is_technik) return res.status(200).end();             // technik sieht/schreibt alles
+    if (u.is_technik) return res.status(200).end();             // technik: alles ausser schreiben in den Messenger (oben)
     const write = Number(acc) === 2;
     const groups = (() => { try { return JSON.parse(u.groups_json || '[]'); } catch { return []; } })();
     const groupsLc = groups.map(g => String(g).toLowerCase());
@@ -21250,53 +21258,24 @@ app.post('/api/pbx/voicemail', requirePbxSecret, async (req, res) => {
       }
     }
 
-    // WhatsApp-Group "Rosenweg Technik": Audio + Transkript + Zusammenfassung + ggf. Reklamation-Link
-    try {
-      const groupId = await resolveTechnikWhatsappGroupId();
-      if (groupId) {
-        const summaryLine = analysis.summary ? `*Zusammenfassung:* ${analysis.summary}` : null;
-        const urgLine = analysis.urgency ? `*Dringlichkeit:* ${analysis.urgency}` : null;
-        const actLine = analysis.action ? `*Nächster Schritt:* ${analysis.action}` : null;
-        const rekLine = reklamationId
-          ? `✅ *Auto-Reklamation #${reklamationId} erstellt* (STWEG ${analysis.defekt_stweg || '—'})\n${SITE_URL}/reklamationen.html#${reklamationId}`
-          : null;
-        const waBody = [
-          `📞 *Voicemail* von ${callerId}`,
-          `🕒 ${new Date().toLocaleString('de-CH')}`,
-          summaryLine,
-          urgLine,
-          actLine,
-          rekLine,
-          transcript ? `*Transkript:*\n${transcript}` : null,
-        ].filter(Boolean).join('\n\n').slice(0, 3500);
-        // 1. Text-Nachricht mit Zusammenfassung + ggf. Reklamation
-        await queueWhatsappMessage({
-          chatId: groupId,
-          phone: groupId,
-          body: waBody,
-          sourceType: 'pbx-voicemail',
-          sourceId: reklamationId || null,
-        });
-        // 2. Audio als separate Sprachnachricht (Play-Button im WA-UI)
-        await queueWhatsappMessage({
-          chatId: groupId,
-          phone: groupId,
-          body: '',
-          attachments: [{
-            mimetype: 'audio/wav',
-            data_base64: audioBuf.toString('base64'),
-            filename: `voicemail-${callerId}-${uniqueid}.wav`,
-          }],
-          sourceType: 'pbx-voicemail',
-          sourceId: reklamationId || null,
-        });
-        console.log(`[pbx-voicemail] WA an Gruppe ${groupId} gequeued`);
-      } else {
-        console.warn('[pbx-voicemail] WA-Group "Rosenweg Technik" nicht gefunden — Voicemail bleibt in DB');
-      }
-    } catch (waErr) {
-      console.warn('[pbx-voicemail] WA-Send-Fehler:', waErr.message);
-    }
+    // Gruppe Technik: Zusammenfassung, Transkript, ggf. Reklamation; die Aufnahme selbst nur in WhatsApp
+    const waBody = [
+      `📞 *Voicemail* von ${callerId}`,
+      `🕒 ${new Date().toLocaleString('de-CH')}`,
+      analysis.summary ? `*Zusammenfassung:* ${analysis.summary}` : null,
+      analysis.urgency ? `*Dringlichkeit:* ${analysis.urgency}` : null,
+      analysis.action ? `*Nächster Schritt:* ${analysis.action}` : null,
+      reklamationId
+        ? `✅ *Auto-Reklamation #${reklamationId} erstellt* (STWEG ${analysis.defekt_stweg || '—'})\n${SITE_URL}/reklamationen.html#${reklamationId}`
+        : null,
+      transcript ? `*Transkript:*\n${transcript}` : null,
+    ].filter(Boolean).join('\n\n').slice(0, 3500);
+    const gemeldet = await technikMelden({
+      text: waBody, sourceType: 'pbx-voicemail', sourceId: reklamationId,
+      anhaenge: [{ mimetype: 'audio/wav', data_base64: audioBuf.toString('base64'), filename: `voicemail-${callerId}-${uniqueid}.wav` }],
+      messengerZusatz: 'Die Aufnahme ist nur in der WhatsApp-Gruppe.',
+    });
+    if (!gemeldet.whatsapp && !gemeldet.messenger) console.warn('[pbx-voicemail] keine Meldung an die Technik — Voicemail bleibt in DB');
 
     res.json({
       ok: true,
@@ -21322,11 +21301,6 @@ app.post('/api/pbx/call-notify', requirePbxSecret, async (req, res) => {
     const uniqueid = (req.body?.uniqueid || '').toString();
     const reason = (req.body?.reason || 'no-message').toString();
     console.log(`[pbx-call-notify] caller=${callerId} uid=${uniqueid} reason=${reason}`);
-    const groupId = await resolveTechnikWhatsappGroupId();
-    if (!groupId) {
-      console.warn('[pbx-call-notify] WA-Group "Rosenweg Technik" nicht gefunden');
-      return res.json({ ok: false, reason: 'no-group' });
-    }
     const reasonLine = reason === 'missed'
       ? 'Nicht angenommen'
       : 'Aufgelegt, ohne eine Nachricht zu hinterlassen';
@@ -21335,8 +21309,8 @@ app.post('/api/pbx/call-notify', requirePbxSecret, async (req, res) => {
       `🕒 ${new Date().toLocaleString('de-CH')}`,
       `ℹ️ ${reasonLine}`,
     ].join('\n');
-    await queueWhatsappMessage({ chatId: groupId, phone: groupId, body: waBody, sourceType: 'pbx-call' });
-    console.log(`[pbx-call-notify] WA an Gruppe ${groupId} gequeued`);
+    const gemeldet = await technikMelden({ text: waBody, sourceType: 'pbx-call' });
+    if (!gemeldet.whatsapp && !gemeldet.messenger) return res.json({ ok: false, reason: 'not-sent' });
     res.json({ ok: true });
   } catch (err) {
     console.error('[pbx-call-notify] error:', err.message);
@@ -21645,10 +21619,7 @@ kartenAdmin.einrichten({
   senden: (opts, trigger) => loggedSendMail(opts, trigger), // Systemmail, nicht ueber die Mail-Freigabe
   MAIL_FROM, PORTAL_URL: SITE_URL,
   protokollieren: (aktion, felder) => kartenProtokollieren(aktion, felder),
-  technikMelden: async (text) => {
-    const gid = await resolveTechnikWhatsappGroupId();
-    if (gid) await queueWhatsappMessage({ chatId: gid, body: text.slice(0, 3500), sourceType: 'karten-bestaetigung' });
-  },
+  technikMelden: (text) => technikMelden({ text, sourceType: 'karten-bestaetigung' }),
   // Rechte zum Ausfuehrungszeitpunkt: Konto aktiv und Gruppen frisch aus Authentik
   personLaden: async (email) => {
     const r = await authentikAPI('GET', `/core/users/?search=${encodeURIComponent(email)}`);
@@ -22685,6 +22656,27 @@ async function sendBotRecovery(downMin, art = 'erreichbar') {
 setInterval(checkBotHeartbeat, 60_000); // jede Minute prüfen
 setInterval(checkBotNotReady, 60_000);
 
+// Zweiter Kanal: Nachsenden an den Messenger, und Ausfälle eines Kanals im anderen melden
+// (lib/kanalwacht.js). Ohne MESSENGER_SYSTEM_URL ist beides aus.
+messengerSystem.starten();
+const kanalWacht = require('./lib/kanalwacht').erstelle({
+  pool, messenger: messengerSystem,
+  whatsappStand: () => ({ start: WA_WATCHDOG_START, heartbeat: waBotHeartbeat, nichtBereitSeit: waBotNotReadySince }),
+  technikWhatsapp: async (text) => {
+    try {
+      const gid = await resolveTechnikWhatsappGroupId();
+      if (!gid) return false;
+      await queueWhatsappMessage({ chatId: gid, body: text, sourceType: 'kanalwacht' });
+      return true;
+    } catch (e) { console.warn('[kanalwacht] WhatsApp:', e.message); return false; }
+  },
+  mail: async (subject, text) => {
+    const an = await botAdminEmails();
+    if (an.length) await loggedSendMail({ from: MAIL_FROM, to: an.join(', '), subject, text }, 'kanalwacht');
+  },
+});
+setInterval(() => kanalWacht.lauf(), 60_000).unref();
+
 // ── Modbus-Zähler-Watchdog ─────────────────────────────────────────────────
 // Meldet unerreichbare Modbus-Zähler an Technik (WhatsApp + Mail) inkl.
 // Neustart-Hinweis. Edge-getriggert (kein Spam) + Entwarnung sobald wieder da.
@@ -22716,9 +22708,10 @@ async function alertMeter(m, unreachable, isReminder) {
   const body = unreachable
     ? `⚠️ *${label} ${isReminder ? 'weiterhin ' : ''}nicht erreichbar*\n${m.id}${where}\nModbus ${m.host}:${m.port || 502} antwortet nicht.\n\n🔧 *Neustart:*\n${METER_RESTART_HINT}\n\n— Rosenweg Energie-Watchdog`
     : `✅ *${label} wieder erreichbar*\n${m.id}${where} liefert wieder Daten. Entwarnung.`;
-  try { const gid = await resolveTechnikWhatsappGroupId(); if (gid) await queueWhatsappMessage({ chatId: gid, body, sourceType: 'meter-watchdog' }); }
-  catch (e) { console.warn('[Meter-Watchdog] WA:', e.message); }
-  // Zähler-Alerts nur noch via WhatsApp — E-Mail-Benachrichtigung entfernt (User-Wunsch)
+  // Entwarnung nimmt im Messenger alle Meldungen zu diesem Zähler zurück (lib/technik-melden.js)
+  const meldung = { text: body, sourceType: 'meter-watchdog', schluessel: `zaehler:${m.id}` };
+  await (unreachable ? technikMelden(meldung) : technikEntwarnen(meldung));
+  // Zähler-Alerts nur noch via WhatsApp und Messenger — E-Mail-Benachrichtigung entfernt (User-Wunsch)
   console.log(`[Meter-Watchdog] ${m.id} ${unreachable ? (isReminder ? 'still UNREACHABLE (2h reminder)' : 'UNREACHABLE') : 'recovered'}`);
 }
 
@@ -32222,7 +32215,7 @@ async function maintSubscriberRecipientsForScope(scope) {
   return r.rows.map(x => x.email).filter(Boolean);
 }
 
-// Wartungs-WhatsApp geht NUR an die Technik-Gruppe (direkt, ohne Review) —
+// Wartungs-Meldung (WhatsApp und Messenger) geht NUR an die Technik-Gruppe (direkt, ohne Review) —
 // gemaess ISP-Benachrichtigungs-Regel. KEIN Broadcast mehr an Subscriber-Kunden;
 // die werden ausschliesslich ueber die freigegebene Outbox-Mail erreicht.
 async function sendMaintenanceWhatsApp(maint, kind) {
@@ -32233,18 +32226,9 @@ async function sendMaintenanceWhatsApp(maint, kind) {
     : kind === 'start'
     ? `${sev} *Rosenweg ISP*\n*${maint.title}* beginnt JETZT.\n\nVoraussichtl. Ende: ${fmt(maint.end_at)}\n\n${maint.description || ''}`
     : `✓ *Rosenweg ISP*\n*${maint.title}* — Wartung abgeschlossen, Dienste wieder verfuegbar.`;
-  try {
-    const groupId = await resolveTechnikWhatsappGroupId();
-    if (!groupId) return { sent: 0, skipped: 'no_technik_group' };
-    await queueWhatsappMessage({
-      chatId: groupId, body,
-      sourceType: 'isp_maintenance', sourceId: maint.id || null,
-    });
-    return { sent: 1, target: 'technik-group' };
-  } catch (e) {
-    console.warn('[Maint-WhatsApp] error:', e.message);
-    return { sent: 0, error: e.message };
-  }
+  const r = await technikMelden({ text: body, sourceType: 'isp_maintenance', sourceId: maint.id });
+  if (!r.whatsapp && !r.messenger) return { sent: 0, error: 'nicht gesendet' };
+  return { sent: 1, target: 'technik-group' };
 }
 
 // ISP-Benachrichtigungs-Regel (vom User 2026-06-15):
@@ -33301,20 +33285,12 @@ async function mailcowApi(method, path, body) {
 // User auf isp-mein-zugang sieht/beantragt Mailboxes für eigene Mail-Relays
 // mit mailcow_managed=true. Admin auf isp-admin approved + provisioniert.
 
-// Notification an die WA-Gruppe "Rosenweg Technik" bei allen Mailbox-Vorgaengen.
+// Meldung an die Gruppe Technik (WhatsApp und Messenger, lib/technik-melden.js) bei allen Mailbox-Vorgaengen.
 // Wirft nicht — Notify-Fehler darf den eigentlichen Vorgang nicht blockieren.
 // Liefert, ob die Nachricht eingereiht ist; wirft nie.
 async function notifyTechnik(text, sourceType = 'technik-event') {
-  try {
-    const groupId = await resolveTechnikWhatsappGroupId();
-    if (!groupId) { console.warn(`[${sourceType}-notify] keine Technik-Group gefunden`); return false; }
-    await queueWhatsappMessage({
-      chatId: groupId,
-      body: text.slice(0, 3500),
-      sourceType,
-    });
-    return true;
-  } catch (e) { console.warn(`[${sourceType}-notify]`, e.message); return false; }
+  const r = await technikMelden({ text, sourceType });
+  return r.whatsapp || r.messenger;
 }
 const notifyTechnikMailbox = (text) => notifyTechnik(text, 'mailbox-event');
 

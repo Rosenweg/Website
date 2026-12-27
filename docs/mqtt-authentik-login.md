@@ -108,7 +108,8 @@ Welche Topics eine Person lesen darf, zeigt die Seite beim App-Passwort an
    Benutzertabelle (Authentik-Sync), nicht die beim Login gespeicherten. Ist das
    lokale Konto deaktiviert, wird der Zugriff verweigert.
 4. `aclcheck` nutzt dieselbe Logik wie beim Browser-Token:
-   - `technik`/`Präsident` → Superuser (alles lesen und schreiben).
+   - `technik`/`Präsident` → alles lesen und schreiben, ausser schreiben in die Themen
+     des Messengers (`group/`, `dm/`, `control/`, `inbox/`, `keys/`).
    - `heartbeat` und `display/#` darf jeder angemeldete Client lesen.
    - sonst nur lesen, ausser eine `mqtt_topic_rules`-Regel gewährt der Gruppe
      Schreibrecht;

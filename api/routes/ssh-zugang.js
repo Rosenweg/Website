@@ -25,7 +25,7 @@ const { authMiddleware, requireUserLogin } = require('../middleware/auth');
 const kartenAdmin = require('../lib/kartenadmin'); // Admin-Aktionen mit der Karte
 const { isTechnik, isPraesident } = require('../lib/groups');
 const { schluesselPruefen, alsZeile, githubSchluessel, GITHUB_BENUTZER } = require('../lib/sshkeys');
-const { queueWhatsappMessage, resolveTechnikWhatsappGroupId } = require('../lib/whatsapp');
+const { technikMelden } = require('../lib/technik-melden');
 const { geheimnisGleich, fehlerFuerClient } = require('../lib/utils');
 const { dienstwachtText } = require('../lib/dienstwacht');
 const kerberos = require('../lib/kerberos');
@@ -711,10 +711,8 @@ router.post('/dienste', requireHostToken, async (req, res) => {
             `SELECT count(*)::int AS n, count(DISTINCT host)::int AS hosts,
                     count(*) FILTER (WHERE seit < NOW() - INTERVAL '1 day')::int AS alt
                FROM dienst_wacht`)).rows[0];
-          const gid = await resolveTechnikWhatsappGroupId();
-          if (gid) await queueWhatsappMessage({
-            chatId: gid,
-            body: dienstwachtText({ knoten, melden, gesamt, url: WACHT_LISTE_URL }),
+          await technikMelden({
+            text: dienstwachtText({ knoten, melden, gesamt, url: WACHT_LISTE_URL }),
             sourceType: 'dienst-wacht',
           });
           gemeldet = melden.length;
@@ -746,7 +744,7 @@ router.get('/dienste', authMiddleware, requireTechnik, async (req, res) => {
 });
 
 // Verstummte Knoten aktiv melden — einmal je Ausfall, per Mail (kommt auch an,
-// wenn WhatsApp gerade das Kaputte ist) und WhatsApp.
+// wenn WhatsApp gerade das Kaputte ist), WhatsApp und Messenger.
 async function stummeKnotenMelden() {
   try {
     const r = await pool.query(
@@ -761,8 +759,7 @@ async function stummeKnotenMelden() {
     const empf = (await pool.query(
       `SELECT DISTINCT email FROM users WHERE active = true AND email IS NOT NULL AND groups_json::jsonb ? 'technik'`)).rows.map(x => x.email);
     if (empf.length) await loggedSendMail({ from: MAIL_FROM, to: empf.join(', '), subject: '⚠ Dienstwacht: Knoten verstummt', text }, 'dienst-wacht-stumm').catch(e => console.warn('[dienstwacht] Mail:', e.message));
-    const gid = await resolveTechnikWhatsappGroupId();
-    if (gid) await queueWhatsappMessage({ chatId: gid, body: text, sourceType: 'dienst-wacht' }).catch(() => {});
+    await technikMelden({ text, sourceType: 'dienst-wacht' });
   } catch (e) { console.warn('[dienstwacht] stumm-Pruefung:', e.message); }
 }
 setInterval(stummeKnotenMelden, 10 * 60 * 1000).unref();

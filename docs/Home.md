@@ -39,6 +39,7 @@ Die STWEG-Kooperation Rosenweg besteht aus 8 Stockwerkeigentümergemeinschaften 
 - [Infrastruktur](infrastruktur.md) — wo welcher Dienst läuft, Einstieg für Techniker
 - [Sicherheit](sicherheit.md) — Vorfälle, Schutzregeln, Grenzwerte, Variablen, offene Punkte
 - [SSH-Zugang](ssh-zugang.md) — Schlüssel aus dem Profil, Konten, sudo
+- [Technik-Meldungen](technik-meldungen.md) — WhatsApp und Messenger, Entwarnung, Ausfall eines Wegs
 
 ## Anleitungen
 

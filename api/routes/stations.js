@@ -82,7 +82,7 @@ const {
 const { HAEUSER } = require('../lib/haeuser');
 const { wlanAufloesen, netznamen, unifiHolen, unifiBereit } = require('../lib/stationwlan');
 const waechter = require('../lib/stationwaechter');
-const { queueWhatsappMessage, resolveTechnikWhatsappGroupId } = require('../lib/whatsapp');
+const technik = require('../lib/technik-melden');
 const { stationApps, gruppenJeApp } = require('../lib/stationapps');
 const { telefonbuch } = require('../lib/telefonbuch');
 const winprog = require('../lib/windowsprogramme');
@@ -1263,16 +1263,12 @@ if (AD_ABGLEICH_MINUTEN > 0) {
 // ─── Wächter: Anschluss und doppelte Station ────────────────────────
 // Entscheidungen in lib/stationwaechter.js; hier Datenbank, Sperre, Meldung.
 //
-// Meldungen gehen an die WhatsApp-Gruppe Technik — derselbe Weg wie die
+// Meldungen gehen an die Gruppe Technik (WhatsApp und Messenger) — derselbe Weg wie die
 // anderen Technik-Meldungen (notifyTechnik in server.js). Wirft nie: eine
 // ausgefallene Meldung darf weder Abgleich noch Lebenszeichen aufhalten.
 const STATIONEN_URL = 'www.rosenweg4303.ch/stationen.html';
 async function technikMelden(text, sourceType) {
-  try {
-    const gid = await resolveTechnikWhatsappGroupId();
-    if (!gid) { console.warn(`[stations] ${sourceType}: keine Technik-Gruppe gefunden`); return; }
-    await queueWhatsappMessage({ chatId: gid, body: text.slice(0, 3500), sourceType });
-  } catch (e) { console.warn(`[stations] ${sourceType}:`, e.message); }
+  await technik.technikMelden({ text, sourceType });
 }
 
 // 1. Anschluss. Periodisch aus UniFi (stat/sta + stat/device), nicht im
