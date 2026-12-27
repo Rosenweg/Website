@@ -23,3 +23,45 @@ ssh stefan.mueller@100.64.2.21 'for f in index.html logo-rosenweg-isp.png; do
 Die öffentliche Route lässt nur `/`, die Seite, `speedtest*.js`, das Logo und
 `backend/{empty,garbage,getIP}.php` durch. Sicherungen (`.alt`) nie im Webroot ablegen:
 sie liegen unter `/root/speedtest-alt/` im CT.
+
+## Messdienst: Messung ins Internet (iperf3)
+
+Die Web-Version von Rosenweg ISP kann im Browser kein iperf3. Darum misst dieser Container für sie
+vom Rosenweg aus (höchstens 1 Gbit/s, Netzanschluss von pve2); die installierte App misst selbst.
+
+    Browser → Kern-API /api/isp/internet-messung (angemeldet) → CT 146 :8098 (Token) → iperf3 → Ziel
+
+| | |
+|---|---|
+| Code | `messdienst/internet_messung.py` (nur Python-Standardbibliothek), `messdienst.service` |
+| Ziele | fest in `ORTE`: Frankfurt, Amsterdam, London, Paris, USA Ostküste, je zwei Server. Aus der Anfrage wird nie ein Ziel oder Port übernommen. Dieselbe Liste steht in der App (`lib/internet_messung.dart`) |
+| Ablauf | Ort um Ort, Download dann Upload, je 5 s (1 s Anlauf zählt nicht), 4 Ströme. IPv6 vor IPv4 |
+| Besetzt | nächster Port, dann Ziel 2, danach Stand `besetzt` ohne Zahl |
+| Grenzen | nur eine Messung gleichzeitig; ein Ergebnis gilt 10 Minuten, nach Abbruch 1 Minute Pause; je iperf3 20 s, je Ort 60 s, danach wird der Prozess beendet |
+| Datenmenge | bei vollem 1 Gbit/s rund 7,5 GB je Messung |
+
+### Erstes Ausrollen
+
+```sh
+# vom Repo aus, als stefan.mueller (sudo) auf pve2
+scp speedtest-lxc/messdienst/{internet_messung.py,messdienst.service} stefan.mueller@100.64.2.21:/tmp/
+ssh stefan.mueller@100.64.2.21
+sudo pct exec 146 -- sh -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iperf3'
+# Debian fragt sonst, ob iperf3 als Server laufen soll: nein, es wird nur als Client gebraucht
+sudo pct exec 146 -- sh -c 'systemctl disable --now iperf3 2>/dev/null; mkdir -p /opt/messdienst'
+sudo pct push 146 /tmp/internet_messung.py /opt/messdienst/internet_messung.py --perms 644
+sudo pct push 146 /tmp/messdienst.service /etc/systemd/system/messdienst.service --perms 644
+# Token entsteht im Container und erscheint nicht auf dem Bildschirm
+sudo pct exec 146 -- sh -c 'umask 077; [ -e /etc/messdienst.env ] || printf "MESSDIENST_ADRESSE=100.64.2.64\nMESSDIENST_TOKEN=%s\n" "$(python3 -c "import secrets; print(secrets.token_hex(32))")" > /etc/messdienst.env'
+sudo pct exec 146 -- sh -c 'systemctl daemon-reload && systemctl enable --now messdienst && systemctl is-active messdienst'
+```
+
+Danach dieselbe Zeile `MESSDIENST_TOKEN=…` in `/opt/rosenweg-core/.env` auf CT 128 eintragen
+(0600, nicht über den Bildschirm kopieren), `compose.yml` mit `MESSDIENST_URL` nachführen und die API
+neu starten. Ohne Token antwortet die API mit 503, der Rest läuft weiter.
+
+Prüfen: im Browser angemeldet «Ins Internet messen» starten, währenddessen
+`sudo pct exec 146 -- pgrep -c iperf3` → `1`, nach dem Ende → `0`.
+
+Neue Fassung: `internet_messung.py` nochmals übertragen, `systemctl restart messdienst`.
+Rückweg: `systemctl disable --now messdienst` und `MESSDIENST_TOKEN` aus der `.env` nehmen.

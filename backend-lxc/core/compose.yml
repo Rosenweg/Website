@@ -47,6 +47,8 @@ services:
       PVE_API_URL: "https://100.64.2.20:8006"
       DOCS_PATH: /documents
       WG_CONTROL_URL: "http://100.64.2.34:3001"
+      # Messung ins Internet (CT 146, speedtest-lxc/README.md); MESSDIENST_TOKEN nur in .env
+      MESSDIENST_URL: "http://100.64.2.64:8098"
       NOC_PUBLIC_OPEN: "1"
       JOURNAL_URL: "https://100.64.2.52:19532"
       # Sicherungen (routes/sicherungen.js, Seite sicherungen.html). Geheim und

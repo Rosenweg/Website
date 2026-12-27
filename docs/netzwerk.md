@@ -115,6 +115,7 @@ Objekten statt einzeln:
 | Energie-DB (CT 129) | 5432 | nur CT 128 | dito |
 | Asterisk-AMI (CT 220) | 5038 | `127.0.0.1`, `100.64.2.52` | ACL in `manager.conf` (zusätzlich Firewall empfohlen) |
 | wg-control (CT 113) | 3001 | LAN-Adresse, Bearer-Token | `WG_CONTROL_BIND`, Token |
+| Messdienst (CT 146) | 8098 | LAN-Adresse, Bearer-Token (nur Kern-API) | `MESSDIENST_ADRESSE`, Token |
 | SIP-Trunk (CT 220) | udp/5060 | `95.128.80.0/25` | UDM-Portweiterleitung + `pjsip identify` |
 | Code-Endpunkte der API | 443 | 10/Min je IP | nginx `rw_otp` auf den Frontends |
 | Z-Push ActiveSync | 443 | 10/s gesamt, 5 Fehlversuche/15 Min je Benutzer | nginx + Backend |
