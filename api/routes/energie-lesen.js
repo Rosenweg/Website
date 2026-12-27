@@ -525,16 +525,19 @@ async function warnungenPruefen({ melden = push.melden } = {}) {
   const alerts = await r.json();
   const liste = (Array.isArray(alerts) ? alerts : []).filter(a => a && a.meter_id && ['offline', 'hoch'].includes(a.art));
   const vorher = bekannteWarnungen;
-  bekannteWarnungen = new Set(liste.map(warnungSchluessel));
+  bekannteWarnungen = new Map(liste.map(a => [warnungSchluessel(a), a]));
   if (!vorher) return 0;
   const neu = liste.filter(a => !vorher.has(warnungSchluessel(a)));
-  if (!neu.length) return 0;
-  const offline = neu.some(a => a.art === 'offline');
+  // Vorbei: ebenfalls anstossen, die App räumt ihre Benachrichtigung ab (Entscheid Stefan 27.12.2026)
+  const vorbei = [...vorher].filter(([k]) => !bekannteWarnungen.has(k)).map(([, a]) => a);
+  const betroffen = [...neu, ...vorbei];
+  if (!betroffen.length) return 0;
+  const offline = betroffen.some(a => a.art === 'offline');
   await melden({
-    app: push.APPS.energie, art: 'warnung',
+    app: push.APPS.energie, art: neu.length ? 'warnung' : 'warnung-ende',
     wer: async (p) => {
       const eigene = new Set((await zaehlerDerPerson(p, true)).map(m => String(m.id)));
-      if (neu.some(a => eigene.has(String(a.meter_id)))) return true;
+      if (betroffen.some(a => eigene.has(String(a.meter_id)))) return true;
       return offline && vollerZugriff({ user: p });
     },
   });

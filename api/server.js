@@ -7626,6 +7626,8 @@ const loeschungenLesen = [requirePermission('loeschungen', 'read')];
 // deren STWEG-Sicht die Vormerkung zeigt (Technik/Präsident, Ausschuss und Verwaltung der
 // STWEG: lib/stweg-sicht.js wie die Liste). Ob jemand die Liste lesen darf (Recht
 // `loeschungen`), prüft weiterhin GET /api/admin/pending-deletions – der Push verrät nichts.
+// Auch beim Stoppen, Entfernen und Löschen: die App räumt dann ihre Benachrichtigung ab
+// (Entscheid Stefan 27.12.2026).
 function loeschungMelden(stweg) {
   pushMelden.melden({ app: pushMelden.APPS.personen, art: 'loeschung',
     wer: (p) => stwegSichtLib.sichtErlaubt(stwegSichtLib.stwegSicht(p.groups), stweg) });
@@ -7695,6 +7697,7 @@ app.put('/api/admin/pending-deletions/:id/cancel', authMiddleware, ...loeschunge
     console.log(`[Authentik] Pending-Deletion cancelled by ${req.user.email}: ${r.rows[0].email}`);
     await loeschProtokoll(req, 'gestoppt', row, `geplant ${datumText(row.scheduled_at)}`, 'gestoppt');
     res.json({ ok: true, ...r.rows[0] });
+    loeschungMelden(row.stweg);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -7709,6 +7712,7 @@ app.put('/api/admin/pending-deletions/:id/reactivate', authMiddleware, ...loesch
     await loeschProtokoll(req, 'timer-30-tage', row,
       `${row.cancelled ? 'gestoppt' : 'geplant'} ${datumText(row.scheduled_at)}`, `geplant ${datumText(r.rows[0].scheduled_at)}`);
     res.json({ ok: true, email: r.rows[0].email });
+    loeschungMelden(row.stweg);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -7722,6 +7726,7 @@ app.delete('/api/admin/pending-deletions/:id', authMiddleware, ...loeschungenSch
     await pool.query(`DELETE FROM authentik_pending_deletions WHERE id = $1`, [row.id]);
     await loeschProtokoll(req, 'entfernt', row, `${row.cancelled ? 'gestoppt' : 'geplant'} ${datumText(row.scheduled_at)}`, 'aus der Liste entfernt');
     res.json({ ok: true });
+    loeschungMelden(row.stweg);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -7742,6 +7747,7 @@ app.post('/api/admin/pending-deletions/:id/sofort', authMiddleware, ...loeschung
     }
     if (user) await authentikAPI('DELETE', `/core/users/${user.pk}/`);
     await pool.query('DELETE FROM authentik_pending_deletions WHERE id = $1', [row.id]);
+    loeschungMelden(row.stweg);
     await loeschProtokoll(req, 'sofort-geloescht', row,
       `${row.manuell_pruefen ? 'manuell zu prüfen' : row.cancelled ? 'gestoppt' : 'geplant'} ${datumText(row.scheduled_at)}`,
       user ? 'Konto sofort gelöscht' : 'kein Konto mehr in Authentik');
@@ -7959,6 +7965,7 @@ async function nochAktiverKontakt(row) {
   if (!r.rows.length) return false;
   await pool.query('UPDATE authentik_pending_deletions SET cancelled = true WHERE id = $1', [row.id]);
   console.warn(`[Authentik] Loeschung ${row.email} storniert: Adresse ist wieder aktiver Kontakt`);
+  loeschungMelden(row.stweg);
   return true;
 }
 
@@ -8037,6 +8044,7 @@ async function processAuthentiKDeletions() {
           await lokalesKontoNachLoeschung(row.email, { name: row.name, stweg: row.stweg });
         }
         await pool.query('DELETE FROM authentik_pending_deletions WHERE id = $1', [row.id]);
+        loeschungMelden(row.stweg);
       } catch (err) {
         console.error(`[Authentik] Failed to delete ${row.email}:`, err.message);
       }
@@ -9414,22 +9422,27 @@ async function zevSichtbareRechnungen(user, rows) {
 // Push an Rosenweg ZEV (lib/push-melden.js), ohne Inhalt: eine neue oder neu zugeordnete
 // Rechnung an alle Kontakte der Wohnung, die sie sehen duerfen (zevSichtbareRechnungen);
 // eine unzugeordnete an die, die zuordnen: Ausschuss/Verwaltung der STWEG, Technik/Praesident
-// (wie GET /api/zev/unzugeordnet). Fehler nur ins Log.
-async function zevRechnungMelden(id) {
+// (wie GET /api/zev/unzugeordnet). Mit `vorher` (Stand vor dem Zuordnen: stweg, wohnung_id,
+// bewohner_email, zuordnung) auch an die bisherigen Empfaenger, damit deren App die
+// Benachrichtigung abraeumt (Entscheid Stefan 27.12.2026). Fehler nur ins Log.
+async function zevRechnungMelden(id, vorher = null) {
   try {
     const r = (await pool.query(
       'SELECT id, stweg, wohnung_id, bewohner_email, zuordnung FROM zev_rechnungen WHERE id = $1', [id])).rows[0];
     if (!r) return;
     const ZEV = pushMelden.APPS.zev;
-    if (r.wohnung_id) {
+    const staende = vorher ? [r, { ...vorher, id: r.id }] : [r];
+    const wohnungen = [...new Set(staende.map(x => x.wohnung_id).filter(Boolean))];
+    if (wohnungen.length) {
       const k = await pool.query(
-        `SELECT email FROM wohnungen_kontakte WHERE wohnung_id = $1 AND archiviert_am IS NULL AND email IS NOT NULL`, [r.wohnung_id]);
-      pushMelden.melden({ app: ZEV, art: 'rechnung', emails: [r.bewohner_email, ...k.rows.map(x => x.email)],
-        wer: async (p) => (await zevSichtbareRechnungen(p, [r])).length > 0 });
+        `SELECT email FROM wohnungen_kontakte WHERE wohnung_id = ANY($1::int[]) AND archiviert_am IS NULL AND email IS NOT NULL`, [wohnungen]);
+      pushMelden.melden({ app: ZEV, art: 'rechnung', emails: [...staende.map(x => x.bewohner_email), ...k.rows.map(x => x.email)],
+        wer: async (p) => (await zevSichtbareRechnungen(p, staende)).length > 0 });
     }
-    if ((r.zuordnung || 'unzugeordnet') === 'unzugeordnet') {
+    const offen = staende.filter(x => (x.zuordnung || 'unzugeordnet') === 'unzugeordnet');
+    if (offen.length) {
       pushMelden.melden({ app: ZEV, art: 'rechnung-zuordnen', wer: (p) => isTechnik(p.groups) || isPraesident(p.groups)
-        || (r.stweg != null && (getAusschussStwegs(p.groups).has(r.stweg) || verwaltungStwegs(p.groups).has(r.stweg))) });
+        || offen.some(x => x.stweg != null && (getAusschussStwegs(p.groups).has(x.stweg) || verwaltungStwegs(p.groups).has(x.stweg))) });
     }
   } catch (e) { console.warn('[zev] Push:', e.message); }
 }
@@ -9578,6 +9591,7 @@ app.post('/api/zev/rechnung/:id/bezahlt', authMiddleware, async (req, res) => {
         WHERE id = $1`,
       [id, bezahlt, req.user?.email || null]);
     res.json({ ok: true, bezahlt });
+    zevRechnungMelden(id); // auch die anderen Geräte und Mitbewohner räumen ab
   } catch (e) { console.error('[zev-rechnung-bezahlt]', e); res.status(500).json({ error: 'Fehler' }); }
 });
 
@@ -9702,7 +9716,7 @@ app.post('/api/zev/rechnung/:id/zuordnen', authMiddleware, requirePermission('wo
       }
     }
     const vorher = (await pool.query(
-      `SELECT zr.wohnung_id, zr.bewohner_email, zr.bewohner_name, zr.zuordnung, w.bezeichnung
+      `SELECT zr.stweg, zr.wohnung_id, zr.bewohner_email, zr.bewohner_name, zr.zuordnung, w.bezeichnung
          FROM zev_rechnungen zr LEFT JOIN wohnungen w ON w.id = zr.wohnung_id WHERE zr.id = $1`, [id])).rows[0];
     if (!vorher) return res.status(404).json({ error: 'Rechnung nicht gefunden' });
     // Neuer Empfaenger: „bezahlt“ des bisherigen gilt nicht fuer ihn
@@ -9726,7 +9740,7 @@ app.post('/api/zev/rechnung/:id/zuordnen', authMiddleware, requirePermission('wo
       neu: `${await wohnungText()}${bewName ? ' · ' + bewName : ''}`,
       detail: `STWEG ${stweg}${empfaengerNeu && warZugeordnet ? ' · bezahlt zurückgesetzt' : ''}`,
     }).catch(e2 => console.warn('[zev-zuordnen] Protokoll:', e2.message));
-    zevRechnungMelden(id);
+    zevRechnungMelden(id, vorher);
     const remailZiel = allgemein ? remailAn : upd.rows[0].bewohner_email;
     if (b.remail === true && !remailZiel) {
       return res.json({ ok: true, remail: false, remail_error: allgemein ? 'Keine Allgemeinzähler-Adresse in der Konfiguration' : 'Kein Empfänger mit Mail-Adresse' });
@@ -14575,7 +14589,11 @@ app.put('/api/projects/:slug', authMiddleware, requireProjektBearbeiten, async (
     const r = await pool.query(`UPDATE projects SET ${sets.join(', ')}, updated_at = NOW() WHERE slug = $${params.length} RETURNING *`, params);
     if (b.stweg !== undefined) projektStwegsLeeren(); // P1: Dokumentrechte folgen der STWEG
     res.json(r.rows[0]);
-    if (r.rows[0]) projektMelden(r.rows[0].stweg);
+    if (r.rows[0]) {
+      projektMelden(r.rows[0].stweg);
+      // STWEG gewechselt: wer es jetzt nicht mehr sieht, raeumt seine Benachrichtigung ab
+      if (r.rows[0].stweg !== req.projekt.stweg) projektMelden(req.projekt.stweg);
+    }
   } catch (err) { console.error('[projekt-bearbeiten]', err.message); res.status(500).json({ error: 'Projekt konnte nicht gespeichert werden' }); }
 });
 
@@ -14606,6 +14624,7 @@ app.delete('/api/projects/:slug', authMiddleware, async (req, res) => {
     await pool.query('DELETE FROM projects WHERE id = $1', [p.id]);
     projektStwegsLeeren();
     res.json({ success: true });
+    projektMelden(p.stweg);
   } catch (err) {
     console.error('[projekte] loeschen', err.message);
     res.status(500).json({ error: 'Projekt konnte nicht gelöscht werden' });
@@ -23121,10 +23140,12 @@ async function updateReklamation(id, fields, actor) {
     if (bemerkung) logReklEvent(id, who, `💬 Nachricht an meldende Person: "${bemerkung.slice(0, 200)}"`).catch(() => {});
     notifyMelderStatus(updated, b.status, bemerkung).catch((e) => console.warn('[reklamation] Status-Mail:', e.message));
   }
-  // Push an Melder und Zugewiesene: Status oder Zuweisung geaendert (Reparatur-App fragt ab)
+  // Push an Melder und Zugewiesene (auch bisherige): Status, Zuweisung oder Archiv geaendert
+  // (Reparatur-App fragt ab und raeumt ab, was nicht mehr gilt)
   if ((b.status !== undefined && b.status !== before.status)
-    || (b.zugewiesen_an !== undefined && (b.zugewiesen_an || null) !== (before.zugewiesen_an || null))) {
-    reklamationMelden(id);
+    || (b.zugewiesen_an !== undefined && (b.zugewiesen_an || null) !== (before.zugewiesen_an || null))
+    || (b.archiviert !== undefined && (!!b.archiviert) !== (!!before.archiviert))) {
+    reklamationMelden(id, { bisher: before.zugewiesen_an });
   }
   // Aufwandentschaedigung: beim Wechsel auf 'erledigt' Entwurf fuer die zugewiesene Technik anlegen.
   if (b.status === 'erledigt' && before.status !== 'erledigt') {
@@ -23210,15 +23231,18 @@ async function notifyReklAssignee(rekl, name) {
 // Push an Rosenweg Reparatur (lib/push-melden.js), ohne Inhalt: an die meldende Person und
 // das zugewiesene Technik-Mitglied; bei einer neuen Meldung dazu an alle, die sie bearbeiten
 // sehen (Technik/Praesident, Ausschuss/Verwaltung der STWEG: lib/stweg-sicht.js wie die Liste).
-async function reklamationMelden(id, { neu = false } = {}) {
+// `bisher`: Name des vorher zugewiesenen Mitglieds, damit dessen App die Benachrichtigung
+// abraeumt (Entscheid Stefan 27.12.2026).
+async function reklamationMelden(id, { neu = false, bisher = null } = {}) {
   try {
     const rk = (await pool.query(
       `SELECT r.stweg, r.zugewiesen_an, p.email AS melder FROM reklamationen r
          LEFT JOIN personen p ON p.id = r.person_id WHERE r.id = $1`, [id])).rows[0];
     if (!rk) return;
     const REP = pushMelden.APPS.reparatur;
-    const uids = rk.zugewiesen_an
-      ? (await pool.query(`SELECT id FROM users WHERE name = $1 AND LOWER(groups_json::text) LIKE '%"technik"%'`, [rk.zugewiesen_an])).rows.map(x => x.id)
+    const namen = [...new Set([rk.zugewiesen_an, bisher].filter(Boolean))];
+    const uids = namen.length
+      ? (await pool.query(`SELECT id FROM users WHERE name = ANY($1::text[]) AND LOWER(groups_json::text) LIKE '%"technik"%'`, [namen])).rows.map(x => x.id)
       : [];
     pushMelden.melden({ app: REP, art: 'meldung', emails: rk.melder ? [rk.melder] : [], uids });
     if (neu) {
@@ -34269,6 +34293,18 @@ function vollmachtMelden(id) {
     wer: async (p) => (await vmZeilen(await vmKontext({ user: p, headers: {} }), { id: n })).length > 0,
   });
 }
+// Beim Loeschen sind die Empfaenger danach nicht mehr bestimmbar: vorher ermitteln, danach
+// melden (die App raeumt „Bitte unterschreiben“ usw. ab, Entscheid Stefan 27.12.2026).
+// Hoechstens 5 s und nie ein Fehler: das Loeschen selbst haengt nicht daran.
+async function vollmachtEmpfaenger(id) {
+  let uhr;
+  try {
+    return await Promise.race([
+      pushMelden.empfaenger({ wer: async (p) => (await vmZeilen(await vmKontext({ user: p, headers: {} }), { id })).length > 0 }),
+      new Promise((_, nein) => { uhr = setTimeout(() => nein(new Error('Zeit abgelaufen')), 5000); }),
+    ]);
+  } catch (e) { console.warn('[vollmachten] Push-Empfänger:', e.message); return []; } finally { clearTimeout(uhr); }
+}
 app.use('/api/vollmachten', (req, res, next) => {
   const m = req.method === 'GET' ? null : VM_PUSH_PFAD.exec(req.path);
   if (!m || (req.method === 'DELETE') || (!m[1] && req.method !== 'POST')) return next();
@@ -36129,8 +36165,10 @@ app.delete('/api/vollmachten/:id', authMiddleware, async (req, res) => {
                  || (v.created_by_user_email || '').toLowerCase() === (req.user.email || '').toLowerCase();
     if (!isAdmin && !isOwner) return res.status(403).json({ error: 'Nur Vollmachtgeber oder Admin' });
     if (v.status !== 'entwurf' && !isAdmin) return res.status(400).json({ error: 'Nur Entwuerfe können geloescht werden (Admin darf alle)' });
+    const uids = await vollmachtEmpfaenger(id);
     await pool.query('DELETE FROM vollmachten WHERE id = $1', [id]);
     res.json({ ok: true });
+    pushMelden.melden({ app: pushMelden.APPS.vollmachten, art: 'vollmacht', uids });
   } catch (err) { res.status(500).json({ error: fehlerFuerClient(err) }); }
 });
 

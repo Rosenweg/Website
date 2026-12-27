@@ -187,6 +187,8 @@ router.put('/:nr/mitteilungen/:id', authMiddleware, nrPruefen, schreibGate, asyn
     await verlauf(id, req, 'geaendert', r.rows[0]);
     res.json(zeile(r.rows[0], true));
     pushMitteilung(req.nr, r.rows[0].sichtbarkeit);
+    // Engere Sichtbarkeit: auch an die bisherigen Leser, deren App räumt dann ab
+    if (r.rows[0].sichtbarkeit !== alt.rows[0].sichtbarkeit) pushMitteilung(req.nr, alt.rows[0].sichtbarkeit);
   } catch (e) { console.error('[mitteilungen]', e.message); res.status(500).json({ error: 'Speichern fehlgeschlagen' }); }
 });
 
@@ -198,6 +200,7 @@ router.delete('/:nr/mitteilungen/:id', authMiddleware, nrPruefen, schreibGate, a
     if (!r.rows.length) return res.status(404).json({ error: 'Mitteilung nicht gefunden' });
     await verlauf(id, req, 'geloescht', r.rows[0]);
     res.json({ ok: true });
+    pushMitteilung(req.nr, r.rows[0].sichtbarkeit); // die App räumt ihre Benachrichtigung ab
   } catch (e) { res.status(500).json({ error: 'Löschen fehlgeschlagen' }); }
 });
 

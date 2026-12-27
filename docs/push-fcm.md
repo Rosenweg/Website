@@ -63,6 +63,27 @@ pushMelden.melden({ app: pushMelden.APPS.stweg, art: 'mitteilung', wer: (p) => �
 - Eingerichtet einmal in `server.js` (`pushMelden.einrichten({pool, fcm, benachrichtigen, zustellung})`);
   vorher (Tests, Skripte) tut `melden()` nichts.
 
+**Auch die Erledigung stösst an** (Entscheid Stefan 27.12.2026: «Benachrichtigungen die nicht mehr
+gelten sollten abgeräumt werden»). Endet ein Vorgang, geht dieselbe leere Meldung an alle, die er
+bisher betraf; die App fragt ab und entfernt ihre Benachrichtigung still. Wer eine Route baut, die
+einen gemeldeten Vorgang beendet (löschen, bezahlen, umhängen, stoppen), ruft den Helfer des Bereichs
+auch dort. Sind die Empfänger danach nicht mehr bestimmbar, vorher `pushMelden.empfaenger({wer})`
+fragen und mit `uids` melden (so beim Löschen einer Vollmacht).
+
+| Erledigung | Meldung zusätzlich an |
+|---|---|
+| Löschvormerkung gestoppt, neu gestartet, entfernt, ausgeführt | wer die Vormerkung sieht |
+| ZEV-Rechnung bezahlt; zugeordnet oder umgehängt | Kontakte der Wohnung; bisherige Wohnung bzw. bisher Zuordnende |
+| Reparatur neu zugewiesen, archiviert | bisher zugewiesenes Technik-Mitglied |
+| Projekt gelöscht, STWEG gewechselt | wer es bisher sah |
+| STWEG-Mitteilung gelöscht, enger sichtbar | bisherige Leser |
+| Vollmacht gelöscht | wer sie bis dahin sah |
+| Energie-Warnung vorbei (`warnung-ende`) | wie `warnung` |
+| Salz wieder genug (`vorrat-ok`), eingefüllt (`eingefuellt`) | wie `vorrat-knapp`, `einfuellen` |
+
+Noch offen: gelöschte oder verschobene Unterlagen. Die App fragt nur «neu seit» ab und erkennt
+Gelöschtes nicht.
+
 | Bereich | App (`app`) | `art` | Wann | Empfänger (Rechte wie die Route) |
 |---|---|---|---|---|
 | STWEG-Mitteilungen | `ch.rosenweg4303.stweg` | `mitteilung` | `POST`/`PUT /api/stweg/:nr/mitteilungen` | Mitglieder der Gemeinschaft (Kooperation: jeder), die die Sichtbarkeit lesen dürfen (`lib/stweg-app.js` `mitteilungBetrifft`) |

@@ -281,6 +281,8 @@ async function meldelauf({ lagerId = null, nurTagsueber = false } = {}) {
       if (was === 'entwarnen') {
         await pool.query('UPDATE salz_lager SET meldung_seit = NULL, meldung_zuletzt = NULL WHERE id = $1', [l.id]);
         console.log(`[salz] ${l.name}: wieder genug Salz`);
+        // Die App räumt «Salz nachbestellen» ab (Entscheid Stefan 27.12.2026)
+        salzMelden('vorrat-ok', [MELDUNG_AN, ...(l.hauswart_emails || [])]);
         continue;
       }
       // Erst den Zustand setzen (bedingt — ein zweiter Lauf gleichzeitig
@@ -675,7 +677,10 @@ function salzRouter({ rateLimitGuard }) {
     try {
       const r = await buchen(req.user, { lagerId, art, saecke, barcode, clientId });
       if (!r.wiederholt) meldelaufBald(lagerId);
-      res.status(r.wiederholt ? 200 : 201).json({ buchung_id: r.buchungId, wiederholt: r.wiederholt, lager: (await lagerUebersicht(lagerId))[0] });
+      const lager = (await lagerUebersicht(lagerId))[0];
+      res.status(r.wiederholt ? 200 : 201).json({ buchung_id: r.buchungId, wiederholt: r.wiederholt, lager });
+      // Eingefüllt: die Einfüll-Erinnerung ist erledigt, die App räumt sie ab
+      if (!r.wiederholt && art === 'eingefuellt') salzMelden('eingefuellt', [MELDUNG_AN, ...(lager?.hauswart_emails || [])]);
     } catch (e) {
       if (e.status) return res.status(e.status).json({ error: e.message, ...(e.unbekannt ? { unbekannt: true } : {}), ...(e.bestand != null ? { bestand: e.bestand } : {}) });
       fehler(res, e, 'buchen');

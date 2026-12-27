@@ -164,4 +164,10 @@ function melden(angaben) {
   return instanz.melden(angaben).catch(() => ({ personen: 0, fcm: 0, mqtt: 0 }));
 }
 
-module.exports = { erstelle, einrichten, melden, APPS, gruppenLesen, zusatzPruefen };
+/** Empfänger jetzt bestimmen -> [user_id], für eine Meldung nach dem Löschen (danach
+ *  weiss niemand mehr, wen es betraf). Vor einrichten(): []. */
+function empfaenger(angaben) {
+  return instanz ? instanz.empfaenger(angaben) : Promise.resolve([]);
+}
+
+module.exports = { erstelle, einrichten, melden, empfaenger, APPS, gruppenLesen, zusatzPruefen };
