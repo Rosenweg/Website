@@ -12,7 +12,8 @@ const WHATSAPP_SCHLUESSEL = 'whatsapp-ausfall';
  *  heartbeat        letztes Lebenszeichen { is_ready, received_at } oder null
  *  nichtBereitSeit  Date, seit der Bot «nicht verbunden» meldet, oder null
  *  wartetSeit       älteste wartende Nachricht an die Gruppe Technik (Date|null), wartend = Anzahl
- *  gescheitert      wie viele der jüngsten Nachrichten an die Gruppe Technik hintereinander scheiterten
+ *  gescheitert      wie viele der jüngsten Nachrichten an die Gruppe Technik hintereinander scheiterten,
+ *                   gezählt erst seit der letzten Verbindung (whatsappLesen)
  */
 function whatsappZustand({ start, heartbeat, nichtBereitSeit, wartetSeit, wartend = 0, gescheitert = 0, jetzt = Date.now() }) {
   const alter = (d) => (d ? jetzt - new Date(d).getTime() : 0);
@@ -37,15 +38,20 @@ function erstelle({ pool, messenger, whatsappStand, technikGruppe, technikWhatsa
   };
 
   // Nur die Gruppe Technik zählt; andere Gruppen und Personen sagen nichts über diesen Kanal.
-  async function whatsappLesen() {
+  // Und nur, was seit dem letzten Wechsel auf «verbunden» hinausging: Fehler von vor einer neuen
+  // Kopplung sagen nichts über den Bot von heute (27.12.2026: Hinweis blieb nach der Kopplung stehen).
+  async function whatsappLesen(heartbeat) {
+    const verbunden = heartbeat?.is_ready && heartbeat.ready_at ? new Date(heartbeat.ready_at) : null;
+    const seit = verbunden && !Number.isNaN(verbunden.getTime()) ? verbunden : null; // null: nichts zählt
     const gid = await technikGruppe();
     const [q, l] = await Promise.all([
       pool.query(`SELECT MIN(created_at) AS seit, COUNT(*)::int AS n FROM whatsapp_messages WHERE direction = 'outbound' AND status = 'queued' AND chat_id = $1`, [gid]),
       // 'sent' steht schon beim Abholen durch den Bot; ein Scheitern meldet er erst danach.
       pool.query(`SELECT status FROM whatsapp_messages
                    WHERE direction = 'outbound' AND chat_id = $1
+                     AND COALESCE(sent_at, created_at) > $2::timestamptz
                      AND (status = 'failed' OR (status = 'sent' AND sent_at < NOW() - INTERVAL '10 minutes'))
-                   ORDER BY id DESC LIMIT ${FEHLER_IN_FOLGE}`, [gid]),
+                   ORDER BY id DESC LIMIT ${FEHLER_IN_FOLGE}`, [gid, seit]),
     ]);
     const gut = l.rows.findIndex((x) => x.status !== 'failed');
     return { wartetSeit: q.rows[0]?.seit || null, wartend: q.rows[0]?.n || 0, gescheitert: gut < 0 ? l.rows.length : gut };
@@ -53,8 +59,9 @@ function erstelle({ pool, messenger, whatsappStand, technikGruppe, technikWhatsa
 
   // WhatsApp gestört -> Messenger; wieder gut -> Meldung verschwindet still.
   async function whatsappPruefen() {
-    const gelesen = await whatsappLesen();
-    const z = whatsappZustand({ ...whatsappStand(), ...gelesen, jetzt: jetzt() });
+    const stand = whatsappStand();
+    const gelesen = await whatsappLesen(stand.heartbeat);
+    const z = whatsappZustand({ ...stand, ...gelesen, jetzt: jetzt() });
     if (z?.gestoert && !(await messenger.istOffen(WHATSAPP_SCHLUESSEL))) {
       await messenger.melden({
         schluessel: WHATSAPP_SCHLUESSEL, sourceType: 'kanalwacht',
@@ -65,17 +72,31 @@ function erstelle({ pool, messenger, whatsappStand, technikGruppe, technikWhatsa
     return { sicher: z?.gestoert === false && !gelesen.gescheitert };
   }
 
-  // Messenger gestört -> WhatsApp, und wenn das nicht sicher ankommt, auch per Mail.
+  // Hinweis zum Messenger: WhatsApp, und wenn das nicht sicher ankommt, auch per Mail.
+  async function hinweisen(wa, betreff, text) {
+    const ok = await technikWhatsapp(`⚠️ *${betreff}*\n${text}`);
+    if (!ok || !wa?.sicher) await mail(`⚠ ${betreff}`, text);
+  }
+
+  // Einzelne Meldungen, die der Messenger bis zuletzt ablehnte. Bei einem ganzen Ausfall nicht nötig,
+  // den meldet messengerPruefen.
+  async function verworfeneMelden(wa) {
+    const weg = await messenger.verworfene();
+    if (!weg.length) return;
+    const zeile = (m) => `${new Date(m.erstellt_am).toLocaleString('de-CH', { timeZone: 'Europe/Zurich' })} (${m.source_type || 'ohne Art'})`;
+    await hinweisen(wa, weg.length === 1 ? 'Eine Technik-Meldung kam nicht in den Messenger' : `${weg.length} Technik-Meldungen kamen nicht in den Messenger`,
+      'Vom Messenger abgelehnt, kein weiterer Versuch:\n'
+        + weg.slice(0, 10).map(zeile).join('\n'));
+  }
+
   async function messengerPruefen(wa) {
     const seit = await messenger.pruefen();
     await bereit();
     const gemeldet = (await pool.query(`SELECT 1 FROM kanal_wacht WHERE kanal = 'messenger'`)).rowCount > 0;
     if (seit && !gemeldet && jetzt() - seit.getTime() >= SCHWELLE_MS) {
       await pool.query(`INSERT INTO kanal_wacht (kanal) VALUES ('messenger') ON CONFLICT (kanal) DO NOTHING`);
-      const text = '⚠️ *Rosenweg Messenger nimmt keine Technik-Meldungen an*\n'
-        + `Seit ${seit.toLocaleString('de-CH', { timeZone: 'Europe/Zurich' })}. Prüfen: CT 131, docker compose ps in /opt/messenger.`;
-      const ok = await technikWhatsapp(text);
-      if (!ok || !wa?.sicher) await mail('⚠ Rosenweg Messenger nimmt keine Technik-Meldungen an', text.replace(/\*/g, ''));
+      await hinweisen(wa, 'Rosenweg Messenger nimmt keine Technik-Meldungen an',
+        `Seit ${seit.toLocaleString('de-CH', { timeZone: 'Europe/Zurich' })}. Prüfen: CT 131, docker compose ps in /opt/messenger.`);
     } else if (!seit && gemeldet) {
       await pool.query(`DELETE FROM kanal_wacht WHERE kanal = 'messenger'`);
       await technikWhatsapp('✅ *Rosenweg Messenger nimmt wieder Technik-Meldungen an*');
@@ -90,6 +111,7 @@ function erstelle({ pool, messenger, whatsappStand, technikGruppe, technikWhatsa
     try {
       try { wa = await whatsappPruefen(); } catch (e) { log.warn('[kanalwacht] WhatsApp:', e.message); }
       try { await messengerPruefen(wa); } catch (e) { log.warn('[kanalwacht] Messenger:', e.message); }
+      try { await verworfeneMelden(wa); } catch (e) { log.warn('[kanalwacht] Verworfene:', e.message); }
     } finally { laeuft = false; }
   }
   return { lauf };

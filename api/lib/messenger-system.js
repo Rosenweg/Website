@@ -50,7 +50,8 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
   let schema = null;
   let laeuft = null;
   let nochmal = false;
-  let fehlerSeit = null; // Date: seit wann der message-store nicht erreichbar ist
+  let wegSeit = null;       // Date: seit wann /healthz nicht gut ist
+  let allgemeinSeit = null; // Date: seit wann das Senden so scheitert, dass es jede Meldung trifft
 
   function bereit() {
     if (!schema) {
@@ -69,6 +70,8 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
           erledigt_am     TIMESTAMPTZ,               -- Entwarnung: soll zurückgenommen werden
           zurueck_am      TIMESTAMPTZ                -- im Messenger zurückgenommen
         );
+        -- letzte Ablehnung betraf nur diese Meldung; bei 'verworfen': noch darauf hinzuweisen
+        ALTER TABLE messenger_meldungen ADD COLUMN IF NOT EXISTS einzeln BOOLEAN NOT NULL DEFAULT false;
         CREATE INDEX IF NOT EXISTS idx_messenger_meldungen_offen ON messenger_meldungen (nr) WHERE status = 'wartet';
         CREATE INDEX IF NOT EXISTS idx_messenger_meldungen_schluessel ON messenger_meldungen (schluessel) WHERE erledigt_am IS NULL;
       `).catch((e) => { schema = null; throw e; });
@@ -89,12 +92,14 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
         signal: AbortSignal.timeout(10000),
       });
       const j = await r.json().catch(() => null);
-      if (r.ok && j?.ok === true) { fehlerSeit = null; return { ok: true }; }
+      if (r.ok && j?.ok === true) { allgemeinSeit = null; return { ok: true }; }
+      // Der Store hat den Auftrag geprüft: Weg und Schlüssel stimmen
+      if (!r.ok && !TRIFFT_ALLE.has(r.status)) allgemeinSeit = null;
       if (r.status === 400) return { ok: false, abgelehnt: true, fehler: `HTTP 400 ${j?.error || ''}`.trim() };
       fehler = `HTTP ${r.status} ${j?.error || ''}`.trim();
       if (!r.ok && !TRIFFT_ALLE.has(r.status)) return { ok: false, nurDiese: true, fehler };
     } catch (e) { fehler = e.message; }
-    if (!fehlerSeit) fehlerSeit = new Date(jetzt());
+    if (!allgemeinSeit) allgemeinSeit = new Date(jetzt());
     return { ok: false, fehler };
   }
 
@@ -133,8 +138,8 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
       log.warn(`[messenger-system] Meldung ${id}: ${a.fehler}`);
       await pool.query(
         `UPDATE messenger_meldungen SET fehler = $2, status = CASE WHEN $3 THEN 'verworfen' ELSE status END,
-                text = CASE WHEN $3 THEN NULL ELSE text END WHERE id = $1`,
-        [id, String(a.fehler).slice(0, 300), !!a.abgelehnt]);
+                text = CASE WHEN $3 THEN NULL ELSE text END, einzeln = $4 WHERE id = $1`,
+        [id, String(a.fehler).slice(0, 300), !!a.abgelehnt, !!(a.abgelehnt || a.nurDiese)]);
       if (!a.abgelehnt && !a.nurDiese) return; // trifft alle: nächster Lauf
     }
 
@@ -210,22 +215,35 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
     return r.rowCount > 0;
   }
 
-  /** Erreichbarkeit prüfen. -> Date (gestört seit) oder null (in Ordnung) */
+  /** Nimmt der Messenger Meldungen an? -> Date (gestört seit) oder null (in Ordnung) */
   async function pruefen() {
     if (!aktiv) return null;
+    const frueher = (...d) => d.filter(Boolean).sort((a, b) => a - b)[0] || null;
     try {
       const r = await holen(`${basis}/healthz`, { redirect: 'error', signal: AbortSignal.timeout(5000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    } catch { if (!fehlerSeit) fehlerSeit = new Date(jetzt()); return fehlerSeit; }
-    // Der Dienst lebt; gestört bleibt er, solange Meldungen liegen bleiben (z. B. Schlüssel falsch).
-    // Kam eine spätere durch, liegt es nur an der einen Meldung.
+    } catch { if (!wegSeit) wegSeit = new Date(jetzt()); return frueher(wegSeit, allgemeinSeit); }
+    wegSeit = null;
+    // Der Dienst lebt. Gestört ist er trotzdem, wenn das Senden allgemein scheitert (z. B. Schlüssel
+    // falsch) oder eine Meldung liegen bleibt, ohne dass eine neuere durchkam (z. B. überall 500).
     await bereit();
-    const r = await pool.query(
-      `SELECT MIN(erstellt_am) AS seit FROM messenger_meldungen m
-        WHERE status = 'wartet' AND erledigt_am IS NULL AND versuche > 0
-          AND NOT EXISTS (SELECT 1 FROM messenger_meldungen s WHERE s.gesendet_am > m.erstellt_am)`);
-    fehlerSeit = r.rows[0]?.seit ? new Date(r.rows[0].seit) : null;
-    return fehlerSeit;
+    const r = (await pool.query(
+      `SELECT COUNT(*)::int AS offen,
+              MIN(erstellt_am) FILTER (WHERE status = 'wartet' AND erledigt_am IS NULL
+                AND NOT EXISTS (SELECT 1 FROM messenger_meldungen s WHERE s.nr > m.nr AND s.status = 'gesendet')) AS seit
+         FROM messenger_meldungen m
+        WHERE versuche > 0 AND ((status = 'wartet' AND erledigt_am IS NULL) OR (erledigt_am IS NOT NULL AND zurueck_am IS NULL))`)).rows[0];
+    if (!r.offen) allgemeinSeit = null; // nichts mehr zu senden: der alte Fehler belegt nichts mehr
+    return frueher(allgemeinSeit, r.seit && new Date(r.seit));
+  }
+
+  /** Einzeln abgelehnte und darum verworfene Meldungen, jede nur einmal. -> [{ source_type, erstellt_am }] */
+  async function verworfene() {
+    if (!aktiv) return [];
+    await bereit();
+    return (await pool.query(
+      `UPDATE messenger_meldungen SET einzeln = false
+        WHERE status = 'verworfen' AND einzeln AND erledigt_am IS NULL RETURNING source_type, erstellt_am`)).rows;
   }
 
   function starten() {
@@ -234,7 +252,7 @@ function erstelle({ pool, url, serviceSecret, holen = fetch, jetzt = () => Date.
     setInterval(lauf, LAUF_MS).unref();
   }
 
-  return { aktiv, melden, erledigt, istOffen, pruefen, lauf, starten };
+  return { aktiv, melden, erledigt, istOffen, pruefen, verworfene, lauf, starten };
 }
 
 module.exports = { erstelle, auftragToken, ohneWhatsappFormat, MAX_ALTER_H, TEXT_MAX };
