@@ -19240,6 +19240,9 @@ app.post('/api/mqtt/getuser', mqttBrokerGuard, async (req, res) => {
       return res.status(403).end();
     }
     if (pwClaims) return res.status(403).end();   // JWT als Passwort, aber falscher Name
+    // "msg-" gehoert dem Messenger: superuser/aclcheck kennen nur den Namen und gaeben sonst einem
+    // gleichnamigen Dienst-Zugang oder Konto die Rechte der Person bzw. des Backends.
+    if (String(username || '').startsWith('msg-')) return res.status(403).end();
     if (!password) return res.status(403).end();
     const hash = crypto.createHash('sha256').update(password).digest('hex');
     const r = await pool.query(
@@ -19518,6 +19521,7 @@ app.post('/api/mqtt/service-users', authMiddleware, requireMqttTechnik, async (r
   try {
     const username = String(req.body?.username || '').trim();
     if (!/^[a-zA-Z0-9_.-]{3,64}$/.test(username)) return res.status(400).json({ error: 'Username: 3-64 Zeichen aus a-z A-Z 0-9 _ . -' });
+    if (/^(msg|rwweb|rwzu)-/i.test(username)) return res.status(400).json({ error: 'Namen mit msg-, rwweb- oder rwzu- sind reserviert' });
     const topic_filter = String(req.body?.topic_filter || 'energy/#').trim() || 'energy/#';
     const can_write = !!req.body?.can_write;
     const description = String(req.body?.description || '').slice(0, 200);

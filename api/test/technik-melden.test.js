@@ -127,6 +127,29 @@ test('Broker: in Messenger-Gespräche schreibt nur der Messenger, auch die Techn
   for (const t of ['bcast/notfall/msg', 'energy/r9/haupt', 'display/emergency', 'groups/x']) assert.equal(thema(t), false, t);
 });
 
+test('Broker: ein Dienst-Zugang oder Konto namens msg-… kommt nicht hinein und erbt keine Messenger-Rechte', async () => {
+  const s = lies('server.js');
+  const teil = s.slice(s.indexOf("app.post('/api/mqtt/getuser'"), s.indexOf("app.post('/api/mqtt/superuser'"));
+  const kopf = teil.slice(teil.indexOf('async (req, res)'), teil.lastIndexOf('});') + 1);
+  const jwt = { sub: 'message-store', backend: true };
+  const hash = crypto.createHash('sha256').update('svc_x').digest('hex');
+  const gemerkt = [];
+  const handler = new Function('d', `const { ${'messengerJwtClaims msgBrokerBenutzername messengerZugang msgSitzungMerken zustellungLib zustellung mqttServiceUserByUsername geheimnisGleich authentikPasswordLogin pool crypto MQTT_PASSWORD_LOGIN'.split(' ').join(', ')} } = d; let msgAltAnmeldungen = 0; return ${kopf}`)({
+    messengerJwtClaims: (t) => (t === 'JWT' ? jwt : null), msgBrokerBenutzername: (c) => 'msg-' + c.sub,
+    messengerZugang: {}, msgSitzungMerken: async (u) => { gemerkt.push(u); },
+    zustellungLib: { istZustellung: () => false }, zustellung: {},
+    mqttServiceUserByUsername: async () => ({ password_hash: hash }), geheimnisGleich: (a, b) => a === b,
+    authentikPasswordLogin: async () => ({ email: 'x' }), pool: { query: async () => ({ rows: [] }) }, crypto, MQTT_PASSWORD_LOGIN: true,
+  });
+  const an = async (username, password) => { let c; const res = { status: (x) => { c = x; return res; }, end() {} }; await handler({ body: { username, password } }, res); return c; };
+  assert.equal(await an('msg-message-store', 'JWT'), 200, 'der Messenger selbst');
+  assert.equal(await an('msg-message-store', 'svc_x'), 403);
+  assert.equal(await an('msg-5', 'svc_x'), 403);
+  assert.equal(await an('sensor-1', 'svc_x'), 200, 'andere Dienst-Zugänge wie bisher');
+  assert.deepEqual(gemerkt, ['msg-message-store']);
+  assert.match(s, /\^\(msg\|rwweb\|rwzu\)-/);
+});
+
 // ── Warteschlange mit Postgres ──────────────────────────────────────────
 const URL_DB = process.env.RW_TEST_DATABASE_URL;
 const mitDb = { skip: URL_DB ? false : 'RW_TEST_DATABASE_URL nicht gesetzt' };

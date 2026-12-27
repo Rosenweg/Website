@@ -57,7 +57,8 @@ Die Kanalwacht prüft jede Minute und meldet einmal je Ausfall:
 
 In `group/`, `dm/`, `control/`, `inbox/` und `keys/` schreibt nur der Messenger selbst. Auch
 Technik-Konten sind am Broker keine Superuser mehr: Lesen dürfen sie weiterhin alles, schreiben alles
-ausser in diese Themen. `bcast/` bleibt für die Alarm-Sensoren offen.
+ausser in diese Themen. Namen mit `msg-` gelten nur mit einer Messenger-Sitzung; Dienst-Zugänge dürfen
+nicht so heissen. `bcast/` bleibt für die Alarm-Sensoren offen.
 
 ## Nicht im zweiten Kanal
 
