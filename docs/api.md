@@ -156,6 +156,7 @@ Schnittstelle zu (fail closed).
 | `GET /api/traefik/dynamic`, `GET /api/isp/traefik-config` | `X-Traefik-Secret` | `TRAEFIK_CONFIG_SECRET` | 403 | 403 |
 | `POST /api/isp/relay-status/ingest`, `POST /api/isp/outbound-usage/ingest`, `GET /api/verteiler/mailcow-gate` | `X-Tracker-Secret` | `TRACKER_SHARED_SECRET` | 403 | 403 |
 | `POST /api/pve-messages` | `X-Pve-Secret` | `PVE_MSG_SECRET` | 403 | 503 |
+| `POST /api/technik/heizraum` (ioBroker, [`technik-meldungen.md`](technik-meldungen.md)) | `X-Messaging-Key` | `GATEWAY_API_KEY` | 401; über 30 je Stunde 429 | 503 |
 | `POST /api/alarm` | `X-Alarm-Secret` | `ALARM_SECRET` | 403 | 403 |
 | `/api/mqtt/getuser`, `superuser`, `aclcheck`; `POST /api/wetter/:station/ingest` | Query `?k=` (vom Broker) | `MQTT_AUTH_SECRET` | 403 | 403 |
 | `/api/ssh/authorized-keys/:login`, `konten`, `sitzung`, `dienste` (POST) | `X-Host-Token` | `SSH_HOST_TOKEN` | 403; nach > 20 Fehlversuchen je Quelle 429 | 503 |

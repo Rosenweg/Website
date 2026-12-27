@@ -13096,6 +13096,10 @@ app.use('/api/scanner', require('./routes/scanner').scannerRouter({ gotenbergSem
 const messengerZugang = require('./routes/messenger-zugang');
 const { brokerBenutzername: msgBrokerBenutzername } = require('./lib/messenger-zugang');
 app.use('/api/messenger', messengerZugang.messengerZugangRouter({ rateLimitGuard }));
+// Heizraum-Wächter (ioBroker) → Gruppe Technik auf beiden Wegen
+app.use('/api/technik', require('./routes/technik-meldung').technikMeldungRouter({
+  technik: { technikMelden, technikEntwarnen }, schluessel: process.env.GATEWAY_API_KEY || '', rateLimitGuard,
+}));
 
 // STATIONEN (Rosenweg/os-stationen) -> routes/stations.js
 // Bewusst ohne authMiddleware: der Installer läuft auf einem Gerät ohne
@@ -22776,7 +22780,7 @@ setTimeout(checkMeterReachability, 90_000);       // erster Check nach 90s
 
 // Heizraum-Temperatur-Watchdog: NICHT in der API (Single Point of Failure
 // vermeiden) — läuft eigenständig im ioBroker (script.js.Heizung.heizraum_temp),
-// liest die H&T nativ + postet direkt an den WhatsApp-Gateway. Siehe Repo
+// liest die H&T nativ, meldet über /api/technik/heizraum und notfalls direkt. Siehe Repo
 // iobroker/heizraum-temp.js.
 
 // QR-Code-Bridge: Bot pusht den aktuellen QR; Admin holt ihn als PNG.
