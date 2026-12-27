@@ -548,6 +548,16 @@ test('Push: neue Warnung meldet nur Betroffene; erster Lauf und Bekanntes still'
     assert.equal(await m.wer({ email: 'anna@example.org', groups: ['r9-bewohner'] }), true);       // eigener Zaehler
     assert.equal(await m.wer({ email: 'konfig@example.org', groups: ['konfig'] }), true);          // voller Zugriff, offline
     assert.equal(await m.wer({ email: 'ausschuss@example.org', groups: ['stweg3-ausschuss'] }), false); // STWEG-Sicht allein nicht
+    // Vorbei: ebenfalls anstossen, damit die App abräumt; danach wieder Ruhe
+    ALERTS.pop();
+    assert.equal(await energieLesen.warnungenPruefen({ melden }), 0);
+    assert.equal(gemeldet.length, 2);
+    assert.equal(gemeldet[1].art, 'warnung-ende');
+    assert.equal(await gemeldet[1].wer({ email: 'anna@example.org', groups: ['r9-bewohner'] }), true);
+    assert.equal(await gemeldet[1].wer({ email: 'ausschuss@example.org', groups: ['stweg3-ausschuss'] }), false);
+    await energieLesen.warnungenPruefen({ melden });
+    assert.equal(gemeldet.length, 2);
+    ALERTS.push({ meter_id: 'r9-eg1', art: 'offline' });   // für das pop() unten
   } finally {
     ALERTS.pop();
     energieLesen.warnungenZuruecksetzen();

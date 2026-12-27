@@ -250,10 +250,10 @@ test('server.js: Middleware für Vollmachten und Mailfreigabe stehen vor den Rou
 
 test('Routen-Dateien: STWEG-Mitteilungen, Salz und Energie-Warnungen melden', () => {
   assert.match(quelle('routes/stweg-app.js'), /APPS\.stweg, art: 'mitteilung'/);
-  assert.equal((quelle('routes/stweg-app.js').match(/pushMitteilung\(req\.nr/g) || []).length, 2);
+  assert.equal((quelle('routes/stweg-app.js').match(/pushMitteilung\(req\.nr/g) || []).length, 4);
   assert.match(quelle('routes/salz.js'), /salzMelden\('vorrat-knapp', an\)/);
   assert.match(quelle('routes/salz.js'), /salzMelden\('einfuellen', an\)/);
-  assert.match(quelle('routes/energie-lesen.js'), /APPS\.energie, art: 'warnung'/);
+  assert.match(quelle('routes/energie-lesen.js'), /APPS\.energie, art: neu\.length \? 'warnung' : 'warnung-ende'/);
 });
 
 test('Haken: nie Inhalte in der Meldung (nur art, app, Empfänger)', () => {
@@ -264,4 +264,96 @@ test('Haken: nie Inhalte in der Meldung (nur art, app, Empfänger)', () => {
   for (const a of aufrufe) {
     assert.doesNotMatch(a, /\b(titel|title|text|betreff|subject|beschreibung|betrag|name)\s*:/, a.slice(0, 120));
   }
+});
+
+// ─── Auch die Erledigung stösst an (Entscheid Stefan 27.12.2026) ───
+/** Quelltext einer Route bzw. Funktion: von `ab` bis zum nächsten Zeilenanfang `});` oder `}`. */
+function block(src, ab) {
+  const i = src.indexOf(ab);
+  assert.ok(i >= 0, `nicht gefunden: ${ab}`);
+  return src.slice(i, i + src.slice(i).search(/\n\}(\);)?\n/));
+}
+
+test('Erledigung: Löschen, Stoppen, Bezahlen und Umhängen stossen an', () => {
+  const src = quelle('server.js');
+  for (const r of ["app.put('/api/admin/pending-deletions/:id/cancel'", "app.put('/api/admin/pending-deletions/:id/reactivate'",
+    "app.delete('/api/admin/pending-deletions/:id'", "app.post('/api/admin/pending-deletions/:id/sofort'",
+    'async function nochAktiverKontakt', 'async function processAuthentiKDeletions']) {
+    assert.match(block(src, r), /loeschungMelden\(row\.stweg\)/, r);
+  }
+  assert.match(block(src, "app.post('/api/zev/rechnung/:id/bezahlt'"), /zevRechnungMelden\(id\)/);
+  const zuordnen = block(src, "app.post('/api/zev/rechnung/:id/zuordnen'");
+  assert.match(zuordnen, /zevRechnungMelden\(id, vorher\)/);
+  assert.match(zuordnen, /SELECT zr\.stweg, zr\.wohnung_id, zr\.bewohner_email/);
+  assert.match(block(src, "app.delete('/api/projects/:slug'"), /projektMelden\(p\.stweg\)/);
+  assert.match(block(src, "app.put('/api/projects/:slug'"), /projektMelden\(req\.projekt\.stweg\)/);
+  assert.match(block(src, 'async function updateReklamation'), /reklamationMelden\(id, \{ bisher: before\.zugewiesen_an \}\)/);
+  const vm = block(src, "app.delete('/api/vollmachten/:id'");
+  assert.ok(vm.indexOf('vollmachtEmpfaenger(id)') < vm.indexOf('DELETE FROM vollmachten'), 'Empfänger vor dem Löschen');
+  assert.ok(vm.indexOf('DELETE FROM vollmachten') < vm.indexOf('pushMelden.melden('), 'gemeldet erst nach dem Löschen');
+  assert.match(quelle('routes/salz.js'), /salzMelden\('vorrat-ok'/);
+  assert.match(quelle('routes/salz.js'), /salzMelden\('eingefuellt'/);
+});
+
+/** Funktion aus server.js mit nachgestellter Umgebung ausführen. */
+function ausServer(ab, name, umgebung) {
+  const code = `${block(quelle('server.js'), ab)}\n}`;
+  return new Function(...Object.keys(umgebung), `${code}\nreturn ${name};`)(...Object.values(umgebung));
+}
+
+test('ZEV: beim Umhängen auch an die bisherige Wohnung und die bisherigen Zuordnenden', async () => {
+  const gemeldet = [];
+  const kontakte = { 1: 'alt@example.org', 2: 'neu@example.org' };
+  const melde = ausServer('async function zevRechnungMelden', 'zevRechnungMelden', {
+    pool: { query: async (sql, p) => (sql.includes('FROM zev_rechnungen')
+      ? { rows: [{ id: 7, stweg: 3, wohnung_id: 2, bewohner_email: 'neu@example.org', zuordnung: 'wohnung' }] }
+      : { rows: p[0].map(w => ({ email: kontakte[w] })) }) },
+    pushMelden: { APPS: pm.APPS, melden: (m) => gemeldet.push(m) },
+    zevSichtbareRechnungen: async (p, rows) => rows.filter(r => kontakte[r.wohnung_id] === p.email),
+    isTechnik: (g) => g.includes('technik'), isPraesident: () => false,
+    getAusschussStwegs: (g) => new Set(g.includes('stweg5-ausschuss') ? [5] : []), verwaltungStwegs: () => new Set(), console,
+  });
+  await melde(7);
+  assert.equal(gemeldet.length, 1);
+  assert.equal(await gemeldet[0].wer({ email: 'alt@example.org' }), false);
+
+  gemeldet.length = 0;
+  await melde(7, { stweg: 3, wohnung_id: 1, bewohner_email: 'alt@example.org', zuordnung: 'wohnung' });
+  assert.equal(gemeldet.length, 1);
+  assert.ok(gemeldet[0].emails.includes('alt@example.org') && gemeldet[0].emails.includes('neu@example.org'));
+  assert.equal(await gemeldet[0].wer({ email: 'alt@example.org' }), true);
+  assert.equal(await gemeldet[0].wer({ email: 'fremd@example.org' }), false);
+
+  gemeldet.length = 0;
+  await melde(7, { stweg: 5, wohnung_id: null, bewohner_email: null, zuordnung: null });
+  const z2 = gemeldet.find(m => m.art === 'rechnung-zuordnen');
+  assert.equal(z2.wer({ groups: ['stweg5-ausschuss'] }), true);
+  assert.equal(z2.wer({ groups: ['r9-bewohner'] }), false);
+});
+
+test('Reparatur: bei neuer Zuweisung auch an das bisher zugewiesene Mitglied', async () => {
+  const gemeldet = [];
+  const ids = { Anna: 11, Beat: 12 };
+  const melde = ausServer('async function reklamationMelden', 'reklamationMelden', {
+    pool: { query: async (sql, p) => (sql.includes('FROM reklamationen') ? { rows: [{ stweg: 3, zugewiesen_an: 'Anna', melder: 'm@example.org' }] }
+      : { rows: p[0].map(n => ({ id: ids[n] })) }) },
+    pushMelden: { APPS: pm.APPS, melden: (m) => gemeldet.push(m) }, stwegSichtLib: {}, console,
+  });
+  await melde(1, { bisher: 'Beat' });
+  await melde(1, { bisher: 'Anna' });
+  await melde(1);
+  assert.deepEqual(gemeldet.map(m => m.uids), [[11, 12], [11], [11]]);
+});
+
+test('Vollmacht löschen: Scheitern der Empfänger-Suche hält das Löschen nicht auf', async () => {
+  const bauen = (empfaenger) => ausServer('async function vollmachtEmpfaenger', 'vollmachtEmpfaenger', {
+    pushMelden: { empfaenger }, vmZeilen: async () => [], vmKontext: async () => ({}), console: { warn() {} } });
+  assert.deepEqual(await bauen(async () => [4, 5])(1), [4, 5]);
+  assert.deepEqual(await bauen(async () => { throw new Error('weg'); })(1), []);
+});
+
+test('empfaenger(): bestimmt die Personen ohne zu senden', async () => {
+  const { pool } = attrappe([{ id: 1, email: 'a@example.org', groups_json: '["technik"]' }, { id: 2, email: 'b@example.org', groups_json: '[]' }]);
+  pm.einrichten({ pool });
+  assert.deepEqual(await pm.empfaenger({ wer: (p) => p.groups.includes('technik') }), [1]);
 });
