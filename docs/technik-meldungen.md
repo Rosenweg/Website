@@ -69,6 +69,6 @@ nicht so heissen. `bcast/` bleibt für die Alarm-Sensoren offen.
 
 - Persönliche WhatsApp-Nachrichten (Opt-in), Bot-Antworten, Rauchalarm an Bewohner, andere Gruppen.
 - Sprachaufnahmen: im Messenger steht nur der Text mit einem Hinweis.
-- `pbx/api/voicemail.py` spricht das WhatsApp-Gateway direkt an.
+- Aufnahmen der Voicemail: Die Telefonanlage (`pbx/api/voicemail.py`) schickt sie direkt an WhatsApp.
 - Heizraum-Meldungen, solange die Kern-API nicht antwortet: Der Wächter im ioBroker sendet sie dann selbst
   an WhatsApp. Fällt die Entwarnung in diese Zeit, bleibt die alte Meldung im Messenger stehen.
