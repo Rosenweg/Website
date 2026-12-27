@@ -21348,12 +21348,7 @@ app.post('/api/pbx/call-notify', requirePbxSecret, async (req, res) => {
 // ── Voicemail-Text an die Gruppe Technik (WhatsApp und Messenger) ──────
 // Von der PBX-API (pbx/api/voicemail.py); die Aufnahme schickt sie selbst an WhatsApp.
 // Bei whatsapp:false oder jeder anderen Antwort sendet sie auch den Text selbst.
-app.post('/api/pbx/voicemail-meldung', requirePbxSecret, async (req, res) => {
-  const text = req.body?.text;
-  if (typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'text fehlt' });
-  const r = await technikMelden({ text, sourceType: 'pbx-voicemail', messengerZusatz: 'Die Aufnahme ist nur in der WhatsApp-Gruppe.' });
-  res.json({ ok: true, whatsapp: r.whatsapp });
-});
+app.post('/api/pbx/voicemail-meldung', requirePbxSecret, require('./routes/technik-meldung').voicemailMeldung({ technikMelden }));
 
 // ── Voicemail-Auto-Reklamation (Webhook von der autarken PBX-API) ──────
 // Die PBX-API (CT 220) transkribiert + analysiert die Voicemail selbst und
@@ -22802,6 +22797,7 @@ app.post('/api/whatsapp/qr', requireWhatsappSecret, (req, res) => {
   if (!b64) return res.status(400).json({ error: 'png_base64 fehlt' });
   waCurrentQrPng = Buffer.from(b64, 'base64');
   waCurrentQrAt  = new Date();
+  kanalWacht.qrGezeigt(); // Kopplung verloren: ab der nächsten zählen Fehler neu
   res.json({ ok: true, bytes: waCurrentQrPng.length });
 });
 app.delete('/api/whatsapp/qr', requireWhatsappSecret, (_req, res) => {

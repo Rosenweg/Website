@@ -5,6 +5,9 @@
 const SCHWELLE_MS = 15 * 60 * 1000;
 const FEHLER_IN_FOLGE = 3; // eine einzelne gescheiterte Nachricht ist noch kein Ausfall
 const WHATSAPP_SCHLUESSEL = 'whatsapp-ausfall';
+// Merker in kanal_wacht
+const QR = 'whatsapp-qr';
+const KOPPLUNG = 'whatsapp-kopplung';
 
 /**
  * Zustand von WhatsApp. -> { gestoert: true, grund } | { gestoert: false } | null (noch unklar)
@@ -13,7 +16,7 @@ const WHATSAPP_SCHLUESSEL = 'whatsapp-ausfall';
  *  nichtBereitSeit  Date, seit der Bot «nicht verbunden» meldet, oder null
  *  wartetSeit       älteste wartende Nachricht an die Gruppe Technik (Date|null), wartend = Anzahl
  *  gescheitert      wie viele der jüngsten Nachrichten an die Gruppe Technik hintereinander scheiterten,
- *                   gezählt erst seit der letzten Verbindung (whatsappLesen)
+ *                   gezählt seit der letzten Kopplung (whatsappLesen)
  */
 function whatsappZustand({ start, heartbeat, nichtBereitSeit, wartetSeit, wartend = 0, gescheitert = 0, jetzt = Date.now() }) {
   const alter = (d) => (d ? jetzt - new Date(d).getTime() : 0);
@@ -37,12 +40,40 @@ function erstelle({ pool, messenger, whatsappStand, technikGruppe, technikWhatsa
     return schema;
   };
 
+  const merkerSetzen = (kanal, zeit) => pool.query(
+    `INSERT INTO kanal_wacht (kanal, gemeldet_am) VALUES ($1, $2)
+     ON CONFLICT (kanal) DO UPDATE SET gemeldet_am = EXCLUDED.gemeldet_am`, [kanal, zeit]);
+
+  // Der Bot zeigt einen QR-Code: Die Kopplung ist verloren. Wirft nie.
+  async function qrGezeigt() {
+    try { await bereit(); await merkerSetzen(QR, new Date(jetzt())); } catch (e) { log.warn('[kanalwacht] QR:', e.message); }
+  }
+
+  // Ab wann Fehler zählen: seit der letzten Kopplung. Fehler von davor sagen nichts über den Bot von
+  // heute (27.12.2026: Hinweis blieb nach der Kopplung stehen). Ein blosser Neustart des Bots setzt
+  // `ready_at` neu, belegt aber nichts und ändert hier nichts; sonst käme ein Bot, der immer wieder
+  // neu startet, nie auf drei Fehler. Steht in der Datenbank, damit auch ein Neustart der API nichts vergisst.
+  async function zaehltSeit(heartbeat) {
+    await bereit();
+    const r = await pool.query('SELECT kanal, gemeldet_am FROM kanal_wacht WHERE kanal = ANY($1)', [[QR, KOPPLUNG]]);
+    const merker = Object.fromEntries(r.rows.map((x) => [x.kanal, x.gemeldet_am]));
+    const lebt = heartbeat?.is_ready && heartbeat.received_at ? new Date(heartbeat.received_at) : null;
+    if (merker[QR] && lebt > merker[QR]) { // nach dem QR-Code wieder verbunden: neu gekoppelt
+      await merkerSetzen(KOPPLUNG, lebt);
+      await pool.query('DELETE FROM kanal_wacht WHERE kanal = $1 AND gemeldet_am < $2', [QR, lebt]);
+      return lebt;
+    }
+    if (merker[KOPPLUNG]) return merker[KOPPLUNG];
+    // Erster Lauf: Eine frühere Kopplung ist unbekannt, die jetzige Verbindung ist der Anfang
+    const verbunden = lebt && heartbeat.ready_at ? new Date(heartbeat.ready_at) : null;
+    if (!verbunden || Number.isNaN(verbunden.getTime())) return null; // null: nichts zählt
+    await merkerSetzen(KOPPLUNG, verbunden);
+    return verbunden;
+  }
+
   // Nur die Gruppe Technik zählt; andere Gruppen und Personen sagen nichts über diesen Kanal.
-  // Und nur, was seit dem letzten Wechsel auf «verbunden» hinausging: Fehler von vor einer neuen
-  // Kopplung sagen nichts über den Bot von heute (27.12.2026: Hinweis blieb nach der Kopplung stehen).
   async function whatsappLesen(heartbeat) {
-    const verbunden = heartbeat?.is_ready && heartbeat.ready_at ? new Date(heartbeat.ready_at) : null;
-    const seit = verbunden && !Number.isNaN(verbunden.getTime()) ? verbunden : null; // null: nichts zählt
+    const seit = await zaehltSeit(heartbeat);
     const gid = await technikGruppe();
     const [q, l] = await Promise.all([
       pool.query(`SELECT MIN(created_at) AS seit, COUNT(*)::int AS n FROM whatsapp_messages WHERE direction = 'outbound' AND status = 'queued' AND chat_id = $1`, [gid]),
@@ -114,7 +145,7 @@ function erstelle({ pool, messenger, whatsappStand, technikGruppe, technikWhatsa
       try { await verworfeneMelden(wa); } catch (e) { log.warn('[kanalwacht] Verworfene:', e.message); }
     } finally { laeuft = false; }
   }
-  return { lauf };
+  return { lauf, qrGezeigt };
 }
 
 module.exports = { erstelle, whatsappZustand, SCHWELLE_MS, FEHLER_IN_FOLGE, WHATSAPP_SCHLUESSEL };

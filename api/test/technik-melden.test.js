@@ -309,7 +309,8 @@ test('einzeln abgelehnte Meldung: ein Hinweis, wenn sie verworfen wird; bei ganz
 
 test('Kanalwacht: WhatsApp-Ausfall einmal im Messenger und danach still weg; Messenger-Ausfall in WhatsApp und Mail', mitDb, () => umgebung(async ({ pool, st, m, sichtbar }) => {
   await pool.query(`CREATE TABLE whatsapp_messages (id SERIAL, direction TEXT, status TEXT, chat_id TEXT, created_at TIMESTAMPTZ DEFAULT NOW(), sent_at TIMESTAMPTZ)`);
-  let uhr = Date.now(), verbunden = new Date(uhr - 3600e3).toISOString();
+  // 15 Minuten zurück: Die Datenbank zählt «sent» erst nach 10 Minuten als angekommen
+  let uhr = Date.now() - 15 * 60e3, verbunden = new Date(uhr - 3600e3).toISOString();
   const wa = [], mails = [];
   const w = kw.erstelle({
     pool, messenger: m, log: still, jetzt: () => uhr,
@@ -330,22 +331,32 @@ test('Kanalwacht: WhatsApp-Ausfall einmal im Messenger und danach still weg; Mes
   await w.lauf(); await w.lauf(); await m.lauf();
   assert.equal(sichtbar().length, 1, 'nur eine Meldung je Ausfall');
   assert.match(sichtbar()[0], /WhatsApp-Meldungen kommen zurzeit nicht an/);
+  // Neustart des Bots (neues ready_at, kein QR-Code): die Fehler zählen weiter, der Hinweis bleibt
+  for (const v of [new Date(uhr - 60e3).toISOString(), null]) {
+    verbunden = v; await w.lauf(); await m.lauf();
+    assert.equal(sichtbar().length, 1, 'Neustart belegt nichts');
+  }
   // Neue Kopplung ohne neue Nachricht: die alten Fehler zählen nicht mehr, der Hinweis verschwindet
-  const alt = verbunden;
-  verbunden = new Date(uhr - 60e3).toISOString();
+  await w.qrGezeigt();
   await w.lauf(); await m.lauf();
+  assert.equal(sichtbar().length, 1, 'Lebenszeichen von vor dem QR-Code ist keine Kopplung');
+  uhr += 30e3; await w.lauf(); await m.lauf();
   assert.deepEqual(sichtbar(), []);
-  verbunden = null; await w.lauf(); await m.lauf();
-  assert.deepEqual(sichtbar(), [], 'Zeitpunkt unbekannt: nichts behaupten');
-  verbunden = alt; await w.lauf(); await m.lauf();
+  // Danach drei Fehler mit einem Neustart dazwischen: zusammen ein Ausfall
+  const gekoppelt = uhr;
+  const spaeter = (status = 'failed') => pool.query(`INSERT INTO whatsapp_messages (direction, status, chat_id, created_at, sent_at) VALUES ('outbound',$1,'technik@g.us', $2, $2)`, [status, new Date(gekoppelt + 1000)]);
+  await spaeter(); await spaeter();
+  verbunden = new Date(uhr + 2000).toISOString(); await w.lauf(); await m.lauf();
+  assert.deepEqual(sichtbar(), [], 'erst zwei Fehler');
+  await spaeter(); await w.lauf(); await m.lauf();
   assert.equal(sichtbar().length, 1);
   st.an = false;
   await w.lauf(); assert.equal(wa.length, 0, 'noch keine 15 Minuten');
-  uhr += 16 * 60e3; await w.lauf(); await w.lauf();
+  uhr += 31 * 60e3; await w.lauf(); await w.lauf();
   assert.equal(wa.length, 1);
   assert.equal(mails.length, 1, 'WhatsApp auch gestört: zusätzlich Mail');
   st.an = true;
-  await nachricht('sent');
+  await spaeter('sent');
   await w.lauf(); await m.lauf(); await w.lauf();
   assert.deepEqual(sichtbar(), []);
   assert.equal(wa.length, 2); assert.match(wa[1], /nimmt wieder/);
