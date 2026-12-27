@@ -32,8 +32,8 @@ CT 220 (`pbx/api/`, eigene SQLite-Datenbank), nicht mehr in der Haupt-API:
 - **Technik-Konferenz:** `100` am SIP-Telefon, **`*100`** als Eskalation während
   eines angenommenen Anrufs.
 - **Voicemail-KI:** Whisper (Groq, sonst OpenRouter) → Zusammenfassung →
-  **WhatsApp direkt über den Gateway** (`/gateway/send`, Schlüssel `mg_…`) →
-  Anrufliste. Optional Weitergabe an die Haupt-API für eine automatische
+  Gruppe Technik (Text über die Haupt-API an WhatsApp und Messenger, sonst direkt; Aufnahme
+  **direkt über den WhatsApp-Gateway** `/gateway/send`, Schlüssel `mg_…`) → Anrufliste. Optional Weitergabe an die Haupt-API für eine automatische
   Reklamation (`FORWARD_VOICEMAIL_URL`); dort gilt: höchstens **3 automatische
   Reklamationen je Anrufernummer und 20 pro Tag** insgesamt (Anrufernummern sind
   fälschbar).
@@ -127,7 +127,7 @@ Variablen in `/etc/default/asterisk-env` (Werte nur dort bzw. im Passwortmanager
 Variablen in `/etc/default/pbx-api`: `MAIN_API_BASE`, `PBX_PUBLIC_HOST`,
 `PBX_API_PORT`, `PBX_DB_PATH`, `ASTERISK_PHONES_CONF`, `PBX_WEB_DIR`,
 `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `VOICEMAIL_MODEL`, `GATEWAY_SEND_URL`,
-`GATEWAY_API_KEY`, `VOICEMAIL_WA_TARGET`, `FORWARD_VOICEMAIL_URL`,
+`GATEWAY_API_KEY`, `VOICEMAIL_WA_TARGET`, `VOICEMAIL_MELDUNG_URL`, `FORWARD_VOICEMAIL_URL`,
 `FORWARD_VOICEMAIL_SECRET`, `PBX_SIP_HOST`, `PBX_SIP_TRANSPORT`,
 `PBX_SIP_REG_EXPIRES`, `PBX_PROV_TTL_MIN`, `PBX_CARDDAV_*`.
 
@@ -496,7 +496,7 @@ Kein Token verlässt CT 220. Antwort an die App: `{status, json, sitzung}`;
 | Ring-Group-Nummern | `extensions.conf` → `TECHNIK_NUMBERS` (Format `+41xxx&+41yyy`) |
 | Max Voicemail-Dauer | `extensions.conf` → `Record(...,180)` |
 | Whisper/Analyse-Modell | `pbx/api/voicemail.py`, Variable `VOICEMAIL_MODEL` in `/etc/default/pbx-api` |
-| Ziel der WhatsApp-Meldung | `VOICEMAIL_WA_TARGET` (Standard „Rosenweg Technik“) |
+| Ziel der WhatsApp-Meldung | `VOICEMAIL_WA_TARGET` (Standard „Rosenweg Technik“); mit anderem Ziel geht nichts an den Messenger |
 | Mitglieder, Zeitsperren | Oberfläche `pbx.rosenweg4303.ch` (nicht mehr `extensions.conf`) |
 
 ## Backup

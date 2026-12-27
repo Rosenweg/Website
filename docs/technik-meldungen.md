@@ -35,6 +35,12 @@ Messenger die vorige, sobald sie zugestellt ist.
 - Scheitert nur eine einzelne Meldung (z. B. HTTP 500), gehen die übrigen trotzdem hinaus; sie selbst
   wird später erneut versucht. Bei 401, 403, 404, 408, 429, 502 bis 504 oder ohne Verbindung wartet der ganze Lauf.
 
+### Voicemail
+
+Die Telefonanlage (`pbx/api/voicemail.py`) gibt den Text an `POST /api/pbx/voicemail-meldung`
+(`VOICEMAIL_MELDUNG_URL` in `/etc/default/pbx-api`). Antwortet die Kern-API nicht, sendet die Anlage ihn selbst
+an WhatsApp. Die Aufnahme geht immer direkt von der Anlage an WhatsApp.
+
 ## Entwarnung
 
 WhatsApp bekommt die Entwarnung als Nachricht. Im Messenger verschwinden stattdessen die alten

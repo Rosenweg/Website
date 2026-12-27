@@ -3,8 +3,10 @@ Voicemail-KI-Pipeline der PBX-API — vollstaendig autark in CT 220:
 
   1. Transkription (Groq whisper-large-v3, sonst OpenRouter whisper-1)
   2. Analyse/Zusammenfassung + Defekt-Klassifikation (OpenRouter Claude Haiku)
-  3. Zustellung per WhatsApp DIREKT ueber das Gateway (/gateway/send, keyed) —
-     kein Umweg ueber die Haupt-API.
+  3. Zustellung an die Gruppe Technik: der Text ueber die Haupt-API, die ihn an
+     WhatsApp und Messenger gibt (VOICEMAIL_MELDUNG_URL). Nimmt sie ihn nicht an oder
+     ist nichts eingestellt: DIREKT ueber das Gateway (/gateway/send, keyed).
+     Die Aufnahme geht immer direkt ueber das Gateway, nur an WhatsApp.
   4. Optional: Forward der Analyse an einen Webhook (Haupt-API) fuer die
      Rosenweg-spezifische Auto-Reklamation (FORWARD_VOICEMAIL_URL).
 
@@ -23,7 +25,11 @@ ANALYZE_MODEL = os.environ.get("VOICEMAIL_MODEL", "anthropic/claude-haiku-4.5")
 
 GATEWAY_SEND_URL = os.environ.get("GATEWAY_SEND_URL", "")          # z.B. https://whatsapp.rosenweg4303.ch/gateway/send
 GATEWAY_API_KEY = os.environ.get("GATEWAY_API_KEY", "")            # mg_...
-WA_TARGET = os.environ.get("VOICEMAIL_WA_TARGET", "Rosenweg Technik")
+TECHNIK_GRUPPE = "Rosenweg Technik"
+WA_TARGET = os.environ.get("VOICEMAIL_WA_TARGET", TECHNIK_GRUPPE)
+# Haupt-API: Text an WhatsApp UND Messenger, immer Gruppe Technik. Mit einem anderen
+# Ziel (z. B. Testgruppe) wird sie darum nie benutzt.
+MELDUNG_URL = os.environ.get("VOICEMAIL_MELDUNG_URL", "")
 
 FORWARD_URL = os.environ.get("FORWARD_VOICEMAIL_URL", "")          # optional: Haupt-API fuer Auto-Reklamation
 FORWARD_SECRET = os.environ.get("FORWARD_VOICEMAIL_SECRET", os.environ.get("PBX_SHARED_SECRET", ""))
@@ -120,6 +126,23 @@ def _gateway_send(title, body, attachments=None):
         return False, str(e)
 
 
+def _technik_melden(title, body):
+    """Text ueber die Haupt-API (WhatsApp und Messenger). True nur, wenn WhatsApp ihn annahm."""
+    if not MELDUNG_URL or WA_TARGET != TECHNIK_GRUPPE:
+        return False
+    try:
+        # Die API wartet selbst bis 20 s auf das Gateway
+        r = requests.post(
+            MELDUNG_URL,
+            headers={"X-PBX-Secret": FORWARD_SECRET, "Content-Type": "application/json"},
+            json={"text": f"*{title}*\n\n{body}"},
+            timeout=30,
+        )
+        return r.ok and r.json().get("whatsapp") is True
+    except (requests.RequestException, ValueError, AttributeError):
+        return False
+
+
 def deliver_whatsapp(caller_id, uniqueid, transcript, analysis, audio_b64, reklamation_id=None):
     now = datetime.now(ZoneInfo("Europe/Zurich")).strftime("%d.%m.%Y %H:%M")
     parts = [f"🕒 {now}"]
@@ -135,7 +158,8 @@ def deliver_whatsapp(caller_id, uniqueid, transcript, analysis, audio_b64, rekla
     if transcript:
         parts.append(f"*Transkript:*\n{transcript}")
     body = "\n\n".join(parts)[:3500]
-    ok1, err1 = _gateway_send(f"📞 Voicemail von {caller_id}", body)
+    title = f"📞 Voicemail von {caller_id}"
+    ok1, err1 = (True, None) if _technik_melden(title, body) else _gateway_send(title, body)
     # Audio als separate Sprachnachricht (Play-Button im WA-UI)
     ok2, err2 = _gateway_send(None, "", [{
         "filename": f"voicemail-{caller_id}-{uniqueid}.wav",

@@ -21341,6 +21341,16 @@ app.post('/api/pbx/call-notify', requirePbxSecret, async (req, res) => {
   }
 });
 
+// ── Voicemail-Text an die Gruppe Technik (WhatsApp und Messenger) ──────
+// Von der PBX-API (pbx/api/voicemail.py); die Aufnahme schickt sie selbst an WhatsApp.
+// Bei whatsapp:false oder jeder anderen Antwort sendet sie auch den Text selbst.
+app.post('/api/pbx/voicemail-meldung', requirePbxSecret, async (req, res) => {
+  const text = req.body?.text;
+  if (typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'text fehlt' });
+  const r = await technikMelden({ text, sourceType: 'pbx-voicemail', messengerZusatz: 'Die Aufnahme ist nur in der WhatsApp-Gruppe.' });
+  res.json({ ok: true, whatsapp: r.whatsapp });
+});
+
 // ── Voicemail-Auto-Reklamation (Webhook von der autarken PBX-API) ──────
 // Die PBX-API (CT 220) transkribiert + analysiert die Voicemail selbst und
 // ruft hier nur noch fuer die Rosenweg-spezifische Reklamation an (personen-
