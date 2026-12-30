@@ -26,6 +26,10 @@ const ERWARTET = {
 const WORKFLOW = 'Rosenweg/os-stationen/.github/workflows/ci.yml';
 const KANAL_ZU_REF = new Map([['refs/heads/test', 'test'], ['refs/heads/main', 'main']]);
 // workflow_dispatch: Paket-Freigaben (pakete/freigabe.py) starten die CI so.
+// Alle Stationen: nur ein Push oder Merge durch dieses Konto (stefan-ffr). Ein
+// Token aus einem Workflow oder einer GitHub App könnte main sonst selbst
+// schieben und die CI starten; einen Branch-Schutz gibt es im Gratisplan nicht.
+const FREIGEBER_ID = '75080111';
 const EREIGNISSE = ['push', 'workflow_dispatch'];
 const UHR_SPIEL = 60;                    // Sekunden
 const SCHLUESSEL_HALTEN = 60 * 60 * 1000;
@@ -112,6 +116,9 @@ async function pruefen(token, { holen = jsonHolen, jetzt = Date.now() } = {}) {
   if (!kanal) throw new AusweisFehler('Nicht erlaubt: ref');
   if (a.workflow_ref !== `${WORKFLOW}@${a.ref}`) throw new AusweisFehler('Nicht erlaubt: workflow_ref');
   if (!EREIGNISSE.includes(a.event_name)) throw new AusweisFehler('Nicht erlaubt: event_name');
+  if (kanal === 'main' && (a.event_name !== 'push' || a.actor_id !== FREIGEBER_ID)) {
+    throw new AusweisFehler('main gibt nur ein Push des Freigebers frei');
+  }
   if (!/^[0-9a-f]{40}$/.test(a.sha || '')) throw new AusweisFehler('Commit fehlt');
   return { ...a, kanal };
 }
@@ -131,4 +138,4 @@ async function nurWorkflow(req, res, next) {
   }
 }
 
-module.exports = { pruefen, jsonHolen, nurWorkflow, AusweisFehler, AUSSTELLER, EMPFAENGER, ERWARTET, WORKFLOW };
+module.exports = { pruefen, jsonHolen, nurWorkflow, AusweisFehler, AUSSTELLER, EMPFAENGER, ERWARTET, WORKFLOW, FREIGEBER_ID };

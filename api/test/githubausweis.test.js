@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');
-const { pruefen, jsonHolen, AusweisFehler, AUSSTELLER, EMPFAENGER, ERWARTET, WORKFLOW } = require('../lib/githubausweis');
+const { pruefen, jsonHolen, AusweisFehler, AUSSTELLER, EMPFAENGER, ERWARTET, WORKFLOW, FREIGEBER_ID } = require('../lib/githubausweis');
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const fremd = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
@@ -34,10 +34,12 @@ test('der Zweig bestimmt den Kanal', async () => {
   const t = await pruefen(ausweis(), { holen });
   assert.equal(t.sha, 'a'.repeat(40));
   assert.equal(t.kanal, 'test');
-  const m = await pruefen(ausweis({
-    ref: 'refs/heads/main', workflow_ref: `${WORKFLOW}@refs/heads/main`, kanal: 'test',
-  }), { holen });
-  assert.equal(m.kanal, 'main');
+  const main = { ref: 'refs/heads/main', workflow_ref: `${WORKFLOW}@refs/heads/main`, actor_id: FREIGEBER_ID };
+  assert.equal((await pruefen(ausweis({ ...main, kanal: 'test' }), { holen })).kanal, 'main');
+  // Bot, App oder von Hand gestarteter Lauf: nicht auf alle Stationen
+  await nein(ausweis({ ...main, actor_id: '41898282' }));
+  await nein(ausweis({ ...main, actor_id: undefined }));
+  await nein(ausweis({ ...main, event_name: 'workflow_dispatch' }));
   assert.equal((await pruefen(ausweis({ kanal: 'main', event_name: 'workflow_dispatch' }), { holen })).kanal, 'test');
 });
 
