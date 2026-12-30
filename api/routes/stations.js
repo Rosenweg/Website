@@ -855,30 +855,47 @@ router.post('/os', appSession, darfOsVeroeffentlichen, express.raw({ type: '*/*'
     res.status(201).json(ergebnis);
   }));
 
-// POST /api/stations/os/github — automatisch nach jedem Merge in os-stationen.
+// POST /api/stations/os/github — automatisch aus der CI von os-stationen.
 // Der Lauf weist sich mit dem Ausweis von GitHub aus (lib/githubausweis.js),
-// ohne Konto und Passwort. Der Kanal ist fest "test" und die Version muss der
-// Commit des Laufs sein; X-Kanal wird nicht gelesen.
-router.post('/os/github', nurWorkflow, express.raw({ type: '*/*', limit: '64mb' }),
+// ohne Konto und Passwort. Der Zweig bestimmt den Kanal; X-Kanal wird nicht
+// gelesen.
+//   Zweig test: Tarball im Körper, Version = Commit des Laufs -> Kanal test
+//   Zweig main: kein Tarball. Freigegeben wird Byte für Byte, was unter
+//               X-Version schon über den Zweig test in den Kanal test kam.
+router.post('/os/github', nurWorkflow, express.raw({ type: 'application/gzip', limit: '64mb' }),
   a(async (req, res) => {
     const version = String(req.headers['x-version'] || '').trim();
-    if (!/^[0-9a-f]{7,40}$/.test(version) || !req.lauf.sha.startsWith(version)) {
+    if (!/^[0-9a-f]{7}$/.test(version)) {
+      return res.status(400).json({ error: 'X-Version: sieben Stellen des Commits' });
+    }
+    const { kanal, sha } = req.lauf;
+    const notiz = `Lauf ${String(req.lauf.run_id).replace(/\D/g, '')}`;
+
+    if (kanal === 'main') {
+      const ergebnis = await stationos.freigeben({ version, notiz });
+      if (!ergebnis) {
+        return res.status(409).json({ error: `${version} war nie über den Zweig test im Kanal test` });
+      }
+      console.log(`[stations] OS main/${version} freigegeben (${ergebnis.groesse} B, Commit ${sha.slice(0, 7)})`);
+      return res.status(ergebnis.schon_da ? 200 : 201).json(ergebnis);
+    }
+
+    if (version !== sha.slice(0, 7)) {
       return res.status(400).json({ error: 'X-Version passt nicht zum Commit des Laufs' });
     }
     if (!Buffer.isBuffer(req.body) || req.body.length < 1024) {
       return res.status(400).json({ error: 'Kein Tarball im Körper' });
     }
-    // Schon einmal veröffentlicht: nicht nochmals nach vorne holen. Sonst
-    // verdrängte ein wiederholter Lauf einen Zweig, der gerade ausprobiert wird.
-    // Von Hand gestartet darf er das.
-    const da = req.lauf.event_name === 'workflow_dispatch' ? null : await stationos.vorhanden('test', version);
-    if (da) return res.json({ version, kanal: 'test', ...da, schon_da: true });
-
+    // Schon einmal aus der CI gekommen: bleibt, wie es ist. Ein wiederholter
+    // Lauf soll weder den Inhalt ersetzen noch einen neueren Stand verdrängen.
+    const da = await stationos.vorhanden('test', version);
+    if (da && da.veroeffentlicht_von === stationos.VON_CI) {
+      return res.json({ version, kanal, groesse: da.groesse, sha256: da.sha256, schon_da: true });
+    }
     const ergebnis = await stationos.veroeffentlichen({
-      version, kanal: 'test', daten: req.body, wer: 'GitHub Actions',
-      notiz: `Automatisch nach Merge (Lauf ${String(req.lauf.run_id).replace(/\D/g, '')})`,
+      version, kanal, daten: req.body, wer: stationos.VON_CI, notiz,
     });
-    console.log(`[stations] OS test/${version} automatisch veröffentlicht (${ergebnis.groesse} B)`);
+    console.log(`[stations] OS test/${version} aus der CI veröffentlicht (${ergebnis.groesse} B)`);
     res.status(201).json(ergebnis);
   }));
 

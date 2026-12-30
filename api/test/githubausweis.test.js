@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');
-const { pruefen, AusweisFehler, AUSSTELLER, EMPFAENGER, ERWARTET } = require('../lib/githubausweis');
+const { pruefen, jsonHolen, AusweisFehler, AUSSTELLER, EMPFAENGER, ERWARTET, WORKFLOW } = require('../lib/githubausweis');
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const fremd = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
@@ -10,12 +10,13 @@ let abrufe = 0;
 const holen = async (url) => {
   abrufe++;
   assert.equal(url, `${AUSSTELLER}/.well-known/jwks`);
-  return { ok: true, json: async () => ({ keys: [jwk] }) };
+  return { keys: [jwk] };
 };
 const b = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const s = () => Math.floor(Date.now() / 1000);
 const gut = () => ({
-  ...ERWARTET, iss: AUSSTELLER, aud: EMPFAENGER, event_name: 'workflow_run',
+  ...ERWARTET, iss: AUSSTELLER, aud: EMPFAENGER, event_name: 'push',
+  ref: 'refs/heads/test', workflow_ref: `${WORKFLOW}@refs/heads/test`,
   sha: 'a'.repeat(40), run_id: '1', nbf: s() - 5, exp: s() + 300,
 });
 function ausweis(angaben = {}, kopf = {}, key = privateKey) {
@@ -29,16 +30,25 @@ test('fremder Aussteller löst keinen Schlüsselabruf aus', async () => {
   assert.equal(abrufe, 0);
 });
 
-test('richtiger Ausweis gilt', async () => {
-  assert.equal((await pruefen(ausweis(), { holen })).sha, 'a'.repeat(40));
-  await pruefen(ausweis({ event_name: 'workflow_dispatch' }), { holen });
+test('der Zweig bestimmt den Kanal', async () => {
+  const t = await pruefen(ausweis(), { holen });
+  assert.equal(t.sha, 'a'.repeat(40));
+  assert.equal(t.kanal, 'test');
+  const m = await pruefen(ausweis({
+    ref: 'refs/heads/main', workflow_ref: `${WORKFLOW}@refs/heads/main`, kanal: 'test',
+  }), { holen });
+  assert.equal(m.kanal, 'main');
+  assert.equal((await pruefen(ausweis({ kanal: 'main', event_name: 'workflow_dispatch' }), { holen })).kanal, 'test');
 });
 
-test('anderes Repo, anderer Zweig, anderer Workflow, anderes Ereignis: nein', async () => {
+test('anderes Repo, Zweig, Workflow, Ereignis oder eigener Runner: nein', async () => {
   for (const feld of Object.keys(ERWARTET)) await nein(ausweis({ [feld]: 'anders' }));
-  await nein(ausweis({ ref: 'refs/heads/feature' }));
+  await nein(ausweis({ runner_environment: 'self-hosted' }));
+  await nein(ausweis({ ref: 'refs/heads/feature', workflow_ref: `${WORKFLOW}@refs/heads/feature` }));
+  await nein(ausweis({ ref: 'refs/heads/main' })); // Workflow von test, ref main
   await nein(ausweis({ ref: undefined }));
-  await nein(ausweis({ event_name: 'pull_request_target' }));
+  await nein(ausweis({ workflow_ref: 'Rosenweg/os-stationen/.github/workflows/andere.yml@refs/heads/test' }));
+  for (const event_name of ['pull_request', 'pull_request_target', 'workflow_run']) await nein(ausweis({ event_name }));
   await nein(ausweis({ sha: 'main' }));
 });
 
@@ -65,4 +75,13 @@ test('unbekannte kid lädt nicht bei jedem Versuch nach', async () => {
   const vorher = abrufe;
   for (let i = 0; i < 5; i++) await nein(ausweis({}, { kid: `x${i}` }));
   assert.equal(abrufe, vorher);
+});
+
+test('Schlüsselabruf prüft das Zertifikat auch bei NODE_TLS_REJECT_UNAUTHORIZED=0', async () => {
+  const https = require('https');
+  const echt = https.get;
+  let opt;
+  https.get = (u, o) => { opt = o; return { on() {} }; };
+  try { jsonHolen('https://example.org'); } finally { https.get = echt; }
+  assert.equal(opt.rejectUnauthorized, true);
 });

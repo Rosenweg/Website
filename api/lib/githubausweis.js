@@ -2,25 +2,31 @@
 //
 // GitHub stellt jedem Lauf mit "id-token: write" auf Wunsch ein kurzlebiges,
 // signiertes Token aus. Darin steht, aus welchem Repo, welchem Zweig und
-// welchem Workflow der Lauf kommt. Mehr braucht es nicht, um einen Stand der
-// Stationen automatisch in den Kanal "test" zu legen: kein Passwort im Repo,
-// nichts, was abläuft oder abhanden kommt.
+// welchem Workflow der Lauf kommt: kein Passwort im Repo, nichts, was abläuft
+// oder abhanden kommt.
 //
-// Der Ausweis gilt nur für den Kanal "test" (die Route setzt ihn fest). Die
-// Freigabe für alle Stationen bleibt ein bewusster Schritt mit Konto.
+// Der Zweig bestimmt den Kanal, der Aufrufer kann ihn nicht wählen:
+//   Zweig test -> Kanal test (Teststationen), nimmt einen Tarball entgegen
+//   Zweig main -> Kanal main (alle Stationen), gibt nur frei, was schon über
+//                 den Zweig test in den Kanal test kam (routes/stations.js)
 const crypto = require('crypto');
+const https = require('https');
 
 const AUSSTELLER = 'https://token.actions.githubusercontent.com';
-const EMPFAENGER = 'https://www.rosenweg4303.ch/stationen-test';
+const EMPFAENGER = 'https://www.rosenweg4303.ch/stationen-os';
 // Die Nummern bleiben auch dann richtig, wenn ein Name frei und neu vergeben wird.
 const ERWARTET = {
   repository: 'Rosenweg/os-stationen',
   repository_id: '1318341361',
   repository_owner_id: '213691969',
-  ref: 'refs/heads/main',
-  workflow_ref: 'Rosenweg/os-stationen/.github/workflows/test-veroeffentlichen.yml@refs/heads/main',
+  // Auf den eigenen Runnern läuft auch Code aus Pull Requests; ein dort
+  // abgegriffener Ausweis soll nicht gelten.
+  runner_environment: 'github-hosted',
 };
-const EREIGNISSE = ['workflow_run', 'workflow_dispatch'];
+const WORKFLOW = 'Rosenweg/os-stationen/.github/workflows/ci.yml';
+const KANAL_ZU_REF = new Map([['refs/heads/test', 'test'], ['refs/heads/main', 'main']]);
+// workflow_dispatch: Paket-Freigaben (pakete/freigabe.py) starten die CI so.
+const EREIGNISSE = ['push', 'workflow_dispatch'];
 const UHR_SPIEL = 60;                    // Sekunden
 const SCHLUESSEL_HALTEN = 60 * 60 * 1000;
 const NACHLADEN_FRUEHESTENS = 60 * 1000; // unbekannte kid: nicht bei jedem Versuch nachladen
@@ -32,12 +38,29 @@ let geladenAm = 0;
 let versuchtAm = 0;
 let ladend = null;
 
+// Kein fetch: der Container läuft mit NODE_TLS_REJECT_UNAUTHORIZED=0. Wer hier
+// eigene Schlüssel unterschieben kann, stellt sich selbst Ausweise aus; darum
+// wird das Zertifikat ausdrücklich geprüft.
+function jsonHolen(url) {
+  return new Promise((ja, nein) => {
+    const req = https.get(url, { rejectUnauthorized: true, timeout: 10000 }, (r) => {
+      if (r.statusCode !== 200) { r.resume(); nein(new Error(`HTTP ${r.statusCode}`)); return; }
+      let text = '';
+      r.setEncoding('utf8');
+      r.on('data', (d) => { text += d; if (text.length > 262144) req.destroy(new Error('Antwort zu gross')); });
+      r.on('error', nein);
+      r.on('end', () => { try { ja(JSON.parse(text)); } catch (e) { nein(e); } });
+    });
+    req.on('timeout', () => req.destroy(new Error('Zeit abgelaufen')));
+    req.on('error', nein);
+  });
+}
+
 async function schluesselLaden(holen) {
   versuchtAm = Date.now();
-  const r = await holen(`${AUSSTELLER}/.well-known/jwks`, { signal: AbortSignal.timeout(10000) });
-  if (!r.ok) throw new Error(`GitHub-Schlüssel nicht lesbar (HTTP ${r.status})`);
+  const satz = await holen(`${AUSSTELLER}/.well-known/jwks`);
   const neu = new Map();
-  for (const k of (await r.json()).keys || []) {
+  for (const k of satz.keys || []) {
     if (k.kty === 'RSA' && k.kid) neu.set(k.kid, crypto.createPublicKey({ key: k, format: 'jwk' }));
   }
   if (!neu.size) throw new Error('GitHub-Schlüssel nicht lesbar (leer)');
@@ -60,8 +83,8 @@ const teil = (s) => {
   return o;
 };
 
-/** Gibt die Angaben des Laufs zurück oder wirft AusweisFehler. */
-async function pruefen(token, { holen = fetch, jetzt = Date.now() } = {}) {
+/** Gibt die Angaben des Laufs samt kanal zurück oder wirft AusweisFehler. */
+async function pruefen(token, { holen = jsonHolen, jetzt = Date.now() } = {}) {
   const stuecke = String(token || '').split('.');
   if (stuecke.length !== 3 || token.length > 8192) throw new AusweisFehler('Kein Ausweis');
   let kopf; let a;
@@ -85,12 +108,15 @@ async function pruefen(token, { holen = fetch, jetzt = Date.now() } = {}) {
   for (const [feld, wert] of Object.entries(ERWARTET)) {
     if (a[feld] !== wert) throw new AusweisFehler(`Nicht erlaubt: ${feld}`);
   }
+  const kanal = KANAL_ZU_REF.get(a.ref);
+  if (!kanal) throw new AusweisFehler('Nicht erlaubt: ref');
+  if (a.workflow_ref !== `${WORKFLOW}@${a.ref}`) throw new AusweisFehler('Nicht erlaubt: workflow_ref');
   if (!EREIGNISSE.includes(a.event_name)) throw new AusweisFehler('Nicht erlaubt: event_name');
   if (!/^[0-9a-f]{40}$/.test(a.sha || '')) throw new AusweisFehler('Commit fehlt');
-  return a;
+  return { ...a, kanal };
 }
 
-/** Express: nur ein Lauf des Veröffentlichungs-Workflows auf main kommt durch. */
+/** Express: nur ein CI-Lauf von os-stationen auf test oder main kommt durch. */
 async function nurWorkflow(req, res, next) {
   try {
     req.lauf = await pruefen((req.headers.authorization || '').replace(/^Bearer /, ''));
@@ -105,4 +131,4 @@ async function nurWorkflow(req, res, next) {
   }
 }
 
-module.exports = { pruefen, nurWorkflow, AusweisFehler, AUSSTELLER, EMPFAENGER, ERWARTET };
+module.exports = { pruefen, jsonHolen, nurWorkflow, AusweisFehler, AUSSTELLER, EMPFAENGER, ERWARTET, WORKFLOW };

@@ -18,6 +18,7 @@ const crypto = require('crypto');
 const { pool } = require('./db');
 
 const KANAELE = ['main', 'test'];
+const VON_CI = 'GitHub Actions';
 const AUFBEWAHREN = 10;   // ältere Versionen je Kanal löschen
 
 let schemaReady = null;
@@ -95,8 +96,27 @@ async function holen(kanal, version) {
 async function vorhanden(kanal, version) {
   await ensureSchema();
   const r = await pool.query(
-    'SELECT groesse, sha256 FROM station_os_versionen WHERE kanal = $1 AND version = $2', [kanal, version]);
+    'SELECT groesse, sha256, veroeffentlicht_von FROM station_os_versionen WHERE kanal = $1 AND version = $2', [kanal, version]);
   return r.rows[0] || null;
+}
+
+/**
+ * Eine Version aus dem Kanal test für alle Stationen freigeben, unverändert.
+ * Nur, was die CI selbst dort hingelegt hat: ein von Hand ausprobierter Zweig
+ * kommt so nicht zu allen. null = gibt es nicht.
+ */
+async function freigeben({ version, notiz }) {
+  await ensureSchema();
+  const r = await pool.query(
+    'SELECT daten, sha256 FROM station_os_versionen WHERE kanal = $1 AND version = $2 AND veroeffentlicht_von = $3',
+    ['test', version, VON_CI],
+  );
+  if (!r.rows[0]) return null;
+  const jetzt = await neueste('main');
+  if (jetzt && jetzt.version === version && jetzt.sha256 === r.rows[0].sha256) {
+    return { version, kanal: 'main', groesse: jetzt.groesse, sha256: jetzt.sha256, schon_da: true };
+  }
+  return veroeffentlichen({ version, kanal: 'main', daten: r.rows[0].daten, notiz, wer: VON_CI });
 }
 
 /** Übersicht für die Verwaltung. */
@@ -108,4 +128,4 @@ async function liste() {
   return r.rows;
 }
 
-module.exports = { veroeffentlichen, neueste, holen, vorhanden, liste, KANAELE };
+module.exports = { veroeffentlichen, neueste, holen, vorhanden, freigeben, liste, KANAELE, VON_CI };
