@@ -18,6 +18,7 @@ const crypto = require('crypto');
 const { pool } = require('./db');
 
 const KANAELE = ['main', 'test'];
+const VON_CI = 'GitHub Actions';
 const AUFBEWAHREN = 10;   // ältere Versionen je Kanal löschen
 
 let schemaReady = null;
@@ -35,6 +36,8 @@ async function ensureSchema() {
       veroeffentlicht_am  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (kanal, version)
     );
+    -- voller Commit, nur gesetzt, wenn die CI die Version gebracht hat
+    ALTER TABLE station_os_versionen ADD COLUMN IF NOT EXISTS commit_sha TEXT;
     CREATE INDEX IF NOT EXISTS station_os_neueste
       ON station_os_versionen (kanal, veroeffentlicht_am DESC);
   `).catch((e) => { schemaReady = null; throw e; });
@@ -42,19 +45,20 @@ async function ensureSchema() {
 }
 
 /** Neue Version ablegen. Gibt es sie im Kanal schon, wird sie ersetzt. */
-async function veroeffentlichen({ version, kanal, daten, notiz, wer }) {
+async function veroeffentlichen({ version, kanal, daten, notiz, wer, commit = null }) {
   await ensureSchema();
   const k = KANAELE.includes(kanal) ? kanal : 'main';
   const sha256 = crypto.createHash('sha256').update(daten).digest('hex');
 
   await pool.query(
-    `INSERT INTO station_os_versionen (version, kanal, groesse, sha256, daten, notiz, veroeffentlicht_von)
-     VALUES ($1,$2,$3,$4,$5,$6,$7)
+    `INSERT INTO station_os_versionen (version, kanal, groesse, sha256, daten, notiz, veroeffentlicht_von, commit_sha)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
      ON CONFLICT (kanal, version) DO UPDATE SET
        groesse = EXCLUDED.groesse, sha256 = EXCLUDED.sha256, daten = EXCLUDED.daten,
        notiz = EXCLUDED.notiz, veroeffentlicht_von = EXCLUDED.veroeffentlicht_von,
+       commit_sha = EXCLUDED.commit_sha,
        veroeffentlicht_am = NOW()`,
-    [version, k, daten.length, sha256, daten, notiz || null, wer || null],
+    [version, k, daten.length, sha256, daten, notiz || null, wer || null, commit],
   );
 
   // Alte Stände aufräumen, aber grosszügig: ein Rollback greift auf sie zu.
@@ -91,6 +95,34 @@ async function holen(kanal, version) {
   return r.rows[0] || null;
 }
 
+/** Liegt die Version schon im Kanal? */
+async function vorhanden(kanal, version) {
+  await ensureSchema();
+  const r = await pool.query(
+    'SELECT groesse, sha256, commit_sha FROM station_os_versionen WHERE kanal = $1 AND version = $2', [kanal, version]);
+  return r.rows[0] || null;
+}
+
+/**
+ * Eine Version aus dem Kanal test für alle Stationen freigeben, unverändert.
+ * Nur, was die CI selbst dort hingelegt hat: ein von Hand ausprobierter Zweig
+ * kommt so nicht zu allen. null = gibt es nicht.
+ */
+async function freigeben({ commit, notiz }) {
+  await ensureSchema();
+  const r = await pool.query(
+    'SELECT version, daten, sha256 FROM station_os_versionen WHERE kanal = $1 AND version = $2 AND commit_sha = $3',
+    ['test', commit.slice(0, 7), commit],
+  );
+  if (!r.rows[0]) return null;
+  const { version } = r.rows[0];
+  const jetzt = await neueste('main');
+  if (jetzt && jetzt.version === version && jetzt.sha256 === r.rows[0].sha256) {
+    return { version, kanal: 'main', groesse: jetzt.groesse, sha256: jetzt.sha256, schon_da: true };
+  }
+  return veroeffentlichen({ version, kanal: 'main', daten: r.rows[0].daten, notiz, wer: VON_CI, commit });
+}
+
 /** Übersicht für die Verwaltung. */
 async function liste() {
   await ensureSchema();
@@ -100,4 +132,4 @@ async function liste() {
   return r.rows;
 }
 
-module.exports = { veroeffentlichen, neueste, holen, liste, KANAELE };
+module.exports = { veroeffentlichen, neueste, holen, vorhanden, freigeben, liste, KANAELE, VON_CI };
