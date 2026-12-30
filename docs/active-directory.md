@@ -147,6 +147,12 @@ steht `AD_PASSWORD_API_SECRET fehlt — AD-Passwort nicht gesetzt`.
 - **Initiale Sync**: Bestehende User müssen einmalig ihr Passwort über die Website ändern
 - `grant_type=password` ist in Authentik NICHT aktiviert — altes Passwort wird nicht geprüft
 
+## Karten-Anmeldung an den Stationen (PKINIT)
+
+Seit 30.12.2026 nehmen beide DCs Zertifikate zur Anmeldung an (Abschnitt `[kdc]` in
+`/etc/krb5.conf`), ausgestellt für fünf Minuten von `karten-ausweis.service` (Port 8447,
+nur für die Haupt-API). Einrichten, Grenzen und Rückweg: `ad-dc/karten-ausweis/README.md`.
+
 ## Windows Domain Join
 
 Anleitung als PDF auf dem Fileserver: `/srv/documents/allgemein/anleitungen/windows-domain-join.pdf`

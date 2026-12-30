@@ -1,0 +1,30 @@
+[Unit]
+Description=Karten-Anmeldung: kurzlebige Zertifikate fuer Stationen
+After=samba-ad-dc.service network-online.target
+Wants=network-online.target
+
+[Service]
+# Haupt-API (CT 128): Technik-Netz und Server-Netz, IPv4 und IPv6
+Environment=ERLAUBT=100.64.2.52,100.64.3.52,2a02:16a:1400:9:be24:11ff:fe91:920d,2a02:16a:1400:c:be24:11ff:feb8:7de1
+ExecStart=/usr/bin/python3 -I /opt/karten-ausweis/karten-ausweis.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+# Root, weil das Verzeichnis (sam.ldb) und der CA-Schluessel nur root gehoeren;
+# schreiben darf der Dienst nur, wo ldb seine Sperren haelt.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/samba /run/samba
+ReadOnlyPaths=/var/lib/samba/private/karten-ca
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

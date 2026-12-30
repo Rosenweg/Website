@@ -455,7 +455,7 @@ Weitere Einstellungen aus `.env` (Auswahl, ohne Geheimnisse): `DOCS_PATH`
 `IMAP_POLL_INTERVAL` (Sekunden, Standard 60), `IMAP_MAILBOXES` (Standard
 `INBOX,Junk`), `GOTENBERG_URL`, `GOTENBERG_MAX_CONCURRENT` (Standard 3), `PVE_API_URL`,
 `WG_CONTROL_URL`, `MESSDIENST_URL`, `PRINT_API_URL`, `PBS_FINGERPRINT`, `PXE_VORMERK_ZIEL` (Sicherungen;
-Schlüssel unter `/opt/rosenweg-core/sicherung/`, siehe `api/routes/sicherungen.js`; für Wiederherstellen/Umstellen/Abbild-Stand zusätzlich `PVE_PC_SPEICHER`, `PVE_VM_SPEICHER`, `PVE_RESTORE_KNOTEN`, `PVE_UMSTELLEN_SSH_KEY`, `PVE_UMSTELLEN_KNOWN_HOSTS`, `PVE_UMSTELLEN_BENUTZER`, `PVE_KNOTEN_ADRESSEN`, `SICHERUNG_GITHUB_TOKEN`; Einrichtung: os-stationen `sicherung/README.md`), `AD_PASSWORD_API_URL`, `MCP_HOST` (Standard
+Schlüssel unter `/opt/rosenweg-core/sicherung/`, siehe `api/routes/sicherungen.js`; für Wiederherstellen/Umstellen/Abbild-Stand zusätzlich `PVE_PC_SPEICHER`, `PVE_VM_SPEICHER`, `PVE_RESTORE_KNOTEN`, `PVE_UMSTELLEN_SSH_KEY`, `PVE_UMSTELLEN_KNOWN_HOSTS`, `PVE_UMSTELLEN_BENUTZER`, `PVE_KNOTEN_ADRESSEN`, `SICHERUNG_GITHUB_TOKEN`; Einrichtung: os-stationen `sicherung/README.md`), `AD_PASSWORD_API_URL`, `KARTEN_AUSWEIS_SECRET` und `KARTEN_AUSWEIS_URLS` (Karten-Anmeldung an den Stationen, `ad-dc/karten-ausweis/README.md`), `MCP_HOST` (Standard
 `mcp.rosenweg4303.ch`), `VERTEILER_DOMAIN`. Geheimnisse wie `AUTHENTIK_CLIENT_SECRET`,
 `AUTHENTIK_API_TOKEN`, `SMTP_PASS`, `IMAP_PASS`, `MAILCOW_API_KEY`, `UNIFI_API_KEY`,
 `CLOUDFLARE_API_TOKEN`, `OPENROUTER_API_KEY`, `PBS_AUDIT_TOKEN` (PBS, nur DatastoreAudit),
