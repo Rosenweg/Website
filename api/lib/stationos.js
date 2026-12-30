@@ -91,6 +91,14 @@ async function holen(kanal, version) {
   return r.rows[0] || null;
 }
 
+/** Liegt die Version schon im Kanal? */
+async function vorhanden(kanal, version) {
+  await ensureSchema();
+  const r = await pool.query(
+    'SELECT groesse, sha256 FROM station_os_versionen WHERE kanal = $1 AND version = $2', [kanal, version]);
+  return r.rows[0] || null;
+}
+
 /** Übersicht für die Verwaltung. */
 async function liste() {
   await ensureSchema();
@@ -100,4 +108,4 @@ async function liste() {
   return r.rows;
 }
 
-module.exports = { veroeffentlichen, neueste, holen, liste, KANAELE };
+module.exports = { veroeffentlichen, neueste, holen, vorhanden, liste, KANAELE };

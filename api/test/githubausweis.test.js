@@ -1,0 +1,68 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const crypto = require('crypto');
+const { pruefen, AusweisFehler, AUSSTELLER, EMPFAENGER, ERWARTET } = require('../lib/githubausweis');
+
+const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const fremd = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256' };
+let abrufe = 0;
+const holen = async (url) => {
+  abrufe++;
+  assert.equal(url, `${AUSSTELLER}/.well-known/jwks`);
+  return { ok: true, json: async () => ({ keys: [jwk] }) };
+};
+const b = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const s = () => Math.floor(Date.now() / 1000);
+const gut = () => ({
+  ...ERWARTET, iss: AUSSTELLER, aud: EMPFAENGER, event_name: 'workflow_run',
+  sha: 'a'.repeat(40), run_id: '1', nbf: s() - 5, exp: s() + 300,
+});
+function ausweis(angaben = {}, kopf = {}, key = privateKey) {
+  const k = `${b({ alg: 'RS256', kid: 'k1', ...kopf })}.${b({ ...gut(), ...angaben })}`;
+  return `${k}.${crypto.sign('RSA-SHA256', Buffer.from(k), key).toString('base64url')}`;
+}
+const nein = (t) => assert.rejects(pruefen(t, { holen }), AusweisFehler);
+
+test('fremder Aussteller löst keinen Schlüsselabruf aus', async () => {
+  await nein(ausweis({ iss: 'https://example.org' }));
+  assert.equal(abrufe, 0);
+});
+
+test('richtiger Ausweis gilt', async () => {
+  assert.equal((await pruefen(ausweis(), { holen })).sha, 'a'.repeat(40));
+  await pruefen(ausweis({ event_name: 'workflow_dispatch' }), { holen });
+});
+
+test('anderes Repo, anderer Zweig, anderer Workflow, anderes Ereignis: nein', async () => {
+  for (const feld of Object.keys(ERWARTET)) await nein(ausweis({ [feld]: 'anders' }));
+  await nein(ausweis({ ref: 'refs/heads/feature' }));
+  await nein(ausweis({ ref: undefined }));
+  await nein(ausweis({ event_name: 'pull_request_target' }));
+  await nein(ausweis({ sha: 'main' }));
+});
+
+test('Empfänger und Zeit', async () => {
+  await nein(ausweis({ aud: 'https://github.com/Rosenweg' }));
+  await nein(ausweis({ aud: [EMPFAENGER] }));
+  await nein(ausweis({ exp: s() - 120 }));
+  await nein(ausweis({ exp: undefined }));
+  await nein(ausweis({ nbf: s() + 600 }));
+});
+
+test('Unterschrift: fremder Schlüssel, geändert, alg none, HS256', async () => {
+  await nein(ausweis({}, {}, fremd));
+  const [k, , u] = ausweis().split('.');
+  await nein(`${k}.${b({ ...gut(), sha: 'b'.repeat(40) })}.${u}`);
+  await nein(`${b({ alg: 'none', kid: 'k1' })}.${b(gut())}.`);
+  await nein(ausweis({}, { alg: 'HS256' }));
+  await nein('');
+  await nein('a.b.c');
+  await nein(undefined);
+});
+
+test('unbekannte kid lädt nicht bei jedem Versuch nach', async () => {
+  const vorher = abrufe;
+  for (let i = 0; i < 5; i++) await nein(ausweis({}, { kid: `x${i}` }));
+  assert.equal(abrufe, vorher);
+});

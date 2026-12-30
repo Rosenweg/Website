@@ -87,6 +87,7 @@ const { stationApps, gruppenJeApp } = require('../lib/stationapps');
 const { telefonbuch } = require('../lib/telefonbuch');
 const winprog = require('../lib/windowsprogramme');
 const stationos = require('../lib/stationos');
+const { nurWorkflow } = require('../lib/githubausweis');
 const { schluesselPruefen, alsZeile } = require('../lib/sshkeys');
 const castw = require('../lib/castwaechter');
 const castv = require('../lib/castverbindung');
@@ -851,6 +852,33 @@ router.post('/os', appSession, darfOsVeroeffentlichen, express.raw({ type: '*/*'
     const wer = req.appUser?.display_name || req.appUser?.username || 'unbekannt';
     const ergebnis = await stationos.veroeffentlichen({ version, kanal, daten: req.body, notiz, wer });
     console.log(`[stations] OS ${ergebnis.kanal}/${version} veröffentlicht von ${wer} (${ergebnis.groesse} B)`);
+    res.status(201).json(ergebnis);
+  }));
+
+// POST /api/stations/os/github — automatisch nach jedem Merge in os-stationen.
+// Der Lauf weist sich mit dem Ausweis von GitHub aus (lib/githubausweis.js),
+// ohne Konto und Passwort. Der Kanal ist fest "test" und die Version muss der
+// Commit des Laufs sein; X-Kanal wird nicht gelesen.
+router.post('/os/github', nurWorkflow, express.raw({ type: '*/*', limit: '64mb' }),
+  a(async (req, res) => {
+    const version = String(req.headers['x-version'] || '').trim();
+    if (!/^[0-9a-f]{7,40}$/.test(version) || !req.lauf.sha.startsWith(version)) {
+      return res.status(400).json({ error: 'X-Version passt nicht zum Commit des Laufs' });
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length < 1024) {
+      return res.status(400).json({ error: 'Kein Tarball im Körper' });
+    }
+    // Schon einmal veröffentlicht: nicht nochmals nach vorne holen. Sonst
+    // verdrängte ein wiederholter Lauf einen Zweig, der gerade ausprobiert wird.
+    // Von Hand gestartet darf er das.
+    const da = req.lauf.event_name === 'workflow_dispatch' ? null : await stationos.vorhanden('test', version);
+    if (da) return res.json({ version, kanal: 'test', ...da, schon_da: true });
+
+    const ergebnis = await stationos.veroeffentlichen({
+      version, kanal: 'test', daten: req.body, wer: 'GitHub Actions',
+      notiz: `Automatisch nach Merge (Lauf ${String(req.lauf.run_id).replace(/\D/g, '')})`,
+    });
+    console.log(`[stations] OS test/${version} automatisch veröffentlicht (${ergebnis.groesse} B)`);
     res.status(201).json(ergebnis);
   }));
 
