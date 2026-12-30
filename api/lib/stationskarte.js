@@ -106,6 +106,8 @@ function erstelle({ pool, karteNachschlagen, accessKarteLive, accessKartenBesitz
     res.set('Cache-Control', 'no-store');
     const st = req.station;
     if (!eingerichtet()) return res.status(503).json({ error: 'Die Karten-Anmeldung ist nicht eingeschaltet.', grund: 'aus' });
+    // Gesperrte Stationen weist schon stationAuth ab; hier nochmals, damit es nicht an einer Stelle hängt
+    if (st.status === 'gesperrt') return res.status(403).json({ error: 'Diese Station ist gesperrt.', grund: 'station-gesperrt' });
     if (!ROLLEN.has(st.role)) return res.status(403).json({ error: 'Für dieses Gerät nicht vorgesehen.', grund: 'rolle' });
     const p = anfragePruefen(req.body);
     if (!p.ok) return res.status(400).json({ error: 'Karte nicht lesbar', grund: 'anfrage' });
@@ -157,7 +159,8 @@ function erstelle({ pool, karteNachschlagen, accessKarteLive, accessKartenBesitz
       try { nochGueltig = karteGilt(await accessKarteLive(n.karte.token), accessKartenBesitzerId(n.karte)); } catch (e) {
         console.error('[stations-karte] zweite Kartenprüfung:', e.message);
       }
-      const offen = (await pool.query('SELECT 1 FROM station_karten_anmeldungen WHERE id = $1 AND entzogen_at IS NULL', [id])).rows.length > 0;
+      const offen = (await pool.query(`SELECT 1 FROM station_karten_anmeldungen a JOIN stations s ON s.id = a.station_id
+          WHERE a.id = $1 AND a.entzogen_at IS NULL AND s.revoked_at IS NULL AND s.status <> 'gesperrt'`, [id])).rows.length > 0;
       if (!nochGueltig || !offen) {
         await pool.query('DELETE FROM station_karten_anmeldungen WHERE id = $1', [id]);
         const wieso = nochGueltig === null ? 'stoerung' : 'waehrenddessen-entzogen';

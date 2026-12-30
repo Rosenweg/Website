@@ -13,7 +13,7 @@ const CERT = '-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n';
 const GUT = { benutzer: 'anna.muster', zertifikat: CERT, ca: CERT };
 const antwort = (status, j) => ({ ok: status < 300, status, json: async () => j });
 
-function aufbau({ karte, konto = { email: 'Anna@example.ch', active: true }, zahlen = {}, holen, role = 'desktop', live, offen = true } = {}) {
+function aufbau({ karte, konto = { email: 'Anna@example.ch', active: true }, zahlen = {}, holen, role = 'desktop', status = 'aktiv', live, offen = true } = {}) {
   const sql = [], protokoll = [], geholt = [];
   const d = sk.erstelle({
     pool: { async query(q, p) {
@@ -35,7 +35,7 @@ function aufbau({ karte, konto = { email: 'Anna@example.ch', active: true }, zah
   });
   const los = async (body = { uid: '04:d4:c2:27:c2:2a:81', csr: CSR }) => {
     const res = { code: 200, set() {}, status(c) { this.code = c; return this; }, json(j) { this.j = j; return this; } };
-    await d.anmelden({ station: { id: 'desktop-test', role }, body }, res);
+    await d.anmelden({ station: { id: 'desktop-test', role, status }, body }, res);
     return res;
   };
   return { d, los, sql, protokoll, geholt };
@@ -80,6 +80,9 @@ test('Störung ist keine Absage; Rolle, Bremse, Anfrage', async () => {
   assert.equal((await aufbau({ karte: new Error('weg') }).los()).code, 502);
   assert.equal((await aufbau({ holen: { ok: false, grund: 'intern', stoerung: true } }).los()).code, 502);
   assert.equal((await aufbau({ role: 'kiosk' }).los()).code, 403);
+  const zu = aufbau({ status: 'gesperrt' });
+  assert.equal((await zu.los()).code, 403);
+  assert.equal(zu.sql.length + zu.geholt.length, 0);
   assert.equal((await aufbau({ zahlen: { uid: 5 } }).los()).code, 429);
   assert.equal((await aufbau({ zahlen: { geraet: 10 } }).los()).code, 429);
   for (const b of [{}, { uid: 'zz', csr: CSR }, { uid: '04D4C227', csr: 'x' }, { uid: '04D4C227', csr: CSR + 'x'.repeat(7000) }]) {
