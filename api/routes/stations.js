@@ -859,20 +859,22 @@ router.post('/os', appSession, darfOsVeroeffentlichen, express.raw({ type: '*/*'
 // Der Lauf weist sich mit dem Ausweis von GitHub aus (lib/githubausweis.js),
 // ohne Konto und Passwort. Der Zweig bestimmt den Kanal; X-Kanal wird nicht
 // gelesen.
-//   Zweig test: Tarball im Körper, Version = Commit des Laufs -> Kanal test
-//   Zweig main: kein Tarball. Freigegeben wird Byte für Byte, was unter
-//               X-Version schon über den Zweig test in den Kanal test kam.
+//   Zweig test: Tarball im Körper, X-Commit = Commit des Laufs -> Kanal test
+//   Zweig main: kein Tarball. Freigegeben wird Byte für Byte, was zu
+//               X-Commit schon über den Zweig test in den Kanal test kam.
 router.post('/os/github', nurWorkflow, express.raw({ type: 'application/gzip', limit: '64mb' }),
   a(async (req, res) => {
-    const version = String(req.headers['x-version'] || '').trim();
-    if (!/^[0-9a-f]{7}$/.test(version)) {
-      return res.status(400).json({ error: 'X-Version: sieben Stellen des Commits' });
+    // Verglichen wird immer der volle Commit; die sieben Stellen sind nur der Name.
+    const commit = String(req.headers['x-commit'] || '').trim();
+    if (!/^[0-9a-f]{40}$/.test(commit)) {
+      return res.status(400).json({ error: 'X-Commit: voller Commit fehlt' });
     }
+    const version = commit.slice(0, 7);
     const { kanal, sha } = req.lauf;
     const notiz = `Lauf ${String(req.lauf.run_id).replace(/\D/g, '')}`;
 
     if (kanal === 'main') {
-      const ergebnis = await stationos.freigeben({ version, notiz });
+      const ergebnis = await stationos.freigeben({ commit, notiz });
       if (!ergebnis) {
         return res.status(409).json({ error: `${version} war nie über den Zweig test im Kanal test` });
       }
@@ -880,8 +882,8 @@ router.post('/os/github', nurWorkflow, express.raw({ type: 'application/gzip', l
       return res.status(ergebnis.schon_da ? 200 : 201).json(ergebnis);
     }
 
-    if (version !== sha.slice(0, 7)) {
-      return res.status(400).json({ error: 'X-Version passt nicht zum Commit des Laufs' });
+    if (commit !== sha) {
+      return res.status(400).json({ error: 'X-Commit ist nicht der Commit des Laufs' });
     }
     if (!Buffer.isBuffer(req.body) || req.body.length < 1024) {
       return res.status(400).json({ error: 'Kein Tarball im Körper' });
@@ -889,11 +891,14 @@ router.post('/os/github', nurWorkflow, express.raw({ type: 'application/gzip', l
     // Schon einmal aus der CI gekommen: bleibt, wie es ist. Ein wiederholter
     // Lauf soll weder den Inhalt ersetzen noch einen neueren Stand verdrängen.
     const da = await stationos.vorhanden('test', version);
-    if (da && da.veroeffentlicht_von === stationos.VON_CI) {
+    if (da?.commit_sha && da.commit_sha !== commit) {
+      return res.status(409).json({ error: `${version} gehört schon zu einem anderen Commit` });
+    }
+    if (da?.commit_sha) {
       return res.json({ version, kanal, groesse: da.groesse, sha256: da.sha256, schon_da: true });
     }
     const ergebnis = await stationos.veroeffentlichen({
-      version, kanal, daten: req.body, wer: stationos.VON_CI, notiz,
+      version, kanal, daten: req.body, wer: stationos.VON_CI, notiz, commit,
     });
     console.log(`[stations] OS test/${version} aus der CI veröffentlicht (${ergebnis.groesse} B)`);
     res.status(201).json(ergebnis);
