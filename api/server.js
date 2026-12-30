@@ -21511,7 +21511,11 @@ let accessKartenCache = { zeit: 0, karten: null };
 // ueber diese Karte entstanden sind, abmelden (routes/app-karte.js karteEntzogen: Karten-
 // Sitzungen und QR-/App-Sitzungen daraus, Protokoll, Mail). Haelt den Aufrufer nie auf.
 let appKarteDienst = null;
+let stationsKarte = null;   // Karten-Anmeldung an den Stationen (lib/stationskarte.js)
 async function karteEntzogenMelden(karte, durch, grund) {
+  // Unabhaengig von den App-Sitzungen: ein Fehler dort darf die Stationen nicht auslassen
+  await stationsKarte?.karteEntzogen(karte || {}, grund)
+    .catch(e => console.error('[stations-karte] Abmelden nach Kartenentzug:', e.message));
   try {
     if (!appKarteDienst) return 0;
     return await appKarteDienst.karteEntzogen(karte || {}, { durch: String(durch || 'system'), grund });
@@ -27780,6 +27784,13 @@ appKarteDienst = require('./routes/app-karte').appKarteRoutes(app, {
   loggedSendMail, MAIL_FROM, karteNachschlagen, accessKarteLive, accessKartenBesitzerId, kartenPerson,
   kartenProtokollieren, authentikUserByEmail, karteZurAnzeige,
 });
+
+// Karten-Anmeldung an den Stationen: POST /api/stations/:id/karte (Entscheid Stefan 30.12.2026)
+stationsKarte = require('./lib/stationskarte').erstelle({
+  pool, karteNachschlagen, kartenProtokollieren,
+  absenderIp: require('./middleware/auth').absenderIp,
+});
+stationsRouter.kartenAnmeldung(stationsKarte);
 
 // Kartenverwaltung (Rosenweg Zutritt, Website): /api/karten/* -> routes/karten.js. Aus der Telefonanlage
 // umgezogen (Entscheid Stefan 27.11.2026); die PBX reicht /api/telefon/karten/* fuer den Uebergang weiter.
