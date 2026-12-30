@@ -6,13 +6,16 @@
 // (ad-dc/karten-ausweis) ein Zertifikat für fünf Minuten aus. Damit holt die
 // Station ihr Kerberos-Ticket. Kein Passwort wird gelesen oder gesetzt.
 //
-// Ohne KARTEN_AUSWEIS_SECRET ist die Funktion aus (Notausschalter).
+// Ohne KARTEN_AUSWEIS_SECRET werden keine Zertifikate mehr geholt (Notausschalter);
+// der Entzug laufender Sitzungen wirkt weiter.
 const crypto = require('crypto');
 const ak = require('./appkarte');
 
 const ROLLEN = new Set(['desktop', 'laptop']);
 // Ein Ticket lebt höchstens sieben Tage (erneuerbar); so lange gilt ein Eintrag als offen
 const OFFEN_TAGE = 7;
+// So oft wird die Karte hinter einer offenen Anmeldung live nachgesehen (mit dem Lebenszeichen)
+const NACHSEHEN_MIN = 10;
 const secret = () => process.env.KARTEN_AUSWEIS_SECRET || '';
 const adressen = () => (process.env.KARTEN_AUSWEIS_URLS || 'http://100.64.2.30:8447,http://100.64.2.57:8447')
   .split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean);
@@ -56,12 +59,13 @@ async function ausweisHolen({ email, csr, station }, { fetchImpl = fetch, timeou
   return { ok: false, grund, stoerung: true };
 }
 
-function erstelle({ pool, karteNachschlagen, kartenProtokollieren, absenderIp, holen = ausweisHolen }) {
+function erstelle({ pool, karteNachschlagen, accessKarteLive, accessKartenBesitzerId, kartenProtokollieren, absenderIp, holen = ausweisHolen }) {
   let bereit = null;
   const tabellen = () => (bereit ??= pool.query(`
     CREATE TABLE IF NOT EXISTS station_karten_anmeldungen (
       id BIGSERIAL PRIMARY KEY, station_id TEXT NOT NULL, benutzer TEXT NOT NULL, email TEXT NOT NULL,
       access_karten_token TEXT, karte_anzeige TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      access_user_id TEXT, geprueft_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       entzogen_at TIMESTAMPTZ, entzogen_grund TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_ska_station ON station_karten_anmeldungen(station_id, created_at);
@@ -72,6 +76,9 @@ function erstelle({ pool, karteNachschlagen, kartenProtokollieren, absenderIp, h
     );
     CREATE INDEX IF NOT EXISTS idx_skv_zeit ON station_karten_versuche(created_at);
   `).catch(e => { bereit = null; throw e; }));
+
+  const karteGilt = (k, besitzer) => !!k && String(k.status || '').toLowerCase() === 'assigned'
+    && !!besitzer && String(accessKartenBesitzerId(k) || '') === String(besitzer);
 
   async function versuch(station, uidHash, erfolg, grund) {
     await pool.query('INSERT INTO station_karten_versuche (station_id, uid_hash, erfolg, grund) VALUES ($1,$2,$3,$4)',
@@ -141,9 +148,24 @@ function erstelle({ pool, karteNachschlagen, kartenProtokollieren, absenderIp, h
         // Nach aussen immer dieselbe Antwort: sie soll nicht verraten, ob es die Karte gibt
         return res.status(403).json({ error: 'Diese Karte ist nicht bekannt oder gesperrt.', grund: 'abgelehnt' });
       }
-      // Zuerst eintragen, dann ausliefern: ohne Eintrag erreichte ein Kartenentzug die Station nicht
-      await pool.query(`INSERT INTO station_karten_anmeldungen (station_id, benutzer, email, access_karten_token, karte_anzeige)
-                        VALUES ($1,$2,$3,$4,$5)`, [st.id, a.benutzer, email, n.karte?.token || null, n.display_id || null]);
+      // Zuerst eintragen, dann die Karte nochmals live ansehen, dann ausliefern. So trifft ein
+      // Entzug währenddessen entweder den Eintrag oder diese zweite Prüfung, nie keins von beiden.
+      const id = (await pool.query(`INSERT INTO station_karten_anmeldungen
+          (station_id, benutzer, email, access_karten_token, karte_anzeige, access_user_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+        [st.id, a.benutzer, email, n.karte?.token || null, n.display_id || null, accessKartenBesitzerId(n.karte)])).rows[0].id;
+      let nochGueltig = null;
+      try { nochGueltig = karteGilt(await accessKarteLive(n.karte.token), accessKartenBesitzerId(n.karte)); } catch (e) {
+        console.error('[stations-karte] zweite Kartenprüfung:', e.message);
+      }
+      const offen = (await pool.query('SELECT 1 FROM station_karten_anmeldungen WHERE id = $1 AND entzogen_at IS NULL', [id])).rows.length > 0;
+      if (!nochGueltig || !offen) {
+        await pool.query('DELETE FROM station_karten_anmeldungen WHERE id = $1', [id]);
+        const wieso = nochGueltig === null ? 'stoerung' : 'waehrenddessen-entzogen';
+        await versuch(st.id, uidHash, false, wieso);
+        await protokoll(false, wieso);
+        if (nochGueltig === null) return stoerung();
+        return res.status(403).json({ error: 'Diese Karte ist nicht bekannt oder gesperrt.', grund: 'abgelehnt' });
+      }
       await versuch(st.id, uidHash, true, 'ok');
       await protokoll(true, `Konto ${a.benutzer}`);
       return res.json({ ok: true, benutzer: a.benutzer, name: person.name || a.benutzer, zertifikat: a.zertifikat, ca: a.ca });
@@ -165,13 +187,41 @@ function erstelle({ pool, karteNachschlagen, kartenProtokollieren, absenderIp, h
   }
 
   /**
+   * Karten hinter offenen Anmeldungen live prüfen: direkt in UniFi Access entzogene Karten und
+   * gesperrte Konten meldet uns niemand. Access nicht erreichbar heisst unbekannt, nicht entzogen.
+   */
+  async function nachsehen(stationId) {
+    const faellig = (await pool.query(`UPDATE station_karten_anmeldungen SET geprueft_at = NOW()
+        WHERE station_id = $1 AND entzogen_at IS NULL AND created_at > NOW() - make_interval(days => $2::int)
+          AND geprueft_at < NOW() - make_interval(mins => $3::int)
+        RETURNING id, email, access_karten_token, access_user_id`, [stationId, OFFEN_TAGE, NACHSEHEN_MIN])).rows;
+    const karten = new Map();
+    for (const z of faellig) {
+      let grund = null;
+      const u = (await pool.query('SELECT active FROM users WHERE LOWER(email) = $1 ORDER BY id LIMIT 1', [z.email])).rows[0];
+      if (!u || u.active === false) grund = 'Konto gesperrt';
+      else if (z.access_karten_token) {
+        try {
+          if (!karten.has(z.access_karten_token)) karten.set(z.access_karten_token, await accessKarteLive(z.access_karten_token));
+          if (!karteGilt(karten.get(z.access_karten_token), z.access_user_id)) grund = 'Karte in UniFi Access entzogen';
+        } catch (e) { console.warn('[stations-karte] Nachsehen, Access:', e.message); }
+      }
+      if (grund) {
+        await pool.query('UPDATE station_karten_anmeldungen SET entzogen_at = NOW(), entzogen_grund = $2 WHERE id = $1 AND entzogen_at IS NULL', [z.id, grund]);
+        console.log(`[stations-karte] Station ${stationId}: ${grund}`);
+      }
+    }
+  }
+
+  /**
    * Wessen Karten-Sitzung auf dieser Station muss weg? Nur wenn die JÜNGSTE
    * Karten-Anmeldung der Person dort entzogen ist: mit einer neuen Karte gilt es nicht mehr.
    * -> [{ benutzer, seit }] seit = Epoch-Sekunden der Anmeldung
    */
   async function entzogeneBenutzer(stationId) {
-    if (!eingerichtet()) return [];
     await tabellen();
+    // Im Hintergrund: das Ergebnis reist mit dem nächsten Lebenszeichen, dieses wartet nicht auf Access
+    nachsehen(stationId).catch(e => console.error('[stations-karte] Nachsehen:', e.message));
     const r = await pool.query(`SELECT benutzer, EXTRACT(EPOCH FROM created_at)::bigint AS seit FROM (
         SELECT DISTINCT ON (benutzer) benutzer, created_at, entzogen_at FROM station_karten_anmeldungen
          WHERE station_id = $1 AND created_at > NOW() - make_interval(days => $2::int)
@@ -179,7 +229,7 @@ function erstelle({ pool, karteNachschlagen, kartenProtokollieren, absenderIp, h
     return r.rows.map(z => ({ benutzer: z.benutzer, seit: Number(z.seit) }));
   }
 
-  return { anmelden, karteEntzogen, entzogeneBenutzer };
+  return { anmelden, karteEntzogen, entzogeneBenutzer, nachsehen };
 }
 
 module.exports = { erstelle, eingerichtet, anfragePruefen, ausweisHolen, ROLLEN };

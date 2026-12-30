@@ -27787,7 +27787,7 @@ appKarteDienst = require('./routes/app-karte').appKarteRoutes(app, {
 
 // Karten-Anmeldung an den Stationen: POST /api/stations/:id/karte (Entscheid Stefan 30.12.2026)
 stationsKarte = require('./lib/stationskarte').erstelle({
-  pool, karteNachschlagen, kartenProtokollieren,
+  pool, karteNachschlagen, accessKarteLive, accessKartenBesitzerId, kartenProtokollieren,
   absenderIp: require('./middleware/auth').absenderIp,
 });
 stationsRouter.kartenAnmeldung(stationsKarte);

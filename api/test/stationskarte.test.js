@@ -13,17 +13,22 @@ const CERT = '-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n';
 const GUT = { benutzer: 'anna.muster', zertifikat: CERT, ca: CERT };
 const antwort = (status, j) => ({ ok: status < 300, status, json: async () => j });
 
-function aufbau({ karte, konto = { email: 'Anna@example.ch', active: true }, zahlen = {}, holen, role = 'desktop' } = {}) {
+function aufbau({ karte, konto = { email: 'Anna@example.ch', active: true }, zahlen = {}, holen, role = 'desktop', live, offen = true } = {}) {
   const sql = [], protokoll = [], geholt = [];
   const d = sk.erstelle({
     pool: { async query(q, p) {
       sql.push({ q, p });
       if (/COUNT\(\*\)/.test(q)) return { rows: [{ geraet: 0, alle: 0, uid: 0, global: 0, ...zahlen }] };
       if (/FROM users/.test(q)) return { rows: konto ? [konto] : [] };
+      if (/INSERT INTO station_karten_anmeldungen/.test(q)) return { rows: [{ id: 7 }] };
+      if (/SELECT 1 FROM station_karten_anmeldungen/.test(q)) return { rows: offen ? [{}] : [] };
+      if (/RETURNING id, email/.test(q)) return { rows: [{ id: 7, email: 'anna@example.ch', access_karten_token: 'tok-1', access_user_id: 'u-1' }] };
       return { rows: [], rowCount: 0 };
     } },
+    accessKartenBesitzerId: (k) => k?.user_id || null,
+    accessKarteLive: async () => { if (live instanceof Error) throw live; return live === undefined ? { status: 'assigned', user_id: 'u-1' } : live; },
     karteNachschlagen: async () => { if (karte instanceof Error) throw karte; return karte
-      || { found: true, assigned: true, display_id: '0042', person: { email: 'anna@example.ch', name: 'Anna Muster' }, karte: { token: 'tok-1' } }; },
+      || { found: true, assigned: true, display_id: '0042', person: { email: 'anna@example.ch', name: 'Anna Muster' }, karte: { token: 'tok-1', user_id: 'u-1' } }; },
     kartenProtokollieren: async (aktion, f) => { protokoll.push({ aktion, ...f }); },
     absenderIp: () => '198.51.100.7',
     holen: async (x) => { geholt.push(x); return holen || { ok: true, ...GUT }; },
@@ -43,7 +48,7 @@ test('gültige Karte: Zertifikat, Eintrag für den Entzug, Protokoll ohne UID', 
   assert.equal(r.code, 200);
   assert.deepEqual(r.j, { ok: true, benutzer: 'anna.muster', name: 'Anna Muster', zertifikat: CERT, ca: CERT });
   assert.deepEqual(x.geholt, [{ email: 'anna@example.ch', csr: CSR, station: 'desktop-test' }]);
-  assert.deepEqual(eintrag(x.sql).p, ['desktop-test', 'anna.muster', 'anna@example.ch', 'tok-1', '0042']);
+  assert.deepEqual(eintrag(x.sql).p, ['desktop-test', 'anna.muster', 'anna@example.ch', 'tok-1', '0042', 'u-1']);
   assert.equal(x.protokoll[0].erfolg, true);
   assert.doesNotMatch(JSON.stringify([x.protokoll, x.sql]), /04D4C227C22A81/i);
 });
@@ -82,14 +87,35 @@ test('Störung ist keine Absage; Rolle, Bremse, Anfrage', async () => {
   }
 });
 
-test('ohne Geheimnis ist die Funktion aus', async () => {
+test('Entzug während der Anmeldung: kein Zertifikat, Eintrag weg', async () => {
+  for (const [opt, code] of [[{ live: null }, 403], [{ live: { status: 'assigned', user_id: 'u-2' } }, 403],
+    [{ live: { status: 'suspended', user_id: 'u-1' } }, 403], [{ offen: false }, 403], [{ live: new Error('weg') }, 502]]) {
+    const x = aufbau(opt);
+    const r = await x.los();
+    assert.equal(r.code, code);
+    assert.equal(r.j.zertifikat, undefined);
+    assert.ok(x.sql.some(s => /DELETE FROM station_karten_anmeldungen WHERE id/.test(s.q)));
+  }
+});
+
+test('Nachsehen: in Access entzogen oder Konto gesperrt -> markiert; Access-Ausfall nicht', async () => {
+  for (const [opt, markiert] of [[{}, false], [{ live: null }, true], [{ live: new Error('weg') }, false],
+    [{ konto: { active: false } }, true], [{ konto: null }, true]]) {
+    const x = aufbau(opt);
+    await x.d.nachsehen('desktop-test');
+    assert.equal(x.sql.some(s => /SET entzogen_at/.test(s.q)), markiert, JSON.stringify(opt));
+  }
+});
+
+test('ohne Geheimnis: keine Zertifikate, aber der Entzug wirkt weiter', async () => {
   const alt = process.env.KARTEN_AUSWEIS_SECRET;
   process.env.KARTEN_AUSWEIS_SECRET = '';
   try {
     const x = aufbau();
     assert.equal((await x.los()).code, 503);
-    assert.deepEqual(await x.d.entzogeneBenutzer('desktop-test'), []);
-    assert.equal(x.sql.length, 0);
+    assert.equal(x.geholt.length, 0);
+    await x.d.entzogeneBenutzer('desktop-test');
+    assert.ok(x.sql.some(s => /entzogen_at IS NOT NULL/.test(s.q)));
   } finally { process.env.KARTEN_AUSWEIS_SECRET = alt; }
 });
 

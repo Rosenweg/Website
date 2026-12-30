@@ -47,6 +47,7 @@ CA-Schlüssel geht nur durch die Pipe, nie auf eine Platte dazwischen:
 
 PKINIT muss auf **beiden** DCs an sein: die Station nimmt den, den sie findet.
 Rückweg: `./einrichten.sh zurueck`. Schneller Notausschalter ohne DC:
-`KARTEN_AUSWEIS_SECRET` in der `.env` der API leeren und die API neu starten.
+`KARTEN_AUSWEIS_SECRET` in der `.env` der API leeren und die API neu starten
+(laufende Karten-Sitzungen lassen sich weiterhin entziehen).
 
 CA und KDC-Zertifikate gelten bis Ende 2036.
