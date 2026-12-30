@@ -10,7 +10,9 @@ ganzen Domaene. In der API laege er, wo ihn niemand haben soll.
 
   POST /ausweis   {"email", "csr", "station", "zeit", "nonce"}
                   X-Signatur: HMAC-SHA256(Geheimnis, Rumpf) als Hex
-  200 {"benutzer", "zertifikat", "ca", "bis"}   403 {"error", "grund"}
+  200 {"benutzer", "zertifikat", "bis"}   403 {"error", "grund"}
+                  X-Signatur: HMAC-SHA256(Geheimnis, Nonce + "." + Rumpf) als Hex,
+                  damit niemand unterwegs ein anderes Konto einsetzt
 
 Das Geheimnis geht nie ueber die Leitung (HTTP im Servernetz); Zeitfenster und
 Nonce verhindern Wiederholung. Ausgestellt wird nur fuer aktive Personenkonten in
@@ -190,7 +192,10 @@ class Waechter:
                 raise Nein("gebremst", "Zu viele Anfragen")
             self.nonces[nonce] = jetzt
             self.zuletzt.append(jetzt)
-        return email, csr, station
+        return email, csr, station, nonce
+
+    def unterschrift(self, nonce, rumpf):
+        return hmac.new(self.g, nonce.encode() + b"." + rumpf, hashlib.sha256).hexdigest()
 
 
 def absender(adresse):
@@ -206,11 +211,13 @@ class Dienst(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def antwort(self, code, daten):
+    def antwort(self, code, daten, nonce=None):
         b = json.dumps(daten).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b)))
+        if nonce:
+            self.send_header("X-Signatur", self.waechter.unterschrift(nonce, b))
         self.end_headers()
         self.wfile.write(b)
 
@@ -219,6 +226,7 @@ class Dienst(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         email = station = "-"
+        nonce = None
         if absender(self.client_address[0]) not in ERLAUBT:
             log.warning("abgelehnt grund=adresse von=%s", self.client_address[0])
             return self.antwort(403, {"error": "Nicht erlaubt", "grund": "adresse"})
@@ -226,20 +234,19 @@ class Dienst(http.server.BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
             if self.path != "/ausweis" or not 0 < n <= 16384:
                 return self.antwort(404, {"error": "Unbekannt"})
-            email, csr, station = self.waechter.pruefen(self.rfile.read(n), self.headers.get("X-Signatur"))
+            email, csr, station, nonce = self.waechter.pruefen(self.rfile.read(n), self.headers.get("X-Signatur"))
             schluessel = csr_schluessel(csr)
             name = self.suchen(email)
             z, bis = ausstellen(self.ca_cert, self.ca_key, schluessel, name)
         except Nein as e:
             log.warning("abgelehnt grund=%s station=%s person=%s von=%s", e.grund, station, email, self.client_address[0])
-            return self.antwort(403, {"error": e.text, "grund": e.grund})
+            return self.antwort(403, {"error": e.text, "grund": e.grund}, nonce)
         except Exception:
             log.exception("Fehler station=%s", station)
             return self.antwort(500, {"error": "Interner Fehler", "grund": "intern"})
         log.info("ausgestellt konto=%s station=%s seriennummer=%x bis=%s", name, station, z.serial_number, bis.isoformat(timespec="seconds"))
-        pem = serialization.Encoding.PEM
-        return self.antwort(200, {"benutzer": name, "zertifikat": z.public_bytes(pem).decode(),
-                                  "ca": self.ca_cert.public_bytes(pem).decode(), "bis": bis.isoformat(timespec="seconds")})
+        return self.antwort(200, {"benutzer": name, "zertifikat": z.public_bytes(serialization.Encoding.PEM).decode(),
+                                  "bis": bis.isoformat(timespec="seconds")}, nonce)
 
 
 class Server(http.server.ThreadingHTTPServer):

@@ -10,8 +10,14 @@ const sk = require('../lib/stationskarte');
 
 const CSR = '-----BEGIN CERTIFICATE REQUEST-----\nQUJD\n-----END CERTIFICATE REQUEST-----\n';
 const CERT = '-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n';
-const GUT = { benutzer: 'anna.muster', zertifikat: CERT, ca: CERT };
-const antwort = (status, j) => ({ ok: status < 300, status, json: async () => j });
+const GUT = { benutzer: 'anna.muster', zertifikat: CERT };
+const mac = (t) => crypto.createHmac('sha256', 'g'.repeat(40)).update(t).digest('hex');
+// Antwort der Ausgabestelle, unterschrieben über die Nonce der Anfrage (falsch: Unterschrift fehlt/passt nicht)
+const antwort = (status, j, falsch) => (o) => {
+  const text = JSON.stringify(j);
+  const sig = falsch === undefined ? mac(`${JSON.parse(o.body).nonce}.${text}`) : falsch;
+  return { ok: status < 300, status, text: async () => text, headers: { get: () => sig } };
+};
 
 function aufbau({ karte, konto = { email: 'Anna@example.ch', active: true }, zahlen = {}, holen, role = 'desktop', status = 'aktiv', live, offen = true } = {}) {
   const sql = [], protokoll = [], geholt = [];
@@ -46,7 +52,7 @@ test('gültige Karte: Zertifikat, Eintrag für den Entzug, Protokoll ohne UID', 
   const x = aufbau();
   const r = await x.los();
   assert.equal(r.code, 200);
-  assert.deepEqual(r.j, { ok: true, benutzer: 'anna.muster', name: 'Anna Muster', zertifikat: CERT, ca: CERT });
+  assert.deepEqual(r.j, { ok: true, benutzer: 'anna.muster', name: 'Anna Muster', zertifikat: CERT });
   assert.deepEqual(x.geholt, [{ email: 'anna@example.ch', csr: CSR, station: 'desktop-test' }]);
   assert.deepEqual(eintrag(x.sql).p, ['desktop-test', 'anna.muster', 'anna@example.ch', 'tok-1', '0042', 'u-1']);
   assert.equal(x.protokoll[0].erfolg, true);
@@ -129,7 +135,7 @@ test('Ausgabestelle: Unterschrift stimmt, zweiter DC nur bei Störung', async ()
     rufe.push({ url, o });
     const a = antworten[rufe.length - 1];
     if (a instanceof Error) throw a;
-    return a;
+    return a(o);
   };
   assert.equal((await sk.ausweisHolen(x, { fetchImpl: f(new Error('weg'), antwort(200, GUT)) })).benutzer, 'anna.muster');
   assert.deepEqual(rufe.map(r => r.url), ['http://dc-a:8447/ausweis', 'http://dc-b:8447/ausweis']);
@@ -142,6 +148,11 @@ test('Ausgabestelle: Unterschrift stimmt, zweiter DC nur bei Störung', async ()
   assert.equal(rufe.length, 1);
   rufe.length = 0;
   assert.equal((await sk.ausweisHolen(x, { fetchImpl: f(antwort(403, { grund: 'zeit' }), antwort(200, GUT)) })).ok, true);
+  for (const falsch of [null, '', mac('andere.{}')]) {
+    rufe.length = 0;
+    const g = antwort(200, GUT, falsch);
+    assert.deepEqual(await sk.ausweisHolen(x, { fetchImpl: f(g, g) }), { ok: false, grund: 'antwort-ohne-unterschrift', stoerung: true });
+  }
   rufe.length = 0;
   const schlecht = antwort(200, { ...GUT, benutzer: '../root' });
   assert.deepEqual(await sk.ausweisHolen(x, { fetchImpl: f(schlecht, schlecht) }), { ok: false, grund: 'http-200', stoerung: true });

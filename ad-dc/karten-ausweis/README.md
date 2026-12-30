@@ -24,7 +24,12 @@ Kein Passwort wird gelesen, gesetzt oder geändert.
 Auf den DCs: `/var/lib/samba/private/karten-ca` (root, 0700) mit `ca.key`,
 `ca.pem`, `kdc.key`, `kdc.pem`, `geheimnis`. Das Geheimnis steht zusätzlich als
 `KARTEN_AUSWEIS_SECRET` in der `.env` der Haupt-API. **Wer den CA-Schlüssel hat,
-kann sich als jede Person anmelden**: nie kopieren ausser zwischen den DCs.
+kann sich als jede Person anmelden**: nie kopieren ausser zwischen den DCs. Wer
+das Geheimnis und die Adresse der Haupt-API hat, ebenso: CT 128 ist damit so
+schützenswert wie ein DC.
+
+Das CA-Zertifikat (öffentlich) liegt fest auf den Stationen
+(`os-stationen roles/desktop/files/karten-ca.pem`). Neue CA: dort ersetzen.
 
 ## Grenzen
 

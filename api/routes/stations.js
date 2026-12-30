@@ -3188,6 +3188,13 @@ let kartenDienst = null;
 router.kartenAnmeldung = (dienst) => { kartenDienst = dienst; };
 router.post('/:id/karte', stationAuth, a(async (req, res) => {
   if (!kartenDienst) return res.status(503).json({ error: 'Die Karten-Anmeldung ist nicht eingeschaltet.', grund: 'aus' });
+  // Nur aus dem Haus: ein gestohlenes Stationstoken soll nicht von überall Zertifikate holen.
+  // Auch mobile Laptops: ohne Hausnetz (oder Tunnel) erreichen sie den KDC ohnehin nicht.
+  const ip = clientIp(req);
+  if (!istHausnetz(ip)) {
+    console.warn(`[stations-karte] Station '${req.station.id}' abgelehnt — ${ip} ist nicht im Hausnetz.`);
+    return res.status(403).json({ error: 'Die Karten-Anmeldung geht nur im Hausnetz.', grund: 'nicht-im-haus' });
+  }
   return kartenDienst.anmelden(req, res);
 }));
 

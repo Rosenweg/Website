@@ -31,28 +31,38 @@ function anfragePruefen(body) {
   return { ok: true, uid, csr };
 }
 
+const mac = (text) => crypto.createHmac('sha256', secret()).update(text).digest('hex');
+const unterschriftGleich = (a, b) => typeof a === 'string' && a.length === b.length
+  && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
 const antwortGueltig = (j) => !!j && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(j.benutzer || '')
-  && [j.zertifikat, j.ca].every(p => typeof p === 'string' && p.startsWith('-----BEGIN CERTIFICATE-----'));
+  && typeof j.zertifikat === 'string' && j.zertifikat.startsWith('-----BEGIN CERTIFICATE-----');
 
 /**
  * Zertifikat holen: erster DC, bei Störung der zweite. Eine Absage (403) gilt,
  * sonst fragte man nach jeder abgelehnten Person doppelt. Wirft nie.
- * -> { ok:true, benutzer, zertifikat, ca } | { ok:false, grund, stoerung }
+ * Die Antwort zählt nur mit gültiger Unterschrift über unsere Nonce.
+ * -> { ok:true, benutzer, zertifikat } | { ok:false, grund, stoerung }
  */
 async function ausweisHolen({ email, csr, station }, { fetchImpl = fetch, timeoutMs = 6000 } = {}) {
   let grund = 'nicht-erreichbar';
   for (const url of adressen()) {
-    const rumpf = JSON.stringify({ email, csr, station, zeit: Date.now() / 1000, nonce: crypto.randomBytes(16).toString('hex') });
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const rumpf = JSON.stringify({ email, csr, station, zeit: Date.now() / 1000, nonce });
     try {
       const r = await fetchImpl(`${url}/ausweis`, {
         method: 'POST', body: rumpf, signal: AbortSignal.timeout(timeoutMs),
-        headers: { 'Content-Type': 'application/json', 'X-Signatur': crypto.createHmac('sha256', secret()).update(rumpf).digest('hex') },
+        headers: { 'Content-Type': 'application/json', 'X-Signatur': mac(rumpf) },
       });
-      const j = await r.json().catch(() => null);
-      if (r.ok && antwortGueltig(j)) return { ok: true, benutzer: j.benutzer, zertifikat: j.zertifikat, ca: j.ca };
-      grund = String(j?.grund || `http-${r.status}`).slice(0, 40);
+      const text = await r.text();
+      let j = null;
+      try { j = JSON.parse(text); } catch { /* kein JSON */ }
+      const echt = unterschriftGleich(r.headers.get('x-signatur'), mac(`${nonce}.${text}`));
+      if (r.ok && !echt) grund = 'antwort-ohne-unterschrift';
+      else if (r.ok && antwortGueltig(j)) return { ok: true, benutzer: j.benutzer, zertifikat: j.zertifikat };
+      else grund = String(j?.grund || `http-${r.status}`).slice(0, 40);
       // Uhr, Unterschrift, Adresse und Bremse betreffen diesen DC, nicht die Person
-      if (r.status === 403 && !['zeit', 'signatur', 'adresse', 'gebremst'].includes(grund)) return { ok: false, grund, stoerung: false };
+      if (r.status === 403 && echt && !['zeit', 'signatur', 'adresse', 'gebremst'].includes(grund)) return { ok: false, grund, stoerung: false };
     } catch (e) { grund = e?.name === 'TimeoutError' ? 'zeitueberschreitung' : 'nicht-erreichbar'; }
     console.warn(`[stations-karte] Ausgabestelle ${url}: ${grund}`);
   }
@@ -171,7 +181,7 @@ function erstelle({ pool, karteNachschlagen, accessKarteLive, accessKartenBesitz
       }
       await versuch(st.id, uidHash, true, 'ok');
       await protokoll(true, `Konto ${a.benutzer}`);
-      return res.json({ ok: true, benutzer: a.benutzer, name: person.name || a.benutzer, zertifikat: a.zertifikat, ca: a.ca });
+      return res.json({ ok: true, benutzer: a.benutzer, name: person.name || a.benutzer, zertifikat: a.zertifikat });
     } catch (e) {
       console.error('[stations-karte] anmelden:', e.message);
       return res.status(500).json({ error: 'Anmelden fehlgeschlagen', grund: 'stoerung' });

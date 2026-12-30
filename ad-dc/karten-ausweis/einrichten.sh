@@ -29,6 +29,34 @@ neustart() {
   return 1
 }
 block_weg() { sed -i '/^# KARTEN-ANMELDUNG ANFANG/,/^# KARTEN-ANMELDUNG ENDE/d' "$K"; }
+# Geht die gewöhnliche Anmeldung am KDC dieses DC (Maschinenkonto, Passwort)?
+anmeldung_geht() {
+  local t ok=1
+  t=$(mktemp -d)
+  printf '[libdefaults]\n default_realm = %s\n dns_lookup_kdc = false\n[realms]\n %s = {\n  kdc = 127.0.0.1\n }\n' "$R" "$R" > "$t/krb5.conf"
+  if KRB5_CONFIG="$t/krb5.conf" timeout 30 python3 - "$t/cc" <<'P' >/dev/null 2>&1
+import sys
+from samba.credentials import MUST_USE_KERBEROS, Credentials
+from samba.param import LoadParm
+lp = LoadParm()
+lp.load_default()
+c = Credentials()
+c.guess(lp)
+c.set_machine_account(lp)
+c.set_kerberos_state(MUST_USE_KERBEROS)
+c.get_named_ccache(lp, "FILE:" + sys.argv[1])
+P
+  then ok=0; fi
+  rm -rf "$t"
+  return $ok
+}
+wieder_weg() {
+  trap - EXIT
+  echo "nehme PKINIT zurueck" >&2
+  block_weg
+  if neustart && anmeldung_geht; then echo "Stand wie vorher" >&2; else echo "KDC FEHLT WEITER" >&2; fi
+  exit 1
+}
 gueltig() { openssl verify -CAfile "$D/ca.pem" "$D/kdc.pem" >/dev/null; }
 
 case "${1:-}" in
@@ -103,8 +131,12 @@ C
     trap - EXIT
   fi
   gueltig
+  anmeldung_geht || { echo "Anmeldung geht schon vorher nicht, nichts geaendert" >&2; exit 1; }
   cp -p "$K" "$S"
   [ -z "$(tail -c1 "$K")" ] || echo >> "$K"
+  # Ab hier fuehrt jeder Abbruch zurueck, sonst griffe der Abschnitt ungeprueft beim naechsten Neustart
+  trap wieder_weg EXIT
+  trap 'exit 1' INT TERM HUP
   cat >> "$K" <<C
 # KARTEN-ANMELDUNG ANFANG (Website-Repo ad-dc/karten-ausweis)
 [kdc]
@@ -114,12 +146,10 @@ C
     pkinit_principal_in_certificate = yes
 # KARTEN-ANMELDUNG ENDE
 C
-  if ! neustart; then
-    echo "KDC kommt nicht hoch, nehme PKINIT zurueck" >&2
-    block_weg
-    neustart || echo "KDC FEHLT WEITER" >&2
-    exit 1
-  fi
+  neustart
+  sleep 3
+  anmeldung_geht
+  trap - EXIT
   echo "PKINIT ist an ($KURZ)"
   ;;
 dienst)
@@ -130,8 +160,7 @@ dienst)
   systemctl daemon-reload
   systemctl enable karten-ausweis.service
   systemctl restart karten-ausweis.service
-  sleep 2
-  curl -fsS --max-time 5 http://localhost:8447/health; echo
+  curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 5 http://localhost:8447/health; echo
   ;;
 pruefen)
   grep -c '^# KARTEN-ANMELDUNG ANFANG' "$K" || true

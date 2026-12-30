@@ -38,6 +38,7 @@ class T(unittest.TestCase):
         w = ka.Waechter(G, lambda: 1000)
         r = rumpf()
         self.assertEqual(w.pruefen(r, sig(r))[0], "anna@example.ch")
+        self.assertEqual(w.unterschrift("n1", b"{}"), hmac.new(G, b"n1.{}", hashlib.sha256).hexdigest())
         self.nein("wiederholt", w.pruefen, r, sig(r))
         self.nein("signatur", w.pruefen, r, sig(r, b"f" * 40))
         self.nein("signatur", w.pruefen, r, None)
