@@ -31,9 +31,9 @@ neustart() {
 block_weg() { sed -i '/^# KARTEN-ANMELDUNG ANFANG/,/^# KARTEN-ANMELDUNG ENDE/d' "$K"; }
 # Geht die gewöhnliche Anmeldung am KDC dieses DC (Maschinenkonto, Passwort)?
 anmeldung_geht() {
-  local t ok=1
+  local t ok=1 kdc=${1:-127.0.0.1}
   t=$(mktemp -d)
-  printf '[libdefaults]\n default_realm = %s\n dns_lookup_kdc = false\n[realms]\n %s = {\n  kdc = 127.0.0.1\n }\n' "$R" "$R" > "$t/krb5.conf"
+  printf '[libdefaults]\n default_realm = %s\n dns_lookup_kdc = false\n[realms]\n %s = {\n  kdc = %s\n }\n' "$R" "$R" "$kdc" > "$t/krb5.conf"
   if KRB5_CONFIG="$t/krb5.conf" timeout 30 python3 - "$t/cc" <<'P' >/dev/null 2>&1
 import sys
 from samba.credentials import MUST_USE_KERBEROS, Credentials
@@ -50,11 +50,21 @@ P
   rm -rf "$t"
   return $ok
 }
+anmeldung_nach_neustart() {
+  for _ in 1 2 3 4 5; do
+    sleep 3
+    anmeldung_geht && return 0
+  done
+  return 1
+}
 wieder_weg() {
+  # Muss auch durchlaufen, wenn die Verbindung weg ist und jede Ausgabe scheitert
+  set +e
   trap - EXIT
-  echo "nehme PKINIT zurueck" >&2
-  block_weg
-  if neustart && anmeldung_geht; then echo "Stand wie vorher" >&2; else echo "KDC FEHLT WEITER" >&2; fi
+  trap '' HUP PIPE
+  echo "nehme PKINIT zurueck" >&2 || true
+  block_weg || cp -p "$S" "$K"
+  if neustart && anmeldung_nach_neustart; then echo "Stand wie vorher" >&2; else echo "KDC FEHLT WEITER" >&2; fi || true
   exit 1
 }
 gueltig() { openssl verify -CAfile "$D/ca.pem" "$D/kdc.pem" >/dev/null; }
@@ -131,6 +141,8 @@ C
     trap - EXIT
   fi
   gueltig
+  # Gegenprobe: fragt die Pruefung wirklich nur den eigenen KDC? Am falschen Port muss sie scheitern.
+  ! anmeldung_geht 127.0.0.1:1 || { echo "Pruefung taugt nichts, nichts geaendert" >&2; exit 1; }
   anmeldung_geht || { echo "Anmeldung geht schon vorher nicht, nichts geaendert" >&2; exit 1; }
   cp -p "$K" "$S"
   [ -z "$(tail -c1 "$K")" ] || echo >> "$K"
@@ -147,8 +159,7 @@ C
 # KARTEN-ANMELDUNG ENDE
 C
   neustart
-  sleep 3
-  anmeldung_geht
+  anmeldung_nach_neustart
   trap - EXIT
   echo "PKINIT ist an ($KURZ)"
   ;;

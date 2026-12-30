@@ -52,7 +52,7 @@ test('gültige Karte: Zertifikat, Eintrag für den Entzug, Protokoll ohne UID', 
   const x = aufbau();
   const r = await x.los();
   assert.equal(r.code, 200);
-  assert.deepEqual(r.j, { ok: true, benutzer: 'anna.muster', name: 'Anna Muster', zertifikat: CERT });
+  assert.deepEqual(r.j, { ok: true, anmeldung: '7', benutzer: 'anna.muster', name: 'Anna Muster', zertifikat: CERT });
   assert.deepEqual(x.geholt, [{ email: 'anna@example.ch', csr: CSR, station: 'desktop-test' }]);
   assert.deepEqual(eintrag(x.sql).p, ['desktop-test', 'anna.muster', 'anna@example.ch', 'tok-1', '0042', 'u-1']);
   assert.equal(x.protokoll[0].erfolg, true);

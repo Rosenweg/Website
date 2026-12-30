@@ -32,7 +32,7 @@ function anfragePruefen(body) {
 }
 
 const mac = (text) => crypto.createHmac('sha256', secret()).update(text).digest('hex');
-const unterschriftGleich = (a, b) => typeof a === 'string' && a.length === b.length
+const unterschriftGleich = (a, b) => /^[0-9a-f]{64}$/.test(a || '')
   && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 const antwortGueltig = (j) => !!j && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(j.benutzer || '')
@@ -181,7 +181,8 @@ function erstelle({ pool, karteNachschlagen, accessKarteLive, accessKartenBesitz
       }
       await versuch(st.id, uidHash, true, 'ok');
       await protokoll(true, `Konto ${a.benutzer}`);
-      return res.json({ ok: true, benutzer: a.benutzer, name: person.name || a.benutzer, zertifikat: a.zertifikat });
+      // anmeldung: Kennung, mit der die Station einen späteren Entzug genau zuordnet
+      return res.json({ ok: true, anmeldung: String(id), benutzer: a.benutzer, name: person.name || a.benutzer, zertifikat: a.zertifikat });
     } catch (e) {
       console.error('[stations-karte] anmelden:', e.message);
       return res.status(500).json({ error: 'Anmelden fehlgeschlagen', grund: 'stoerung' });
@@ -229,17 +230,17 @@ function erstelle({ pool, karteNachschlagen, accessKarteLive, accessKartenBesitz
   /**
    * Wessen Karten-Sitzung auf dieser Station muss weg? Nur wenn die JÜNGSTE
    * Karten-Anmeldung der Person dort entzogen ist: mit einer neuen Karte gilt es nicht mehr.
-   * -> [{ benutzer, seit }] seit = Epoch-Sekunden der Anmeldung
+   * -> [{ benutzer, anmeldung }]
    */
   async function entzogeneBenutzer(stationId) {
     await tabellen();
     // Im Hintergrund: das Ergebnis reist mit dem nächsten Lebenszeichen, dieses wartet nicht auf Access
     nachsehen(stationId).catch(e => console.error('[stations-karte] Nachsehen:', e.message));
-    const r = await pool.query(`SELECT benutzer, EXTRACT(EPOCH FROM created_at)::bigint AS seit FROM (
-        SELECT DISTINCT ON (benutzer) benutzer, created_at, entzogen_at FROM station_karten_anmeldungen
+    const r = await pool.query(`SELECT benutzer, id::text AS anmeldung FROM (
+        SELECT DISTINCT ON (benutzer) id, benutzer, created_at, entzogen_at FROM station_karten_anmeldungen
          WHERE station_id = $1 AND created_at > NOW() - make_interval(days => $2::int)
          ORDER BY benutzer, created_at DESC, id DESC) j WHERE entzogen_at IS NOT NULL`, [stationId, OFFEN_TAGE]);
-    return r.rows.map(z => ({ benutzer: z.benutzer, seit: Number(z.seit) }));
+    return r.rows.map(z => ({ benutzer: z.benutzer, anmeldung: z.anmeldung }));
   }
 
   return { anmelden, karteEntzogen, entzogeneBenutzer, nachsehen };
