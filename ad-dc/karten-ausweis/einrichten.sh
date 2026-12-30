@@ -171,7 +171,13 @@ dienst)
   systemctl daemon-reload
   systemctl enable karten-ausweis.service
   systemctl restart karten-ausweis.service
-  curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 5 http://localhost:8447/health; echo
+  # Nur ob er lauscht: Anfragen nimmt er allein von der Haupt-API an
+  for _ in $(seq 15); do
+    [ "$(ss -Hltn 'sport = :8447' | wc -l)" -gt 0 ] && { echo "Ausgabestelle laeuft ($KURZ)"; exit 0; }
+    sleep 1
+  done
+  journalctl -u karten-ausweis.service --no-pager -n 20 >&2
+  exit 1
   ;;
 pruefen)
   grep -c '^# KARTEN-ANMELDUNG ANFANG' "$K" || true
