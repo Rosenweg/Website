@@ -458,6 +458,7 @@ nie im Repo.**
 | `ENERGY_DB_PASSWORD` | Energie-DB (API und `backend-lxc/energy/compose.yml`) | Compose startet nicht |
 | `ENERGY_ADMIN_API_KEY` | Collector-Admin und Zuordnungs-Routen | Energie-Konfiguration und „Meine Zähler“ aus |
 | `AD_PASSWORD_API_SECRET` | AD-Passwort beim Passwortwechsel | nur Authentik wird gesetzt |
+| `KARTEN_AUSWEIS_SECRET` | Anmelden mit der Karte an Stationen (Wert von den DCs, `karten-ca/geheimnis`) | keine Karten-Anmeldung, Passwort wie immer |
 | `PRINT_API_SECRET` | Druck per Mail | es wird nichts gedruckt |
 | `PRINT_AR_AUTHSERV_ID` | Druck von externen Absendern (authserv-id des eigenen Mailservers) | externe Absender werden nicht gedruckt |
 | `PVE_MSG_SECRET` | Host-Meldungen der PVE-Knoten | `/api/pve-messages` 503 |
