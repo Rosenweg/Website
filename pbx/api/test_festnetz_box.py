@@ -35,11 +35,13 @@ class FestnetzBox(unittest.TestCase):
         self.assertIn("qualify_frequency=25", z)
         self.assertIn("maximum_expiration=300", z)
         self.assertNotIn("qualify_frequency=60", z)
+        self.assertIn("context=person-festnetz", z)
 
     def test_handy(self):
         for geraet in ("HMD Nokia G20", "", None):
             z = self._abschnitt(geraet)
             self.assertIn("qualify_frequency=60", z)
+            self.assertIn("context=person", z)
             self.assertNotIn("qualify_frequency=25", z)
             self.assertFalse([x for x in z if x.startswith("maximum_expiration")])
 
