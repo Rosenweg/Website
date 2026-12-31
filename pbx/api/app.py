@@ -893,8 +893,12 @@ def regenerate_phones_conf(conn):
 SIP_PERSON_RE = re.compile(r"3[0-9]{5}-[0-9]{2,8}")
 
 
-def _zugang_abschnitte(kennung, passwort, name, nummer):
-    """endpoint/auth/aor eines persoenlichen Zugangs (Kontext [person], Caller-ID der Person)."""
+def _zugang_abschnitte(kennung, passwort, name, nummer, festnetz=False):
+    """endpoint/auth/aor eines persoenlichen Zugangs (Kontext [person], Caller-ID der Person).
+    festnetz: Router mit eigener Telefonie (FRITZ!Box) per UDP hinter NAT. Die Router auf dem Weg
+    vergessen UDP nach 30 s - alle 25 s pruefen haelt den Weg offen, sonst kommen keine Anrufe an.
+    Kurze Anmeldedauer: nach einem Neustart unterwegs ist die Box in hoechstens 5 min zurueck.
+    Handys nicht: jede Pruefung weckt sie auf."""
     name = re.sub(r'[\x00-\x1f\x7f"<>\[\];\\]', " ", str(name or ""))[:60]
     return [
         f"[{kennung}]",
@@ -921,7 +925,7 @@ def _zugang_abschnitte(kennung, passwort, name, nummer):
         "type=aor",
         "max_contacts=1",
         "remove_existing=yes",
-        "qualify_frequency=60",
+        *(["qualify_frequency=25", "maximum_expiration=300"] if festnetz else ["qualify_frequency=60"]),
         "",
     ]
 
@@ -1606,13 +1610,15 @@ def telefon_sip_person():
 # rosenweg". Die App meldet sich mit dem Rosenweg-Konto an (Authentik "rosenweg-apps",
 # PKCE) und holt hier einen festen Zugang <nummer>-p<id>. Ohne Sitzung an einem geteilten
 # Telefon; er bleibt, bis die App abmeldet, Technik ihn loescht oder die Nummer inaktiv wird.
+# Router statt Handy: von Technik angelegt, am Anfang des Geraetenamens erkannt (README, "FRITZ!Box").
+FESTNETZ_GERAET = "FRITZ!Box"
 SIP_PRIVAT_RE = re.compile(r"3[0-9]{5}-p[0-9]{1,6}")
 SIP_PRIVAT_MAX = int(os.environ.get("SIP_PRIVAT_MAX", "20"))   # Handys pro Person (Stefan 26.11.2026: 20, jede App meldet sich einzeln an)
 
 
 def _sip_privat_abschnitte(conn):
     rows = conn.execute(
-        "SELECT p.id, p.nummer, p.passwort, n.name FROM telefon_sip_privat p "
+        "SELECT p.id, p.nummer, p.passwort, p.geraet, n.name FROM telefon_sip_privat p "
         "JOIN personen_nummern n ON n.nummer = p.nummer AND n.aktiv = 1 "
         "AND lower(n.email) = lower(p.email) ORDER BY p.id").fetchall()
     lines = ["; Eigene Handys (telefon_sip_privat): <nummer>-p<id>, Anmeldung in Rosenweg Telefon", ""]
@@ -1621,7 +1627,8 @@ def _sip_privat_abschnitte(conn):
         if not SIP_PRIVAT_RE.fullmatch(kennung) or not _PASSWORT_RE.fullmatch(str(r["passwort"] or "")):
             print(f"[pbx-api] Handy-Zugang p{int(r['id'])} nicht geschrieben (ungueltig)", flush=True)
             continue
-        lines += _zugang_abschnitte(kennung, r["passwort"], r["name"], r["nummer"])
+        lines += _zugang_abschnitte(kennung, r["passwort"], r["name"], r["nummer"],
+                                    festnetz=str(r["geraet"] or "").startswith(FESTNETZ_GERAET))
     return lines
 
 
