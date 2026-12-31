@@ -215,8 +215,17 @@
         return [app.name, app.text, app.fuer].some(t => (t || '').toLowerCase().includes(s));
     }
 
+    function rang(app) {
+        if (!state.suche) return 0;
+        const kurz = t => String(t || '').toLowerCase().replace(/^rosenweg\s+/, '');
+        const n = kurz(app.name), s = kurz(state.suche);
+        return n.startsWith(s) ? 0 : n.includes(s) ? 1 : 2;
+    }
+
     function zeigen() {
-        const treffer = state.liste.filter(passt);
+        // Suche: zuerst die Apps, die so heissen, dann Treffer im Namen, zuletzt nur im Text
+        const treffer = state.liste.filter(passt).map((a, i) => [rang(a), i, a])
+            .sort((x, y) => x[0] - y[0] || x[1] - y[1]).map(x => x[2]);
         kacheln.textContent = '';
         if (!treffer.length) {
             const m = el('div', 'meldung');
