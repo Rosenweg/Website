@@ -15,6 +15,7 @@
 //
 //   Agent
 //     POST /api/stations/v2/anmelden       Kerberos (Computerkonto) -> Token
+//     POST /api/stations/v2/schluesselbund Kerberos (Person, Linux-Station) -> eigener Schlüssel
 //     POST /api/stations/v2/lebenszeichen  Inventar, Quittungen -> Sperre, Befehle
 //
 //   Verwaltung (Gruppe technik)
@@ -36,6 +37,8 @@ const { isTechnik } = require('../lib/groups');
 const P = require('../lib/stationprotokoll');
 const { befehlAnlegen } = require('../lib/stationbefehle'); // Prüfungen + Anlegen: derselbe Weg wie beim Ablauf „Sicherung starten“
 const kerberos = require('../lib/kerberos');
+const schluesselbund = require('../lib/schluesselbund');
+const { personLesen } = require('../lib/adrechner');
 
 const STATION_PREFIX = 'rw_station_';
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -145,6 +148,41 @@ module.exports = function stationenV2(intern) {
       token,
       intervall_sekunden: P.intervall(st.zeile.overrides),
     });
+  }));
+
+  // ─── Schlüsselbund der Linux-Stationen ────────────────────────────
+  //
+  // POST /api/stations/v2/schluesselbund   Authorization: Negotiate <SPNEGO der Person>
+  //   -> { schluessel }
+  //
+  // Wer der Schlüssel gehört, sagt allein das Ticket; im Aufruf steht kein Name, den man
+  // fälschen könnte. Warum es ihn gibt: lib/schluesselbund.js.
+  router.post('/schluesselbund', a(async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!intern.nurAusDemHausnetz(req)) return res.status(403).json({ error: 'Nur aus dem internen Netz' });
+    // Ein Browser, der sich mit dem Ticket ausweist, gäbe den Schlüssel sonst jeder Seite
+    // unserer Domäne, die ihn abruft (CORS erlaubt Unterdomains).
+    if (schluesselbund.ausBrowser(req.headers)) return res.status(403).json({ error: 'Nicht aus dem Browser' });
+    const haupt = schluesselbund.hauptschluessel();
+    if (!haupt || !kerberos.bereit()) return res.status(503).json({ error: 'Schlüsselbund ist in der API nicht eingerichtet' });
+    const header = req.headers.authorization || '';
+    if (!/^Negotiate\s/i.test(header)) {
+      res.set('WWW-Authenticate', 'Negotiate');
+      return res.status(401).json({ error: 'Kerberos-Anmeldung nötig (Negotiate)' });
+    }
+    const k = await kerberos.pruefen(header);
+    if (!k.ok) {
+      console.warn(`[schluesselbund] Kerberos abgelehnt von ${clientIp(req)}: ${k.grund}`);
+      res.set('WWW-Authenticate', 'Negotiate');
+      return res.status(401).json({ error: 'Kerberos-Anmeldung abgelehnt' });
+    }
+    const person = schluesselbund.personAusTicket(k, kerberos.REALM);
+    // Das Ticket sagt nur einen Namen. Ob dahinter ein aktives Personenkonto steht, sagt das AD.
+    const konto = person && await personLesen(person);
+    if (!konto) return res.status(403).json({ error: 'Nur aktive Personenkonten der Domäne' });
+    const schluessel = await schluesselbund.holen(pool, { konto: konto.guid, person, ip: clientIp(req) }, haupt);
+    if (!schluessel) return res.status(429).json({ error: 'Zu viele Abrufe' });
+    res.json({ schluessel });
   }));
 
   /** Die Zeile eines Windows-PCs — oder warum es keine gibt. */
