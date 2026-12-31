@@ -38,6 +38,7 @@ const P = require('../lib/stationprotokoll');
 const { befehlAnlegen } = require('../lib/stationbefehle'); // Prüfungen + Anlegen: derselbe Weg wie beim Ablauf „Sicherung starten“
 const kerberos = require('../lib/kerberos');
 const schluesselbund = require('../lib/schluesselbund');
+const { personLesen } = require('../lib/adrechner');
 
 const STATION_PREFIX = 'rw_station_';
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -159,6 +160,9 @@ module.exports = function stationenV2(intern) {
   router.post('/schluesselbund', a(async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (!intern.nurAusDemHausnetz(req)) return res.status(403).json({ error: 'Nur aus dem internen Netz' });
+    // Ein Browser, der sich mit dem Ticket ausweist, gäbe den Schlüssel sonst jeder Seite
+    // unserer Domäne, die ihn abruft (CORS erlaubt Unterdomains).
+    if (schluesselbund.ausBrowser(req.headers)) return res.status(403).json({ error: 'Nicht aus dem Browser' });
     const haupt = schluesselbund.hauptschluessel();
     if (!haupt || !kerberos.bereit()) return res.status(503).json({ error: 'Schlüsselbund ist in der API nicht eingerichtet' });
     const header = req.headers.authorization || '';
@@ -173,8 +177,12 @@ module.exports = function stationenV2(intern) {
       return res.status(401).json({ error: 'Kerberos-Anmeldung abgelehnt' });
     }
     const person = schluesselbund.personAusTicket(k, kerberos.REALM);
-    if (!person) return res.status(403).json({ error: 'Nur Personenkonten der Domäne' });
-    res.json({ schluessel: await schluesselbund.holen(pool, person, clientIp(req), haupt) });
+    // Das Ticket sagt nur einen Namen. Ob dahinter ein aktives Personenkonto steht, sagt das AD.
+    const konto = person && await personLesen(person);
+    if (!konto) return res.status(403).json({ error: 'Nur aktive Personenkonten der Domäne' });
+    const schluessel = await schluesselbund.holen(pool, { konto: konto.guid, person, ip: clientIp(req) }, haupt);
+    if (!schluessel) return res.status(429).json({ error: 'Zu viele Abrufe' });
+    res.json({ schluessel });
   }));
 
   /** Die Zeile eines Windows-PCs — oder warum es keine gibt. */

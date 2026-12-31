@@ -142,6 +142,37 @@ async function windowsRechnerLesen() {
   }
 }
 
+/**
+ * Aktives Personenkonto zu einem Anmeldenamen: { guid } — oder null, wenn es keines ist
+ * (Computerkonto, deaktiviert, unbekannt). Wirft, wenn das AD nicht antwortet.
+ */
+async function personLesen(login) {
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(String(login || ''))) return null; // steht im Filter
+  const z = zugangsdaten();
+  if (!z) throw new Error('Kein Konto zum Lesen des AD');
+  const client = neuerClient();
+  try {
+    await client.bind(z.upn, z.passwort);
+    const { searchEntries } = await client.search(AD_BASE_DN, {
+      scope: 'sub',
+      filter: `(&(objectCategory=person)(objectClass=user)(!(objectClass=computer))(sAMAccountName=${login}))`,
+      attributes: ['objectGUID', 'userAccountControl'],
+      explicitBufferAttributes: ['objectGUID'],
+    });
+    return personAusEintraegen(searchEntries);
+  } finally {
+    await client.unbind().catch(() => {});
+  }
+}
+
+function personAusEintraegen(eintraege) {
+  if (!Array.isArray(eintraege) || eintraege.length !== 1) return null;
+  const uac = Number(erster(eintraege[0].userAccountControl) || 0);
+  const guid = erster(eintraege[0].objectGUID);
+  if (!Buffer.isBuffer(guid) || guid.length !== 16 || !uac || (uac & UAC_DEAKTIVIERT)) return null;
+  return { guid: guid.toString('hex') };
+}
+
 module.exports = {
-  windowsRechnerLesen, adLesbar, standortAbleiten, druckerVonHaus, STANDORT_REGELN,
+  personLesen, personAusEintraegen, windowsRechnerLesen, adLesbar, standortAbleiten, druckerVonHaus, STANDORT_REGELN,
 };
