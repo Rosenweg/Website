@@ -898,12 +898,13 @@ def _zugang_abschnitte(kennung, passwort, name, nummer, festnetz=False):
     festnetz: Router mit eigener Telefonie (FRITZ!Box) per UDP hinter NAT. Die Router auf dem Weg
     vergessen UDP nach 30 s - alle 25 s pruefen haelt den Weg offen, sonst kommen keine Anrufe an.
     Kurze Anmeldedauer: nach einem Neustart unterwegs ist die Box in hoechstens 5 min zurueck.
-    Handys nicht: jede Pruefung weckt sie auf."""
+    Handys nicht: jede Pruefung weckt sie auf.
+    Kontext [person-festnetz]: nur 4- und 6-stellige interne Nummern, extern waehlt die Box selbst."""
     name = re.sub(r'[\x00-\x1f\x7f"<>\[\];\\]', " ", str(name or ""))[:60]
     return [
         f"[{kennung}]",
         "type=endpoint",
-        "context=person",
+        f"context={'person-festnetz' if festnetz else 'person'}",
         "disallow=all",
         # Rosenweg Telefon nutzt denselben Sipdroid-Kern wie die Geraete-App
         *ENDPOINT_PROFILE["android-sip"],
