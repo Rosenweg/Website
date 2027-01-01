@@ -35,6 +35,9 @@ UDM-Pro ── DNAT 80/443/465/587/993/25/8883 ──▶ CT 245 edge-traefik (10
 | pve2 | 100.64.2.21 | Fileserver, Domänencontroller dc1, Authentik |
 | pve3 | 100.64.2.22 | Edge-Traefik, PBX, Druck, PMG, WhatsApp, Z-Push, dc2 |
 
+Geplant: gemeinsame virtuelle IP 100.64.2.19 / `2a02:16a:1400:9::19` für
+`pve-cluster1` (keepalived), siehe [`pve-cluster-vip.md`](pve-cluster-vip.md).
+
 Viele Container sind HA-schwebend; ihr Knoten kann sich ändern. `pct exec`
 funktioniert nur auf dem Knoten, der den Container gerade hat. Nachsehen:
 
