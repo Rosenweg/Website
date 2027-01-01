@@ -7,10 +7,10 @@ const { erstelleUsernetzRouteros, plan, unListe, UsernetzRouterosFehler, pfPruef
 
 const UPLINK = 'sfp8-GBT-Uplink';
 
-function attrappe({ arpN0 = null, ohneV6 = false, vrfSpaet = 0, filterAblehnen = 0, ablehnArt = 'trap', ablehnText = 'input does not match any value of interface' } = {}) {
+function attrappe({ arpN0 = null, ohneV6 = false, vrfSpaet = 0, tabelleSpaet = 0, filterAblehnen = 0, mangleAblehnen = 0, ablehnArt = 'trap', ablehnText = 'input does not match any value of interface' } = {}) {
   let nr = 100;
   const z = {
-    '/interface': [],
+    '/interface': [], '/routing/table': [],
     '/interface/vlan': [{ '.id': '*u99', name: 'SFP8-RW9-Clients', interface: UPLINK, 'vlan-id': '99', comment: 'rosenweg: VLAN 99' }],
     '/ip/vrf': [{ '.id': '*0', name: 'main', builtin: 'true', interfaces: 'all' }],
     '/ip/address': [{ '.id': '*a1', address: '100.64.99.2/24', interface: 'RW9-Clients', comment: 'CRS309 auf VLAN 99' },
@@ -35,6 +35,10 @@ function attrappe({ arpN0 = null, ohneV6 = false, vrfSpaet = 0, filterAblehnen =
     const idTeil = pfad.length > basis.length ? decodeURIComponent(pfad.slice(basis.length + 1)) : null;
     // Schnittstellenliste: VRFs erscheinen dort (auf Wunsch erst nach einigen Abfragen)
     if (basis === '/interface' && methode === 'GET') return vrfSpaet-- > 0 ? [] : z['/ip/vrf'].filter(v => v.name !== 'main').map(v => ({ name: v.name, type: 'vrf' }));
+    // Routing-Tabellen: je VRF eine (dynamisch), auf Wunsch erst nach einigen Abfragen
+    if (basis === '/routing/table' && methode === 'GET') return [{ name: 'main' }, ...(tabelleSpaet-- > 0 ? [] : z['/ip/vrf'].filter(v => v.name !== 'main').map(v => ({ name: v.name, dynamic: 'true' })))];
+    // Rueckweg-Markierung: die neue Tabelle ist zuerst unbekannt
+    if (basis === '/ip/firewall/mangle' && methode === 'PUT' && body && body['new-routing-mark'] && mangleAblehnen-- > 0) throw Object.assign(new Error('input does not match any value of new-routing-mark'), { art: ablehnArt });
     // frisch angelegtes VRF: die Firewall lehnt die Regel zuerst ab
     if (basis === '/ip/firewall/filter' && methode === 'PUT' && filterAblehnen-- > 0) throw Object.assign(new Error(ablehnText), { art: ablehnArt });
     if (methode === 'GET') return liste.map(e => ({ ...e }));
@@ -726,4 +730,20 @@ test('Portfreigaben: IPv6 in anderer Schreibweise vom Router gilt als gleich', a
   const r = await u.portfreigabenSetzen(901, [PF_GBT, PF_NETZ]);
   assert.equal(r.unveraendert, true);
   assert.deepEqual(schreibend(a.log), []);
+});
+
+test('frisches VRF: Routing-Tabelle erscheint spät, Markierung zuerst abgelehnt -> wartet und wiederholt', async () => {
+  const a = attrappe({ tabelleSpaet: 3, mangleAblehnen: 2 });
+  const u = erstelleUsernetzRouteros({ anfrage: a.anfrage, warte: async () => {} });
+  const r = await u.einrichten({ ...UN901, vrf: 'a5' });
+  assert.equal(r.ok, true);
+  assert.ok(a.z['/ip/firewall/mangle'].some(e => e.comment === 'rosenweg: vrf a5' && e['new-routing-mark'] === 'a5'));
+  assert.equal(a.z['/interface/vlan'].find(v => v.comment === 'rosenweg: un-901').disabled, 'false');
+});
+
+test('Markierung bleibt abgelehnt: Abbruch, Usernetz bleibt aus', async () => {
+  const a = attrappe({ mangleAblehnen: 99 });
+  const u = erstelleUsernetzRouteros({ anfrage: a.anfrage, warte: async () => {} });
+  await assert.rejects(u.einrichten({ ...UN901, vrf: 'a5' }), /new-routing-mark/);
+  assert.equal(a.z['/interface/vlan'].find(v => v.comment === 'rosenweg: un-901').disabled, 'true');
 });
