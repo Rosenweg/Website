@@ -181,7 +181,7 @@ test('zwei VRFs einer Wohnung: eigenes Geraet, Tabelle, Marke und Regel; gemeins
   // Verbindung), darf in jedes VLAN desselben VRF - nie von eth0 (Portfreigaben haben eigene Regeln)
   assert.ok(ca.includes(`nft 'add rule inet rosenweg forward iifname != "eth0" oifname "eth0.901" ct mark 200000004 accept comment "un-901-fwd-vrf"'`));
   assert.ok(cb.includes(`nft 'add rule inet rosenweg forward iifname != "eth0" oifname "eth0.902" ct mark 100000012 accept comment "un-902-fwd-vrf"'`));
-  assert.deepEqual(r.FAEHIGKEITEN, ['vrf-je-zuteilung', 'dns6']);
+  assert.deepEqual(r.FAEHIGKEITEN, ['vrf-je-zuteilung', 'dns6', 'pf-nur-ipv6']);
   // kein direkter Weg zwischen den VRFs: jede Tabelle hat nur Default (UDM) und unreachable
   assert.ok(!ca.some(c => c.includes('192.168.50.')) && !cb.some(c => c.includes('192.168.99.')));
 });

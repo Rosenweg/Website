@@ -710,7 +710,7 @@
           </div>
           <button onclick="pfLoeschen(${Number(f.id)})" class="text-xs text-red-600 hover:underline">${f.status === 'aktiv' ? 'Löschen (sofort zu)' : 'Löschen'}</button>
         </div>
-        <p class="text-xs text-gray-700 mt-1 font-mono">→ ${esc(f.ziel_ip)}:${esc(f.ziel_port)}${f.ziel_ip6 ? ` · [${esc(f.ziel_ip6)}]:${esc(f.ziel_port)}` : ''} · ${proto}${f.oeffentlicher_port ? ` · Port ${esc(f.oeffentlicher_port)}` : ''}</p>
+        <p class="text-xs text-gray-700 mt-1 font-mono">→ ${f.nur_ipv6 ? '' : `${esc(f.ziel_ip)}:${esc(f.ziel_port)} · `}${f.ziel_ip6 ? `[${esc(f.ziel_ip6)}]:${esc(f.ziel_port)} · ` : ''}${proto}${f.oeffentlicher_port ? ` · Port ${esc(f.oeffentlicher_port)}` : ''}${f.nur_ipv6 ? ' · <span class="font-sans">nur IPv6</span>' : ''}</p>
         ${wege}
         ${f.ablehnung_grund ? `<p class="text-xs text-red-700 mt-1">Ablehnung: ${esc(f.ablehnung_grund)}</p>` : ''}
         ${f.fehler ? `<p class="text-xs text-rose-700 mt-1">${esc(f.fehler)}</p>` : ''}
@@ -751,7 +751,8 @@
         <div class="space-y-3 text-sm">
           <div><label class="block text-xs font-medium text-gray-700">Gerät bzw. Usernetz</label>
             <select id="pf-ziel" class="w-full border rounded px-2 py-1" onchange="pfZielWechsel()">${optionen.join('')}</select></div>
-          <div id="pf-ip-zeile" class="hidden"><label class="block text-xs font-medium text-gray-700">IPv4-Adresse des Geräts im Usernetz</label>
+          <p class="text-[11px] text-gray-500">IPv4 oder IPv6 — eines ist Pflicht, beides geht auch.</p>
+          <div id="pf-ip-zeile" class="hidden"><label class="block text-xs font-medium text-gray-700">IPv4-Adresse des Geräts im Usernetz <span class="text-gray-400">(leer = nur IPv6)</span></label>
             <input id="pf-ip" class="w-full border rounded px-2 py-1 font-mono" placeholder="192.168.99.5" autocomplete="off" spellcheck="false">
             <p id="pf-ip-info" class="text-xs text-gray-500 mt-0.5"></p></div>
           <div class="grid grid-cols-2 gap-2">
@@ -769,7 +770,8 @@
           <div><label id="pf-haeuser-titel" class="block text-xs font-medium text-gray-700"></label>
             ${pfHaeuserHtml()}
             <p class="text-[11px] text-gray-500 mt-0.5">Gilt für IPv4 und IPv6. Geräte im selben Haus-Netz wie Ihr Gerät erreichen es direkt, ohne Router dazwischen.</p></div>
-          <div><label class="block text-xs font-medium text-gray-700">IPv6-Adresse des Geräts <span class="text-gray-400">(optional; gleiche Freigabe für IPv6)</span></label>
+          <div id="pf-nur6-zeile" class="hidden"><label class="inline-flex items-center gap-1 text-xs"><input id="pf-nur6" type="checkbox"> Nur IPv6 freigeben (IPv4 bleibt zu; die reservierte Adresse weist nur das Gerät nach)</label></div>
+          <div><label class="block text-xs font-medium text-gray-700">IPv6-Adresse des Geräts <span id="pf-ip6-pflicht" class="text-gray-400">(optional; gleiche Freigabe für IPv6)</span></label>
             <input id="pf-ip6" list="pf-ip6-vorschlaege" class="w-full border rounded px-2 py-1 font-mono text-xs" placeholder="2a02:16a:1400:…" autocomplete="off" spellcheck="false">
             <datalist id="pf-ip6-vorschlaege"></datalist>
             <p id="pf-ip6-info" class="text-xs text-gray-500 mt-0.5"></p></div>
@@ -799,6 +801,7 @@
     if (allgemein && umfang.value === 'internet') umfang.value = 'gbt';
     document.getElementById('pf-umfang-info').classList.toggle('hidden', !allgemein);
     pfUmfangWechsel();
+    document.getElementById('pf-nur6-zeile').classList.toggle('hidden', art === 'u');
     if (art === 'u') {
       const u = pfDaten.usernetze.find(x => x.id === Number(id));
       ipZeile.classList.remove('hidden');
@@ -819,8 +822,14 @@
     const [art, id, ip] = (document.getElementById('pf-ziel')?.value || '').split(':');
     if (!art) { fehler.textContent = 'Bitte ein Gerät oder Usernetz wählen.'; return; }
     if (document.getElementById('pf-umfang').value === 'gbt' && !pfHaeuserWerte().length) { fehler.textContent = 'Mindestens ein Haus wählen.'; return; }
+    const ip4 = art === 'u' ? document.getElementById('pf-ip').value.trim() : ip;
+    const ip6 = document.getElementById('pf-ip6').value.trim();
+    const nur6 = art === 'u' ? !ip4 : document.getElementById('pf-nur6').checked;
+    if (!ip4 && !ip6) { fehler.textContent = 'IPv4- oder IPv6-Adresse angeben (eines ist Pflicht).'; return; }
+    if (nur6 && !ip6) { fehler.textContent = 'Für «nur IPv6» die IPv6-Adresse des Geräts angeben.'; return; }
     const body = {
-      ...(art === 'u' ? { vlan_request_id: Number(id), ziel_ip: document.getElementById('pf-ip').value.trim() } : { subscriber_id: Number(id), ziel_ip: ip }),
+      ...(art === 'u' ? { vlan_request_id: Number(id), ziel_ip: ip4 || null } : { subscriber_id: Number(id), ziel_ip: ip }),
+      nur_ipv6: nur6,
       ziel_port: document.getElementById('pf-port').value.trim(),
       protokoll: document.getElementById('pf-proto').value,
       umfang: document.getElementById('pf-umfang').value,

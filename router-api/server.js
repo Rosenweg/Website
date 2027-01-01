@@ -24,8 +24,9 @@
 //   GET    /jobs/:id       -> Job-Status: pending|done|failed (mit result/error)
 //   DELETE /vlans/:vlan    -> Cleanup ip link + dnsmasq config + nftables rules
 //   GET    /vlans          -> Liste aktuelle eth0.X Interfaces
-//   PUT    /vlans/:vlan/portfreigaben -> {freigaben:[{id, oeffentlicher_port, ziel_ip, ziel_port,
+//   PUT    /vlans/:vlan/portfreigaben -> {freigaben:[{id[, oeffentlicher_port, ziel_ip], ziel_port,
 //                             protokoll tcp|udp|beide, umfang gbt|internet[, ziel_ip6]}]}
+//                             IPv4 (oeffentlicher_port + ziel_ip) oder ziel_ip6, eines ist Pflicht.
 //                             Soll-Liste je VLAN (nur VRF-Usernetze): DNAT .n0:<oeff.> ->
 //                             Geraet:<Port>, IPv6 Firewall-Oeffnung (siehe «Portfreigaben»).
 //                             Atomar (nft -f), neustartfest, ersetzt die bisherige Liste.
@@ -153,7 +154,7 @@ const REGEL_PREF_BASIS = 900;   // ip rule fwmark n: Prioritaet 900+n (vor main 
 // liegen ueber dem Bereich der VXLAN-Tabellen (2000 + VNI, VNI bis 16777215).
 // Was diese router-api kann; die Kern-API fragt es ueber GET /health ab, BEVOR sie etwas
 // aendert (eine aeltere router-api wuerde unbekannte Felder still uebergehen).
-const FAEHIGKEITEN = ['vrf-je-zuteilung', 'dns6'];
+const FAEHIGKEITEN = ['vrf-je-zuteilung', 'dns6', 'pf-nur-ipv6'];
 const VRF_NAME_RE = /^([va])([1-9]\d{0,7})$/;
 const VRF_TABELLE_V = 100000000;   // v<id>  -> 100000000 + id
 const VRF_TABELLE_A = 200000000;   // a<nr>  -> 200000000 + nr
@@ -846,6 +847,7 @@ function vrfVollstaendig(p) {
 //             .n0:<oeff.> weiter; die Quelle bleibt erhalten) und aus quellen_v4
 //   IPv6:     forward neu zu <ip6>:<Port>; gbt nur aus quellen_v6, internet von
 //             ausserhalb 2a02:16a:1400::/48 und aus quellen_v6
+//   Nur IPv6 (ohne ziel_ip/oeffentlicher_port): kein DNAT, nur die IPv6-Oeffnung.
 //   Ohne quellen_v4/quellen_v6 (alte Kern-API, alte Zustandsdatei): wie zuvor
 //             das ganze GBT. Die Kern-API schickt sie immer und verlangt in der
 //             Antwort quellen: true (sonst gilt der CT als zu alt).
@@ -918,24 +920,31 @@ function portfreigabenPruefen(liste, z) {
     const id = Number(f.id);
     if (!Number.isInteger(id) || id < 1 || ids.has(id)) throw new Error('id fehlt, ungueltig oder doppelt');
     ids.add(id);
-    const oeffentlicher_port = pfPort(f.oeffentlicher_port, 'oeffentlicher_port');
     const ziel_port = pfPort(f.ziel_port, 'ziel_port');
     if (!['tcp', 'udp', 'beide'].includes(f.protokoll)) throw new Error('protokoll muss tcp, udp oder beide sein');
     if (!['gbt', 'internet'].includes(f.umfang)) throw new Error('umfang muss gbt oder internet sein');
-    if (typeof f.ziel_ip !== 'string' || !net.isIPv4(f.ziel_ip)) throw new Error('ziel_ip ist keine IPv4-Adresse');
-    if (!imNetz(f.ziel_ip, un)) throw new Error(`ziel_ip ${f.ziel_ip} liegt nicht im Usernetz ${un.cidr}`);
-    const zz = ipZuZahl(f.ziel_ip);
-    if (zz === un.start || zz === un.ende || f.ziel_ip === z.gateway) throw new Error('ziel_ip ist Netz-, Broadcast- oder Gateway-Adresse');
-    const protos = f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll];
-    for (const p of protos) {
-      if (belegt.includes(`${p}/${oeffentlicher_port}`)) throw new Error(`oeffentlicher_port ${oeffentlicher_port}/${p} doppelt`);
-      belegt.push(`${p}/${oeffentlicher_port}`);
+    // IPv4 oder IPv6, eines ist Pflicht; ohne ziel_ip nur die IPv6-Oeffnung
+    const mit4 = f.ziel_ip !== undefined && f.ziel_ip !== null && f.ziel_ip !== '';
+    const mit6 = f.ziel_ip6 !== undefined && f.ziel_ip6 !== null && f.ziel_ip6 !== '';
+    if (!mit4 && !mit6) throw new Error('ziel_ip oder ziel_ip6 fehlt (eines ist Pflicht)');
+    const aus = { id, ziel_port, protokoll: f.protokoll, umfang: f.umfang };
+    if (mit4) {
+      const oeffentlicher_port = pfPort(f.oeffentlicher_port, 'oeffentlicher_port');
+      if (typeof f.ziel_ip !== 'string' || !net.isIPv4(f.ziel_ip)) throw new Error('ziel_ip ist keine IPv4-Adresse');
+      if (!imNetz(f.ziel_ip, un)) throw new Error(`ziel_ip ${f.ziel_ip} liegt nicht im Usernetz ${un.cidr}`);
+      const zz = ipZuZahl(f.ziel_ip);
+      if (zz === un.start || zz === un.ende || f.ziel_ip === z.gateway) throw new Error('ziel_ip ist Netz-, Broadcast- oder Gateway-Adresse');
+      for (const p of f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll]) {
+        if (belegt.includes(`${p}/${oeffentlicher_port}`)) throw new Error(`oeffentlicher_port ${oeffentlicher_port}/${p} doppelt`);
+        belegt.push(`${p}/${oeffentlicher_port}`);
+      }
+      aus.oeffentlicher_port = oeffentlicher_port;
+      aus.ziel_ip = f.ziel_ip;
     }
-    const aus = { id, oeffentlicher_port, ziel_ip: f.ziel_ip, ziel_port, protokoll: f.protokoll, umfang: f.umfang };
     const q4 = pfQuellen4(f.quellen_v4), q6 = pfQuellen6(f.quellen_v6);
     if ((q4 === null) !== (q6 === null)) throw new Error('quellen_v4 und quellen_v6 nur zusammen');
     if (q4 !== null) { aus.quellen_v4 = q4; aus.quellen_v6 = q6; }
-    if (f.ziel_ip6 !== undefined && f.ziel_ip6 !== null && f.ziel_ip6 !== '') {
+    if (mit6) {
       if (!z.prefix6) throw new Error('ziel_ip6 nur, wenn das Usernetz IPv6 hat');
       const h = v6Hextets(f.ziel_ip6), p = v6Hextets(z.prefix6.replace(/\/64$/, ''));
       if (!h || !p || h.slice(0, 4).some((x, i) => x !== p[i])) throw new Error(`ziel_ip6 liegt nicht in ${z.prefix6}`);
@@ -957,19 +966,20 @@ function pfRegeln(z, liste) {
   for (const f of liste) {
     const gbt = f.umfang === 'gbt';
     const mitQuellen = Array.isArray(f.quellen_v4);
+    const mit4 = !!f.ziel_ip;
     for (const p of f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll]) {
-      r.push(['nat_pre', `iifname "eth0" ip daddr ${z.ausgang} ${p} dport ${f.oeffentlicher_port} meta mark set ${mark} ct mark set ${mark} dnat ip to ${f.ziel_ip}:${f.ziel_port}`, pfTag(v, f.id, `dnat-${p}`)]);
+      if (mit4) r.push(['nat_pre', `iifname "eth0" ip daddr ${z.ausgang} ${p} dport ${f.oeffentlicher_port} meta mark set ${mark} ct mark set ${mark} dnat ip to ${f.ziel_ip}:${f.ziel_port}`, pfTag(v, f.id, `dnat-${p}`)]);
       const fwd4 = (quelle, teil) => r.push(['forward', `iifname "eth0" oifname "${iface}" ct zone ${zone} ct status dnat ct state new ${quelle}ip daddr ${f.ziel_ip} ${p} dport ${f.ziel_port} accept`, pfTag(v, f.id, teil)]);
       const fwd6 = (quelle, teil) => r.push(['forward', `iifname "eth0" oifname "${iface}" ct state new ${quelle}ip6 daddr ${f.ziel_ip6} ${p} dport ${f.ziel_port} accept`, pfTag(v, f.id, teil)]);
       if (!mitQuellen) {
         // altes Format: gbt = ganzes GBT, internet = von ueberall
-        fwd4(gbt ? `ip saddr ${PF_GBT_V4} ` : '', `fwd-${p}`);
+        if (mit4) fwd4(gbt ? `ip saddr ${PF_GBT_V4} ` : '', `fwd-${p}`);
         if (f.ziel_ip6) fwd6(gbt ? `ip6 saddr ${PF_GBT_V6} ` : '', `fwd6-${p}`);
         continue;
       }
       // internet: alles ausserhalb des GBT; dazu (beide Umfaenge) die gewaehlten Haeuser
-      if (!gbt) fwd4(`ip saddr != ${PF_GBT_V4} `, `fwd-${p}`);
-      if (f.quellen_v4.length) fwd4(`ip saddr ${menge(f.quellen_v4)} `, `fwd-haus-${p}`);
+      if (mit4 && !gbt) fwd4(`ip saddr != ${PF_GBT_V4} `, `fwd-${p}`);
+      if (mit4 && f.quellen_v4.length) fwd4(`ip saddr ${menge(f.quellen_v4)} `, `fwd-haus-${p}`);
       if (f.ziel_ip6) {
         if (!gbt) fwd6(`ip6 saddr != ${PF_GBT_V6} `, `fwd6-${p}`);
         if (f.quellen_v6.length) fwd6(`ip6 saddr ${menge(f.quellen_v6)} `, `fwd6-haus-${p}`);
@@ -1035,7 +1045,7 @@ function portfreigabenAnwenden(vlan, liste, { speichern = true } = {}) {
     if (soll.length) fs.renameSync(tmp, datei);
     else { try { fs.unlinkSync(tmp); } catch {} pfZustandLoeschen(vlan); }
   }
-  return { ok: true, vlan, freigaben: soll.length, entfernt: alt.length, regeln: pfRegeln(z, soll).length, quellen: true };
+  return { ok: true, vlan, freigaben: soll.length, entfernt: alt.length, regeln: pfRegeln(z, soll).length, quellen: true, nur_ipv6: true };
 }
 
 // Nach addVlan (Start, Provisioning): gespeicherte Freigaben wieder setzen, aber
@@ -1878,8 +1888,9 @@ const server = http.createServer((req, res) => {
         if (!Number.isInteger(v) || v < 1 || v > 4094) { res.writeHead(400); return res.end(JSON.stringify({ error: 'vlan invalid' })); }
         if (req.method === 'GET') {
           const listing = shTry('nft list table inet rosenweg').out || '';
+          // quellen/nur_ipv6: dieser CT kennt die Haeuserwahl und Freigaben nur fuer IPv6
           return res.end(JSON.stringify({ vlan: v, freigaben: (pfZustandLesen(v) || { freigaben: [] }).freigaben,
-            regeln: listing.split('\n').filter(z => z.includes(`comment "pf-${v}-`)).length }));
+            regeln: listing.split('\n').filter(z => z.includes(`comment "pf-${v}-`)).length, quellen: true, nur_ipv6: true }));
         }
         if (req.method === 'PUT') {
           // nicht gleichzeitig mit einem laufenden VLAN-Job (der baut Regeln um)

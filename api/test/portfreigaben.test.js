@@ -28,7 +28,7 @@ test('Nummernvergabe: Haus als Praefix + 3 Stellen, naechste freie, Sperrliste',
 
 test('Eingaben: Port, Protokoll, Umfang, Bezeichnung, IPv6', () => {
   const ok = pf.eingabePruefen({ ziel_ip: '100.64.99.99', ziel_port: '443', protokoll: 'TCP', umfang: 'internet', bezeichnung: ' NAS ' });
-  assert.deepEqual(ok, { ziel_ip: '100.64.99.99', ziel_ip6: null, ziel_port: 443, protokoll: 'tcp', umfang: 'internet', bezeichnung: 'NAS',
+  assert.deepEqual(ok, { ziel_ip: '100.64.99.99', ziel_ip6: null, nur_ipv6: false, ziel_port: 443, protokoll: 'tcp', umfang: 'internet', bezeichnung: 'NAS',
     quell_haeuser: pf.QUELL_HAEUSER });
   const basis = { ziel_ip: '100.64.99.99', ziel_port: 80, protokoll: 'tcp', umfang: 'gbt', bezeichnung: 'x' };
   for (const port of [0, 65536, -1, '80a', '8 0', 1.5, '', null, true]) {
@@ -403,4 +403,49 @@ test('Routen: Haeuserwahl in DB, Antrag, Bewilligung, Abgleich und Router-Versio
   assert.match(route('post', '/api/isp/portfreigaben/:id/bewilligen'), /quellHaeuserPruefen/);
   assert.match(route('post', '/api/isp/portfreigaben/abgleich'), /pfAllesAbgleichen\(\)/);
   assert.match(server, /ist\.quellen !== true\) throw new Error\('router-api im CT ist zu alt/);
+});
+
+// IPv4 oder IPv6, eines ist Pflicht (Entscheid Stefan 1.1.2027, Variante A)
+test('Nur IPv6: Eingabe, Router-Soll, UDM ohne IPv4, Anzeige', () => {
+  const basis = { ziel_port: 80, protokoll: 'tcp', umfang: 'internet', bezeichnung: 'x' };
+  assert.throws(() => pf.eingabePruefen(basis), /IPv4- oder IPv6/);
+  const v6 = pf.eingabePruefen({ ...basis, ziel_ip6: '2a02:16a:1400:f090::5' });
+  assert.equal(v6.ziel_ip, null);
+  assert.equal(v6.nur_ipv6, true, 'nur IPv6-Adresse = nur IPv6');
+  const beide = pf.eingabePruefen({ ...basis, ziel_ip: '192.168.99.5', ziel_ip6: '2a02:16a:1400:f090::5' });
+  assert.equal(beide.nur_ipv6, false);
+  // Geraet: Reservierung bleibt, IPv4 wird aber nicht freigegeben
+  const ge = pf.eingabePruefen({ ...basis, ziel_ip: '100.64.99.99', ziel_ip6: '2a02:16a:1400:99::5', nur_ipv6: true });
+  assert.deepEqual([ge.ziel_ip, ge.nur_ipv6], ['100.64.99.99', true]);
+  assert.throws(() => pf.eingabePruefen({ ...basis, ziel_ip: '100.64.99.99', nur_ipv6: true }), /nur mit einer IPv6/);
+
+  const UN6 = { ...UN, id: 5, ziel_ip: null, oeffentlicher_port: null };
+  const GE6 = { ...GE, id: 6, ziel_ip: null, ziel_ip6: '2a02:16a:1400:139::5', umfang: 'internet' };
+  const p64 = () => '2a02:16a:1400:99::/64';
+  const rs = pf.routerSoll([UN6], p64)[0];
+  assert.equal('ziel_ip' in rs, false);
+  assert.equal('oeffentlicher_port' in rs, false);
+  assert.equal(rs.ziel_ip6, '2a02:16a:1400:f090::5');
+  assert.ok(pf.routerSollGleich([{ ...rs }], [rs]));
+  assert.ok(!pf.routerSollGleich([{ ...rs, ziel_ip: '192.168.99.5', oeffentlicher_port: 9001 }], [rs]));
+  // keine UDM-Portweiterleitung (IPv4) und keine IPv4-Policy
+  assert.deepEqual(pf.udmPortforwardSoll([UN6, GE6]), []);
+  const pol = pf.udmPolicySoll([UN6, GE6], pf.udmZonen(ZONEN, NETZE));
+  assert.ok(pol.length > 0);
+  assert.ok(pol.every(p => p.ip_version === 'IPV6' && p.destination.ips.every(i => i.includes(':'))), 'nur IPv6-Ziele');
+  assert.ok(pol.every(p => p.destination.port === '80' || p.destination.port === '22'), 'echter Port, keine oeffentliche Nummer');
+  assert.deepEqual(pf.erreichbar(UN6), [
+    { wo: 'GBT', adresse: '[2a02:16a:1400:f090::5]:80' },
+    { wo: 'Internet', adresse: '[2a02:16a:1400:f090::5]:80' },
+  ]);
+  assert.throws(() => pf.udmPolicySoll([{ ...UN6, ziel_ip6: null }], pf.udmZonen(ZONEN, NETZE)), /weder IPv4 noch IPv6/);
+});
+
+test('Nur IPv6 in server.js: keine Portnummer, Geraet mit Reservierung, DB-Pruefung', () => {
+  assert.match(server, /const mitPort = !e\.nur_ipv6 && /);
+  assert.match(server, /ADD COLUMN IF NOT EXISTS nur_ipv6 BOOLEAN NOT NULL DEFAULT FALSE/);
+  assert.match(server, /ALTER COLUMN ziel_ip DROP NOT NULL/);
+  assert.match(server, /ziel_ip: z\.nur_ipv6 \? null : z\.ziel_ip/);
+  assert.match(server, /if \(!e\.ziel_ip\) return 'Für ein Gerät am Anschluss die reservierte IPv4-Adresse/);
+  assert.match(server, /ist\.nur_ipv6 !== true/);
 });

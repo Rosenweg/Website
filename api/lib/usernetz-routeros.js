@@ -680,22 +680,30 @@ function pfPruefen(liste, b) {
     const id = Number(f.id);
     if (!Number.isInteger(id) || id < 1 || ids.has(id)) throw new UsernetzRouterosFehler('id fehlt, ungültig oder doppelt');
     ids.add(id);
-    const oeffentlicher_port = pfPort(f.oeffentlicher_port, 'oeffentlicher_port');
     const ziel_port = pfPort(f.ziel_port, 'ziel_port');
     if (!['tcp', 'udp', 'beide'].includes(f.protokoll)) throw new UsernetzRouterosFehler('protokoll muss tcp, udp oder beide sein');
     if (!['gbt', 'internet'].includes(f.umfang)) throw new UsernetzRouterosFehler('umfang muss gbt oder internet sein');
-    const ziel = ip4(f.ziel_ip, 'ziel_ip');
-    const zb = vrfLib.cidrBereich(`${ziel}/32`);
-    if (zb.start < un.start || zb.start > un.ende) throw new UsernetzRouterosFehler(`ziel_ip ${ziel} liegt nicht im Usernetz`);
-    if ((b.mask <= 30 && (zb.start === un.start || zb.start === un.ende)) || ziel === b.gateway) throw new UsernetzRouterosFehler('ziel_ip ist Netz-, Broadcast- oder Gateway-Adresse');
-    for (const p of f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll]) {
-      if (belegt.includes(`${p}/${oeffentlicher_port}`)) throw new UsernetzRouterosFehler(`oeffentlicher_port ${oeffentlicher_port}/${p} doppelt`);
-      belegt.push(`${p}/${oeffentlicher_port}`);
-    }
+    // IPv4 oder IPv6, eines ist Pflicht. Ohne ziel_ip: nur IPv6 (kein DNAT, keine .n0-Nummer).
+    const mit4 = f.ziel_ip !== undefined && f.ziel_ip !== null && f.ziel_ip !== '';
+    const mit6 = f.ziel_ip6 !== undefined && f.ziel_ip6 !== null && f.ziel_ip6 !== '';
+    if (!mit4 && !mit6) throw new UsernetzRouterosFehler('ziel_ip oder ziel_ip6 fehlt (eines ist Pflicht)');
     // Quellen sind Pflicht (die Kern-API schickt sie immer): ohne sie kein Zugang aus dem GBT
-    const aus = { id, oeffentlicher_port, ziel_ip: ziel, ziel_port, protokoll: f.protokoll, umfang: f.umfang,
+    const aus = { id, ziel_port, protokoll: f.protokoll, umfang: f.umfang,
       quellen_v4: pfQuellen4(f.quellen_v4), quellen_v6: pfQuellen6(f.quellen_v6 || []) };
-    if (f.ziel_ip6 !== undefined && f.ziel_ip6 !== null && f.ziel_ip6 !== '') {
+    if (mit4) {
+      const oeffentlicher_port = pfPort(f.oeffentlicher_port, 'oeffentlicher_port');
+      const ziel = ip4(f.ziel_ip, 'ziel_ip');
+      const zb = vrfLib.cidrBereich(`${ziel}/32`);
+      if (zb.start < un.start || zb.start > un.ende) throw new UsernetzRouterosFehler(`ziel_ip ${ziel} liegt nicht im Usernetz`);
+      if ((b.mask <= 30 && (zb.start === un.start || zb.start === un.ende)) || ziel === b.gateway) throw new UsernetzRouterosFehler('ziel_ip ist Netz-, Broadcast- oder Gateway-Adresse');
+      for (const p of f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll]) {
+        if (belegt.includes(`${p}/${oeffentlicher_port}`)) throw new UsernetzRouterosFehler(`oeffentlicher_port ${oeffentlicher_port}/${p} doppelt`);
+        belegt.push(`${p}/${oeffentlicher_port}`);
+      }
+      aus.oeffentlicher_port = oeffentlicher_port;
+      aus.ziel_ip = ziel;
+    }
+    if (mit6) {
       if (!b.prefix6) throw new UsernetzRouterosFehler('ziel_ip6 nur, wenn das Usernetz IPv6 hat');
       const h = v6Lib.hextets(String(f.ziel_ip6));
       if (!h || h.length !== 8 || h.slice(0, 4).some((x, i) => x !== b.prefix6[i])) throw new UsernetzRouterosFehler('ziel_ip6 liegt nicht im /64 des Usernetzes');
@@ -712,16 +720,19 @@ function pfSoll(vlan, liste, b) {
   for (const f of liste) {
     const c = kPf(vlan, f.id);
     const l4 = `rosenweg-pf-${vlan}-${f.id}`;
-    for (const a of f.quellen_v4) soll['/ip/firewall/address-list'].push({ list: l4, address: a, comment: c });
-    for (const a of f.quellen_v6) soll['/ipv6/firewall/address-list'].push({ list: l4, address: a, comment: c });
+    // IPv4-Teil nur mit ziel_ip, IPv6-Teil nur mit ziel_ip6 (nichts oeffnen, was nicht freigegeben ist)
+    if (f.ziel_ip) for (const a of f.quellen_v4) soll['/ip/firewall/address-list'].push({ list: l4, address: a, comment: c });
+    if (f.ziel_ip6) for (const a of f.quellen_v6) soll['/ipv6/firewall/address-list'].push({ list: l4, address: a, comment: c });
     for (const p of f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll]) {
-      const markBasis = { chain: 'prerouting', action: 'mark-connection', 'in-interface': b.haus, 'dst-address': b.ausgang,
-        protocol: p, 'dst-port': String(f.oeffentlicher_port), 'connection-state': 'new', 'new-connection-mark': b.vrf, passthrough: 'yes', comment: c };
-      if (f.quellen_v4.length) soll['/ip/firewall/mangle'].push({ ...markBasis, 'src-address-list': l4 });
-      if (f.umfang === 'internet') soll['/ip/firewall/mangle'].push({ ...markBasis, 'src-address': `!${GBT4}` });
-      soll['/ip/firewall/nat'].push({ chain: 'dstnat', action: 'dst-nat', 'in-interface': b.haus, 'dst-address': b.ausgang,
-        protocol: p, 'dst-port': String(f.oeffentlicher_port), 'connection-mark': b.vrf,
-        'to-addresses': f.ziel_ip, 'to-ports': String(f.ziel_port), comment: c });
+      if (f.ziel_ip) {
+        const markBasis = { chain: 'prerouting', action: 'mark-connection', 'in-interface': b.haus, 'dst-address': b.ausgang,
+          protocol: p, 'dst-port': String(f.oeffentlicher_port), 'connection-state': 'new', 'new-connection-mark': b.vrf, passthrough: 'yes', comment: c };
+        if (f.quellen_v4.length) soll['/ip/firewall/mangle'].push({ ...markBasis, 'src-address-list': l4 });
+        if (f.umfang === 'internet') soll['/ip/firewall/mangle'].push({ ...markBasis, 'src-address': `!${GBT4}` });
+        soll['/ip/firewall/nat'].push({ chain: 'dstnat', action: 'dst-nat', 'in-interface': b.haus, 'dst-address': b.ausgang,
+          protocol: p, 'dst-port': String(f.oeffentlicher_port), 'connection-mark': b.vrf,
+          'to-addresses': f.ziel_ip, 'to-ports': String(f.ziel_port), comment: c });
+      }
       if (f.ziel_ip6) {
         const offen = { chain: 'forward', action: 'accept', 'out-interface': b.iface, 'connection-state': 'new',
           'dst-address': f.ziel_ip6, protocol: p, 'dst-port': String(f.ziel_port), comment: c };

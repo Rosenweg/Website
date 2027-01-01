@@ -77,11 +77,17 @@ function bezeichnungPruefen(v) {
 }
 
 // Eingabe eines Antrags normalisieren; wirft mit deutschem Text.
-// Rueckgabe: { ziel_ip, ziel_ip6|null, ziel_port, protokoll, umfang, bezeichnung }
+// Rueckgabe: { ziel_ip|null, ziel_ip6|null, nur_ipv6, ziel_port, protokoll, umfang, bezeichnung, quell_haeuser }
+// IPv4 oder IPv6, eines ist Pflicht (Entscheid Stefan 1.1.2027, Variante A):
+//   nur_ipv6 = IPv4 wird nicht weitergeleitet (keine .n0-Nummer, keine UDM-Weiterleitung);
+//   gesetzt, wenn b.nur_ipv6 wahr ist oder nur eine IPv6-Adresse angegeben wurde.
+//   ziel_ip darf dann trotzdem dabei sein: beim direkten Geraet ist es die
+//   Reservierung, die das Geraet (MAC) nachweist.
 function eingabePruefen(b) {
   b = b || {};
-  const ziel_ip = String(b.ziel_ip || '').trim();
-  if (!ipv4Streng(ziel_ip)) throw new Error('Geräteadresse (IPv4) fehlt oder ist ungültig');
+  const roh4 = String(b.ziel_ip ?? '').trim();
+  const ziel_ip = roh4 || null;
+  if (ziel_ip && !ipv4Streng(ziel_ip)) throw new Error('IPv4-Adresse des Geräts ist ungültig');
   const ziel_port = portPruefen(b.ziel_port, 'Port des Geräts');
   const protokoll = String(b.protokoll || '').trim().toLowerCase();
   if (!PROTOKOLLE.includes(protokoll)) throw new Error('Protokoll muss tcp, udp oder beide sein');
@@ -94,8 +100,11 @@ function eingabePruefen(b) {
     ziel_ip6 = ip6Normal(roh6);
     if (!ziel_ip6) throw new Error('IPv6-Adresse des Geräts ist ungültig');
   }
+  if (!ziel_ip && !ziel_ip6) throw new Error('IPv4- oder IPv6-Adresse des Geräts angeben (eines ist Pflicht)');
+  const nur_ipv6 = b.nur_ipv6 === true || b.nur_ipv6 === 'true' || !ziel_ip;
+  if (nur_ipv6 && !ziel_ip6) throw new Error('Nur IPv6 freigeben geht nur mit einer IPv6-Adresse des Geräts');
   const quell_haeuser = quellHaeuserPruefen(b.quell_haeuser, umfang);
-  return { ziel_ip, ziel_ip6, ziel_port, protokoll, umfang, bezeichnung, quell_haeuser };
+  return { ziel_ip, ziel_ip6, nur_ipv6, ziel_port, protokoll, umfang, bezeichnung, quell_haeuser };
 }
 
 // ------------------------------ Quell-Haeuser --------------------------------
@@ -324,7 +333,9 @@ function routerSoll(freigaben, praefix64Von) {
   return (freigaben || []).filter(f => f && f.art === 'usernetz').map(f => {
     const q = quellNetze(f.quell_haeuser, praefix64Von);
     return {
-      id: Number(f.id), oeffentlicher_port: Number(f.oeffentlicher_port), ziel_ip: f.ziel_ip,
+      id: Number(f.id),
+      // IPv4 (DNAT .n0:<oeff.> -> Geraet) nur, wenn freigegeben; sonst nur IPv6
+      ...(f.ziel_ip ? { oeffentlicher_port: Number(f.oeffentlicher_port), ziel_ip: f.ziel_ip } : {}),
       ziel_port: Number(f.ziel_port), protokoll: f.protokoll, umfang: f.umfang,
       ...(f.ziel_ip6 ? { ziel_ip6: f.ziel_ip6 } : {}),
       quellen_v4: q.v4, quellen_v6: q.v6,
@@ -336,7 +347,7 @@ function routerSoll(freigaben, praefix64Von) {
 function routerSollGleich(ist, soll) {
   const n6 = (x) => { const [a, l] = String(x).split('/'); return `${ip6Normal(a) || a}/${l}`; };
   const form = (liste) => JSON.stringify((Array.isArray(liste) ? liste : []).map(f => [
-    Number(f.id), Number(f.oeffentlicher_port), f.ziel_ip, Number(f.ziel_port), f.protokoll, f.umfang,
+    Number(f.id), f.ziel_ip ? Number(f.oeffentlicher_port) : null, f.ziel_ip || null, Number(f.ziel_port), f.protokoll, f.umfang,
     f.ziel_ip6 ? ip6Normal(f.ziel_ip6) : null,
     Array.isArray(f.quellen_v4) ? [...f.quellen_v4].sort() : null,
     Array.isArray(f.quellen_v6) ? f.quellen_v6.map(n6).sort() : null,
@@ -357,14 +368,15 @@ function quellHinweis(f, praefix64Von) {
 //   ziel_port, protokoll, umfang, oeffentlicher_port, ausgang }
 function udmProto(p) { return p === 'beide' ? 'tcp_udp' : p; }
 
-// Portweiterleitung WAN -> Ziel (nur Umfang internet, IPv4). Usernetz: auf die .n0
+// Portweiterleitung WAN -> Ziel (nur Umfang internet und nur mit IPv4; f.ziel_ip
+// ist null, wenn nur IPv6 freigegeben ist). Usernetz: auf die .n0
 // mit dem oeffentlichen Port (der CT uebersetzt weiter), direktes Geraet: auf das
 // Geraet und seinen echten Port. Felder wie die bestehenden Weiterleitungen der UDM.
 function udmPortforwardName(f) { return `${PRAEFIX} ${Number(f.oeffentlicher_port)} (#${Number(f.id)})`; }
 function udmPortforwardSoll(freigaben) {
   const aus = [];
   for (const f of freigaben || []) {
-    if (!f || f.umfang !== 'internet') continue;
+    if (!f || f.umfang !== 'internet' || !f.ziel_ip) continue;
     if (!f.oeffentlicher_port) throw new Error(`Freigabe #${f.id}: öffentlicher Port fehlt`);
     const usernetz = f.art === 'usernetz';
     if (usernetz && !f.ausgang) throw new Error(`Freigabe #${f.id}: Ausgang (.n0) des Usernetzes unbekannt`);
@@ -412,7 +424,7 @@ function kurzHash(s) { return crypto.createHash('sha1').update(s).digest('hex').
 // haben: Adressen x Ports ergibt damit je Quelle nie mehr als freigegeben ist.
 //   Quellen: nur die Zonen der gewaehlten Quell-Haeuser (f.quell_haeuser, RK = 0).
 //     Hat ein gewaehltes Haus keine Zone, faellt es weg (fail-closed, nie offener).
-//   IPv4 (gbt und internet): Ziel .n0:<oeff. Port> bzw. Geraet:<Port>.
+//   IPv4 (gbt und internet, nur wenn freigegeben): Ziel .n0:<oeff. Port> bzw. Geraet:<Port>.
 //     Aus dem Internet oeffnet die Portweiterleitung selbst (UDM legt dazu
 //     «Allow Port Forward …» an).
 //   IPv6: Ziel Geraet:<Port>, gleiche Quellen, bei internet zusaetzlich External.
@@ -431,15 +443,16 @@ function udmPolicySoll(freigaben, zonenInfo) {
     const z = hausZone && hausZone.get(Number(f.haus));
     if (!z) throw new Error(`UDM: keine Zone für das Client-Netz von Haus ${f.haus}`);
     const usernetz = f.art === 'usernetz';
-    if (usernetz && !f.ausgang) throw new Error(`Freigabe #${f.id}: Ausgang (.n0) unbekannt`);
-    const ip4 = usernetz ? f.ausgang : f.ziel_ip;
+    if (usernetz && f.ziel_ip && !f.ausgang) throw new Error(`Freigabe #${f.id}: Ausgang (.n0) unbekannt`);
+    if (!f.ziel_ip && !f.ziel_ip6) throw new Error(`Freigabe #${f.id}: weder IPv4 noch IPv6`);
+    const ip4 = !f.ziel_ip ? null : usernetz ? f.ausgang : f.ziel_ip;
     const port4 = usernetz ? f.oeffentlicher_port : f.ziel_port;
     // Zonen der gewaehlten Haeuser (mehrere Haeuser koennen dieselbe Zone haben)
     const quellen = [...new Map(quellHaeuserNormal(f.quell_haeuser)
       .map(h => hausZone.get(h)).filter(Boolean).map(q => [q._id, q])).values()];
     if (f.ziel_ip6 && f.umfang === 'internet' && !extern) throw new Error('UDM: Zone External fehlt');
     for (const p of protokolle(f.protokoll)) {
-      for (const q of quellen) dazu(q, z, ip4, p, port4);
+      if (ip4) for (const q of quellen) dazu(q, z, ip4, p, port4);
       if (f.ziel_ip6) {
         const q6 = f.umfang === 'internet' ? [...quellen, extern] : quellen;
         for (const q of q6) dazu(q, z, f.ziel_ip6, p, f.ziel_port);
@@ -619,9 +632,10 @@ function erreichbar(f) {
   if (!f) return [];
   const aus = [];
   const usernetz = f.art === 'usernetz';
-  if (usernetz) { if (f.ausgang && f.oeffentlicher_port) aus.push({ wo: 'GBT', adresse: `${f.ausgang}:${f.oeffentlicher_port}` }); }
+  if (!f.ziel_ip) { /* nur IPv6 */ }
+  else if (usernetz) { if (f.ausgang && f.oeffentlicher_port) aus.push({ wo: 'GBT', adresse: `${f.ausgang}:${f.oeffentlicher_port}` }); }
   else aus.push({ wo: 'GBT', adresse: `${f.ziel_ip}:${f.ziel_port}` });
-  if (f.umfang === 'internet' && f.oeffentlicher_port) aus.push({ wo: 'Internet', adresse: `${OEFFENTLICHER_NAME}:${f.oeffentlicher_port}` });
+  if (f.ziel_ip && f.umfang === 'internet' && f.oeffentlicher_port) aus.push({ wo: 'Internet', adresse: `${OEFFENTLICHER_NAME}:${f.oeffentlicher_port}` });
   if (f.ziel_ip6) {
     aus.push({ wo: 'GBT', adresse: `[${f.ziel_ip6}]:${f.ziel_port}` });
     if (f.umfang === 'internet') aus.push({ wo: 'Internet', adresse: `[${f.ziel_ip6}]:${f.ziel_port}` });

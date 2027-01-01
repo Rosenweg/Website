@@ -598,7 +598,8 @@ test('Portfreigaben: Markierung vor dem Rückweg, DNAT, Adresslisten, IPv6 vor d
   const pf = pfEintraege(a.z);
   assert.deepEqual(pf['/ip/firewall/address-list'].map(e => [e.list, e.address]),
     [['rosenweg-pf-901-11', '100.64.19.0/24'], ['rosenweg-pf-901-11', '100.64.99.0/24']]);
-  assert.deepEqual(pf['/ipv6/firewall/address-list'].map(e => e.address), ['2a02:16a:1400:1::/64']);
+  // IPv6-Liste nur mit ziel_ip6 (PF_GBT hat keins, PF_NETZ keine Häuser): keine unbenutzte Liste
+  assert.equal(pf['/ipv6/firewall/address-list'], undefined);
   // gbt: nur die Liste; internet ohne Häuser: nur ausserhalb des GBT, je Protokoll
   const m = pf['/ip/firewall/mangle'];
   assert.equal(m.length, 3);
@@ -759,4 +760,21 @@ test('Portfreigaben: Einzeladressen mit /128 bzw. /32 vom Router gelten als glei
   const r = await u.portfreigabenSetzen(901, [PF_GBT, PF_NETZ]);
   assert.equal(r.unveraendert, true);
   assert.deepEqual(schreibend(a.log), []);
+});
+
+test('Portfreigaben nur IPv6: keine Adressliste v4, keine Markierung, kein DNAT', async () => {
+  const { a, u } = await eingerichtet();
+  const nur6 = { id: 13, ziel_port: 8080, protokoll: 'tcp', umfang: 'gbt', ziel_ip6: '2a02:16a:1400:f090::4',
+    quellen_v4: ['100.64.19.0/24'], quellen_v6: ['2a02:16a:1400:1::/64'] };
+  await u.portfreigabenSetzen(901, [nur6]);
+  const pf = pfEintraege(a.z);
+  assert.equal(pf['/ip/firewall/address-list'], undefined);
+  assert.equal(pf['/ip/firewall/mangle'], undefined);
+  assert.equal(pf['/ip/firewall/nat'], undefined);
+  assert.deepEqual(pf['/ipv6/firewall/address-list'].map(e => e.address), ['2a02:16a:1400:1::/64']);
+  assert.deepEqual(pf['/ipv6/firewall/filter'].map(e => [e['dst-address'], e['dst-port'], e['src-address-list']]),
+    [['2a02:16a:1400:f090::4', '8080', 'rosenweg-pf-901-13']]);
+  const b = { gateway: '192.168.99.1', mask: 29, prefix6: [0x2a02, 0x16a, 0x1400, 0xf090] };
+  assert.throws(() => pfPruefen([{ ...nur6, ziel_ip6: null }], b), /eines ist Pflicht/);
+  assert.equal('oeffentlicher_port' in pfPruefen([nur6], b)[0], false);
 });

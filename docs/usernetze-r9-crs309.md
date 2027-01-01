@@ -166,9 +166,11 @@ Entscheid Stefan: kein Knopf, einmal von Hand.
    Rollout (router-api, Pakete) bezieht CT 509 mehr ein.
 
 Noch offen (Issue #430):
-- Trennungstest zweier Einheiten mit gleichem Netz.
-- Portfreigaben auf RouterOS: in der Kern-API umgesetzt (01.01.2027,
-  `docs/routing.md`, «Usernetz auf RouterOS»), auf der CRS309 noch nicht geprüft.
+- Portfreigabe nur für IPv6 (Variante A, 01.01.2027) auf der CRS309 prüfen.
+
+Erledigt (01.01.2027): Trennungstest zweier Einheiten mit gleichem Netz
+(192.168.99.0 in VLAN 901 und 902) bestanden. Portfreigaben auf RouterOS auf der
+CRS309 geprüft (IPv4 über .n0 und IPv6 direkt, nur aus den gewählten Häusern).
 
 Erledigt: Wählbare VRFs für Router-CTs (router-api seit PR #495, am 01.01.2027
 auf alle 14 Router-CTs ausgerollt; `/health` meldet `vrf-je-zuteilung`).
