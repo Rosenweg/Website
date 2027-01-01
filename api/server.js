@@ -28200,6 +28200,8 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
     const istAdmin = ispIsAdmin(req);
     const admin = istAdmin && !ispZugang.nurMeine(req.query); // ?nur=meine
     const email = (req.user.email || '').toLowerCase();
+    // Antraege, die die Technik fuer eine Wohnung angelegt hat, sieht auch, wer dort wohnt
+    const eigeneWohnungen = admin ? [] : (await getUserVlanOptions(email)).map(o => Number(o.wohnung_id)).filter(Boolean);
     const r = admin
       ? await pool.query(`SELECT v.*, w.bezeichnung AS wohnung_bezeichnung, w.stweg,
                                   cr.client_vlan_id AS router_client_vlan_id, cr.bezeichnung AS router_bezeichnung,
@@ -28221,7 +28223,8 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
                            LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
                            WHERE LOWER(v.antragsteller_email) = $1
                               OR $1 = ANY(COALESCE(v.mitnutzer_emails, ARRAY[]::TEXT[]))
-                           ORDER BY v.created_at DESC`, [email]);
+                              OR (v.technik_vermerk IS NOT NULL AND v.wohnung_id = ANY($2::int[]))
+                           ORDER BY v.created_at DESC`, [email, eigeneWohnungen]);
     // Fertige Einstellungen nur fuer genehmigte/ausgerollte Netze mit Subnetz,
     // und nur aus dem, was wirklich in Antrag bzw. UniFi steht — nichts geraten.
     const fertig = r.rows.some(v => ['approved', 'deployed'].includes(v.status) && v.subnet_v4);
@@ -28252,7 +28255,12 @@ app.get('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
           ipv6_dns: v.subnet_v6 && v.dns_v6 ? [String(v.dns_v6).split('/')[0]] : null,
         };
       }
-      return { ...v, ...pw, einstellungen, has_wlan_password: !!v.wlan_password, is_owner: isOwner, is_mitnutzer: isMitnutzer };
+      // Nur ueber die Wohnung sichtbar (Antrag der Technik): ohne Notizen der Technik und
+      // ohne Adresse der Person, die ihn angelegt hat (der Vermerk nennt sie)
+      const nurWohnung = !admin && !isOwner && !isMitnutzer;
+      const intern = nurWohnung ? { notizen_technik: null, antragsteller_email: null, mitnutzer_emails: [] } : {};
+      return { ...v, ...pw, ...intern, einstellungen, has_wlan_password: !!v.wlan_password, is_owner: isOwner, is_mitnutzer: isMitnutzer,
+        ...(nurWohnung ? { nur_wohnung: true } : {}) };
     });
     res.json({ vlan_requests: rows, is_admin: istAdmin, nur_meine: istAdmin && !admin });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -29520,6 +29528,21 @@ app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
         return res.status(403).json({ error: 'Dieses Objekt gehört nicht zu Ihren zugewiesenen Einheiten' });
       }
     }
+    // Die Technik legt einen Antrag fuer eine Wohnung nur ausdruecklich an (als_technik, ISP-Admin),
+    // mit Grund; der Vermerk steht beim Antrag und die Wohnung sieht ihn (Entscheid Stefan 01.01.2027).
+    const alsTechnik = usernetzVxlan.alsTechnik(ispIsAdmin(req), b, req.query);
+    let technikVermerk = null;
+    if (alsTechnik) {
+      const grund = String(b.technik_grund || '').replace(/\s+/g, ' ').trim();
+      if (!wohnungId) return res.status(400).json({ error: 'Für welche Wohnung? (wohnung_id fehlt)' });
+      if (!grund) return res.status(400).json({ error: 'Grund für die Wohnung Pflicht (steht im Vermerk)' });
+      if (grund.length > 300) return res.status(400).json({ error: 'Grund: höchstens 300 Zeichen' });
+      const w = (await pool.query('SELECT bezeichnung FROM wohnungen WHERE id = $1', [parseInt(wohnungId, 10)])).rows[0];
+      if (!w) return res.status(404).json({ error: 'Wohnung nicht gefunden' });
+      const wer = req.user.name || req.user.email;
+      const datum = new Date().toLocaleDateString('de-CH', { timeZone: 'Europe/Zurich' });
+      technikVermerk = `Von der Technik (${wer}) am ${datum} für ${w.bezeichnung} angelegt: ${grund}`.slice(0, 500);
+    }
     const vrfFehler = await vrfFuerAntragFehler(b.vrf_id, wohnungId, { req });
     if (vrfFehler) return res.status(400).json({ error: vrfFehler });
     // Art vxlan (docs/usernetze-vxlan.md): Netz ohne Gateway auf der Bruecke zum VXLAN;
@@ -29532,13 +29555,14 @@ app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
     const r = await pool.query(
       `INSERT INTO isp_vlan_requests (antragsteller_email, wohnung_id, zweck, gewuenschter_name,
                                        gewuenschte_groesse, geraete_anzahl, internet_zugriff, andere_vlans_zugriff,
-                                       mitnutzer_emails, kind, with_wlan, vrf_id, art, vxlan_id, vxlan_innen)
+                                       mitnutzer_emails, kind, with_wlan, vrf_id, art, vxlan_id, vxlan_innen, technik_vermerk)
        VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,true),COALESCE($8,false),$9,
-               COALESCE($10,'vlan'),COALESCE($11,false),$12,$13,$14,$15) RETURNING *`,
+               COALESCE($10,'vlan'),COALESCE($11,false),$12,$13,$14,$15,$16) RETURNING *`,
       [req.user.email, wohnungId, b.zweck, b.gewuenschter_name || null,
        b.gewuenschte_groesse || null, b.geraete_anzahl || null, b.internet_zugriff, b.andere_vlans_zugriff,
        mitnutzer, istVx ? 'vlan' : (b.kind || null), b.with_wlan, !istVx && b.vrf_id ? Number(b.vrf_id) : null,
-       istVx ? 'vxlan' : 'vlan', istVx ? Number(b.vxlan_id) : null, istVx ? usernetzVxlan.innenText(usernetzVxlan.innenPruefen(b.vxlan_innen)) : null],
+       istVx ? 'vxlan' : 'vlan', istVx ? Number(b.vxlan_id) : null, istVx ? usernetzVxlan.innenText(usernetzVxlan.innenPruefen(b.vxlan_innen)) : null,
+       technikVermerk],
     );
     const created = r.rows[0];
     const kindLabel = created.art === 'vxlan' ? 'VXLAN-Netz' : created.kind === 'subnet' ? 'Subnet/eigenes IP-Netz' : 'VLAN';
@@ -29549,6 +29573,7 @@ app.post('/api/isp/vlan-requests', authMiddleware, async (req, res) => {
     notifyTechnik(
       `🆕 *Neuer ${kindLabel}-Antrag* (pending)\n` +
       `${clamp(created.gewuenschter_name, 80) || '(unbenannt)'} — von ${clamp(req.user.email, 120)}\n` +
+      (technikVermerk ? `${clamp(technikVermerk, 400)}\n` : '') +
       `Zweck: ${clamp(created.zweck, 300)}` +
       (created.with_wlan ? `\nmit WLAN-SSID gewuenscht` : '') +
       `\n${SITE_URL}/isp-admin.html#vlan`,
@@ -38215,6 +38240,9 @@ async function initDB() {
         beantragt_am TIMESTAMPTZ DEFAULT NOW()
       );
       ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS art VARCHAR(10) NOT NULL DEFAULT 'vlan';
+      -- Antrag, den die Technik im ISP-Admin fuer eine Wohnung angelegt hat (Entscheid Stefan
+      -- 01.01.2027): Vermerk mit Name, Datum und Grund, den die Wohnung in «Mein Zugang» sieht
+      ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS technik_vermerk TEXT;
       ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS vxlan_id INTEGER REFERENCES isp_vxlans(id) ON DELETE RESTRICT;
       ALTER TABLE isp_vlan_requests ADD COLUMN IF NOT EXISTS vxlan_innen VARCHAR(10);
       -- Mieterwechsel bei den Netzen an der Dose (lib/dose-wohnsitz.js): seit wann wohnt niemand mehr

@@ -60,6 +60,9 @@
 
       <!-- Netzwerk-Anträge -->
       <div id="tab-vlan" class="tab-view hidden">
+        <div class="flex justify-end mb-2">
+          <button onclick="vlanFuerWohnungDialog()" class="text-xs bg-indigo-600 text-white px-3 py-1.5 rounded" title="Die Technik legt einen Netz-Antrag für eine Wohnung an; die Wohnung sieht ihn mit Vermerk">➕ Netz-Antrag für eine Wohnung</button>
+        </div>
         <div id="vlan-list" class="space-y-2"></div>
         <div id="vlan-empty" class="hidden bg-white border rounded-lg p-8 text-center text-gray-400 italic">Keine offenen Netzwerk-Anträge.</div>
         <!-- VXLANs (docs/usernetze-vxlan.md): direkte Eintraege der Technik, ohne Antrag
@@ -1451,6 +1454,7 @@
           ${v.assigned_router_id ? `<span class="text-xs bg-sky-100 text-sky-800 px-2 py-0.5 rounded" title="Client-VLAN ${esc(v.router_client_vlan_id||'?')}, ${esc(routerGeraet(v.router_art, v.router_lxc_id, v.router_routeros_switch))}">🛣 ${esc(v.router_bezeichnung || ('Router #'+v.assigned_router_id))}</span>${v.art === 'vxlan' ? ` <span class="text-xs bg-teal-100 text-teal-800 px-2 py-0.5 rounded" title="Brücke ohne Gateway/DHCP">VXLAN ${esc(v.vxlan_name || '')} VNI ${esc(v.vxlan_vni)} · innen ${esc(v.vxlan_innen)}</span>` : v.kind === 'subnet' ? ` <span class="text-xs bg-violet-100 text-violet-800 px-2 py-0.5 rounded" title="Netze im selben VRF erreichen sich">VRF ${esc(v.vrf_name || 'eigenes')}</span>` : ''}` : (v.status === 'approved' || v.status === 'deployed' ? '<span class="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded">⚠ kein Router</span>' : '')}
           ${(v.status === 'pending' || v.status === 'approved') ? `<button onclick="vlanAssignRouter(${v.id})" class="text-[10px] text-sky-700 hover:underline">Router zuweisen…</button>` : ''}
         </div>
+        ${v.technik_vermerk ? `<p class="text-xs mb-1 bg-amber-50 border border-amber-200 text-amber-900 rounded px-2 py-1">📝 ${esc(v.technik_vermerk)}</p>` : ''}
         <p class="text-sm mb-1"><strong>Zweck:</strong> ${esc(v.zweck)}</p>
         <div class="text-xs text-gray-600 grid sm:grid-cols-3 gap-2">
           ${v.wohnung_bezeichnung ? `<div>Wohnung: ${esc(v.wohnung_bezeichnung)} (STWEG ${esc(v.stweg)})</div>` : ''}
@@ -1488,6 +1492,64 @@
     const t = await r.text().catch(() => '');
     try { const d = JSON.parse(t); if (d && typeof d.error === 'string' && d.error) return d.error; } catch (e) { /* kein JSON */ }
     return t || `HTTP ${r.status}`;
+  }
+  // Netz-Antrag der Technik fuer eine Wohnung (Entscheid Stefan 01.01.2027): als_technik, mit
+  // Grund; der Antrag kommt als «pending» in die Liste und wird wie jeder andere bewilligt.
+  async function vlanFuerWohnungDialog() {
+    const wohnungen = await loadWohnungenOptions();
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+      <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
+        <h2 class="font-bold mb-1">Netz-Antrag für eine Wohnung</h2>
+        <p class="text-xs text-gray-500 mb-3">Die Wohnung sieht den Antrag in «Mein Zugang» mit Vermerk (wer, wann, warum). Danach wie jeden Antrag genehmigen.</p>
+        <div class="space-y-3 text-sm">
+          <div><label class="block text-xs text-gray-600">Wohnung *</label>
+            <select id="tw-wohnung" class="w-full border rounded px-2 py-1">
+              <option value="">— wählen —</option>
+              ${wohnungen.map(w => `<option value="${esc(w.id)}">${esc(w.bezeichnung)}${w.stweg ? ' · ' + esc(w.stweg) : ''}</option>`).join('')}
+            </select></div>
+          <div><label class="block text-xs text-gray-600">Art *</label>
+            <select id="tw-kind" class="w-full border rounded px-2 py-1">
+              <option value="subnet">Subnetz (eigenes IP-Netz, Router macht Gateway/DHCP)</option>
+              <option value="vlan">VLAN-only (ohne Routing)</option>
+            </select></div>
+          <div><label class="block text-xs text-gray-600">Name</label>
+            <input id="tw-name" maxlength="32" class="w-full border rounded px-2 py-1" placeholder="z. B. Test-Trennung"></div>
+          <div><label class="block text-xs text-gray-600">Zweck *</label>
+            <input id="tw-zweck" class="w-full border rounded px-2 py-1"></div>
+          <label class="flex items-center gap-2 text-xs"><input id="tw-wlan" type="checkbox"> mit WLAN (eigenes Passwort im WLAN «Rosenweg»)</label>
+          <div><label class="block text-xs text-gray-600">Grund für die Wohnung * <span class="text-gray-400">(steht im Vermerk)</span></label>
+            <textarea id="tw-grund" rows="2" maxlength="300" class="w-full border rounded px-2 py-1 text-xs"></textarea></div>
+          <p id="tw-hinweis" class="text-xs text-red-600"></p>
+        </div>
+        <div class="flex justify-end gap-2 mt-4">
+          <button onclick="this.closest('.fixed').remove()" class="px-3 py-1.5 bg-gray-100 rounded text-sm">Abbrechen</button>
+          <button id="tw-absenden" onclick="vlanFuerWohnungAnlegen()" class="px-3 py-1.5 bg-indigo-600 text-white rounded text-sm">Antrag anlegen</button>
+        </div>
+      </div></div>`;
+    document.body.insertAdjacentHTML('beforeend', modal);
+  }
+  async function vlanFuerWohnungAnlegen() {
+    const wert = id => (document.getElementById(id)?.value || '').trim();
+    const hinweis = document.getElementById('tw-hinweis');
+    const body = {
+      als_technik: true, wohnung_id: parseInt(wert('tw-wohnung'), 10) || null, kind: wert('tw-kind') || 'subnet',
+      gewuenschter_name: wert('tw-name') || null, zweck: wert('tw-zweck'), with_wlan: !!document.getElementById('tw-wlan')?.checked,
+      technik_grund: wert('tw-grund'), internet_zugriff: true,
+    };
+    if (!body.wohnung_id) { hinweis.textContent = 'Bitte eine Wohnung wählen.'; return; }
+    if (!body.zweck) { hinweis.textContent = 'Zweck Pflicht.'; return; }
+    if (!body.technik_grund) { hinweis.textContent = 'Grund Pflicht (steht im Vermerk für die Wohnung).'; return; }
+    if (body.gewuenschter_name && !/^[A-Za-z0-9 ._-]{1,32}$/.test(body.gewuenschter_name)) {
+      hinweis.textContent = 'Name: max. 32 Zeichen, nur Buchstaben (ohne Umlaute), Ziffern, Leerzeichen und . _ -'; return;
+    }
+    const knopf = document.getElementById('tw-absenden');
+    knopf.disabled = true;
+    try {
+      const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!r.ok) { hinweis.textContent = await antwortFehler(r); knopf.disabled = false; return; }
+      dialogSchliessen('tw-wohnung');
+      await loadVlans();
+    } catch (e) { hinweis.textContent = 'Fehler: ' + e.message; knopf.disabled = false; }
   }
   async function vlanApprove(id) {
     // Alle Vorbefüllungen vom Backend holen: VLAN-ID-Vorschlag, Router-Auto-Pick, Subnet-Allokation
