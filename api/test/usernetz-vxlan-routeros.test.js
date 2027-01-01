@@ -45,6 +45,12 @@ function attrappe({ arp = [], extra = {} } = {}) {
     if (methode === 'GET') return liste.map(e => proplist ? Object.fromEntries(Object.entries(e).filter(([k]) => proplist.includes(k))) : { ...e });
     if (methode === 'PUT') {
       const { 'place-before': vor, ...rest } = body;
+      // wie RouterOS: eine Regel für eine Schnittstelle, die es (noch) nicht gibt, wird abgelehnt
+      // (hier nur für VXLAN-Regeln geprüft)
+      if (basis === '/ip/firewall/filter' && rest['in-interface'] && /^rosenweg: vx-/.test(String(rest.comment || ''))) {
+        const namen = new Set([...Object.entries(z).filter(([k]) => k.startsWith('/interface/') && !k.includes('/port') && !k.includes('/vteps') && !k.includes('/peers')).flatMap(([, l]) => l.map(x => x.name)), ...z['/ip/address'].map(x => x.interface)]);
+        if (!namen.has(rest['in-interface'])) throw new Error('input does not match any value of interface');
+      }
       const e = { '.id': `*${nr++}`, ...Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, String(v)])) };
       if (['/ip/vrf', '/interface/bridge', '/interface/vxlan', '/interface/vlan', '/interface/wireguard'].includes(basis) && liste.some(x => x.name === e.name)) throw new Error(`${basis} ${e.name} exists`);
       // RouterOS erzeugt den Schlüssel selbst
