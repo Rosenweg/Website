@@ -384,6 +384,23 @@ unter seiner eigenen Adresse erreichbar).
 **Umfang:** `gbt` (nur aus dem Rosenweg-Netz) oder `internet` (aus dem Internet
 und zusätzlich aus den gewählten Häusern).
 
+**IPv4 oder IPv6, eines ist Pflicht** (Entscheid Stefan 01.01.2027, Variante A,
+Spalte `nur_ipv6`). IPv6 hat weiterhin kein NAT: eine Freigabe nur für IPv6 öffnet
+die eigene Adresse des Geräts auf dem echten Port, aus denselben Quellen wie bei
+IPv4 (gewählte Häuser, bei `internet` zusätzlich von ausserhalb
+`2a02:16a:1400::/48`). Dafür gibt es keine öffentliche Nummer, kein DNAT auf die
+`.n0`, keine UDM-Weiterleitung und keine IPv4-Policy. «Erreichbar» zeigt nur
+`[ip6]:Port`.
+- Usernetz: IPv4-Feld leer ⇒ nur IPv6 (`ziel_ip` bleibt leer).
+- Direktes Gerät: Die Reservierung (IPv4) bleibt Pflicht, weil sie das Gerät per
+  MAC nachweist (EUI-64). Mit «Nur IPv6 freigeben» wird IPv4 nicht weitergeleitet.
+- DB-Prüfung `isp_pf_ip_chk`: mindestens eine Adresse; `nur_ipv6` verlangt
+  `ziel_ip6`; ein Gerät am Anschluss hat immer `ziel_ip`.
+- router-api meldet `pf-nur-ipv6` (`/health`, GET/PUT `…/portfreigaben` mit
+  `nur_ipv6: true`). Die Kern-API schickt einem älteren CT keine Einträge ohne
+  IPv4 (Fehler «zu alt», fail-closed). Auf RouterOS entfallen Adressliste v4,
+  mangle und dstnat; es bleibt nur der IPv6-`accept` vor dem drop.
+
 **Quell-Häuser** (Entscheid Stefan 14.12.2026, Spalte `quell_haeuser INTEGER[]`,
 `0` = Kooperation/RK): aus welchen Häusern des GBT zugegriffen werden darf.
 Wählbar sind die Häuser, die es gibt (`api/lib/haeuser.js`: 1, 2, 4, 5, 6, 8, 9,

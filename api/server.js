@@ -30541,7 +30541,7 @@ async function udmUsernetzRoute(router, praefix60, nexthop) {
 // Antrag reserviert: Bewohner und Technik sehen vor der Bewilligung genau, was
 // eingerichtet wird, und die Nummer aendert sich nicht mehr (Ablehnen gibt sie frei).
 const PF_SELECT = `SELECT p.id, p.subscriber_id, p.vlan_request_id, p.haus, HOST(p.ziel_ip) AS ziel_ip,
-    HOST(p.ziel_ip6) AS ziel_ip6, p.ziel_port, p.protokoll, p.oeffentlicher_port, p.umfang, p.bezeichnung,
+    HOST(p.ziel_ip6) AS ziel_ip6, COALESCE(p.nur_ipv6, FALSE) AS nur_ipv6, p.ziel_port, p.protokoll, p.oeffentlicher_port, p.umfang, p.bezeichnung,
     p.quell_haeuser, p.hinweis, p.status, p.fehler, p.ablehnung_grund, p.erstellt_von, p.bewilligt_von, p.bewilligt_am, p.created_at, p.updated_at,
     COALESCE(ws.id, wv.id) AS wohnung_id, COALESCE(ws.bezeichnung, wv.bezeichnung) AS wohnung_bezeichnung,
     wv.haus AS v_haus, wv.einheit_nr AS v_einheit_nr, v.vlan_id, v.gewuenschter_name AS usernetz_name,
@@ -30562,7 +30562,9 @@ function pfNormal(z) {
     ausgang = e ? e.ausgang : null;
   }
   return {
-    id: z.id, art, haus: Number(z.haus), ziel_ip: z.ziel_ip, ziel_ip6: z.ziel_ip6 ? portfreigaben.ip6Normal(z.ziel_ip6) : null,
+    // ziel_ip = null, wenn nur IPv6 freigegeben ist (beim Geraet bleibt die
+    // Reservierung in der DB, wird aber nicht weitergeleitet)
+    id: z.id, art, haus: Number(z.haus), ziel_ip: z.nur_ipv6 ? null : z.ziel_ip, ziel_ip6: z.ziel_ip6 ? portfreigaben.ip6Normal(z.ziel_ip6) : null,
     ziel_port: Number(z.ziel_port), protokoll: z.protokoll, umfang: z.umfang,
     quell_haeuser: portfreigaben.quellHaeuserNormal(z.quell_haeuser),
     oeffentlicher_port: z.oeffentlicher_port ? Number(z.oeffentlicher_port) : null,
@@ -30575,7 +30577,7 @@ function pfAntwort(z) {
   return {
     id: z.id, art: f.art, subscriber_id: z.subscriber_id, vlan_request_id: z.vlan_request_id,
     wohnung_bezeichnung: z.wohnung_bezeichnung || null, usernetz_name: z.usernetz_name || null, haus: f.haus,
-    ziel_ip: f.ziel_ip, ziel_ip6: f.ziel_ip6, ziel_port: f.ziel_port, protokoll: f.protokoll, umfang: f.umfang,
+    ziel_ip: z.ziel_ip || null, ziel_ip6: f.ziel_ip6, nur_ipv6: !!z.nur_ipv6, ziel_port: f.ziel_port, protokoll: f.protokoll, umfang: f.umfang,
     quell_haeuser: f.quell_haeuser, quell_alle: portfreigaben.alleQuellHaeuser(f.quell_haeuser),
     quell_text: portfreigaben.quellText(f.quell_haeuser), hinweis: z.status === 'aktiv' ? (z.hinweis || null) : null,
     oeffentlicher_port: f.oeffentlicher_port, ausgang: f.ausgang, bezeichnung: z.bezeichnung, status: z.status,
@@ -30645,6 +30647,7 @@ async function pfRouterSetzen(f, liste, { nurWennAnders = false, praefix64Von } 
   const pfad = `/vlans/${Number(f.vlan)}/portfreigaben`;
   const ist = await routerApiCall(f.lxc_id, 'GET', pfad);
   if (!ist || ist.quellen !== true) throw new Error('router-api im CT ist zu alt (kennt die Häuserwahl nicht) — zuerst router-api aktualisieren');
+  if (soll.some(x => !x.ziel_ip) && ist.nur_ipv6 !== true) throw new Error('router-api im CT ist zu alt (kennt Freigaben nur für IPv6 nicht) — zuerst router-api aktualisieren');
   let r = { ok: true, unveraendert: true };
   if (!nurWennAnders || !portfreigaben.routerSollGleich(ist.freigaben, soll)) {
     r = await routerApiCall(f.lxc_id, 'PUT', pfad, { freigaben: soll });
@@ -30789,6 +30792,8 @@ function pfUsernetzGrund(k) {
 function pfZielFehler(k, e, sicht) {
   if (!portfreigaben.portBereich(k.haus)) return 'Für diese Wohnung ist keine Hausnummer (1–18) hinterlegt';
   if (k.art === 'geraet') {
+    // Auch bei «nur IPv6»: die Reservierung weist das Geraet (MAC) nach.
+    if (!e.ziel_ip) return 'Für ein Gerät am Anschluss die reservierte IPv4-Adresse wählen — sie weist das Gerät nach (auch wenn nur IPv6 freigegeben wird)';
     const res = (k.reservierungen || []).find(x => x.ip === e.ziel_ip);
     if (!res) return 'Die Adresse ist keine Reservierung dieses Anschlusses — zuerst im Adressblock reservieren';
     // Geraet an einem allgemeinen Anschluss: nur im Rosenweg-Netz, nie aus dem Internet.
@@ -30799,8 +30804,10 @@ function pfZielFehler(k, e, sicht) {
   }
   const grund = pfUsernetzGrund(k);
   if (grund) return grund;
-  const f4 = portfreigaben.zielImUsernetzFehler(e.ziel_ip, k.v.subnet_v4, k.v.gateway);
-  if (f4) return f4;
+  if (e.ziel_ip && !e.nur_ipv6) {
+    const f4 = portfreigaben.zielImUsernetzFehler(e.ziel_ip, k.v.subnet_v4, k.v.gateway);
+    if (f4) return f4;
+  }
   if (e.ziel_ip6) return portfreigaben.ip6UsernetzFehler(e.ziel_ip6, k.v.subnet_v6);
   return null;
 }
@@ -30811,8 +30818,11 @@ async function pfAnlegen(k, eingabe, wer) {
   try { e = portfreigaben.eingabePruefen(eingabe); } catch (err) { return [400, { error: err.message }]; }
   const fehler = pfZielFehler(k, e, await unifiSicht());
   if (fehler) return [409, { error: fehler }];
-  // Direktes Geraet nur im GBT braucht keine Nummer (erreichbar unter seiner Adresse).
-  const mitPort = k.art === 'usernetz' || e.umfang === 'internet';
+  // Usernetz nur IPv6: keine IPv4-Adresse speichern (es wird nichts davon weitergeleitet)
+  if (k.art === 'usernetz' && e.nur_ipv6) e.ziel_ip = null;
+  // Direktes Geraet nur im GBT braucht keine Nummer (erreichbar unter seiner Adresse);
+  // nur IPv6 auch nicht (Geraet ist unter seiner eigenen Adresse erreichbar, ohne NAT).
+  const mitPort = !e.nur_ipv6 && (k.art === 'usernetz' || e.umfang === 'internet');
   // Fremde Weiterleitungen der UDM meiden (best effort; beim Einrichten wird nochmals geprueft)
   let fremd = [];
   if (mitPort) { try { fremd = portfreigaben.fremdePortBereiche(await pfUdm.portforwards()); } catch {} }
@@ -30833,9 +30843,10 @@ async function pfAnlegen(k, eingabe, wer) {
     }
     const doppelt = (await client.query(
       `SELECT id FROM isp_portfreigaben
-        WHERE COALESCE(subscriber_id, 0) = $1 AND COALESCE(vlan_request_id, 0) = $2 AND ziel_ip = $3::inet AND ziel_port = $4
+        WHERE COALESCE(subscriber_id, 0) = $1 AND COALESCE(vlan_request_id, 0) = $2
+          AND ((ziel_ip IS NOT NULL AND ziel_ip = $3::inet) OR (ziel_ip6 IS NOT NULL AND ziel_ip6 = $6::inet)) AND ziel_port = $4
           AND (protokoll = $5 OR protokoll = 'beide' OR $5 = 'beide') AND status <> 'abgelehnt'`,
-      [k.subscriber_id || 0, k.vlan_request_id || 0, e.ziel_ip, e.ziel_port, e.protokoll])).rows[0];
+      [k.subscriber_id || 0, k.vlan_request_id || 0, e.ziel_ip, e.ziel_port, e.protokoll, e.ziel_ip6])).rows[0];
     if (doppelt) { await client.query('ROLLBACK'); return [409, { error: `Für dieses Gerät und diesen Port gibt es schon die Freigabe #${doppelt.id}` }]; }
     let port = null;
     if (mitPort) {
@@ -30848,10 +30859,10 @@ async function pfAnlegen(k, eingabe, wer) {
     }
     const ins = await client.query(
       `INSERT INTO isp_portfreigaben (subscriber_id, vlan_request_id, haus, ziel_ip, ziel_ip6, ziel_port, protokoll,
-                                      oeffentlicher_port, umfang, bezeichnung, quell_haeuser, status, erstellt_von)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::int[],'beantragt',$12) RETURNING id`,
+                                      oeffentlicher_port, umfang, bezeichnung, quell_haeuser, status, erstellt_von, nur_ipv6)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::int[],'beantragt',$12,$13) RETURNING id`,
       [k.subscriber_id || null, k.vlan_request_id || null, k.haus, e.ziel_ip, e.ziel_ip6, e.ziel_port, e.protokoll,
-       port, e.umfang, e.bezeichnung, e.quell_haeuser, wer || null]);
+       port, e.umfang, e.bezeichnung, e.quell_haeuser, wer || null, e.nur_ipv6]);
     await client.query('COMMIT');
     const z = (await pool.query(`${PF_SELECT} WHERE p.id = $1`, [ins.rows[0].id])).rows[0];
     return [200, pfAntwort(z)];
@@ -30870,7 +30881,7 @@ async function pfEinrichten(id, wer) {
     if (!['beantragt', 'fehler'].includes(z.status)) return [409, { error: `Status «${z.status}» — nur beantragte oder fehlerhafte lassen sich einrichten` }];
     // Ziel nochmals pruefen: Reservierung oder Usernetz koennen sich seit dem Antrag geaendert haben.
     const k = await pfZielKontext({ subscriber_id: z.subscriber_id, vlan_request_id: z.vlan_request_id });
-    const grund = k.fehler || pfZielFehler(k, { ziel_ip: z.ziel_ip, ziel_ip6: z.ziel_ip6 ? portfreigaben.ip6Normal(z.ziel_ip6) : null, umfang: z.umfang }, await unifiSicht());
+    const grund = k.fehler || pfZielFehler(k, { ziel_ip: z.ziel_ip, ziel_ip6: z.ziel_ip6 ? portfreigaben.ip6Normal(z.ziel_ip6) : null, nur_ipv6: !!z.nur_ipv6, umfang: z.umfang }, await unifiSicht());
     if (grund) {
       await pool.query("UPDATE isp_portfreigaben SET status = 'fehler', fehler = $1, updated_at = NOW() WHERE id = $2", [grund, id]);
       return [409, { error: grund }];
@@ -30992,7 +31003,8 @@ app.post('/api/isp/portfreigaben/me', authMiddleware, async (req, res) => {
       notifyTechnik(
         `🆕 *Portweiterleitung beantragt* (#${antwort.id})\n` +
         `${clamp(antwort.bezeichnung, 80)} — von ${clamp(req.user.email)}\n` +
-        `${antwort.art === 'usernetz' ? 'Usernetz' : 'Gerät'} ${antwort.ziel_ip}:${antwort.ziel_port}/${antwort.protokoll}` +
+        `${antwort.art === 'usernetz' ? 'Usernetz' : 'Gerät'} ${antwort.nur_ipv6 ? `[${antwort.ziel_ip6}]` : antwort.ziel_ip}:${antwort.ziel_port}/${antwort.protokoll}` +
+        (antwort.nur_ipv6 ? ' · nur IPv6' : '') +
         ` · ${antwort.umfang === 'internet' ? 'aus dem Internet' : 'nur im GBT'} · aus ${antwort.quell_text}` +
         (antwort.oeffentlicher_port ? ` · Port ${antwort.oeffentlicher_port}` : '') +
         `\n${SITE_URL}/isp-admin.html#portfreigaben`,
@@ -38309,7 +38321,7 @@ async function initDB() {
         subscriber_id INTEGER REFERENCES isp_subscribers(id) ON DELETE CASCADE,
         vlan_request_id INTEGER REFERENCES isp_vlan_requests(id) ON DELETE CASCADE,
         haus INTEGER NOT NULL,
-        ziel_ip INET NOT NULL,
+        ziel_ip INET,
         ziel_ip6 INET,
         ziel_port INTEGER NOT NULL CHECK (ziel_port BETWEEN 1 AND 65535),
         protokoll VARCHAR(5) NOT NULL CHECK (protokoll IN ('tcp','udp','beide')),
@@ -38336,6 +38348,16 @@ async function initDB() {
       ALTER TABLE isp_portfreigaben ADD COLUMN IF NOT EXISTS quell_haeuser INTEGER[];
       ALTER TABLE isp_portfreigaben ADD COLUMN IF NOT EXISTS hinweis TEXT;
       UPDATE isp_portfreigaben SET quell_haeuser = ARRAY[${portfreigaben.QUELL_HAEUSER.join(',')}]::int[] WHERE quell_haeuser IS NULL;
+      -- IPv4 oder IPv6, eines ist Pflicht (Entscheid Stefan 1.1.2027): nur_ipv6 =
+      -- IPv4 wird nicht weitergeleitet. Usernetz: ziel_ip dann leer; direktes
+      -- Geraet: ziel_ip bleibt die Reservierung (Nachweis des Geraets per MAC).
+      ALTER TABLE isp_portfreigaben ALTER COLUMN ziel_ip DROP NOT NULL;
+      ALTER TABLE isp_portfreigaben ADD COLUMN IF NOT EXISTS nur_ipv6 BOOLEAN NOT NULL DEFAULT FALSE;
+      DO $$ BEGIN
+        ALTER TABLE isp_portfreigaben ADD CONSTRAINT isp_pf_ip_chk CHECK (
+          (ziel_ip IS NOT NULL OR nur_ipv6) AND (NOT nur_ipv6 OR ziel_ip6 IS NOT NULL)
+          AND (subscriber_id IS NULL OR ziel_ip IS NOT NULL));
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
       -- Approval-Workflow für Reverse-Proxy + Redirects:
       -- 1. Customer beantragt mit beliebigem Hostname (z.B. test.abc.ch)

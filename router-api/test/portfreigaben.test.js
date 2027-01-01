@@ -134,3 +134,20 @@ test('nft-Regeln mit Haeuserwahl: gbt nur aus den Haeusern, internet ausserhalb 
   // Suchtext fuer den Abbau trifft auch die neuen Tags
   assert.ok(regeln.every(x => x[2].startsWith('pf-901-')));
 });
+
+test('Nur IPv6: kein DNAT, nur die IPv6-Oeffnung, Faehigkeit gemeldet', () => {
+  const f6 = { id: 9, ziel_port: 8080, protokoll: 'tcp', umfang: 'internet', ziel_ip6: '2a02:16a:1400:f090::7',
+    quellen_v4: ['100.64.19.0/24'], quellen_v6: ['2a02:16a:1400:1::/64'] };
+  const soll = r.portfreigabenPruefen([f6, F], Z);
+  assert.equal('ziel_ip' in soll[0], false);
+  assert.equal('oeffentlicher_port' in soll[0], false);
+  const regeln = r.pfRegeln(Z, soll).filter(x => x[2].startsWith('pf-901-9-'));
+  assert.deepEqual(regeln.map(x => x[2]).sort(), ['pf-901-9-fwd6-haus-tcp', 'pf-901-9-fwd6-tcp']);
+  assert.ok(regeln.every(x => x[0] === 'forward' && !/dnat|ip daddr/.test(x[1])));
+  assert.throws(() => r.portfreigabenPruefen([{ id: 9, ziel_port: 80, protokoll: 'tcp', umfang: 'gbt' }], Z), /eines ist Pflicht/);
+  assert.throws(() => r.portfreigabenPruefen([{ ...f6, ziel_ip6: undefined, oeffentlicher_port: 9001 }], Z), /eines ist Pflicht/);
+  // oeffentlicher Port ohne ziel_ip wird ignoriert, nicht doppelt belegt
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /'pf-nur-ipv6'/);
+  assert.match(src, /quellen: true, nur_ipv6: true \}\)\);/);
+});
