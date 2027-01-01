@@ -29711,7 +29711,7 @@ app.put('/api/isp/vlan-requests/:id', authMiddleware, async (req, res) => {
       return res.json(netzAnsicht({ ...final.rows[0], provisioning, ...hinweis() }));
     }
     // VRF gewechselt bei einem ausgerollten Netz: Router neu einrichten
-    // (RouterOS; Router-CTs kennen gewaehlte VRFs noch nicht, Stefan: CT danach)
+    // (RouterOS und Router-CT; der CT muss vrf-je-zuteilung melden, sonst Abbruch)
     const vrfGewechselt = b.vrf_id !== undefined && String(v.vrf_id || '') !== String(updated.vrf_id || '');
     if (vrfGewechselt && ['approved', 'deployed'].includes(updated.status) && (updated.kind || 'vlan') === 'subnet' && updated.assigned_router_id) {
       try { provisioning = await runProvisioning(id); }
@@ -30160,6 +30160,7 @@ function usernetzRouteros(router) {
     uplink: sw.uplink,
     einrichten: p => usernetzRouterosSeriell(name, () => u.einrichten({ ...p, uplink: sw.uplink })),
     abbauen: vlan => usernetzRouterosSeriell(name, () => u.abbauen(vlan)),
+    portfreigabenSetzen: (vlan, soll) => usernetzRouterosSeriell(name, () => u.portfreigabenSetzen(vlan, soll)),
     zustand: () => u.zustand(),
   };
 }
@@ -30204,6 +30205,10 @@ async function routerosProvisionUsernetz(v, router, v6) {
   });
   if (r.dns6_hinweis) console.warn(`[isp] Usernetz VLAN ${Number(v.vlan_id)}: ${r.dns6_hinweis}`);
   const udmRoute = await udmUsernetzRoute(router, v6.praefix60, r.nexthop6);
+  // Portfreigaben des Netzes tragen die Marke des VRF: nach dem Einrichten (z. B.
+  // VRF-Wechsel) neu setzen. Nicht abwarten: eigene Kette (pfExklusiv), Fehler ins Log;
+  // der stündliche Abgleich holt es sonst nach.
+  pfNachEinrichten(Number(v.id)).catch(e => console.warn(`[isp] Portfreigaben VLAN ${Number(v.vlan_id)} nach dem Einrichten: ${e.message}`));
   return { node: router.routeros_switch, lxc_id: null, user_vlan: Number(v.vlan_id), einheit: einheit.einheit, vrf: r.vrf,
     prefix6: v6.prefix6, udm_route: udmRoute, routeros: r, dns6: r.dns6_angekuendigt || null };
 }
@@ -30515,7 +30520,7 @@ const PF_SELECT = `SELECT p.id, p.subscriber_id, p.vlan_request_id, p.haus, HOST
     p.quell_haeuser, p.hinweis, p.status, p.fehler, p.ablehnung_grund, p.erstellt_von, p.bewilligt_von, p.bewilligt_am, p.created_at, p.updated_at,
     COALESCE(ws.id, wv.id) AS wohnung_id, COALESCE(ws.bezeichnung, wv.bezeichnung) AS wohnung_bezeichnung,
     wv.haus AS v_haus, wv.einheit_nr AS v_einheit_nr, v.vlan_id, v.gewuenschter_name AS usernetz_name,
-    v.antragsteller_email, v.mitnutzer_emails, cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch, cr.client_vlan_id AS router_client_vlan_id
+    v.antragsteller_email, v.mitnutzer_emails, cr.id AS router_id, cr.lxc_id AS router_lxc_id, cr.art AS router_art, cr.routeros_switch AS router_routeros_switch, cr.client_vlan_id AS router_client_vlan_id
   FROM isp_portfreigaben p
   LEFT JOIN isp_subscribers s ON s.id = p.subscriber_id
   LEFT JOIN wohnungen ws ON ws.id = s.wohnung_id
@@ -30536,7 +30541,8 @@ function pfNormal(z) {
     ziel_port: Number(z.ziel_port), protokoll: z.protokoll, umfang: z.umfang,
     quell_haeuser: portfreigaben.quellHaeuserNormal(z.quell_haeuser),
     oeffentlicher_port: z.oeffentlicher_port ? Number(z.oeffentlicher_port) : null,
-    ausgang, vlan: z.vlan_id ? Number(z.vlan_id) : null, lxc_id: z.router_lxc_id ? Number(z.router_lxc_id) : null, router_art: z.router_art || null, status: z.status,
+    ausgang, vlan: z.vlan_id ? Number(z.vlan_id) : null, lxc_id: z.router_lxc_id ? Number(z.router_lxc_id) : null, router_art: z.router_art || null,
+    router_id: z.router_id ? Number(z.router_id) : null, routeros_switch: z.router_routeros_switch || null, status: z.status,
   };
 }
 function pfAntwort(z) {
@@ -30601,10 +30607,16 @@ async function pfPraefix64Von() {
 // ganze GBT oeffnen. nurWennAnders: nur setzen, wenn der CT etwas anderes hat
 // (stuendlicher Abgleich). Danach den IPv6-Hinweis der Freigaben nachfuehren.
 async function pfRouterSetzen(f, liste, { nurWennAnders = false, praefix64Von } = {}) {
-  // RouterOS-Router (CRS309): Portfreigaben dort noch nicht umgesetzt, fail-closed
-  if (f.router_art === 'routeros') throw new Error('Portfreigaben auf RouterOS-Routern (CRS309) sind noch nicht umgesetzt');
   const p64 = praefix64Von !== undefined ? praefix64Von : await pfPraefix64Von();
   const soll = portfreigaben.routerSoll(liste, p64 || undefined);
+  // RouterOS-Router (CRS309): Einträge direkt auf dem Router (lib/usernetz-routeros.js
+  // portfreigabenSetzen). Der Abgleich dort schreibt nur, was fehlt oder zu viel ist.
+  if (f.router_art === 'routeros') {
+    if (!f.routeros_switch) throw new Error('RouterOS-Router ohne Namen');
+    const r = await usernetzRouteros({ routeros_switch: f.routeros_switch }).portfreigabenSetzen(f.vlan, soll);
+    await pfHinweiseNachfuehren(liste, p64);
+    return r;
+  }
   const pfad = `/vlans/${Number(f.vlan)}/portfreigaben`;
   const ist = await routerApiCall(f.lxc_id, 'GET', pfad);
   if (!ist || ist.quellen !== true) throw new Error('router-api im CT ist zu alt (kennt die Häuserwahl nicht) — zuerst router-api aktualisieren');
@@ -30613,12 +30625,24 @@ async function pfRouterSetzen(f, liste, { nurWennAnders = false, praefix64Von } 
     r = await routerApiCall(f.lxc_id, 'PUT', pfad, { freigaben: soll });
     if (!r || r.quellen !== true) throw new Error('router-api im CT ist zu alt (kennt die Häuserwahl nicht)');
   }
+  await pfHinweiseNachfuehren(liste, p64);
+  return r;
+}
+async function pfHinweiseNachfuehren(liste, p64) {
   for (const x of liste) {
     if (x.art !== 'usernetz') continue;
     const h = portfreigaben.quellHinweis(x, p64 || undefined);
     await pool.query('UPDATE isp_portfreigaben SET hinweis = $1 WHERE id = $2 AND hinweis IS DISTINCT FROM $1', [h, x.id]);
   }
-  return r;
+}
+// Freigaben eines Usernetzes auf dem Router neu setzen (nach dem Einrichten auf RouterOS).
+async function pfNachEinrichten(vlanRequestId) {
+  return pfExklusiv(async () => {
+    const alle = (await pool.query(`${PF_SELECT} WHERE p.vlan_request_id = $1`, [vlanRequestId])).rows.map(pfNormal);
+    if (!alle.length) return null;
+    const aktive = (await pfAktiveGeprueft()).filter(x => portfreigaben.gleichesVlan(x, alle[0]));
+    return pfRouterSetzen(alle[0], aktive);
+  });
 }
 async function pfAktive() {
   const r = await pool.query(`${PF_SELECT} WHERE p.status = 'aktiv' ORDER BY p.id`);
@@ -30669,13 +30693,13 @@ async function pfAllesAbgleichen({ stuendlich = false } = {}) {
   if (stuendlich && !p64) { out.router_uebersprungen = 'UniFi liefert gerade keine Netze'; return out; }
   const alle = (await pool.query(`${PF_SELECT} WHERE p.vlan_request_id IS NOT NULL`)).rows.map(pfNormal);
   const vlans = new Map();
-  for (const f of alle) if (f.lxc_id && f.vlan && f.ausgang) vlans.set(`${f.lxc_id}/${f.vlan}`, f);
+  for (const f of alle) if ((f.router_id || f.lxc_id) && f.vlan && f.ausgang) vlans.set(`${f.router_id || f.lxc_id}/${f.vlan}`, f);
   for (const f of vlans.values()) {
     const liste = aktive.filter(x => portfreigaben.gleichesVlan(x, f));
     try {
       const r = await pfRouterSetzen(f, liste, { nurWennAnders: stuendlich, praefix64Von: p64 });
-      out.router.push({ lxc_id: f.lxc_id, vlan: f.vlan, freigaben: liste.length, ...(r.unveraendert ? { unveraendert: true } : {}) });
-    } catch (e) { out.fehler.push(`Router CT ${f.lxc_id} VLAN ${f.vlan}: ${e.message}`); }
+      out.router.push({ lxc_id: f.lxc_id, ...(f.routeros_switch ? { switch: f.routeros_switch } : {}), vlan: f.vlan, freigaben: liste.length, ...(r.unveraendert ? { unveraendert: true } : {}) });
+    } catch (e) { out.fehler.push(`Router ${f.routeros_switch || `CT ${f.lxc_id}`} VLAN ${f.vlan}: ${e.message}`); }
   }
   return out;
 }
@@ -30716,7 +30740,7 @@ async function pfZielKontext({ subscriber_id, vlan_request_id }) {
   const v = (await pool.query(
     `SELECT v.id, v.kind, v.art, v.status, v.subnet_v4::text AS subnet_v4, HOST(v.dhcp_gateway) AS gateway,
             v.subnet_v6::text AS subnet_v6, v.vlan_id, v.wohnung_id, v.antragsteller_email, v.mitnutzer_emails,
-            v.gewuenschter_name, w.haus, w.einheit_nr, cr.lxc_id, cr.client_vlan_id
+            v.gewuenschter_name, w.haus, w.einheit_nr, cr.lxc_id, cr.art AS router_art, cr.routeros_switch, cr.client_vlan_id
        FROM isp_vlan_requests v
        LEFT JOIN wohnungen w ON w.id = v.wohnung_id
        LEFT JOIN isp_client_vlan_routers cr ON cr.id = v.assigned_router_id
@@ -30732,7 +30756,7 @@ function pfUsernetzGrund(k) {
   if (v.kind !== 'subnet') return 'Nur für Usernetze (eigenes IP-Netz hinter dem Usernetz-Router)';
   if (v.art === 'vxlan') return 'Das Netz hängt an einem VXLAN — dort gibt es keine Portweiterleitungen';
   if (v.status !== 'deployed') return 'Das Usernetz ist noch nicht eingerichtet';
-  if (!v.subnet_v4 || !v.vlan_id || !v.lxc_id) return 'Dem Usernetz fehlen Netz, VLAN oder Router';
+  if (!v.subnet_v4 || !v.vlan_id || !(v.lxc_id || (v.router_art === 'routeros' && v.routeros_switch))) return 'Dem Usernetz fehlen Netz, VLAN oder Router';
   if (!k.ausgang) return 'Das Usernetz läuft noch ohne eigenes VRF der Einheit (Altbestand) — bitte Technik melden';
   return null;
 }
