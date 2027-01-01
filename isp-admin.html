@@ -1449,6 +1449,7 @@
             ${(v.status === 'approved' || v.status === 'deployed') ? `<button onclick="vlanProvision(${v.id})" class="text-xs bg-indigo-600 text-white px-2 py-1 rounded" title="UniFi + Router-LXC auto-provisionieren">⚡ Provisionieren</button>` : ''}
             ${v.status === 'approved' ? `<button onclick="vlanDeploy(${v.id})" class="text-xs bg-blue-600 text-white px-2 py-1 rounded" title="Manuell als deployed markieren">✓ Manuell deployed</button>` : ''}
             <button onclick="vlanEditMitnutzer(${v.id})" class="text-xs bg-gray-100 text-gray-700 px-2 py-1 rounded" title="Mitnutzer bearbeiten">👥 Mitnutzer</button>
+            <button onclick="vlanLoeschen(${v.id})" class="text-xs bg-red-50 text-red-700 px-2 py-1 rounded" title="Antrag löschen; ein eingerichtetes Netz wird dabei abgebaut">🗑 Löschen</button>
           </div>
         </div>
         <div class="flex flex-wrap gap-1 mb-1">
@@ -1488,6 +1489,25 @@
       body: JSON.stringify({ mitnutzer_emails: list }),
     });
     if (!r.ok) { alert('Fehler: ' + await antwortFehler(r)); return; }
+    await loadVlans();
+  }
+  // Antrag loeschen (Technik/Praesident; die API erlaubt es schon): ein eingerichtetes Netz
+  // wird dabei abgebaut (Router, Trunks, WLAN-Passwort, UniFi-Netz). Ist UniFi nicht lesbar,
+  // loescht die API nichts (503). Noetig u. a. fuer Antraege, die die Technik fuer eine
+  // Wohnung angelegt hat: die Wohnung kann sie nicht zurueckziehen.
+  async function vlanLoeschen(id) {
+    const v = vlanRequests.find(x => x.id === id);
+    if (!v) return;
+    const eingerichtet = v.status === 'approved' || v.status === 'deployed';
+    const was = `#${v.id} «${v.gewuenschter_name || ''}»${v.vlan_id ? ` (VLAN ${v.vlan_id})` : ''}`;
+    if (!confirm(`Netz-Antrag ${was} löschen?` + (eingerichtet
+      ? '\n\nDas Netz ist eingerichtet und wird abgebaut: Router, Trunks, WLAN-Passwort und das UniFi-Netz. Das lässt sich nicht rückgängig machen.'
+      : ''))) return;
+    const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests/' + id, { method: 'DELETE' });
+    if (!r.ok) { alert('Nicht gelöscht: ' + await antwortFehler(r)); await loadVlans(); return; }
+    const d = await r.json().catch(() => ({}));
+    const fehler = (d.deprovisioning && d.deprovisioning.errors) || [];
+    if (fehler.length) alert('Antrag gelöscht, Abbau aber nicht vollständig:\n' + fehler.map(e => `${e.step}: ${e.error}`).join('\n'));
     await loadVlans();
   }
   // Fehlertext einer Antwort lesbar machen (Feld error statt rohem JSON, z. B. 409 «Provisionierung läuft bereits»)
