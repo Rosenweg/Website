@@ -447,6 +447,22 @@ pruefe_app() {   # $1 = JSON-Eintrag aus apps.json; schreibt $ERG/<kennung>.json
         break
       fi
     done
+    # Rollen-Abfrage der App ablehnen (rollenabfrage_ablehnen): Der Launcher fragt beim Start, ob er
+    # Standard-Startbildschirm werden soll; auf dem geteilten Telefon hält Rosenweg Telefon die Rolle HOME.
+    # Die Abfrage kommt teils erst nach dem Ablauf (19.12.2026, 01.01.2027: rot, "oben: …RequestRoleActivity").
+    # Zurück = "Cancel"; Android lässt die Rolle dann unverändert.
+    if [ -z "$grund" ] && [ -n "$flow" ] && [ "$(jq -r '.rollenabfrage_ablehnen // false' <<<"$e")" = true ]; then
+      local j
+      sleep 3
+      for j in 1 2 3; do
+        case "$(oben)" in
+          */*.RequestRoleActivity)
+            echo "(Rollen-Abfrage abgelehnt: $(oben))" >>"$ERG/$k.maestro.log"
+            adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 </dev/null; sleep 2 ;;
+          *) break ;;
+        esac
+      done
+    fi
     # Nach dem Ablauf muss die App noch vorne sein (nicht still beendet oder hinter einer Fehlerseite)
     if [ -z "$grund" ] && [ -n "$flow" ] && [ "$(jq -r '.vorne // false' <<<"$e")" = true ]; then
       case "$(oben)" in "$paket"/*) ;; *) grund="nach dem Start nicht mehr im Vordergrund (oben: $(oben))" ;; esac
