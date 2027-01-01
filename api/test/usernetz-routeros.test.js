@@ -747,3 +747,16 @@ test('Markierung bleibt abgelehnt: Abbruch, Usernetz bleibt aus', async () => {
   await assert.rejects(u.einrichten({ ...UN901, vrf: 'a5' }), /new-routing-mark/);
   assert.equal(a.z['/interface/vlan'].find(v => v.comment === 'rosenweg: un-901').disabled, 'true');
 });
+
+test('Portfreigaben: Einzeladressen mit /128 bzw. /32 vom Router gelten als gleich', async () => {
+  const { a, u } = await eingerichtet();
+  await u.portfreigabenSetzen(901, [PF_GBT, PF_NETZ]);
+  // so gab es die CRS309 am 01.01.2027 zurück
+  for (const e of a.z['/ipv6/firewall/filter']) if (e['dst-address'] === '2a02:16a:1400:f090::4') e['dst-address'] = '2a02:16a:1400:f090::4/128';
+  for (const e of a.z['/ip/firewall/nat']) if (e['to-addresses'] === '192.168.99.4') e['to-addresses'] = '192.168.99.4/32';
+  for (const e of a.z['/ip/firewall/mangle']) if (e['dst-address'] === '100.64.99.90') e['dst-address'] = '100.64.99.90/32';
+  a.log.length = 0;
+  const r = await u.portfreigabenSetzen(901, [PF_GBT, PF_NETZ]);
+  assert.equal(r.unveraendert, true);
+  assert.deepEqual(schreibend(a.log), []);
+});

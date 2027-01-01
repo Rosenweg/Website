@@ -613,12 +613,14 @@ function ip6Kurz(h) {
 }
 // Feldwert für den Vergleich Soll/Ist: ja/nein gleichgesetzt, IPv6 (auch mit «!» und
 // Präfixlänge) unabhängig von der Schreibweise
+// Einzeladressen gibt RouterOS mit Praefixlaenge zurueck (CRS309 01.01.2027: dst-address
+// «…:7132/128»), gesetzt werden sie ohne: /128 bzw. /32 gelten als gleich wie ohne.
 function pfWert(w) {
   if (w === undefined || w === null) return '';
-  const t = wertNorm(w);
+  const t = wertNorm(w).replace(/^(!?\d{1,3}(?:\.\d{1,3}){3})\/32$/, '$1');
   const m = /^(!?)([0-9a-fA-F:]*:[0-9a-fA-F:]*)(\/\d{1,3})?$/.exec(t);
   const h = m ? v6Lib.hextets(m[2]) : null;
-  return h ? `${m[1]}${ip6Kurz(h)}${m[3] || ''}` : t;
+  return h ? `${m[1]}${ip6Kurz(h)}${m[3] && m[3] !== '/128' ? m[3] : ''}` : t;
 }
 function pfKommentarVlan(c) {
   const m = /^rosenweg: pf-(\d+)-\d+$/.exec(String(c || ''));
