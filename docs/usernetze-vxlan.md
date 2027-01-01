@@ -275,8 +275,8 @@ die nicht beantragt hat (Entscheid Stefan 18.12.).
   Keepalive 25 s; die Gegenstelle lauscht also auf demselben Port.
 - Aus dem Tunnel nimmt der Router nur VXLAN an seine Transferadresse an (im CT auch nur
   mit der eigenen VNI) und leitet nichts weiter.
-- Vor dem Bau prüfen: WireGuard und VXLAN über WireGuard im CT und auf der CRS309
-  (RouterOS 7), Durchsatz.
+- Auf der CRS309 geprüft (Hardware-Test #429, siehe «RouterOS»). Im CT (`router-api`)
+  noch offen: WireGuard und VXLAN über WireGuard, Durchsatz.
 
 ## Router
 
@@ -325,10 +325,26 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
 #   steht in der Adressliste vx-<vni>-quelle
 ```
 
-- Vor dem Bau auf der CRS309 prüfen:
-  - Lässt sich eine VXLAN-Brücke einem VRF zuordnen, während `local-address` in `main` liegt?
-  - Wie viel Durchsatz bleibt? VXLAN und Software-Brücke laufen über die CPU, nicht über den Switch-Chip.
-  - Fragmentiert RouterOS das äussere UDP bei innen 1500, oder setzt es DF und verwirft? Sonst gilt die MTU-Vorgabe auf der CRS309 nicht.
+- **Hardware-Test #429** (CRS309, RouterOS 7.22, 2 × 800 MHz, 01.01.2027): ein Test-VXLAN
+  mit einer Linux-Gegenstelle und einem Client im Usernetz, zuerst `klar`, dann `wireguard`.
+
+  | Prüfung | Ergebnis |
+  |---|---|
+  | Brücke im VRF, `local-address` in `main` | geht, L2 durch in beide Richtungen |
+  | Eingangsfilter | UDP von Adressen ausserhalb der Gegenstellen wird verworfen, auch bei `wireguard` an 4789 und am WireGuard-Port |
+  | VNI-Trennung | eine fremde VNI von einer freigegebenen Gegenstelle kommt nicht ins VXLAN |
+  | Feldnamen der REST-API | alle wie erwartet (`/console/inspect`) |
+  | Durchsatz `klar` | etwa 235 Mbit/s bei rund 91 % CPU; 150 Mbit/s bei 55–75 % |
+  | Durchsatz `wireguard` | 50 Mbit/s bei rund 45 % CPU, 80 Mbit/s bei bis 77 % CPU; Grenze also etwa 80–90 Mbit/s für alle verschlüsselten VXLANs zusammen |
+  | MTU `wireguard` 1370 | innen 1370 mit DF geht durch, es wird nicht fragmentiert |
+  | MTU `klar` 1500 | siehe «MTU»: mit DF gehen innen nur 1450 durch |
+  | Roaming `wireguard` | wechselt die Gegenstelle ihren Port, folgt der Router sofort; eine andere Adresse weist der Filter ab (gewollt) |
+
+  Alles läuft über dieselbe CPU wie die gerouteten Usernetze. Mehrere gleichzeitig
+  ausgelastete VXLANs bremsen darum auch diese.
+- Reihenfolge beim Einrichten mit `wireguard`: RouterOS lehnt eine Filterregel für eine
+  Schnittstelle ab, die es noch nicht gibt. Darum zuerst die Regeln ohne `wg-vx<vni>`,
+  dann die Schnittstelle, dann deren Regeln, erst danach Transferadresse und Peers (PR #548).
 - **Bandbreite: auf RouterOS keine Grenze je VXLAN möglich** (Hardware-Test #429,
   01.01.2027). VXLAN und Software-Brücke laufen über die CPU; auf der CRS309 brauchten
   etwa 235 Mbit/s über VXLAN rund 91 % CPU, darunter leiden auch die gerouteten
@@ -359,6 +375,16 @@ seit 18.12.2026 mit 1500). Wer keine Fragmente will, setzt `mtu` tiefer (1450) u
 sorgt im eigenen Netz für passende MTU bzw. MSS. Über Kabel geht das gut. Über WLAN- und Mesh-Strecken gehen
 Fragmente verloren (Messung Keller-AP, 18.12.2026). Gegenstellen sollten darum per
 Kabel am Hausnetz hängen.
+
+**RouterOS (Hardware-Test #429):** Die CRS309 fragmentiert das äussere Paket nur, wenn
+das innere Paket kein DF trägt (innen 1500 und 3000 gingen durch). Mit DF gehen bei
+`klar` innen nur 1450 Byte durch; grössere verwirft die CRS309 ohne ICMP-Meldung, in
+beide Richtungen. Path-MTU-Discovery im Usernetz sieht das nicht. Bei `wireguard`
+(Vorgabe 1370) passt die MTU.
+
+**Linux-Gegenstelle in einem LXC:** Ohne `ethtool -K vx<vni> tx off` brach TCP von der
+Gegenstelle ins VXLAN auf etwa 2.5 Mbit/s ein (Prüfsummen-Offload). Ob das auch die
+Router-CTs (`router-api`) betrifft, ist noch zu prüfen.
 
 ## Schleifen
 
@@ -394,4 +420,7 @@ Das ist Juro-seitig und gehört ins Juro-Repo.
 1. ~~Gegenstellen im Internet?~~ Entschieden 18.12.: nein, nur Adressen im Rosenweg.
 2. Grenzwert für Broadcast und Multicast auf `vx<vni>`: gar keiner, damit die Wohnung frei bleibt, oder ein grosszügiger Schutz für den Router?
 3. Altbestand ohne Einheit (kein VRF): VXLAN nur mit Einheit?
-4. CRS309: Software-Brücke und Durchsatz, siehe oben.
+4. ~~CRS309: Software-Brücke und Durchsatz~~ geprüft (#429), siehe «RouterOS».
+5. MTU-Vorgabe für `klar` auf RouterOS: 1450 statt 1500, damit Pakete mit DF nicht
+   stillschweigend verworfen werden? Oder `dont-fragment` am VXLAN anders setzen (noch
+   nicht getestet)?
