@@ -31,11 +31,17 @@ test('Eine Wohnung ist eine Partei: nur Bewohner (wohntSql) handeln für sie, ke
   // Netze setzen: Bewohner der Wohnung (vxlanRolle) oder Technik; alle Netze der Wohnung
   assert.match(route('put', '/api/isp/vxlans/:id/netze'), /!rolle\.admin && !rolle\.wohnungen\.includes\(wid\)/);
   assert.match(funktion('vxlanEigeneNetze'), /WHERE v\.wohnung_id = \$1/);
-  // Annahmen (Einladung, Besitz) und Zustimmungen nur als Bewohner, nicht als Technik
+  // Besitz annehmen nur als Bewohner; eine Einladung nimmt auch die Technik im ISP-Admin
+  // fuer die Wohnung an, dann mit Vermerk (Entscheid Stefan 01.01.2027)
   for (const [m, p] of [['post', '/api/isp/vxlans/:id/annehmen'], ['post', '/api/isp/vxlans/:id/besitz/annehmen']]) {
     assert.match(route(m, p), /\(await vxlanMeineWohnungen\(req\)\)\.includes\(wid\)/, p);
     assert.doesNotMatch(route(m, p), /vrfWohnungErlaubt/, p);
   }
+  const einl = route('post', '/api/isp/vxlans/:id/annehmen');
+  assert.match(einl, /const technik = vxlanAlsTechnik\(req\)/);
+  assert.match(einl, /if \(!technik && !\(await vxlanMeineWohnungen\(req\)\)\.includes\(wid\)\)/);
+  assert.match(einl, /if \(technik\) await vxlanVermerk\(c, \{ vxlanId: id, wohnungId: wid/);
+  assert.doesNotMatch(route('post', '/api/isp/vxlans/:id/besitz/annehmen'), /vxlanAlsTechnik/);
   const ent = route('post', '/api/isp/vxlans/:id/gegenstellen/entscheid');
   assert.match(ent, /const meine = technik \? \[\] : await vxlanMeineWohnungen\(req\)/);
   assert.match(ent, /usernetzVxlan\.entscheidFehler\(g, \{ meine, admin: ispIsAdmin\(req\), alsTechnik: technik \}\)/);

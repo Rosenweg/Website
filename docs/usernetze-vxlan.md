@@ -212,7 +212,7 @@ die nicht beantragt hat (Entscheid Stefan 18.12.).
 | Netz einer anderen Wohnung | nur über ein geteiltes VXLAN (Einladung, siehe unten) |
 | Gegenstelle im Hausblock einer anderen Wohnung | diese Wohnung |
 | Gegenstelle ausserhalb aller Wohnungsblöcke (Infrastruktur) | die Technik; siehe unten |
-| Wohnung als Teilnehmerin (Einladung) | die eingeladene Wohnung |
+| Wohnung als Teilnehmerin (Einladung) | die eingeladene Wohnung, oder die Technik im ISP-Admin für sie (mit Vermerk, Entscheid 01.01.2027) |
 | Besitzübergabe an eine andere Wohnung | die neue Besitzerin |
 
 - Die eigene `.n0` gehört zum Block der Wohnung. Als Quelle löst sie nichts aus; als

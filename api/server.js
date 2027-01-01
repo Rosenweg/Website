@@ -29264,16 +29264,21 @@ app.post('/api/isp/vxlans/:id/einladungen', authMiddleware, async (req, res) => 
   } catch (err) { vxlanFehlerAntwort(res, err); }
 });
 
-// Annehmen: wer in der eingeladenen Wohnung wohnt (die Technik nimmt nicht fuer eine Wohnung an)
+// Annehmen: wer in der eingeladenen Wohnung wohnt, oder die Technik ausdruecklich im
+// ISP-Admin fuer die Wohnung (Entscheid Stefan 01.01.2027, wie beim Netz-Antrag #538):
+// mit Vermerk, die Wohnung sieht ihn und kann jederzeit austreten.
 app.post('/api/isp/vxlans/:id/annehmen', authMiddleware, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     const wid = parseInt((req.body || {}).wohnung_id, 10);
-    if (!(await vxlanMeineWohnungen(req)).includes(wid)) return res.status(403).json({ error: 'Annehmen kann nur, wer in dieser Wohnung wohnt' });
-    await vxlanSperren(id, async c => {
+    if (!Number.isInteger(wid)) return res.status(400).json({ error: 'wohnung_id Pflicht' });
+    const technik = vxlanAlsTechnik(req);
+    if (!technik && !(await vxlanMeineWohnungen(req)).includes(wid)) return res.status(403).json({ error: 'Annehmen kann nur, wer in dieser Wohnung wohnt (oder die Technik im ISP-Admin)' });
+    await vxlanSperren(id, async (c, x) => {
       const r = await c.query(`UPDATE isp_vxlan_wohnungen SET angenommen_von = $3, angenommen_am = NOW()
          WHERE vxlan_id = $1 AND wohnung_id = $2 AND angenommen_am IS NULL RETURNING wohnung_id`, [id, wid, req.user.email || null]);
       if (!r.rows.length) throw vxlanAblehnung('Keine offene Einladung für diese Wohnung', 404);
+      if (technik) await vxlanVermerk(c, { vxlanId: id, wohnungId: wid, was: `Einladung ins VXLAN «${x.name || 'VXLAN'}» (VNI ${x.vni}) von der Technik für die Wohnung angenommen`, wer: req.user.email });
     });
     res.json({ ok: true });
   } catch (err) { vxlanFehlerAntwort(res, err); }
