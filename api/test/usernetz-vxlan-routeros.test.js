@@ -51,6 +51,9 @@ function attrappe({ arp = [], extra = {} } = {}) {
       if (basis === '/interface/wireguard') Object.assign(e, { 'private-key': 'GEHEIM-privat-verlaesst-den-Router-nie', 'public-key': `${'R'.repeat(42)}A=` });
       const i = vor ? liste.findIndex(x => x['.id'] === vor) : -1;
       if (i >= 0) liste.splice(i, 0, e); else liste.push(e);
+      // wie RouterOS 7.22: jede VXLAN-/WireGuard-Schnittstelle erscheint als dynamischer Dienst
+      if (basis === '/interface/vxlan') z['/ip/service'].push({ '.id': `*d${nr++}`, name: 'vxlan', port: e.port, proto: 'udp', dynamic: 'true', disabled: 'false' });
+      if (basis === '/interface/wireguard') z['/ip/service'].push({ '.id': `*d${nr++}`, name: 'wireguard', port: e['listen-port'], proto: 'udp', dynamic: 'true', disabled: 'false' });
       return e;
     }
     const i = liste.findIndex(x => x['.id'] === idTeil);
@@ -360,5 +363,21 @@ test('Nachtrag 4: Sperrliste (2000, 3799, 1194) und belegte Ports des Routers (f
   // ein WireGuard-VXLAN darf seinen Tunnelport 4789 nicht mit einem Dienst teilen
   const b = attrappe({ extra: { '/ip/service': [{ '.id': '*s9', name: 'x', port: '4789', disabled: 'false' }] } });
   await assert.rejects(erstelleVxlanRouteros(b).einrichten(JURO_WG), /Port 4789 belegt der Dienst x/);
-  assert.ok(a.log.some(x => x.pfad === '/ip/service?.proplist=name,port,disabled'));
+  assert.ok(a.log.some(x => x.pfad === '/ip/service?.proplist=name,port,disabled,dynamic'));
+});
+
+test('Hardware-Test #429: dynamischer Dienst «vxlan»/«wireguard» der eigenen Schnittstelle sperrt den zweiten Lauf nicht', async () => {
+  for (const e of [JURO, JURO_WG]) {
+    const a = attrappe();
+    const u = erstelleVxlanRouteros(a);
+    await u.einrichten(e);
+    assert.ok(a.z['/ip/service'].some(d => d.dynamic === 'true' && d.name === 'vxlan'), 'Attrappe legt den Dienst an wie RouterOS');
+    await u.einrichten(e);   // z. B. beim Provisionieren: vorher «Port … belegt der Dienst vxlan»
+  }
+  // ein fremder, nicht dynamischer Dienst auf dem Port sperrt weiterhin
+  const b = attrappe({ extra: { '/ip/service': [{ '.id': '*s9', name: 'vxlan', port: '4789', disabled: 'false', dynamic: 'false' }] } });
+  await assert.rejects(erstelleVxlanRouteros(b).einrichten(JURO_WG), /Port 4789 belegt der Dienst vxlan/);
+  // eine fremde VXLAN-Schnittstelle (ohne unseren Kommentar) auf dem Port sperrt
+  const c = attrappe({ extra: { '/interface/vxlan': [{ '.id': '*x1', name: 'vx-fremd', vni: '77', port: String(JURO.port), comment: 'Verwaltung' }] } });
+  await assert.rejects(erstelleVxlanRouteros(c).einrichten(JURO), /VXLAN-Schnittstelle vx-fremd/);
 });

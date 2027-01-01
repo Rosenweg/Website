@@ -46,6 +46,8 @@ const quellenListe = vni => `vx-${vni}-quelle`;
 const QUELLEN_RE = /^vx-\d+-quelle$/;
 // WireGuard-Schnittstellen nur mit diesen Feldern lesen: nie den privaten Schlüssel
 const WG_FELDER = '/interface/wireguard?.proplist=.id,name,comment,listen-port,mtu,public-key';
+// Dienste, die RouterOS für Schnittstellen selbst (dynamic) in /ip/service anlegt
+const SCHNITTSTELLEN_DIENSTE = ['vxlan', 'wireguard'];
 // Belegte Ports eines VXLANs auf RouterOS: aussen (Filter) und im Tunnel
 const portsVon = (unterlage, port) => (unterlage === 'wireguard' ? { aussen: [port], tunnel: [TUNNEL_PORT] } : { aussen: [port], tunnel: [] });
 
@@ -156,7 +158,7 @@ function erstelleVxlanRouteros({ anfrage }) {
       get('/interface/bridge/port'), get('/interface/bridge/vlan'), get('/interface/bridge/filter'), get('/ip/vrf'),
       get('/ip/address'), get('/ip/firewall/address-list'), get('/ip/firewall/filter'),
       get(WG_FELDER), x.unterlage === 'wireguard' ? get('/interface/wireguard/peers') : Promise.resolve([]),
-      get('/ip/service?.proplist=name,port,disabled'),
+      get('/ip/service?.proplist=name,port,disabled,dynamic'),
     ]);
     const haus = hausIface(adr, x.cv);
 
@@ -171,8 +173,15 @@ function erstelleVxlanRouteros({ anfrage }) {
     const eigenePorts = [x.port, ...(x.unterlage === 'wireguard' ? [TUNNEL_PORT] : [])];
     const fremdWg = wgs.find(e => !/^rosenweg: vx-\d+$/.test(String(e.comment || '')) && eigenePorts.includes(Number(e['listen-port'])));
     if (fremdWg) throw new VxlanRouterosFehler(`Port ${fremdWg['listen-port']} belegt die WireGuard-Schnittstelle ${fremdWg.name} des Routers`);
-    const dienst = dienste.find(e => !istWahr(e.disabled) && eigenePorts.includes(Number(e.port)));
+    // RouterOS 7.22 führt jede VXLAN- und WireGuard-Schnittstelle selbst als dynamischen
+    // Dienst «vxlan» bzw. «wireguard» auf (Hardware-Test #429, 01.01.2027). Die gehören zu
+    // Schnittstellen; deren Ports prüfen die Abfragen oben und unten (auch fremde).
+    const dienst = dienste.find(e => !istWahr(e.disabled) && eigenePorts.includes(Number(e.port))
+      && !(istWahr(e.dynamic) && SCHNITTSTELLEN_DIENSTE.includes(String(e.name))));
     if (dienst) throw new VxlanRouterosFehler(`Port ${dienst.port} belegt der Dienst ${dienst.name} des Routers`);
+    // Fremde VXLAN-Schnittstelle (ohne unseren Kommentar) auf einem unserer Ports
+    const fremdVx = vxlans.find(e => !/^rosenweg: vx-\d+$/.test(String(e.comment || '')) && eigenePorts.includes(Number(e.port)));
+    if (fremdVx) throw new VxlanRouterosFehler(`Port ${fremdVx.port} belegt die VXLAN-Schnittstelle ${fremdVx.name} des Routers`);
     // RouterOS trennt VXLANs im Tunnel (alle auf 4789) nicht nach der VNI: bis zum
     // Hardware-Test höchstens ein VXLAN mit WireGuard je Router
     if (x.unterlage === 'wireguard' && vxlans.some(v => /^rosenweg: vx-\d+$/.test(String(v.comment || '')) && v.name !== x.vx && String(v['local-address'] || '').startsWith('100.127.'))) {
