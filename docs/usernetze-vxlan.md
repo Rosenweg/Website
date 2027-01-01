@@ -329,10 +329,22 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
   - Lässt sich eine VXLAN-Brücke einem VRF zuordnen, während `local-address` in `main` liegt?
   - Wie viel Durchsatz bleibt? VXLAN und Software-Brücke laufen über die CPU, nicht über den Switch-Chip.
   - Fragmentiert RouterOS das äussere UDP bei innen 1500, oder setzt es DF und verwirft? Sonst gilt die MTU-Vorgabe auf der CRS309 nicht.
-- **Bandbreite** (Entscheid Stefan 01.01.2027): je VXLAN eine Queue `/queue simple`
-  `vx-<vni>` auf `vx-<vni>`, 100 Mbit/s je Richtung. Grund: Hardware-Test #429, auf der
-  CRS309 brauchten etwa 235 Mbit/s über VXLAN rund 91 % CPU, darunter leiden auch die
-  gerouteten Usernetze. Gilt nur auf RouterOS-Routern.
+- **Bandbreite: auf RouterOS keine Grenze je VXLAN möglich** (Hardware-Test #429,
+  01.01.2027). VXLAN und Software-Brücke laufen über die CPU; auf der CRS309 brauchten
+  etwa 235 Mbit/s über VXLAN rund 91 % CPU, darunter leiden auch die gerouteten
+  Usernetze. Die CPU ist damit die Obergrenze für alle VXLANs zusammen. Geprüft und
+  wirkungslos:
+  - `/queue simple` und `/queue tree` auf `vx-<vni>`: zählen 0 Byte, mit und ohne
+    FastPath (`allow-fast-path`), weil der Verkehr nur durch die Brücke läuft (Layer 2).
+  - Paketgrenze (`limit`) im Brückenfilter: die Brücke sieht zusammengefasste Pakete
+    (2500 bis 4800 Byte), die Grenze greift nicht; `limit` in Bit lehnt RouterOS ab.
+  - `/queue interface` auf `vx-<vni>`, `un-<vlan>` oder `br-vx<vni>`: RouterOS lehnt
+    ab («non rate limit queues are useless on this interface»). Auf dem Uplink-Port
+    würde sie alle Wohnungen zusammen begrenzen.
+  - `use-ip-firewall` auf der Brücke würde die simple queue greifen lassen, gilt in
+    RouterOS 7 aber für alle Brücken des Routers und kostet CPU: nicht verwendet.
+  Eine Grenze je Wohnung gehört darum, wenn nötig, auf die UniFi-Seite. Eine Queue
+  `vx-<vni>` mit unserem Kommentar aus #546 räumt die Kern-API beim nächsten Abgleich weg.
 - RouterOS 7.22 führt jede VXLAN- und WireGuard-Schnittstelle selbst als dynamischen
   Dienst `vxlan` bzw. `wireguard` in `/ip/service` (Hardware-Test #429, 01.01.2027).
   Die Portprüfung nimmt diese aus; Ports von Schnittstellen prüft sie über

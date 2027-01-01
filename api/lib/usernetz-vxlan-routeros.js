@@ -11,7 +11,7 @@
 //                          ohne STP), Brückenport vx-<vni>, VRF vx<vni>, Brückenfilter
 //                          (keine BPDUs, optional Flut-Grenze), Adressliste
 //                          vx-<vni>-gegenstellen, Filter input (UDP nur von den
-//                          Gegenstellen), Queue vx-<vni> (100 Mbit/s je Richtung),
+//                          Gegenstellen), keine Queue (wirkt nicht, siehe unten),
 //                          Quelle im Hausnetz (wenn sie nicht schon da ist)
 //                          und ihr Eintrag in der Adressliste vx-<vni>-quelle (wer sie braucht);
 //                          bei unterlage wireguard zusätzlich /interface/wireguard wg-vx<vni>,
@@ -47,11 +47,11 @@ const quellenListe = vni => `vx-${vni}-quelle`;
 const QUELLEN_RE = /^vx-\d+-quelle$/;
 // WireGuard-Schnittstellen nur mit diesen Feldern lesen: nie den privaten Schlüssel
 const WG_FELDER = '/interface/wireguard?.proplist=.id,name,comment,listen-port,mtu,public-key';
-// Bandbreite je VXLAN auf RouterOS (Entscheid Stefan 01.01.2027, Hardware-Test #429):
-// VXLAN und Software-Brücke laufen über die CPU; auf der CRS309 brauchten etwa
-// 235 Mbit/s rund 91 % CPU, darunter litten auch die gerouteten Usernetze. Darum eine
-// Queue je VXLAN auf seiner Schnittstelle, in beide Richtungen 100 Mbit/s.
-const MAX_LIMIT = '100000000/100000000';   // 100 Mbit/s; so gibt RouterOS es zurück
+// Keine Bandbreitengrenze je VXLAN auf RouterOS (Hardware-Test #429, 01.01.2027):
+// VXLAN-Verkehr läuft nur durch die Brücke (Layer 2). simple queue und queue tree
+// zählen ihn nicht (auch ohne FastPath), Interface-Queues lehnt RouterOS auf VXLAN-,
+// VLAN- und Brückenschnittstellen ab. Eine früher angelegte Queue vx-<vni> mit unserem
+// Kommentar räumt einrichten/abbauen weg.
 const queueName = vni => `vx-${vni}`;
 // Dienste, die RouterOS für Schnittstellen selbst (dynamic) in /ip/service anlegt
 const SCHNITTSTELLEN_DIENSTE = ['vxlan', 'wireguard'];
@@ -172,7 +172,7 @@ function erstelleVxlanRouteros({ anfrage }) {
 
     // Fremde Einträge mit unseren Namen: nie übernehmen (fail-closed)
     const fremd = (l, name, was) => { const f = l.find(e => e.name === name && e.comment !== c); if (f) throw new VxlanRouterosFehler(`${was} ${name} gibt es schon ohne Kommentar ${c}`); };
-    fremd(vxlans, x.vx, 'VXLAN'); fremd(queues, queueName(x.vni), 'Queue'); fremd(bruecken, x.br, 'Brücke'); fremd(vrfs, x.vrf, 'VRF'); fremd(wgs, x.wg, 'WireGuard');
+    fremd(vxlans, x.vx, 'VXLAN'); fremd(bruecken, x.br, 'Brücke'); fremd(vrfs, x.vrf, 'VRF'); fremd(wgs, x.wg, 'WireGuard');
     // VNI je Router eindeutig (auch über verschiedene Ports)
     const andereVni = vxlans.find(e => Number(e.vni) === x.vni && e.name !== x.vx);
     if (andereVni) throw new VxlanRouterosFehler(`VNI ${x.vni} ist auf diesem Router belegt`);
@@ -292,8 +292,8 @@ function erstelleVxlanRouteros({ anfrage }) {
 
     // 3) VXLAN und Gegenstellen (vteps)
     await sicher('/interface/vxlan', vxlans, c, { name: x.vx, vni: String(x.vni), port: String(x.vxPort), 'local-address': x.local, mtu: String(x.mtu), learning: x.lernen ? 'yes' : 'no' }, ['name'], s);
-    // Bandbreite begrenzen, bevor Netze an die Brücke kommen
-    await sicher('/queue/simple', queues, c, { name: queueName(x.vni), target: x.vx, 'max-limit': MAX_LIMIT }, ['name'], s);
+    // wirkungslose Queue aus einer früheren Version weg (nur unsere, mit Kommentar)
+    for (const e of queues) if (e.comment === c && e.name === queueName(x.vni)) { await weg('/queue/simple', e); s.push('weg /queue/simple'); }
     const eigeneVteps = vteps.filter(e => e.comment === c);
     for (const e of eigeneVteps) if (e.interface !== x.vx || !x.vteps.includes(e['remote-ip'])) { await weg('/interface/vxlan/vteps', e); s.push(`weg vtep ${e['remote-ip']}`); }
     for (const g of x.vteps) {
@@ -398,4 +398,4 @@ function erstelleVxlanRouteros({ anfrage }) {
   return { einrichten, abbauen, zustand };
 }
 
-module.exports = { erstelleVxlanRouteros, plan, VxlanRouterosFehler, MAX_LIMIT };
+module.exports = { erstelleVxlanRouteros, plan, VxlanRouterosFehler };
