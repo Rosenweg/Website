@@ -11,7 +11,8 @@
 //                          ohne STP), Brückenport vx-<vni>, VRF vx<vni>, Brückenfilter
 //                          (keine BPDUs, optional Flut-Grenze), Adressliste
 //                          vx-<vni>-gegenstellen, Filter input (UDP nur von den
-//                          Gegenstellen), Quelle im Hausnetz (wenn sie nicht schon da ist)
+//                          Gegenstellen), Queue vx-<vni> (100 Mbit/s je Richtung),
+//                          Quelle im Hausnetz (wenn sie nicht schon da ist)
 //                          und ihr Eintrag in der Adressliste vx-<vni>-quelle (wer sie braucht);
 //                          bei unterlage wireguard zusätzlich /interface/wireguard wg-vx<vni>,
 //                          Peers je Gegenstelle und die Transferadresse <transfer .1>/24
@@ -46,6 +47,12 @@ const quellenListe = vni => `vx-${vni}-quelle`;
 const QUELLEN_RE = /^vx-\d+-quelle$/;
 // WireGuard-Schnittstellen nur mit diesen Feldern lesen: nie den privaten Schlüssel
 const WG_FELDER = '/interface/wireguard?.proplist=.id,name,comment,listen-port,mtu,public-key';
+// Bandbreite je VXLAN auf RouterOS (Entscheid Stefan 01.01.2027, Hardware-Test #429):
+// VXLAN und Software-Brücke laufen über die CPU; auf der CRS309 brauchten etwa
+// 235 Mbit/s rund 91 % CPU, darunter litten auch die gerouteten Usernetze. Darum eine
+// Queue je VXLAN auf seiner Schnittstelle, in beide Richtungen 100 Mbit/s.
+const MAX_LIMIT = '100000000/100000000';   // 100 Mbit/s; so gibt RouterOS es zurück
+const queueName = vni => `vx-${vni}`;
 // Dienste, die RouterOS für Schnittstellen selbst (dynamic) in /ip/service anlegt
 const SCHNITTSTELLEN_DIENSTE = ['vxlan', 'wireguard'];
 // Belegte Ports eines VXLANs auf RouterOS: aussen (Filter) und im Tunnel
@@ -153,18 +160,19 @@ function erstelleVxlanRouteros({ anfrage }) {
     const x = plan(eingabe);
     const s = [];
     const c = kVx(x.vni);
-    const [vlans, vxlans, vteps, bruecken, ports, bvlans, bfilter, vrfs, adr, liste, filter, wgs, wgPeers, dienste] = await Promise.all([
+    const [vlans, vxlans, vteps, bruecken, ports, bvlans, bfilter, vrfs, adr, liste, filter, wgs, wgPeers, dienste, queues] = await Promise.all([
       get('/interface/vlan'), get('/interface/vxlan'), get('/interface/vxlan/vteps'), get('/interface/bridge'),
       get('/interface/bridge/port'), get('/interface/bridge/vlan'), get('/interface/bridge/filter'), get('/ip/vrf'),
       get('/ip/address'), get('/ip/firewall/address-list'), get('/ip/firewall/filter'),
       get(WG_FELDER), x.unterlage === 'wireguard' ? get('/interface/wireguard/peers') : Promise.resolve([]),
       get('/ip/service?.proplist=name,port,disabled,dynamic'),
+      get('/queue/simple'),
     ]);
     const haus = hausIface(adr, x.cv);
 
     // Fremde Einträge mit unseren Namen: nie übernehmen (fail-closed)
     const fremd = (l, name, was) => { const f = l.find(e => e.name === name && e.comment !== c); if (f) throw new VxlanRouterosFehler(`${was} ${name} gibt es schon ohne Kommentar ${c}`); };
-    fremd(vxlans, x.vx, 'VXLAN'); fremd(bruecken, x.br, 'Brücke'); fremd(vrfs, x.vrf, 'VRF'); fremd(wgs, x.wg, 'WireGuard');
+    fremd(vxlans, x.vx, 'VXLAN'); fremd(queues, queueName(x.vni), 'Queue'); fremd(bruecken, x.br, 'Brücke'); fremd(vrfs, x.vrf, 'VRF'); fremd(wgs, x.wg, 'WireGuard');
     // VNI je Router eindeutig (auch über verschiedene Ports)
     const andereVni = vxlans.find(e => Number(e.vni) === x.vni && e.name !== x.vx);
     if (andereVni) throw new VxlanRouterosFehler(`VNI ${x.vni} ist auf diesem Router belegt`);
@@ -284,6 +292,8 @@ function erstelleVxlanRouteros({ anfrage }) {
 
     // 3) VXLAN und Gegenstellen (vteps)
     await sicher('/interface/vxlan', vxlans, c, { name: x.vx, vni: String(x.vni), port: String(x.vxPort), 'local-address': x.local, mtu: String(x.mtu), learning: x.lernen ? 'yes' : 'no' }, ['name'], s);
+    // Bandbreite begrenzen, bevor Netze an die Brücke kommen
+    await sicher('/queue/simple', queues, c, { name: queueName(x.vni), target: x.vx, 'max-limit': MAX_LIMIT }, ['name'], s);
     const eigeneVteps = vteps.filter(e => e.comment === c);
     for (const e of eigeneVteps) if (e.interface !== x.vx || !x.vteps.includes(e['remote-ip'])) { await weg('/interface/vxlan/vteps', e); s.push(`weg vtep ${e['remote-ip']}`); }
     for (const g of x.vteps) {
@@ -360,7 +370,7 @@ function erstelleVxlanRouteros({ anfrage }) {
       const m = /^rosenweg: un-(\d+)$/.exec(String(e.comment || ''));
       if (m && e.bridge === br) await netzHeraus(Number(m[1]), br, s);
     }
-    for (const p of ['/interface/bridge/port', '/ip/vrf', '/interface/bridge', '/interface/vxlan/vteps', '/interface/vxlan', '/interface/wireguard/peers']) {
+    for (const p of ['/interface/bridge/port', '/ip/vrf', '/interface/bridge', '/queue/simple', '/interface/vxlan/vteps', '/interface/vxlan', '/interface/wireguard/peers']) {
       for (const e of await get(p)) if (e.comment === c) { await weg(p, e); s.push(`weg ${p}`); }
     }
     const wgName = `wg-vx${vni}`;
@@ -388,4 +398,4 @@ function erstelleVxlanRouteros({ anfrage }) {
   return { einrichten, abbauen, zustand };
 }
 
-module.exports = { erstelleVxlanRouteros, plan, VxlanRouterosFehler };
+module.exports = { erstelleVxlanRouteros, plan, VxlanRouterosFehler, MAX_LIMIT };

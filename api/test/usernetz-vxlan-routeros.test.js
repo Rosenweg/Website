@@ -24,7 +24,7 @@ function attrappe({ arp = [], extra = {} } = {}) {
     // für das geroutete Usernetz (lib/usernetz-routeros.js)
     '/ip/pool': [], '/ip/dhcp-server': [], '/ip/dhcp-server/network': [], '/ip/firewall/mangle': [], '/ip/firewall/nat': [],
     '/ip/route': [], '/ipv6/address': [], '/ipv6/route': [], '/ipv6/firewall/filter': [], '/ipv6/firewall/address-list': [], '/ipv6/nd': [],
-    '/interface/wireguard': [], '/interface/wireguard/peers': [],
+    '/interface/wireguard': [], '/interface/wireguard/peers': [], '/queue/simple': [],
     '/ip/service': [{ '.id': '*s1', name: 'ssh', port: '22', disabled: 'false' }, { '.id': '*s2', name: 'api', port: '8728', disabled: 'false' },
       { '.id': '*s3', name: 'www', port: '80', disabled: 'true' }, { '.id': '*s4', name: 'winbox', port: '8291', disabled: 'false' }],
     ...extra,
@@ -380,4 +380,27 @@ test('Hardware-Test #429: dynamischer Dienst «vxlan»/«wireguard» der eigenen
   // eine fremde VXLAN-Schnittstelle (ohne unseren Kommentar) auf dem Port sperrt
   const c = attrappe({ extra: { '/interface/vxlan': [{ '.id': '*x1', name: 'vx-fremd', vni: '77', port: String(JURO.port), comment: 'Verwaltung' }] } });
   await assert.rejects(erstelleVxlanRouteros(c).einrichten(JURO), /VXLAN-Schnittstelle vx-fremd/);
+});
+
+test('Bandbreite: Queue vx-<vni> mit 100 Mbit/s je Richtung, vor den Netzen; Abbau räumt sie weg', async () => {
+  const a = attrappe();
+  const u = erstelleVxlanRouteros(a);
+  await u.einrichten(JURO);
+  const q = a.z['/queue/simple'];
+  assert.deepEqual(q.map(e => [e.name, e.target, e['max-limit'], e.comment]), [['vx-900', 'vx-900', '100000000/100000000', 'rosenweg: vx-900']]);
+  const iQ = a.log.findIndex(x => x.methode === 'PUT' && x.pfad === '/queue/simple');
+  const iNetz = a.log.findIndex(x => x.methode === 'PUT' && x.pfad === '/interface/bridge/port');
+  assert.ok(iQ >= 0 && iQ < iNetz, 'Queue steht, bevor ein Netz an der Brücke hängt');
+  // zweiter Lauf: unverändert; von Hand geänderte Grenze wird zurückgesetzt
+  a.log.length = 0;
+  await u.einrichten(JURO);
+  assert.ok(!a.log.some(x => x.methode !== 'GET' && x.pfad.startsWith('/queue/simple')));
+  q[0]['max-limit'] = '1G/1G';
+  await u.einrichten(JURO);
+  assert.equal(q[0]['max-limit'], '100000000/100000000');
+  await u.abbauen(900);
+  assert.deepEqual(a.z['/queue/simple'], []);
+  // fremde Queue mit unserem Namen: nie übernehmen
+  const b = attrappe({ extra: { '/queue/simple': [{ '.id': '*q1', name: 'vx-900', target: 'ether1', 'max-limit': '10M/10M', comment: 'andere' }] } });
+  await assert.rejects(erstelleVxlanRouteros(b).einrichten(JURO), /Queue vx-900 gibt es schon/);
 });
