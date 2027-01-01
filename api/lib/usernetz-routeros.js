@@ -139,7 +139,8 @@ function erstelleUsernetzRouteros({ anfrage, warte = ms => new Promise(r => setT
   async function sicher(pfad, liste, comment, body, schluessel, schritte) {
     const da = liste.find(x => x.comment === comment && schluessel.every(f => String(x[f]) === String(body[f])));
     if (!da) {
-      const r = await neu(pfad, { ...body, comment });
+      // geduldig: eine frisch angelegte VRF-Tabelle kennt RouterOS erst nach einem Moment
+      const r = await geduldig(() => neu(pfad, { ...body, comment }));
       liste.push({ ...body, comment, '.id': r && r['.id'] });
       schritte.push(`neu ${pfad} ${comment}`);
       return;
@@ -162,9 +163,13 @@ function erstelleUsernetzRouteros({ anfrage, warte = ms => new Promise(r => setT
   // (CRS309 24.12.2026: erste Regel mit in-interface=v1 direkt nach «/ip vrf add» abgelehnt,
   // Usernetz blieb aus). Darum (a) nach dem Anlegen warten, bis /interface das VRF zeigt,
   // (b) eine abgelehnte Regel einige Male wiederholen, bevor der Lauf abbricht.
+  // Dasselbe fuer die Routing-Tabelle des VRF (CRS309 01.01.2027: Rueckweg-Markierung mit
+  // new-routing-mark=a5 direkt nach «/ip vrf add» abgelehnt, «input does not match any value
+  // of new-routing-mark»; Usernetz blieb aus). Darum auf beides warten.
   async function vrfAbwarten(name) {
     for (let i = 0; i < 20; i++) {
-      if ((await get('/interface')).some(e => e.name === name && e.type === 'vrf')) return true;
+      const [ifs, tabellen] = await Promise.all([get('/interface'), get('/routing/table')]);
+      if (ifs.some(e => e.name === name && e.type === 'vrf') && tabellen.some(t => t.name === name)) return true;
       await warte(500);
     }
     return false;
