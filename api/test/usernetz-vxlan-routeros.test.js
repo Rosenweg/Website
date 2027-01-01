@@ -382,25 +382,23 @@ test('Hardware-Test #429: dynamischer Dienst «vxlan»/«wireguard» der eigenen
   await assert.rejects(erstelleVxlanRouteros(c).einrichten(JURO), /VXLAN-Schnittstelle vx-fremd/);
 });
 
-test('Bandbreite: Queue vx-<vni> mit 100 Mbit/s je Richtung, vor den Netzen; Abbau räumt sie weg', async () => {
+test('Bandbreite: keine Queue mehr; alte eigene Queue vx-<vni> wird weggeräumt, fremde bleibt', async () => {
   const a = attrappe();
   const u = erstelleVxlanRouteros(a);
   await u.einrichten(JURO);
-  const q = a.z['/queue/simple'];
-  assert.deepEqual(q.map(e => [e.name, e.target, e['max-limit'], e.comment]), [['vx-900', 'vx-900', '100000000/100000000', 'rosenweg: vx-900']]);
-  const iQ = a.log.findIndex(x => x.methode === 'PUT' && x.pfad === '/queue/simple');
-  const iNetz = a.log.findIndex(x => x.methode === 'PUT' && x.pfad === '/interface/bridge/port');
-  assert.ok(iQ >= 0 && iQ < iNetz, 'Queue steht, bevor ein Netz an der Brücke hängt');
-  // zweiter Lauf: unverändert; von Hand geänderte Grenze wird zurückgesetzt
-  a.log.length = 0;
-  await u.einrichten(JURO);
+  assert.deepEqual(a.z['/queue/simple'], []);
   assert.ok(!a.log.some(x => x.methode !== 'GET' && x.pfad.startsWith('/queue/simple')));
-  q[0]['max-limit'] = '1G/1G';
+  // Queue aus #546 (unser Kommentar): einrichten räumt sie weg
+  a.z['/queue/simple'].push({ '.id': '*q9', name: 'vx-900', target: 'vx-900', 'max-limit': '100000000/100000000', comment: 'rosenweg: vx-900' });
   await u.einrichten(JURO);
-  assert.equal(q[0]['max-limit'], '100000000/100000000');
+  assert.deepEqual(a.z['/queue/simple'], []);
+  // abbauen räumt sie ebenfalls weg
+  a.z['/queue/simple'].push({ '.id': '*q8', name: 'vx-900', target: 'vx-900', comment: 'rosenweg: vx-900' });
   await u.abbauen(900);
   assert.deepEqual(a.z['/queue/simple'], []);
-  // fremde Queue mit unserem Namen: nie übernehmen
-  const b = attrappe({ extra: { '/queue/simple': [{ '.id': '*q1', name: 'vx-900', target: 'ether1', 'max-limit': '10M/10M', comment: 'andere' }] } });
-  await assert.rejects(erstelleVxlanRouteros(b).einrichten(JURO), /Queue vx-900 gibt es schon/);
+  // fremde Queue (anderer Kommentar) bleibt unangetastet und sperrt nicht
+  const fremde = { '.id': '*q1', name: 'vx-900', target: 'ether1', 'max-limit': '10M/10M', comment: 'andere' };
+  const b = attrappe({ extra: { '/queue/simple': [fremde] } });
+  await erstelleVxlanRouteros(b).einrichten(JURO);
+  assert.deepEqual(b.z['/queue/simple'], [fremde]);
 });
