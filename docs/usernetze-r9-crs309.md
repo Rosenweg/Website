@@ -101,7 +101,7 @@ Stand 16.12.2026:
   - Die Grenze ist der Internetanschluss. Die CPU der CRS309 blieb bei 2–7 %, ohne Filterregeln.
   - VLAN 901 kommt über den USW-Pro-24 R9 Heizungsraum (Port 26, alle VLANs) an.
 - Schritt 2 gebaut: `api/lib/usernetz-routeros.js`, Router-Art `lxc` | `routeros` in `isp_client_vlan_routers`.
-  - Portfreigaben auf RouterOS sind noch gesperrt.
+  - Portfreigaben auf RouterOS waren zuerst gesperrt (seit 01.01.2027 umgesetzt, siehe unten).
   - Ein Wechsel des Geräts ist nur ohne ausgerollte Usernetze möglich. Der Umzug wird ein eigener Ablauf.
   - Abweichend vom Entwurf oben:
     - src-nat und Rückweg laufen über eine Verbindungsmarke `e<n>` statt über `src-address`, weil sich die Netze überschneiden.
@@ -124,7 +124,7 @@ Stand 16.12.2026:
   - Alle VRFs einer Wohnung gehen über `.n0` hinaus. `.n0` bleibt, bis das letzte VRF der Wohnung weg ist.
   - Innerhalb einer Wohnung überschneiden sich Netze nie.
   - Den VRF-Wechsel eines ausgerollten Netzes richtet die Kern-API sofort auf dem Router ein.
-  - Router-CTs (router-api) kennen gewählte VRFs noch nicht. Sie ziehen nach dem CRS309-Umzug nach.
+  - Router-CTs (router-api) kennen gewählte VRFs seit PR #495 (ausgerollt 01.01.2027).
 - Offen für Schritt 4 (Umzug):
   - Durchsatz mit den Regeln (Mangle, Input).
   - DHCP-Server im VRF.
@@ -165,10 +165,13 @@ Entscheid Stefan: kein Knopf, einmal von Hand.
    (Router 7 in `isp_client_vlan_routers`); kein Router-Eintrag und kein
    Rollout (router-api, Pakete) bezieht CT 509 mehr ein.
 
-Noch offen:
+Noch offen (Issue #430):
 - Trennungstest zweier Einheiten mit gleichem Netz.
-- Portfreigaben auf RouterOS (heute gesperrt).
-- Wählbare VRFs für Router-CTs.
+- Portfreigaben auf RouterOS: in der Kern-API umgesetzt (01.01.2027,
+  `docs/routing.md`, «Usernetz auf RouterOS»), auf der CRS309 noch nicht geprüft.
+
+Erledigt: Wählbare VRFs für Router-CTs (router-api seit PR #495, am 01.01.2027
+auf alle 14 Router-CTs ausgerollt; `/health` meldet `vrf-je-zuteilung`).
 
 ## Zugänge 9.EG.3 und 9.2OG.3
 

@@ -3,7 +3,7 @@
 // Speicher: Listen je Pfad, PUT/PATCH/DELETE wie die REST-API, ARP-Tabelle.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { erstelleUsernetzRouteros, plan, unListe, UsernetzRouterosFehler } = require('../lib/usernetz-routeros');
+const { erstelleUsernetzRouteros, plan, unListe, UsernetzRouterosFehler, pfPruefen } = require('../lib/usernetz-routeros');
 
 const UPLINK = 'sfp8-GBT-Uplink';
 
@@ -16,7 +16,7 @@ function attrappe({ arpN0 = null, ohneV6 = false, vrfSpaet = 0, filterAblehnen =
     '/ip/address': [{ '.id': '*a1', address: '100.64.99.2/24', interface: 'RW9-Clients', comment: 'CRS309 auf VLAN 99' },
       { '.id': '*a2', address: '100.64.9.126/24', interface: 'SFP8-RK-Clients' }],
     '/ip/pool': [], '/ip/dhcp-server': [], '/ip/dhcp-server/network': [],
-    '/ip/firewall/mangle': [], '/ip/firewall/nat': [], '/ip/firewall/filter': [],
+    '/ip/firewall/mangle': [], '/ip/firewall/nat': [], '/ip/firewall/filter': [], '/ip/firewall/address-list': [],
     '/ip/route': [{ '.id': '*r1', 'dst-address': '0.0.0.0/0', gateway: '100.64.99.1', 'routing-table': 'main', comment: 'rosenweg: Uplink' }],
     '/ipv6/address': ohneV6 ? [] : [{ '.id': '*v1', address: '2a02:16a:1400:15::2/64', interface: 'RW9-Clients', dynamic: 'true' },
       { '.id': '*v2', address: 'fe80::1/64', interface: 'RW9-Clients' }],
@@ -568,4 +568,162 @@ test('Zeitlimit beim Anlegen einer Regel: KEIN zweiter Versuch (die Regel könnt
   assert.deepEqual(pausen, []);
   assert.equal(a.log.filter(l => l.methode === 'PUT' && l.pfad === '/ip/firewall/filter').length, 1);
   assert.equal(a.z['/interface/vlan'].find(e => e.name === 'un-901').disabled, 'true');
+});
+
+// ------------------------------ Portfreigaben --------------------------------
+const PF_GBT = { id: 11, oeffentlicher_port: 9001, ziel_ip: '192.168.99.3', ziel_port: 80, protokoll: 'tcp', umfang: 'gbt',
+  quellen_v4: ['100.64.19.0/24', '100.64.99.0/24'], quellen_v6: ['2a02:16a:1400:1::/64'] };
+const PF_NETZ = { id: 12, oeffentlicher_port: 9002, ziel_ip: '192.168.99.4', ziel_port: 443, protokoll: 'beide', umfang: 'internet',
+  ziel_ip6: '2a02:16a:1400:f090::4', quellen_v4: [], quellen_v6: [] };
+const pfEintraege = (z, vlan = 901) => Object.fromEntries(Object.entries(z)
+  .map(([p, l]) => [p, l.filter(e => new RegExp(`^rosenweg: pf-${vlan}-\\d+$`).test(String(e.comment || '')))]).filter(([, l]) => l.length));
+const schreibend = log => log.filter(x => x.methode !== 'GET');
+
+async function eingerichtet(opt = {}) {
+  const a = attrappe(opt);
+  const u = erstelleUsernetzRouteros({ anfrage: a.anfrage, warte: async () => {} });
+  await u.einrichten(UN901);
+  return { a, u };
+}
+
+test('Portfreigaben: Markierung vor dem Rückweg, DNAT, Adresslisten, IPv6 vor dem drop', async () => {
+  const { a, u } = await eingerichtet();
+  const r = await u.portfreigabenSetzen(901, [PF_GBT, PF_NETZ]);
+  assert.equal(r.freigaben, 2);
+  assert.equal(r.vrf, 'v1');
+  const pf = pfEintraege(a.z);
+  assert.deepEqual(pf['/ip/firewall/address-list'].map(e => [e.list, e.address]),
+    [['rosenweg-pf-901-11', '100.64.19.0/24'], ['rosenweg-pf-901-11', '100.64.99.0/24']]);
+  assert.deepEqual(pf['/ipv6/firewall/address-list'].map(e => e.address), ['2a02:16a:1400:1::/64']);
+  // gbt: nur die Liste; internet ohne Häuser: nur ausserhalb des GBT, je Protokoll
+  const m = pf['/ip/firewall/mangle'];
+  assert.equal(m.length, 3);
+  assert.ok(m.every(e => e['dst-address'] === '100.64.99.90' && e['new-connection-mark'] === 'v1' && e['connection-state'] === 'new' && e['in-interface'] === 'RW9-Clients'));
+  assert.equal(m.find(e => e['dst-port'] === '9001')['src-address-list'], 'rosenweg-pf-901-11');
+  assert.deepEqual(m.filter(e => e['dst-port'] === '9002').map(e => [e.protocol, e['src-address']]), [['tcp', '!100.64.0.0/10'], ['udp', '!100.64.0.0/10']]);
+  const mangle = a.z['/ip/firewall/mangle'];
+  const rueck = mangle.findIndex(e => e.comment === 'rosenweg: vrf v1' && e.action === 'mark-routing');
+  assert.ok(m.every(e => mangle.indexOf(mangle.find(x => x['.id'] === e['.id'])) < rueck), 'Markierung muss vor der Rückweg-Markierung stehen');
+  const nat = pf['/ip/firewall/nat'];
+  assert.deepEqual(nat.map(e => [e.protocol, e['dst-port'], e['to-addresses'], e['to-ports'], e['connection-mark']]),
+    [['tcp', '9001', '192.168.99.3', '80', 'v1'], ['tcp', '9002', '192.168.99.4', '443', 'v1'], ['udp', '9002', '192.168.99.4', '443', 'v1']]);
+  // IPv6 nur für die Freigabe mit ziel_ip6, vor dem abschliessenden drop des Usernetzes
+  const f6 = a.z['/ipv6/firewall/filter'];
+  const offen = pf['/ipv6/firewall/filter'];
+  assert.deepEqual(offen.map(e => [e.protocol, e['dst-address'], e['dst-port'], e['src-address']]),
+    [['tcp', '2a02:16a:1400:f090::4', '443', '!2a02:16a:1400::/48'], ['udp', '2a02:16a:1400:f090::4', '443', '!2a02:16a:1400::/48']]);
+  const drop = f6.findIndex(e => e.comment === 'rosenweg: un-901' && e.chain === 'forward' && e.action === 'drop' && e['out-interface'] === 'un-901');
+  assert.ok(offen.every(e => f6.findIndex(x => x['.id'] === e['.id']) < drop), 'IPv6-Öffnung muss vor dem drop stehen');
+});
+
+test('Portfreigaben: zweiter Lauf ändert nichts, leere Liste räumt alles weg', async () => {
+  const { a, u } = await eingerichtet();
+  await u.portfreigabenSetzen(901, [PF_GBT, PF_NETZ]);
+  a.log.length = 0;
+  const r = await u.portfreigabenSetzen(901, [PF_NETZ, PF_GBT]);
+  assert.equal(r.unveraendert, true);
+  assert.deepEqual(schreibend(a.log), []);
+  // eine Freigabe weg: nur deren Einträge
+  await u.portfreigabenSetzen(901, [PF_NETZ]);
+  assert.ok(!Object.values(pfEintraege(a.z)).flat().some(e => e.comment === 'rosenweg: pf-901-11'));
+  assert.ok(Object.values(pfEintraege(a.z)).flat().some(e => e.comment === 'rosenweg: pf-901-12'));
+  await u.portfreigabenSetzen(901, []);
+  assert.deepEqual(pfEintraege(a.z), {});
+});
+
+test('Portfreigaben: geänderte Freigabe ersetzt die alten Einträge', async () => {
+  const { a, u } = await eingerichtet();
+  await u.portfreigabenSetzen(901, [PF_GBT]);
+  await u.portfreigabenSetzen(901, [{ ...PF_GBT, ziel_ip: '192.168.99.5', quellen_v4: ['100.64.19.0/24'] }]);
+  const pf = pfEintraege(a.z);
+  assert.deepEqual(pf['/ip/firewall/nat'].map(e => e['to-addresses']), ['192.168.99.5']);
+  assert.deepEqual(pf['/ip/firewall/address-list'].map(e => e.address), ['100.64.19.0/24']);
+  assert.equal(pf['/ip/firewall/mangle'].length, 1);
+});
+
+test('Portfreigaben: ungültige Eingaben schreiben nichts', async () => {
+  const { a, u } = await eingerichtet();
+  a.log.length = 0;
+  const falsch = [
+    { ...PF_GBT, ziel_ip: '192.168.98.3' }, { ...PF_GBT, ziel_ip: '192.168.99.1' }, { ...PF_GBT, ziel_ip: '192.168.99.7' },
+    { ...PF_GBT, quellen_v4: ['10.0.0.0/8'] }, { ...PF_GBT, quellen_v4: ['100.64.19.1/24'] }, { ...PF_GBT, quellen_v4: undefined },
+    { ...PF_GBT, quellen_v6: ['2001:db8::/64'] }, { ...PF_GBT, oeffentlicher_port: 70000 }, { ...PF_GBT, protokoll: 'icmp' },
+    { ...PF_GBT, umfang: 'alle' }, { ...PF_NETZ, ziel_ip6: '2a02:16a:1400:f091::4' }, { ...PF_NETZ, ziel_ip6: '2a02:16a:1400:f090::1' },
+    { ...PF_GBT, ziel_ip: '192.168.99.3; /system reset' },
+  ];
+  for (const f of falsch) await assert.rejects(u.portfreigabenSetzen(901, [f]), UsernetzRouterosFehler, JSON.stringify(f));
+  await assert.rejects(u.portfreigabenSetzen(901, [PF_GBT, { ...PF_NETZ, id: 11 }]), /doppelt/);
+  await assert.rejects(u.portfreigabenSetzen(901, [PF_GBT, { ...PF_NETZ, oeffentlicher_port: 9001 }]), /doppelt/);
+  assert.deepEqual(schreibend(a.log), []);
+});
+
+test('Portfreigaben: Fehler mitten im Setzen schliesst alles (fail-closed)', async () => {
+  const { a, u } = await eingerichtet();
+  await u.portfreigabenSetzen(901, [PF_GBT]);
+  const echt = a.anfrage;
+  let n = 0;
+  const u2 = erstelleUsernetzRouteros({ warte: async () => {}, anfrage: async (m, p, b) => {
+    if (m === 'PUT' && p === '/ip/firewall/nat' && n++ === 1) throw Object.assign(new Error('timeout'), { art: 'zeit' });
+    return echt(m, p, b);
+  } });
+  await assert.rejects(u2.portfreigabenSetzen(901, [PF_GBT, PF_NETZ]), /timeout/);
+  assert.deepEqual(pfEintraege(a.z), {});
+});
+
+test('Portfreigaben: Usernetz nicht eingerichtet', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros({ anfrage: a.anfrage, warte: async () => {} });
+  await assert.rejects(u.portfreigabenSetzen(901, [PF_GBT]), /nicht eingerichtet/);
+  const r = await u.portfreigabenSetzen(901, []);
+  assert.equal(r.freigaben, 0);
+});
+
+test('Portfreigaben: fremde und andere VLANs bleiben unberührt', async () => {
+  const { a, u } = await eingerichtet();
+  a.z['/ip/firewall/nat'].push({ '.id': '*h1', chain: 'dstnat', action: 'dst-nat', comment: 'handarbeit' },
+    { '.id': '*h2', chain: 'dstnat', action: 'dst-nat', comment: 'rosenweg: pf-902-3' });
+  await u.portfreigabenSetzen(901, [PF_GBT]);
+  await u.portfreigabenSetzen(901, []);
+  assert.deepEqual(a.z['/ip/firewall/nat'].filter(e => ['*h1', '*h2'].includes(e['.id'])).length, 2);
+});
+
+test('Portfreigaben: VRF-Wechsel setzt die Marke neu, vor die neue Rückweg-Markierung', async () => {
+  const { a, u } = await eingerichtet();
+  await u.portfreigabenSetzen(901, [PF_GBT]);
+  await u.einrichten({ ...UN901, vrf: 'v2' });
+  // ohne Nachziehen zeigen die Einträge noch auf v1: der Abgleich ersetzt sie
+  const r = await u.portfreigabenSetzen(901, [PF_GBT]);
+  assert.equal(r.vrf, 'v2');
+  const pf = pfEintraege(a.z);
+  assert.ok(pf['/ip/firewall/mangle'].every(e => e['new-connection-mark'] === 'v2'));
+  assert.ok(pf['/ip/firewall/nat'].every(e => e['connection-mark'] === 'v2'));
+  const mangle = a.z['/ip/firewall/mangle'];
+  const rueck = mangle.findIndex(e => e.comment === 'rosenweg: vrf v2' && e.action === 'mark-routing');
+  assert.ok(pf['/ip/firewall/mangle'].every(e => mangle.findIndex(x => x['.id'] === e['.id']) < rueck));
+});
+
+test('Portfreigaben: Abbau des Usernetzes entfernt sie zuerst', async () => {
+  const { a, u } = await eingerichtet();
+  await u.portfreigabenSetzen(901, [PF_GBT, PF_NETZ]);
+  const r = await u.abbauen(901);
+  assert.deepEqual(pfEintraege(a.z), {});
+  assert.ok(r.schritte[0].includes('pf-901'));
+});
+
+test('pfPruefen: internet ohne Häuser ist erlaubt, gbt braucht die Liste', () => {
+  const b = { gateway: '192.168.99.1', mask: 29, prefix6: [0x2a02, 0x16a, 0x1400, 0xf090] };
+  assert.equal(pfPruefen([PF_NETZ], b)[0].quellen_v4.length, 0);
+  assert.throws(() => pfPruefen([{ ...PF_GBT, quellen_v4: null }], b), UsernetzRouterosFehler);
+});
+
+test('Portfreigaben: IPv6 in anderer Schreibweise vom Router gilt als gleich', async () => {
+  const { a, u } = await eingerichtet();
+  await u.portfreigabenSetzen(901, [PF_GBT, PF_NETZ]);
+  // so, wie RouterOS es zurückgeben könnte: ausgeschrieben bzw. gross
+  for (const e of a.z['/ipv6/firewall/filter']) if (e['dst-address'] === '2a02:16a:1400:f090::4') e['dst-address'] = '2A02:16A:1400:F090:0:0:0:4';
+  for (const e of a.z['/ipv6/firewall/address-list']) e.address = '2a02:016a:1400:0001:0000:0000:0000:0000/64';
+  a.log.length = 0;
+  const r = await u.portfreigabenSetzen(901, [PF_GBT, PF_NETZ]);
+  assert.equal(r.unveraendert, true);
+  assert.deepEqual(schreibend(a.log), []);
 });

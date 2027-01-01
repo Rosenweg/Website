@@ -448,7 +448,282 @@ function erstelleUsernetzRouteros({ anfrage, warte = ms => new Promise(r => setT
     }));
   }
 
-  return { einrichten, abbauen, zustand };
+  // Portfreigaben eines Usernetzes auf den Soll-Stand bringen (Liste aus
+  // lib/portfreigaben.js routerSoll; Entwurf und Begründung oben bei pfPruefen).
+  // Fail-closed: bricht ein Schritt ab, werden alle Einträge dieses VLANs
+  // entfernt (die Freigaben sind dann zu) und der Fehler geht weiter; die
+  // Kern-API setzt danach die bisherige Liste neu.
+  async function portfreigabenSetzen(vlanRoh, sollRoh) {
+    const vlan = ganz(vlanRoh, 2, 4094, 'VLAN');
+    const iface = `un-${vlan}`, s = [];
+    const pfade = await pfBestand();
+    const vrf = (pfade['/ip/vrf'] || []).find(v => unserVrf(v) && ifListe(v).includes(iface));
+    if (!vrf) {
+      if (Array.isArray(sollRoh) && sollRoh.length) throw new UsernetzRouterosFehler(`Usernetz VLAN ${vlan} ist auf dem Router nicht eingerichtet`);
+      await pfAlleWeg(vlan, pfade, s);
+      return { ok: true, vlan, freigaben: 0, schritte: s, ...(s.length ? {} : { unveraendert: true }) };
+    }
+    const bindung = pfBindung(vlan, vrf, pfade);
+    const liste = pfPruefen(sollRoh, bindung);
+    const soll = pfSoll(vlan, liste, bindung);
+    try {
+      await pfAbgleich(vlan, soll, bindung, pfade, s);
+    } catch (e) {
+      try { await pfAlleWeg(vlan, await pfBestand(), s); } catch (e2) { e.message += ` (Aufräumen: ${e2.message})`; }
+      throw e;
+    }
+    return { ok: true, vlan, vrf: bindung.vrf, ausgang: bindung.ausgang, freigaben: liste.length, schritte: s, ...(s.length ? {} : { unveraendert: true }) };
+  }
+
+  const PF_PFADE = ['/ip/vrf', '/ip/address', '/ipv6/address', '/ip/firewall/mangle', '/ip/firewall/nat',
+    '/ip/firewall/address-list', '/ipv6/firewall/filter', '/ipv6/firewall/address-list'];
+  async function pfBestand() {
+    const l = await Promise.all(PF_PFADE.map(p => get(p)));
+    return Object.fromEntries(PF_PFADE.map((p, i) => [p, l[i]]));
+  }
+
+  // Woran die Freigaben des Usernetzes hängen: VRF, .n0, Hausnetz-Interface, Netz, /64
+  function pfBindung(vlan, vrf, pfade) {
+    const kv = kV(vrf.name);
+    const nat = (pfade['/ip/firewall/nat'] || []).find(e => e.comment === kv && e.chain === 'srcnat');
+    const rueck = (pfade['/ip/firewall/mangle'] || []).find(e => e.comment === kv && e.action === 'mark-routing');
+    const a4 = (pfade['/ip/address'] || []).find(e => e.comment === kUn(vlan));
+    if (!nat || !nat['to-addresses'] || !rueck || !rueck['in-interface'] || !a4) {
+      throw new UsernetzRouterosFehler(`Usernetz VLAN ${vlan}: Ausgang, Rückweg oder Adresse fehlt auf dem Router — zuerst neu einrichten`);
+    }
+    const [gateway, mask] = String(a4.address).split('/');
+    const a6 = (pfade['/ipv6/address'] || []).find(e => e.comment === kUn(vlan));
+    const h6 = a6 ? v6Lib.hextets(String(a6.address).split('/')[0]) : null;
+    return {
+      vrf: vrf.name, ausgang: nat['to-addresses'], haus: rueck['in-interface'], rueckId: rueck['.id'],
+      gateway, mask: Number(mask), prefix6: h6 ? h6.slice(0, 4) : null, iface: `un-${vlan}`,
+    };
+  }
+
+  // Soll und Bestand vergleichen: fehlende anlegen (Markierung VOR die Rückweg-
+  // Markierung des VRF, IPv6-Öffnung VOR das abschliessende drop des Usernetzes),
+  // dann veraltete entfernen.
+  async function pfAbgleich(vlan, soll, b, pfade, s) {
+    const istPf = e => pfKommentarVlan(e.comment) === vlan;
+    const mangle = pfade['/ip/firewall/mangle'];
+    const filter6 = pfade['/ipv6/firewall/filter'];
+    const schluss6 = filter6.find(e => e.comment === kUn(vlan) && e.chain === 'forward' && e.action === 'drop' && e['out-interface'] === b.iface);
+    const behalten = new Set();
+    for (const [pfad, eintraege] of Object.entries(soll)) {
+      const liste = pfade[pfad];
+      for (const r of eintraege) {
+        const felder = PF_FELDER[pfad];
+        const da = liste.find(e => istPf(e) && !behalten.has(`${pfad}|${e['.id']}`) && e.comment === r.comment
+          && felder.every(f => pfWert(e[f]) === pfWert(r[f])));
+        // Reihenfolge zählt: steht die Markierung hinter der Rückweg-Markierung, käme das
+        // erste Paket ohne Routing-Marke an und würde in main verworfen.
+        const amPlatz = !da || pfad !== '/ip/firewall/mangle' || liste.indexOf(da) < liste.findIndex(e => e['.id'] === b.rueckId);
+        if (da && amPlatz) { behalten.add(`${pfad}|${da['.id']}`); continue; }
+        let vor = null;
+        if (pfad === '/ip/firewall/mangle') vor = b.rueckId;
+        if (pfad === '/ipv6/firewall/filter') {
+          if (!schluss6) throw new UsernetzRouterosFehler(`Usernetz VLAN ${vlan}: IPv6-Filter fehlen — zuerst neu einrichten`);
+          vor = schluss6['.id'];
+        }
+        const e = await neu(pfad, { ...r, ...(vor ? { 'place-before': vor } : {}) });
+        const neuE = { ...r, '.id': e && e['.id'] };
+        const i = vor ? liste.findIndex(x => x['.id'] === vor) : -1;
+        if (i >= 0) liste.splice(i, 0, neuE); else liste.push(neuE);
+        behalten.add(`${pfad}|${neuE['.id']}`);
+        s.push(`neu ${pfad} ${r.comment}`);
+      }
+    }
+    for (const pfad of PF_EIGENE) {
+      for (const e of [...pfade[pfad]].filter(e => istPf(e) && !behalten.has(`${pfad}|${e['.id']}`))) {
+        await weg(pfad, e); pfade[pfad].splice(pfade[pfad].indexOf(e), 1); s.push(`weg ${pfad} ${e.comment}`);
+      }
+    }
+  }
+
+  async function pfAlleWeg(vlan, pfade, s) {
+    for (const pfad of PF_EIGENE) {
+      for (const e of (pfade[pfad] || []).filter(e => pfKommentarVlan(e.comment) === vlan)) {
+        await weg(pfad, e); s.push(`weg ${pfad} ${e.comment}`);
+      }
+    }
+  }
+
+  // Usernetz abbauen: die Portfreigaben zuerst (sie nennen VRF und .n0)
+  const abbauenOhnePf = abbauen;
+  async function abbauenMitPf(vlanRoh) {
+    const vlan = ganz(vlanRoh, 2, 4094, 'VLAN');
+    const s = [];
+    await pfAlleWeg(vlan, await pfBestand(), s);
+    const r = await abbauenOhnePf(vlan);
+    return { ...r, schritte: [...s, ...r.schritte] };
+  }
+
+  return { einrichten, abbauen: abbauenMitPf, zustand, portfreigabenSetzen };
 }
 
-module.exports = { erstelleUsernetzRouteros, plan, unListe, UsernetzRouterosFehler };
+// ------------------------------ Portfreigaben --------------------------------
+// Wie im Router-CT (router-api, docs/routing.md «Portfreigaben»), auf RouterOS:
+//   Markierung: neue Verbindung im Hausnetz auf .n0:<öff. Port> aus den erlaubten
+//               Quellen bekommt die Verbindungsmarke des VRF; die bestehende
+//               Rückweg-Markierung des VRF (mark-routing) schickt sie dann ins VRF.
+//               Erlaubt: gbt nur die Adressliste rosenweg-pf-<vlan>-<id> (Netze der
+//               gewählten Häuser), internet zusätzlich alles ausserhalb 100.64.0.0/10.
+//               Aus anderen Quellen gibt es keine Marke und kein DNAT: das Paket
+//               bleibt in main beim Router und kommt nie ins Usernetz.
+//   DNAT:       nur mit dieser Marke, auf Gerät:Port. Das Usernetz ist im VRF
+//               direkt angeschlossen; Antworten gehen über die Verbindung zurück.
+//   IPv6:       ohne NAT, Öffnung in forward auf <ip6>:<Port> vor dem drop des
+//               Usernetzes, gleiche Quellregeln mit 2a02:16a:1400::/48.
+// Kommentar aller Einträge: «rosenweg: pf-<vlan>-<id>». Überschneiden sich
+// Usernetze verschiedener Einheiten, trennt sie die Marke: das Ziel liegt immer
+// im VRF, zu dem die .n0 gehört.
+const PF_MAX = 200;
+const PF_QUELLEN_MAX = 64;
+const GBT4 = '100.64.0.0/10';
+const GBT6 = '2a02:16a:1400::/48';
+const PF_FELDER = {
+  '/ip/firewall/address-list': ['list', 'address'],
+  '/ipv6/firewall/address-list': ['list', 'address'],
+  '/ip/firewall/mangle': ['chain', 'action', 'in-interface', 'dst-address', 'protocol', 'dst-port', 'connection-state',
+    'src-address', 'src-address-list', 'new-connection-mark', 'passthrough'],
+  '/ip/firewall/nat': ['chain', 'action', 'in-interface', 'dst-address', 'protocol', 'dst-port', 'connection-mark', 'to-addresses', 'to-ports'],
+  '/ipv6/firewall/filter': ['chain', 'action', 'out-interface', 'connection-state', 'dst-address', 'protocol', 'dst-port',
+    'src-address', 'src-address-list'],
+};
+// Löschreihenfolge: zuerst, was öffnet (DNAT, Markierung, IPv6-Öffnung), dann die Listen
+const PF_EIGENE = ['/ip/firewall/nat', '/ip/firewall/mangle', '/ipv6/firewall/filter', '/ip/firewall/address-list', '/ipv6/firewall/address-list'];
+const kPf = (vlan, id) => `${K} pf-${vlan}-${id}`;
+// IPv6 in RFC-5952-Kurzform (so gibt RouterOS sie zurück): h = 8 Hextets
+function ip6Kurz(h) {
+  let best = [-1, 0];
+  for (let i = 0; i < 8;) {
+    if (h[i] !== 0) { i++; continue; }
+    let j = i; while (j < 8 && h[j] === 0) j++;
+    if (j - i > best[1] && j - i > 1) best = [i, j - i];
+    i = j;
+  }
+  const t = h.map(x => x.toString(16));
+  if (best[0] < 0) return t.join(':');
+  return `${t.slice(0, best[0]).join(':')}::${t.slice(best[0] + best[1]).join(':')}`;
+}
+// Feldwert für den Vergleich Soll/Ist: ja/nein gleichgesetzt, IPv6 (auch mit «!» und
+// Präfixlänge) unabhängig von der Schreibweise
+function pfWert(w) {
+  if (w === undefined || w === null) return '';
+  const t = wertNorm(w);
+  const m = /^(!?)([0-9a-fA-F:]*:[0-9a-fA-F:]*)(\/\d{1,3})?$/.exec(t);
+  const h = m ? v6Lib.hextets(m[2]) : null;
+  return h ? `${m[1]}${ip6Kurz(h)}${m[3] || ''}` : t;
+}
+function pfKommentarVlan(c) {
+  const m = /^rosenweg: pf-(\d+)-\d+$/.exec(String(c || ''));
+  return m ? Number(m[1]) : null;
+}
+
+function pfPort(v, was) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 65535 || String(v).trim() !== String(n)) throw new UsernetzRouterosFehler(`${was} muss 1-65535 sein`);
+  return n;
+}
+function pfQuellen4(l) {
+  if (!Array.isArray(l) || l.length > PF_QUELLEN_MAX) throw new UsernetzRouterosFehler(`quellen_v4 muss eine Liste (höchstens ${PF_QUELLEN_MAX}) sein`);
+  const gbt = vrfLib.cidrBereich(GBT4);
+  const aus = [];
+  for (const x of l) {
+    const b = vrfLib.cidrBereich(String(x));
+    const m = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(String(x));
+    if (!b || !m || b.maske < 10) throw new UsernetzRouterosFehler(`quellen_v4: ${String(x).slice(0, 50)} ist kein IPv4-Netz`);
+    const netz = [24, 16, 8, 0].map(sh => Math.floor(b.start / 2 ** sh) % 256).join('.');
+    if (netz !== m[1]) throw new UsernetzRouterosFehler(`quellen_v4: ${m[0]} ist keine Netzadresse`);
+    if (b.start < gbt.start || b.ende > gbt.ende) throw new UsernetzRouterosFehler(`quellen_v4: ${m[0]} liegt nicht in ${GBT4}`);
+    const c = `${netz}/${b.maske}`;
+    if (!aus.includes(c)) aus.push(c);
+  }
+  return aus;
+}
+function pfQuellen6(l) {
+  if (!Array.isArray(l) || l.length > PF_QUELLEN_MAX) throw new UsernetzRouterosFehler(`quellen_v6 muss eine Liste (höchstens ${PF_QUELLEN_MAX}) sein`);
+  const aus = [];
+  for (const x of l) {
+    const m = /^([0-9a-fA-F:]+)\/(\d{1,3})$/.exec(String(x));
+    const h = m ? v6Lib.hextets(m[1]) : null;
+    const len = m ? Number(m[2]) : 0;
+    if (!h || h.length !== 8 || len < 48 || len > 128) throw new UsernetzRouterosFehler(`quellen_v6: ${String(x).slice(0, 60)} ist kein IPv6-Netz`);
+    if (h[0] !== 0x2a02 || h[1] !== 0x016a || h[2] !== 0x1400) throw new UsernetzRouterosFehler(`quellen_v6: ${m[0]} liegt nicht in ${GBT6}`);
+    for (let i = 0; i < 8; i++) {
+      const frei = Math.min(16, Math.max(0, (i + 1) * 16 - len));
+      if (frei && (h[i] & ((1 << frei) - 1))) throw new UsernetzRouterosFehler(`quellen_v6: ${m[0]} ist keine Netzadresse`);
+    }
+    const c = `${ip6Kurz(h)}/${len}`;
+    if (!aus.includes(c)) aus.push(c);
+  }
+  return aus;
+}
+
+// Soll-Liste prüfen (Eingaben landen in Firewall-Regeln). b: pfBindung
+function pfPruefen(liste, b) {
+  if (!Array.isArray(liste)) throw new UsernetzRouterosFehler('freigaben muss eine Liste sein');
+  if (liste.length > PF_MAX) throw new UsernetzRouterosFehler(`höchstens ${PF_MAX} Portfreigaben je VLAN`);
+  const un = vrfLib.cidrBereich(`${b.gateway}/${b.mask}`);
+  if (!un) throw new UsernetzRouterosFehler(`Usernetz-Adresse ${b.gateway}/${b.mask} ungültig`);
+  const ids = new Set();
+  const belegt = [];
+  return liste.map((f) => {
+    f = f || {};
+    const id = Number(f.id);
+    if (!Number.isInteger(id) || id < 1 || ids.has(id)) throw new UsernetzRouterosFehler('id fehlt, ungültig oder doppelt');
+    ids.add(id);
+    const oeffentlicher_port = pfPort(f.oeffentlicher_port, 'oeffentlicher_port');
+    const ziel_port = pfPort(f.ziel_port, 'ziel_port');
+    if (!['tcp', 'udp', 'beide'].includes(f.protokoll)) throw new UsernetzRouterosFehler('protokoll muss tcp, udp oder beide sein');
+    if (!['gbt', 'internet'].includes(f.umfang)) throw new UsernetzRouterosFehler('umfang muss gbt oder internet sein');
+    const ziel = ip4(f.ziel_ip, 'ziel_ip');
+    const zb = vrfLib.cidrBereich(`${ziel}/32`);
+    if (zb.start < un.start || zb.start > un.ende) throw new UsernetzRouterosFehler(`ziel_ip ${ziel} liegt nicht im Usernetz`);
+    if ((b.mask <= 30 && (zb.start === un.start || zb.start === un.ende)) || ziel === b.gateway) throw new UsernetzRouterosFehler('ziel_ip ist Netz-, Broadcast- oder Gateway-Adresse');
+    for (const p of f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll]) {
+      if (belegt.includes(`${p}/${oeffentlicher_port}`)) throw new UsernetzRouterosFehler(`oeffentlicher_port ${oeffentlicher_port}/${p} doppelt`);
+      belegt.push(`${p}/${oeffentlicher_port}`);
+    }
+    // Quellen sind Pflicht (die Kern-API schickt sie immer): ohne sie kein Zugang aus dem GBT
+    const aus = { id, oeffentlicher_port, ziel_ip: ziel, ziel_port, protokoll: f.protokoll, umfang: f.umfang,
+      quellen_v4: pfQuellen4(f.quellen_v4), quellen_v6: pfQuellen6(f.quellen_v6 || []) };
+    if (f.ziel_ip6 !== undefined && f.ziel_ip6 !== null && f.ziel_ip6 !== '') {
+      if (!b.prefix6) throw new UsernetzRouterosFehler('ziel_ip6 nur, wenn das Usernetz IPv6 hat');
+      const h = v6Lib.hextets(String(f.ziel_ip6));
+      if (!h || h.length !== 8 || h.slice(0, 4).some((x, i) => x !== b.prefix6[i])) throw new UsernetzRouterosFehler('ziel_ip6 liegt nicht im /64 des Usernetzes');
+      if (h.slice(4).every(x => x === 0) || (h.slice(4, 7).every(x => x === 0) && h[7] === 1)) throw new UsernetzRouterosFehler('ziel_ip6 ist Netz- oder Gateway-Adresse');
+      aus.ziel_ip6 = ip6Kurz(h);
+    }
+    return aus;
+  });
+}
+
+// Reine Funktion: Soll-Einträge je Pfad einer geprüften Liste. b: pfBindung
+function pfSoll(vlan, liste, b) {
+  const soll = Object.fromEntries(Object.keys(PF_FELDER).map(p => [p, []]));
+  for (const f of liste) {
+    const c = kPf(vlan, f.id);
+    const l4 = `rosenweg-pf-${vlan}-${f.id}`;
+    for (const a of f.quellen_v4) soll['/ip/firewall/address-list'].push({ list: l4, address: a, comment: c });
+    for (const a of f.quellen_v6) soll['/ipv6/firewall/address-list'].push({ list: l4, address: a, comment: c });
+    for (const p of f.protokoll === 'beide' ? ['tcp', 'udp'] : [f.protokoll]) {
+      const markBasis = { chain: 'prerouting', action: 'mark-connection', 'in-interface': b.haus, 'dst-address': b.ausgang,
+        protocol: p, 'dst-port': String(f.oeffentlicher_port), 'connection-state': 'new', 'new-connection-mark': b.vrf, passthrough: 'yes', comment: c };
+      if (f.quellen_v4.length) soll['/ip/firewall/mangle'].push({ ...markBasis, 'src-address-list': l4 });
+      if (f.umfang === 'internet') soll['/ip/firewall/mangle'].push({ ...markBasis, 'src-address': `!${GBT4}` });
+      soll['/ip/firewall/nat'].push({ chain: 'dstnat', action: 'dst-nat', 'in-interface': b.haus, 'dst-address': b.ausgang,
+        protocol: p, 'dst-port': String(f.oeffentlicher_port), 'connection-mark': b.vrf,
+        'to-addresses': f.ziel_ip, 'to-ports': String(f.ziel_port), comment: c });
+      if (f.ziel_ip6) {
+        const offen = { chain: 'forward', action: 'accept', 'out-interface': b.iface, 'connection-state': 'new',
+          'dst-address': f.ziel_ip6, protocol: p, 'dst-port': String(f.ziel_port), comment: c };
+        if (f.quellen_v6.length) soll['/ipv6/firewall/filter'].push({ ...offen, 'src-address-list': l4 });
+        if (f.umfang === 'internet') soll['/ipv6/firewall/filter'].push({ ...offen, 'src-address': `!${GBT6}` });
+      }
+    }
+  }
+  return soll;
+}
+
+module.exports = { erstelleUsernetzRouteros, plan, unListe, UsernetzRouterosFehler, pfPruefen, pfSoll };

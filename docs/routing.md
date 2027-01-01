@@ -473,6 +473,25 @@ Haus-/64 können per PD wechseln; stündlich wird ein CT nur gesetzt, wenn seine
 gespeicherte Liste abweicht, und gar nicht, wenn UniFi gerade keine Netze liefert
 (sonst gingen alle Haus-/64 kurz zu).
 
+**Usernetz auf RouterOS (CRS309, seit 01.01.2027; `portfreigabenSetzen` in
+`api/lib/usernetz-routeros.js`, Kommentar `rosenweg: pf-<vlan>-<id>`):**
+
+- Adressliste `rosenweg-pf-<vlan>-<id>` (IPv4 und IPv6) mit den Quellnetzen.
+- `/ip firewall mangle` prerouting, **vor** der Rückweg-Markierung des VRF:
+  neue Verbindung im Hausnetz auf `.n0:<öff.>` aus der Liste (bei `internet`
+  zusätzlich `src-address=!100.64.0.0/10`) → `mark-connection` mit der Marke
+  des VRF. Die Rückweg-Markierung (`mark-routing`) schickt sie dann ins VRF.
+- `/ip firewall nat` dstnat nur mit dieser Marke → Gerät:Port. Ohne Marke
+  (fremde Quelle) gibt es kein DNAT, das Paket bleibt beim Router in main.
+- IPv6: `/ipv6 firewall filter` forward accept auf `<ip6>:<Port>` aus der Liste
+  (bzw. ausserhalb `2a02:16a:1400::/48`), vor dem `drop` des Usernetzes.
+- Die Kern-API schickt je VLAN die ganze Soll-Liste; angelegt wird nur, was
+  fehlt, gelöscht, was zu viel ist (zweiter Lauf schreibt nichts). Scheitert ein
+  Schritt, entfernt der Router alle `pf-<vlan>-…` (zu), danach setzt die Kern-API
+  die bisherige Liste neu. Nach dem Einrichten eines RouterOS-Usernetzes (z. B.
+  VRF-Wechsel) zieht die Kern-API seine Freigaben nach; der Abbau entfernt sie zuerst.
+- Noch nicht auf der Hardware geprüft (Issue #430, zusammen mit dem Trennungstest).
+
 **Fail-closed:** Einrichten = erst Router-CT (atomar), dann UDM; scheitert ein
 Schritt, werden beide auf die bisherigen aktiven Freigaben zurückgesetzt, Status
 `fehler` mit Text. Abbau = erst UDM, dann CT; Fehler lassen den Eintrag als

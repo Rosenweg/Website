@@ -2,7 +2,7 @@
 //
 // Zwei Arten von Zielen:
 //   usernetz: Geraet in einem Usernetz (Netzwerk-Antrag kind subnet) hinter dem
-//             Usernetz-Router-CT mit VRF je Einheit. Von aussen erreichbar ueber
+//             Usernetz-Router (CT oder RouterOS, z. B. CRS309) mit VRF je Einheit. Von aussen erreichbar ueber
 //             die .n0 der Einheit: <.n0>:<oeffentlicher Port> -> DNAT im CT
 //             (router-api, PUT /vlans/:vlan/portfreigaben) -> <Geraet>:<Port>.
 //   geraet:   Geraet mit Reservierung im Adressblock des Anschlusses direkt im
@@ -568,7 +568,7 @@ async function udmAbgleichen(liste, udm) {
 
 function gleichesVlan(a, b) {
   return !!a && !!b && a.art === 'usernetz' && b.art === 'usernetz'
-    && Number(a.lxc_id) === Number(b.lxc_id) && Number(a.vlan) === Number(b.vlan);
+    && Number(a.router_id || a.lxc_id) === Number(b.router_id || b.lxc_id) && Number(a.vlan) === Number(b.vlan);
 }
 
 // Einrichten fail-closed: erst Router-CT (atomar), dann UDM. Scheitert ein
@@ -580,7 +580,7 @@ async function einrichtenAblauf({ neu, aktive, routerSetzen, udmAbgleich }) {
   let routerGesetzt = false;
   try {
     if (neu.art === 'usernetz') {
-      if (!neu.lxc_id || !neu.vlan) throw new Error('Usernetz hat keinen Router-CT/kein VLAN');
+      if (!(neu.router_id || neu.lxc_id) || !neu.vlan) throw new Error('Usernetz hat keinen Router/kein VLAN');
       await routerSetzen(neu, [...imVlan, neu]);
       routerGesetzt = true;
     }
@@ -602,7 +602,7 @@ async function abbauAblauf({ alt, aktive, routerSetzen, udmAbgleich }) {
   const andere = (aktive || []).filter(f => f.id !== alt.id);
   const fehler = [];
   try { await udmAbgleich(andere); } catch (e) { fehler.push(`UDM: ${e.message}`); }
-  if (alt.art === 'usernetz' && alt.lxc_id && alt.vlan) {
+  if (alt.art === 'usernetz' && (alt.router_id || alt.lxc_id) && alt.vlan) {
     try { await routerSetzen(alt, andere.filter(f => gleichesVlan(f, alt))); } catch (e) { fehler.push(`Router: ${e.message}`); }
   }
   return fehler;
