@@ -259,7 +259,9 @@ function erstelleVxlanRouteros({ anfrage }) {
     for (const e of filter.filter(e => e.comment === c)) {
       if (!fSoll.some(r => fSchl(r) === fSchl(e))) { await weg('/ip/firewall/filter', e); filter.splice(filter.indexOf(e), 1); s.push(`weg Filter ${e.action}`); }
     }
-    for (const r of fSoll) {
+    // Regeln anlegen; die für die WireGuard-Schnittstelle erst, wenn es sie gibt (RouterOS
+    // lehnt eine Regel für eine unbekannte Schnittstelle ab), aber vor den Peers
+    const filterAnlegen = async nur => { for (const r of fSoll.filter(nur)) {
       if (filter.some(e => e.comment === c && fSchl(e) === fSchl(r))) continue;
       // accept vor jeden drop eines VXLANs und vor die erste allgemeine Regel; drop vor die allgemeine Regel
       const vor = r.action === 'accept' ? (filter.find(e => istVxKommentar(e) && e.action === 'drop') || anker(filter)) : anker(filter);
@@ -268,12 +270,14 @@ function erstelleVxlanRouteros({ anfrage }) {
       const i = vor ? filter.indexOf(vor) : -1;
       if (i >= 0) filter.splice(i, 0, e); else filter.push(e);
       s.push(`neu Filter ${r.action}`);
-    }
+    } };
+    await filterAnlegen(r => r['in-interface'] !== x.wg);
 
     // 2b) WireGuard: Schnittstelle (Schlüssel erzeugt RouterOS), Transferadresse, Peers
     let wgSchluessel = null;
     if (x.unterlage === 'wireguard') {
       await sicher('/interface/wireguard', wgs, c, { name: x.wg, 'listen-port': String(x.port), mtu: String(WG_MTU) }, ['name'], s);
+      await filterAnlegen(r => r['in-interface'] === x.wg);
       await sicher('/ip/address', adr, c, { address: `${x.transfer}/24`, interface: x.wg }, ['interface'], s);
       const eigenePeers = wgPeers.filter(e => e.comment === c);
       for (const e of eigenePeers) if (e.interface !== x.wg || !x.peers.some(g => g['schluessel'] === e['public-key'])) { await weg('/interface/wireguard/peers', e); s.push('weg Peer'); }
