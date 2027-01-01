@@ -1099,6 +1099,7 @@
           </div>
           ${v.is_owner || v.is_mitnutzer ? `<button onclick="delVlan(${v.id})" class="text-xs text-red-600 hover:underline">Zurueckziehen</button>` : ''}
         </div>
+        ${v.technik_vermerk ? `<p class="text-xs mb-1 bg-amber-50 border border-amber-200 text-amber-900 rounded px-2 py-1">📝 ${esc(v.technik_vermerk)}</p>` : ''}
         <p class="text-sm mb-1">${esc(v.zweck)}</p>
         <div class="text-xs text-gray-600">
           ${v.vlan_id ? `<span class="font-mono">VLAN ${esc(v.vlan_id)}</span>` : ''}
@@ -1119,8 +1120,7 @@
         ${mits.length > 0 ? `<div class="text-xs text-gray-500 mt-1">Mitnutzer: ${mits.map(e => `<span class="font-mono">${esc(e)}</span>`).join(', ')}</div>` : ''}
         ${v.art === 'vxlan' ? `<div class="text-xs text-gray-600 mt-1">VXLAN: <strong>${esc(v.vxlan_name || 'VXLAN')}</strong> (VNI ${esc(v.vxlan_vni)}) · innen <code>${esc(v.vxlan_innen === 'untagged' ? 'ungetaggt' : 'tag ' + v.vxlan_innen)}</code> — der Router macht hier kein Gateway und kein DHCP</div>` : ''}
         ${v.kind === 'subnet' && v.art !== 'vxlan' && ['pending', 'approved', 'deployed'].includes(v.status) ? `<div class="text-xs text-gray-600 mt-1">VRF: <strong>${esc(v.vrf_name || 'eigenes (für sich allein)')}</strong>
-          ${v.is_owner && v.wohnung_id ? ` <button onclick="vrfWechselDialog(${v.id})" class="text-blue-600 hover:underline ml-1">ändern</button>` : ''}
-          ${v.status === 'deployed' && v.router_art !== 'routeros' ? '<span class="text-gray-400 ml-1">(wirkt, sobald Ihr Haus auf den neuen Router umgestellt ist)</span>' : ''}</div>` : ''}
+          ${v.is_owner && v.wohnung_id ? ` <button onclick="vrfWechselDialog(${v.id})" class="text-blue-600 hover:underline ml-1">ändern</button>` : ''}</div>` : ''}
         ${v.is_owner && v.status === 'pending' ? `<div class="mt-2"><button onclick="editVlanMitnutzer(${v.id})" class="text-xs text-blue-600 hover:underline">✎ Mitnutzer bearbeiten</button></div>` : ''}
         ${wlanHtml(v)}
       </div>`;
