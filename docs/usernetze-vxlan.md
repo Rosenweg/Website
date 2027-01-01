@@ -329,6 +329,10 @@ ip link set br-vx<vni> master vrf-vx<vni>      # keine Adresse, kein dnsmasq, ke
   - Lässt sich eine VXLAN-Brücke einem VRF zuordnen, während `local-address` in `main` liegt?
   - Wie viel Durchsatz bleibt? VXLAN und Software-Brücke laufen über die CPU, nicht über den Switch-Chip.
   - Fragmentiert RouterOS das äussere UDP bei innen 1500, oder setzt es DF und verwirft? Sonst gilt die MTU-Vorgabe auf der CRS309 nicht.
+- **Bandbreite** (Entscheid Stefan 01.01.2027): je VXLAN eine Queue `/queue simple`
+  `vx-<vni>` auf `vx-<vni>`, 100 Mbit/s je Richtung. Grund: Hardware-Test #429, auf der
+  CRS309 brauchten etwa 235 Mbit/s über VXLAN rund 91 % CPU, darunter leiden auch die
+  gerouteten Usernetze. Gilt nur auf RouterOS-Routern.
 - RouterOS 7.22 führt jede VXLAN- und WireGuard-Schnittstelle selbst als dynamischen
   Dienst `vxlan` bzw. `wireguard` in `/ip/service` (Hardware-Test #429, 01.01.2027).
   Die Portprüfung nimmt diese aus; Ports von Schnittstellen prüft sie über
