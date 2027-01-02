@@ -174,6 +174,31 @@ test('zwei Einheiten mit gleichem Netz teilen das DHCP-Netz', async () => {
   await assert.rejects(u.einrichten({ ...UN901, vlan: 903, einheit: 4, ausgang: '100.64.99.40', vrf: 'v3', gateway: '192.168.99.6', dhcp_from: '192.168.99.1', dhcp_to: '192.168.99.5', prefix6: null }), /dasselbe Gateway/);
 });
 
+test('#542: überlappendes DHCP-Netz anderer Grösse einer anderen Einheit wird abgelehnt, ohne etwas anzulegen', async () => {
+  const a = attrappe();
+  const u = erstelleUsernetzRouteros(a);
+  await u.einrichten({ ...UN901, prefix6: null });                       // 192.168.99.0/29
+  const vorher = JSON.stringify(a.z);
+  const gross = { ...UN901, vlan: 902, einheit: 3, ausgang: '100.64.99.30', vrf: 'v2', mask: 28, dhcp_to: '192.168.99.14', prefix6: null };   // 192.168.99.0/28
+  await assert.rejects(u.einrichten(gross), /überlappt mit 192\.168\.99\.0\/29 \(un-901\)/);
+  assert.equal(JSON.stringify(a.z), vorher, 'nichts angelegt');
+  // auch umgekehrt: kleineres Netz in einem grösseren
+  const b = attrappe();
+  const v = erstelleUsernetzRouteros(b);
+  await v.einrichten(gross);
+  await assert.rejects(v.einrichten({ ...UN901, prefix6: null }), /überlappt mit 192\.168\.99\.0\/28 \(un-902\)/);
+  // fremder Eintrag ohne unseren Kommentar sperrt ebenso
+  const c = attrappe();
+  c.z['/ip/dhcp-server/network'].push({ '.id': '*n9', address: '192.168.99.0/24', gateway: '192.168.99.254', comment: 'Verwaltung' });
+  await assert.rejects(erstelleUsernetzRouteros(c).einrichten({ ...UN901, prefix6: null }), /ohne rosenweg-Kommentar/);
+  // nebeneinander liegende Netze überlappen nicht
+  const d = attrappe();
+  const w = erstelleUsernetzRouteros(d);
+  await w.einrichten({ ...UN901, prefix6: null });
+  await w.einrichten({ ...UN901, vlan: 902, einheit: 3, ausgang: '100.64.99.30', vrf: 'v2', gateway: '192.168.99.9', dhcp_from: '192.168.99.10', dhcp_to: '192.168.99.14', prefix6: null });   // 192.168.99.8/29
+  assert.equal(d.z['/ip/dhcp-server/network'].length, 2);
+});
+
 test('zweites Usernetz im selben VRF: VRF wird ergänzt, Abbau lässt VRF und .n0 stehen', async () => {
   const a = attrappe();
   const u = erstelleUsernetzRouteros(a);
