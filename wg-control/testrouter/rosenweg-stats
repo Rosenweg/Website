@@ -52,8 +52,8 @@ spur_schreiben() {
 }
 
 # Notfall-WLAN («Rosenweg-Setup» offen, nur Oberfläche; rosenweg-ap-einrichten legt es an). An, wenn eine Minute
-# kein Uplink da ist oder das WLAN «Rosenweg» aus ist (/etc/rosenweg/funk-aus); aus, wenn der Uplink fünf
-# Minuten steht und «Rosenweg» läuft. Umschalten heisst «wifi reload» – darum mit Verzögerung und wlan-probe.
+# kein Uplink da ist, der Notbetrieb ohne Tunnel läuft (Stefan 02.01.2027) oder das WLAN «Rosenweg» aus ist
+# (/etc/rosenweg/funk-aus); aus, wenn Uplink und Tunnel fünf Minuten stehen und «Rosenweg» läuft. Umschalten heisst «wifi reload» – darum mit Verzögerung und wlan-probe.
 NOTFALL=/tmp/rosenweg-notfall
 verwaiste_dhcp() {
 	# Startet netifd neu (z. B. nach Speichermangel), bleiben seine odhcp6c/udhcpc als Waisen
@@ -70,7 +70,7 @@ verwaiste_dhcp() {
 
 notfall_pruefen() {
 	uci -q get wireless.notfall >/dev/null || return 0
-	if [ -e /etc/rosenweg/funk-aus ] || ! ip route show default 2>/dev/null | grep -q .; then
+	if [ -e /etc/rosenweg/funk-aus ] || [ -e $NOTBETRIEB ] || ! ip route show default 2>/dev/null | grep -q .; then
 		nf_mit=0; nf_ohne=$((nf_ohne + 1))
 		[ -e /etc/rosenweg/funk-aus ] || [ "$nf_ohne" -ge 4 ] || return 0
 		soll=ein

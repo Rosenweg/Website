@@ -137,8 +137,9 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
   neu auf (Last 13, 5,8 MB frei). Deshalb Funk-Pause.
 - Notfall-WLAN: «Rosenweg-Setup» **ohne Passwort, aber verschlüsselt** (OWE) auf 2,4 GHz, ohne VLANs, Netz `100.65.255.0/24` (Router `100.65.255.1`,
   `router.rosenweg`). Erreichbar ist nur die Oberfläche (DHCP, DNS, Web auf 80 und 443, Ping), nichts wird weitergeleitet.
-  Es sendet, wenn eine Minute kein Uplink da ist oder das WLAN «Rosenweg» aus ist (`funk-aus`, auch nach
-  wlanschutz), und geht aus, wenn der Uplink fünf Minuten steht (`rosenweg-stats`, Stand `/tmp/rosenweg-notfall`).
+  Es sendet, wenn eine Minute kein Uplink da ist, im Notbetrieb ohne Tunnel (dort zusätzlich zu «Rosenweg»)
+  oder wenn das WLAN «Rosenweg» aus ist (`funk-aus`, auch nach wlanschutz), und geht aus, wenn Uplink und
+  Tunnel fünf Minuten stehen (`rosenweg-stats`, Stand `/tmp/rosenweg-notfall`).
 - Es werden nur VLANs mit WLAN-Passwort (plus VLAN 9 Verwaltung) angelegt; jedes weitere kostete Speicher.
 - Die WLAN-Passwörter (PPSK) stehen nur auf dem Router in `/etc/config/wireless`, nicht in diesem Verzeichnis.
 - 8 MB Flash: keine weiteren Pakete nachinstallieren, das Abbild wurde eigens zusammengestellt.

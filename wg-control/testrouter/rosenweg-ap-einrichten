@@ -307,7 +307,7 @@ for (let f in funk) {
 }
 // ---------- Notfall-WLAN (Entscheid Stefan 15.12.2026) ----------
 // «Rosenweg-Setup» (Name: Stefan 02.01.2027) offen, nur auf 2,4 GHz, ohne VLANs: führt allein zur Oberfläche (100.65.255.1, router.rosenweg),
-// nirgends sonst hin. Es sendet nur, wenn kein Uplink da ist oder das WLAN «Rosenweg» ausgeschaltet ist
+// nirgends sonst hin. Es sendet nur ohne Uplink, im Notbetrieb ohne Tunnel oder wenn das WLAN «Rosenweg» ausgeschaltet ist
 // (rosenweg-stats schaltet es, wlanschutz beim Start). Das Netz 100.65.255.0/24 gehört zum Bereich der
 // Access Points (docs/ip-zuordnung.md).
 const NOTFALL_SSID = 'Rosenweg-Setup';
