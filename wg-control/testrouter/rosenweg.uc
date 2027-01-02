@@ -175,8 +175,8 @@ function uplink(uci, ifs) {
 	return u;
 }
 
-// Text aus «iwinfo <gerät> scan», Zeile «Encryption: …»
-// Die Befehlsausgabe nennt die WPA-Version nicht; «PSK» wird als WPA2 behandelt.
+// Text aus «iw dev <gerät> scan», Zeile «Authentication suites: …»; «none» = offen.
+// «PSK» wird als WPA2 behandelt.
 function verschluesselung(e) {
 	if (!e || match(e, /^none$/i))
 		return { art: 'none', text: 'offen' };
@@ -192,27 +192,39 @@ function verschluesselung(e) {
 	return { art: null, text: 'unbekannt' };
 }
 
+// iw schreibt Zeichen ausserhalb von ASCII als \xNN.
+function ssid_lesen(s) {
+	return replace(s, /\\x([0-9a-fA-F]{2})/g, (_, h) => chr(hex(h)));
+}
+
+// «iw» statt «iwinfo»: iwinfo bricht auf diesem Gerät mit «No event received» ab und die Suche blieb leer
+// (02.01.2027). grep, damit nicht die ganze Ausgabe (rund 8 kB je Sender) in den Speicher muss.
 function suche(dev) {
 	let netze = [], akt = null;
-	for (let zeile in split(lies(`iwinfo ${dev} scan`), '\n')) {
+	let text = lies(`iw dev ${dev} scan 2>/dev/null | grep -E '^BSS |^[[:space:]](freq|signal|SSID|capability|RSN|WPA):|Authentication suites:'`);
+	for (let zeile in split(text, '\n')) {
 		let m;
-		if (match(zeile, /^Cell [0-9]+ - Address:/)) {
-			akt = { ssid: null, signal: null, kanal: null, band: null, schutz: null };
+		if (match(zeile, /^BSS /)) {
+			akt = { ssid: null, signal: null, kanal: null, band: null, schutz: 'none' };
 			push(netze, akt);
 			continue;
 		}
 		if (!akt)
 			continue;
-		if ((m = match(zeile, /^\s+ESSID: "(.*)"$/)))
-			akt.ssid = m[1];
-		if ((m = match(zeile, /Channel: ([0-9]+)/)))
-			akt.kanal = +m[1];
-		if ((m = match(zeile, /Band: ([0-9.]+) GHz/)))
-			akt.band = m[1] == '2.4' ? '2.4' : '5';
-		if ((m = match(zeile, /Signal: (-?[0-9]+) dBm/)))
+		if ((m = match(zeile, /^\s+SSID: (.*)$/)))
+			akt.ssid = ssid_lesen(m[1]);
+		else if ((m = match(zeile, /^\s+freq: ([0-9]+)/))) {
+			let f = +m[1];
+			akt.band = f < 3000 ? '2.4' : '5';
+			akt.kanal = f == 2484 ? 14 : (f < 3000 ? (f - 2407) / 5 : (f - 5000) / 5);
+		}
+		else if ((m = match(zeile, /^\s+signal: (-?[0-9]+)/)))
 			akt.signal = +m[1];
-		if ((m = match(zeile, /^\s+Encryption: (.+)$/)))
-			akt.schutz = m[1];
+		else if ((m = match(zeile, /Authentication suites: (.+)$/)))
+			akt.schutz = akt.schutz in ['none', 'unbekannt'] ? m[1] : `${akt.schutz} ${m[1]}`;
+		// Verschlüsselt (Bit «Privacy»), aber ohne RSN/WPA: WEP.
+		else if ((m = match(zeile, /^\s+capability: .*\(0x([0-9a-fA-F]+)\)/)) && (hex(m[1]) & 0x10) && akt.schutz == 'none')
+			akt.schutz = 'unbekannt';
 	}
 	return netze;
 }
@@ -263,8 +275,10 @@ const methods = {
 		args: { band: 'band' },
 		call: function(req) {
 			let radio = req.args?.band == '2.4' ? 'radio0' : 'radio1';
-			let dev = `phy${substr(radio, 5)}-ap0`;
-			if (!schnittstellen()[dev])
+			// Der Uplink kann suchen, auch wenn «Rosenweg» aus ist.
+			let ifs = schnittstellen(), phy = `phy${substr(radio, 5)}`;
+			let dev = filter([`${phy}-sta0`, `${phy}-ap0`], n => ifs[n])[0];
+			if (!dev)
 				return { fehler: 'Dieses Funkband ist ausgeschaltet.' };
 			let beste = {};
 			for (let n in suche(dev)) {
