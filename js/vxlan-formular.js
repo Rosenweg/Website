@@ -207,8 +207,8 @@
           <div class="grid grid-cols-2 gap-2 mt-2">
             <div><label class="block text-xs text-gray-600">VNI (1–16777215)</label><input id="vx-vni" type="number" min="1" max="16777215" ${ro} value="${esc(x ? x.vni : (daten.vni_vorschlag || ''))}" class="w-full border rounded px-2 py-1"></div>
             <div><label class="block text-xs text-gray-600">UDP-Port (bei WireGuard der von WireGuard)</label><input id="vx-port" type="number" min="1" max="65535" ${ro} value="${esc(x ? x.port : (daten.port_vorschlag || {})[unterlage] || daten.vorgaben.port)}" class="w-full border rounded px-2 py-1"></div>
-            <div><label class="block text-xs text-gray-600">MTU (1280–1500)</label><input id="vx-mtu" type="number" min="1280" max="1500" ${ro} value="${esc(x ? x.mtu : (unterlage === 'wireguard' ? daten.vorgaben.mtu_wireguard : daten.vorgaben.mtu))}" class="w-full border rounded px-2 py-1">
-              <p class="text-[11px] text-gray-500">Klar: bei 1500 fragmentiert das äussere Paket; tiefer (z. B. 1450) vermeidet das. WireGuard: Vorgabe 1370. Dann im eigenen Netz MTU/MSS anpassen.</p></div>
+            <div><label class="block text-xs text-gray-600">MTU (1280–1500)</label><input id="vx-mtu" type="number" min="1280" max="1500" ${ro} value="${esc(x ? x.mtu : ((daten.mtu_vorschlag || {})[unterlage] || (unterlage === 'wireguard' ? daten.vorgaben.mtu_wireguard : daten.vorgaben.mtu)))}" class="w-full border rounded px-2 py-1">
+              <p class="text-[11px] text-gray-500">Klar: bei 1500 fragmentiert das äussere Paket; tiefer (z. B. 1450) vermeidet das. Auf einem RouterOS-Router ist 1450 die Vorgabe: dort gehen grössere Pakete mit DF verloren. WireGuard: Vorgabe 1370. Dann im eigenen Netz MTU/MSS anpassen.</p></div>
             <div><label class="flex items-center gap-2 text-xs mt-5"><input id="vx-lernen" type="checkbox" ${ro} ${(x ? x.lernen : daten.vorgaben.lernen) ? 'checked' : ''}> MAC-Lernen (sonst Flut-Kopie an jede Gegenstelle)</label></div>
           </div>
         </details>
@@ -240,7 +240,8 @@
     const v = f.daten.vorgaben, port = document.getElementById('vx-port'), mtu = document.getElementById('vx-mtu');
     const pv = f.daten.port_vorschlag || {};
     if ([String(v.port), String(v.port_wireguard), String(pv.wireguard)].includes(port.value)) port.value = wg ? (pv.wireguard || v.port_wireguard) : v.port;
-    if ([String(v.mtu), String(v.mtu_wireguard)].includes(mtu.value)) mtu.value = wg ? v.mtu_wireguard : v.mtu;
+    const mv = f.daten.mtu_vorschlag || {};
+    if ([String(v.mtu), String(v.mtu_wireguard), String(v.mtu_klar_routeros), String(mv.klar), String(mv.wireguard)].includes(mtu.value)) mtu.value = wg ? (mv.wireguard || v.mtu_wireguard) : (mv.klar || v.mtu);
     pruefen();
   }
 

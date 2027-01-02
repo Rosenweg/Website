@@ -28854,7 +28854,7 @@ async function vxlanPlanen({ x = null, b, besitz, besitzerWohnungId, router, req
     ? (await pool.query('SELECT HOST(ip) AS ip FROM isp_adress_reservierungen WHERE ip << $1::cidr', [`100.64.${Number(router.client_vlan_id)}.0/24`])).rows.map(r => r.ip)
     : [];
   const p = usernetzVxlan.vxlanPruefen(b, { block: blk.block, belegung: blk.belegung, verboten, alt: x, besitz,
-    clientVlan: router.client_vlan_id, routerEigene: [vxlanRouterAdresse(router)].filter(Boolean), belegtImHaus });
+    clientVlan: router.client_vlan_id, routerEigene: [vxlanRouterAdresse(router)].filter(Boolean), belegtImHaus, routeros: istRouterosRouter(router) });
   const aufRouter = bestehende.filter(r => Number(r.router_id) === Number(router.id));
   // VNI belegt: ablehnen, ohne zu verraten wer sie hat; naechste freie vorschlagen
   if (usernetzVxlan.vniKonflikt({ id: x ? x.id : null, router_id: router.id, vni: p.vni }, bestehende)) {
@@ -29029,6 +29029,7 @@ app.get('/api/isp/vxlans/formular', authMiddleware, async (req, res) => {
       port_vorschlag: {
         klar: usernetzVxlan.naechsterFreierPort(aufRouter, { unterlage: 'klar', port: usernetzVxlan.VORGABEN.port, quelle: (quellen[0] || {}).ip }, { routeros: istRouterosRouter(router) }),
         wireguard: usernetzVxlan.naechsterFreierPort(aufRouter, { unterlage: 'wireguard', port: usernetzVxlan.VORGABEN.port_wireguard }, { routeros: istRouterosRouter(router) }) },
+      mtu_vorschlag: usernetzVxlan.mtuVorschlag({ routeros: istRouterosRouter(router) }),
       quellen, vorschlaege: usernetzVxlan.gegenstellenVorschlaege(belegungen.filter(Boolean)),
       bloecke, einheit_bereich: [adressblock.EINHEIT_MIN * 10, adressblock.EINHEIT_MAX * 10 + 9],
       besitz: x ? x.besitz : 'wohnung',
