@@ -9,7 +9,8 @@
   <script src="/js/authentik-auth.js?v=6"></script>
   <script src="/js/noc-cockpit.js?v=13"></script>
   <script src="/js/nav.js?v=isp6"></script>
-  <script src="/js/vxlan-formular.js?v=7"></script>
+  <script src="/js/vxlan-formular.js?v=8"></script>
+  <script src="/js/dialoge.js?v=1"></script>
   <style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap'); body { font-family: 'Inter', sans-serif; }</style>
 </head>
 <body class="bg-gray-50 min-h-screen">
@@ -70,7 +71,7 @@
         <div class="mt-6">
           <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
             <h2 class="text-base font-semibold">🔗 VXLANs</h2>
-            <button onclick="RosenwegVxlan.neu({ admin: true, wohnungen: [] })" class="text-sm bg-blue-600 text-white px-3 py-1.5 rounded">+ VXLAN direkt anlegen</button>
+            <button onclick="vxNeuAdmin()" class="text-sm bg-blue-600 text-white px-3 py-1.5 rounded">+ VXLAN direkt anlegen</button>
           </div>
           <p class="text-xs text-gray-500 mb-2">Brücke zwischen Netzen einer oder mehrerer Wohnungen und einem VXLAN auf dem Usernetz-Router. Direkt angelegt oder geändert wirkt sofort, ohne Antrag. Bearbeiten öffnet das Formular für die jeweilige Wohnung.</p>
           <div id="vx-liste" class="space-y-2"></div>
@@ -703,7 +704,7 @@
   function allgPortDialog(id) {
     document.querySelectorAll('[data-modal="allgport"]').forEach(el => el.remove());
     const p = allgAdmin.ports.find(x => x.id === id) || {};
-    const html = `<div data-modal="allgport" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div data-modal="allgport" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">${id ? 'Allgemeinen Port bearbeiten' : 'Allgemeinen Port erfassen'}</h2>
         <label class="block text-xs font-medium text-gray-700">Bezeichnung (so sehen sie die Bewohner)</label>
@@ -744,7 +745,7 @@
     const a = allgAdmin.antraege.find(x => x.id === id);
     if (!a) return;
     const ports = allgAdmin.ports.filter(p => p.aktiv).map(p => `<option value="${Number(p.id)}" ${p.id === a.port_id ? 'selected' : ''}>${esc(p.bezeichnung)}</option>`).join('');
-    const html = `<div data-modal="allgfrei" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div data-modal="allgfrei" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">Gerät freigeben</h2>
         <p class="text-xs text-gray-500 mb-3">${esc(a.bezeichnung)} (${esc(a.mac)}) für ${esc(a.wohnung_bezeichnung || 'Anschluss ' + a.subscriber_id)}. Freigeben reserviert die Adresse im Block der Wohnung (UniFi) und trägt die MAC in die Liste des Ports ein. Am Switch wird nichts umgestellt – auch nicht an der Dose der Wohnung.</p>
@@ -993,7 +994,7 @@
       vlanOptsLines.push('</optgroup>');
     }
     const vlanOpts = vlanOptsLines.join('');
-    const modal = `<div data-modal="subscriber" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div data-modal="subscriber" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">${s.id ? 'Anschluss bearbeiten' : 'Neuen Anschluss erfassen'}</h2>
         <div class="space-y-2 text-sm">
@@ -1148,7 +1149,7 @@
   }
   function adminReservierenDialog(id, ip, mac) {
     document.querySelectorAll('[data-modal="admin-reservieren"]').forEach(el => el.remove());
-    document.body.insertAdjacentHTML('beforeend', `<div data-modal="admin-reservieren" class="fixed inset-0 bg-black/40 z-[60] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
+    document.body.insertAdjacentHTML('beforeend', `<div data-modal="admin-reservieren" class="fixed inset-0 bg-black/40 z-[60] flex items-center justify-center p-4">
       <div class="bg-white rounded-lg shadow-lg w-full max-w-sm p-4 space-y-2">
         <h3 class="font-bold">Adresse ${esc(ip)} reservieren</h3>
         <label class="block text-xs text-gray-600">MAC-Adresse</label>
@@ -1331,7 +1332,7 @@
   function pfBewilligen(id) {
     const f = pfListe.find(x => x.id === id);
     if (!f) return;
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">Portweiterleitung #${Number(id)} bewilligen</h2>
         <p class="text-xs text-gray-500 mb-3">${esc(f.bezeichnung)} · ${f.umfang === 'internet' ? 'aus dem Internet' : 'nur im GBT'} · gewünscht: ${esc(f.quell_text || 'alle Häuser')}</p>
@@ -1369,7 +1370,7 @@
   // Direkt anlegen (gleich bewilligt): Anschluss mit Reservierung oder Usernetz.
   function pfAdminDialog() {
     const usernetze = vlanRequests.filter(v => v.kind === 'subnet' && v.status === 'deployed');
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">Portweiterleitung direkt anlegen</h2>
         <div class="space-y-2 text-sm">
@@ -1417,6 +1418,13 @@
   }
 
   // === VLAN-Requests ===
+  // Nach dem Speichern eines VXLANs hängen Netze anders: Anträge neu laden
+  window.addEventListener('rosenweg:vxlan-gespeichert', () => { loadVlans(); });
+  // Neues VXLAN der Technik: Wohnung aus der Liste wählen statt ID eintippen
+  async function vxNeuAdmin() {
+    const opts = await loadWohnungenOptions();
+    RosenwegVxlan.neu({ admin: true, wohnungen: opts.map(o => ({ wohnung_id: o.id, bezeichnung: `STWEG ${o.stweg} · ${o.bezeichnung}` })) });
+  }
   async function loadVlans() {
     const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests');
     if (!r.ok) return;
@@ -1440,6 +1448,7 @@
           <div>
             <span class="text-xs ${v.status === 'pending' ? 'bg-amber-100 text-amber-800' : v.status === 'approved' ? 'bg-blue-100 text-blue-800' : v.status === 'deployed' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'} px-2 py-0.5 rounded">${esc(v.status)}</span>
             <span class="ml-2 font-semibold text-sm">${esc(v.gewuenschter_name || 'unbenannt')}</span>
+            <span class="ml-1 text-xs text-gray-400 font-mono" title="Antrags-ID">#${Number(v.id)}</span>
             <span class="ml-2 text-xs text-gray-500">von ${esc(v.antragsteller_email)}</span>
             ${mits.length > 0 ? `<span class="ml-2 text-[10px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded">+${mits.length} Mitnutzer</span>` : ''}
           </div>
@@ -1464,12 +1473,12 @@
           ${v.wohnung_bezeichnung ? `<div>Wohnung: ${esc(v.wohnung_bezeichnung)} (STWEG ${esc(v.stweg)})</div>` : ''}
           ${v.gewuenschte_groesse ? `<div>Groesse: ${esc(v.gewuenschte_groesse)}</div>` : ''}
           ${v.geraete_anzahl ? `<div>Geräte: ${esc(v.geraete_anzahl)}</div>` : ''}
-          <div>Internet: ${v.internet_zugriff ? 'ja' : 'nein'}</div>
+          ${v.art === 'vxlan' ? '<div title="Der Router legt nur eine Brücke ins VXLAN, ohne Gateway, DHCP und NAT">Internet: kein Router-Gateway (VXLAN)</div>' : `<div>Internet: ${v.internet_zugriff ? 'ja' : 'nein'}</div>`}
           ${v.vlan_id ? `<div>VLAN-ID: ${esc(v.vlan_id)}</div>` : ''}
           ${v.subnet_v4 ? `<div>Subnet: ${esc(v.subnet_v4)}</div>` : ''}
           ${v.dhcp_gateway ? `<div>DHCP-GW: ${esc(v.dhcp_gateway)}</div>` : ''}
           ${v.unifi_network_id ? `<div>UniFi-Net: <span class="font-mono">${esc(v.unifi_network_id.slice(-8))}</span></div>` : ''}
-          ${v.wlan_password ? `<div>WLAN-PW: <code class="bg-yellow-50 px-1 rounded">${esc(v.wlan_password)}</code></div>`
+          ${v.wlan_password ? `<div>WLAN-PW: <code id="vpw-${Number(v.id)}" class="bg-yellow-50 px-1 rounded">••••••••</code> <button onclick="vlanPwEigen(${Number(v.id)}, this)" class="text-blue-600 hover:underline" title="Eigenes Netz: das Passwort ist schon geladen, nur verdeckt">anzeigen</button></div>`
             : v.has_wlan_password ? `<div>WLAN-PW: <button onclick="vlanPwZeigen(${v.id}, this)" class="text-blue-600 hover:underline" title="Wird protokolliert">anzeigen</button></div>` : ''}
           ${v.ablehnung_grund ? `<div class="text-red-700">Ablehnung: ${esc(v.ablehnung_grund)}</div>` : ''}
         </div>
@@ -1520,7 +1529,7 @@
   // Grund; der Antrag kommt als «pending» in die Liste und wird wie jeder andere bewilligt.
   async function vlanFuerWohnungDialog() {
     const wohnungen = await loadWohnungenOptions();
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-1">Netz-Antrag für eine Wohnung</h2>
         <p class="text-xs text-gray-500 mb-3">Die Wohnung sieht den Antrag in «Mein Zugang» mit Vermerk (wer, wann, warum). Danach wie jeden Antrag genehmigen.</p>
@@ -1592,7 +1601,7 @@
     const subnetHelp = kind === 'subnet'
       ? `<p class="text-xs text-gray-500 mt-0.5">Pool und Grösse (${esc(req.gewuenschte_groesse || 'auto /28')}) wurden vorbefüllt.</p>${allocErr}`
       : '<p class="text-xs text-gray-500 mt-0.5">VLAN-only (kind=vlan): User macht Routing/DHCP selbst. Subnet optional.</p>';
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Antrag #${id} genehmigen</h2>
         <div class="space-y-2 text-sm">
@@ -1686,7 +1695,7 @@
           <textarea readonly class="w-full mt-2 border rounded p-2 text-xs font-mono bg-gray-50" rows="14">${esc(data.router_lxc_script)}</textarea>
           <button onclick="navigator.clipboard.writeText(this.previousElementSibling.value); this.textContent='✓ Kopiert'" class="mt-1 text-xs bg-gray-200 px-2 py-1 rounded">📋 In Zwischenablage</button>
         </details>` : '';
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-2xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">${data.ok ? '✓ Genehmigt & Auto-Deployed' : '⚠ Genehmigt, Deploy teilweise erfolgreich'}</h2>
         <div class="bg-${data.ok ? 'emerald' : 'amber'}-50 border border-${data.ok ? 'emerald' : 'amber'}-200 rounded p-2 mb-3">
@@ -1721,22 +1730,29 @@
       return;
     }
     const v = vlanRequests.find(x => x.id === id);
-    const options = clientVlanRouters.filter(r => r.active).map(r =>
-      `  ${r.id} → Client-VLAN ${r.client_vlan_id} / ${routerGeraet(r.art, r.lxc_id, r.routeros_switch)} ${r.bezeichnung ? '('+r.bezeichnung+')' : ''}`
-    ).join('\n');
-    const current = v?.assigned_router_id ? String(v.assigned_router_id) : '';
-    const ans = prompt(`Router-LXC für diesen Antrag wählen — verfügbare IDs:\n${options}\n\nID eingeben (leer = keinen Router):`, current);
-    if (ans === null) return;
-    const routerId = ans.trim() === '' ? null : parseInt(ans, 10);
-    if (ans.trim() !== '' && (!Number.isInteger(routerId) || !clientVlanRouters.some(r => r.id === routerId))) {
-      alert('Ungültige ID');
-      return;
-    }
+    const aktuell = v?.assigned_router_id ? Number(v.assigned_router_id) : null;
+    const optionen = ['<option value="">— keinen Router —</option>', ...clientVlanRouters.filter(r => r.active || r.id === aktuell).map(r =>
+      `<option value="${Number(r.id)}" ${r.id === aktuell ? 'selected' : ''}>${esc(r.bezeichnung || 'Router #' + r.id)} · Client-VLAN ${esc(r.client_vlan_id)} · ${esc(routerGeraet(r.art, r.lxc_id, r.routeros_switch))}</option>`)].join('');
+    document.querySelectorAll('[data-modal="router-wahl"]').forEach(e => e.remove());
+    document.body.insertAdjacentHTML('beforeend', `<div data-modal="router-wahl" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+      <div class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 text-sm">
+        <h2 class="font-bold mb-2">Router für «${esc(v?.gewuenschter_name || 'Antrag')}» <span class="font-mono text-gray-400">#${Number(id)}</span></h2>
+        <select id="router-wahl" class="w-full border rounded px-2 py-1">${optionen}</select>
+        <div class="flex justify-end gap-2 mt-3">
+          <button onclick="this.closest('[data-modal]').remove()" class="px-3 py-1.5 bg-gray-100 rounded">Abbrechen</button>
+          <button onclick="vlanRouterSetzen(${Number(id)}, this)" class="px-3 py-1.5 bg-blue-600 text-white rounded">Übernehmen</button>
+        </div></div></div>`);
+  }
+  async function vlanRouterSetzen(id, knopf) {
+    const wert = document.getElementById('router-wahl').value;
+    const routerId = wert === '' ? null : Number(wert);
+    knopf.disabled = true;
     const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests/' + id, {
       method: 'PUT', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ assigned_router_id: routerId }),
     });
-    if (!r.ok) { alert('Fehler: ' + await antwortFehler(r)); return; }
+    if (!r.ok) { knopf.disabled = false; alert('Fehler: ' + await antwortFehler(r)); return; }
+    knopf.closest('[data-modal]').remove();
     await loadVlans();
   }
   async function vlanProvision(id) {
@@ -1760,7 +1776,7 @@
         </details>`
       : '';
     const canRun = plan.issues.length === 0;
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-2xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">⚡ Provisionierung Antrag #${id}</h2>
         ${issuesHtml}
@@ -1829,7 +1845,7 @@
     const optsHtml = ['<option value="">— keine (Service unten) —</option>',
       ...opts.map(o => `<option value="${o.id}">STWEG ${esc(o.stweg)} · ${esc(o.bezeichnung)}</option>`)
     ].join('');
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">Fix-IP erfassen</h2>
         <div class="space-y-2 text-sm">
@@ -1951,7 +1967,7 @@
   // Direkt anlegen (gleich bestaetigt): Anschluss -> Geraet (Reservierung oder Router am Anschluss) -> Next Hop.
   let v6cdGeraete = [];
   function v6cDirektDialog() {
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">IPv6-/60 direkt vergeben</h2>
         <div class="space-y-2 text-sm">
@@ -2116,7 +2132,7 @@
   function openRouterModal(existing) {
     const r = existing || {};
     const isEdit = !!r.id;
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">${isEdit ? 'Usernetz-Router bearbeiten' : 'Usernetz-Router anlegen'}</h2>
         <div class="space-y-2 text-sm">
@@ -2274,7 +2290,7 @@
       `<label class="inline-flex items-center gap-1 text-xs bg-gray-50 px-2 py-1 rounded border"><input type="checkbox" class="mh" value="${h}" ${scopeHouses.includes(h) ? 'checked' : ''}> RW${h}</label>`
     ).join('');
     const fmtLocal = s => { if (!s) return ''; const d = new Date(s); const pad = n => String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-    const modal = `<div data-modal="maint" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div data-modal="maint" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">${m.id ? 'Wartung bearbeiten' : 'Wartung anlegen'}</h2>
         <div class="space-y-2 text-sm">
@@ -2404,7 +2420,7 @@
       const col = r.ok ? (r.skipped ? 'text-gray-500' : 'text-emerald-700') : 'text-red-700';
       return `<div class="text-xs ${col}">${ic} CT ${esc(r.lxc_id)}${r.node ? ' auf ' + esc(r.node) : ''}${r.hostname ? ' ('+esc(r.hostname)+')' : ''}${r.skipped ? ' — '+esc(r.skipped) : ''}${r.error ? ' — '+esc(r.error) : ''}</div>`;
     }).join('');
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-2xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">🚀 Bootstrap-Ergebnis</h2>
         <div class="grid grid-cols-3 gap-2 mb-3 text-sm">
@@ -2490,7 +2506,7 @@
   }
   function openRpModal(existing) {
     const r = existing || {};
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-lg w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">${existing ? 'Route bearbeiten' : 'Route hinzufügen'}</h2>
         <input type="hidden" id="rp-id" value="${r.id || ''}">
@@ -2638,7 +2654,7 @@
       </div>`).join('');
   }
   function openRedirModal() {
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Umleitung erstellen</h2>
         <div class="space-y-2 text-sm">
@@ -2695,6 +2711,17 @@
       alert('Hinweis: Server hat die Freigabe nicht übernommen (Status: ' + neu.approval_status + ').');
     }
     await loadRp();
+  }
+
+  // WLAN-Passwort eines eigenen Netzes: steht schon in der Liste, nur verdeckt (nicht in
+  // Screenshots); ein Klick zeigt bzw. verdeckt es wieder.
+  function vlanPwEigen(id, knopf) {
+    const v = vlanRequests.find(x => x.id === id);
+    const el = document.getElementById('vpw-' + id);
+    if (!v || !v.wlan_password || !el) return;
+    const offen = knopf.textContent === 'verbergen';
+    el.textContent = offen ? '••••••••' : v.wlan_password;
+    knopf.textContent = offen ? 'anzeigen' : 'verbergen';
   }
 
   // WLAN-Passwort eines fremden privaten Netzes: einzeln holen, die API protokolliert das.
@@ -2792,7 +2819,7 @@
   }
   function openVpnModal() {
     const isAdmin = vpnAccounts.is_admin || true; // Best-effort; backend lehnt sonst ab
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">Neues VPN-Konto</h2>
         <div class="space-y-2 text-sm">
@@ -2864,7 +2891,7 @@
     const cfg = v.config || '';
     const fname = vpnConfName(v);
     const qrImgId = 'qr-img-' + v.id + '-' + Math.random().toString(36).slice(2, 8);
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-2xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-2">VPN-Konto erstellt — IP ${esc(v.assigned_ip)} (VLAN ${esc(String(v.vlan || vpnVlanFromNotizen(v.notizen)))})</h2>
         <p class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 mb-3">
@@ -2907,7 +2934,7 @@
   }
   function showVpnQr(id) {
     const qrImgId = 'qr-img-' + id + '-' + Math.random().toString(36).slice(2, 8);
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl p-5 text-center">
         <h2 class="font-bold mb-3">QR-Code</h2>
         <img id="${qrImgId}" alt="QR" class="border rounded" style="min-width:200px;min-height:200px;background:#f9fafb">
@@ -3028,7 +3055,7 @@
     const m = editId ? (mailRelays.find(x => x.id === editId) || {}) : {};
     const isEdit = !!editId;
     const allowedGroupsCsv = (m.allowed_groups || []).join(', ');
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">${isEdit ? 'Mail-Relay bearbeiten' : 'Mail-Relay erfassen'}</h2>
         ${isEdit ? '' : `<div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs space-y-1">
@@ -3270,7 +3297,7 @@
       relays = (await r.json()).relays || [];
     } catch {}
     const opts = relays.map(r => `<option value="${r.id}">${esc(r.domain)}</option>`).join('');
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">Mailbox direkt erstellen</h2>
         <p class="text-xs text-gray-500 mb-3">Ohne User-Zuordnung = Shared-Mailbox (Sie sehen das Initial-PW). Mit Zuordnung = persoenlich, das PW landet beim User unter "Meine Mailboxen".</p>

@@ -43,7 +43,7 @@
   function zustimmungen(z) {
     if (!z) return '';
     const g = (z.gegenstellen || []).map(e => `<li>VXLAN «${esc(e.vxlan_name || 'VXLAN')}» (VNI ${esc(e.vni)}) von ${esc(e.besitzer_bezeichnung || '—')}:
-        Gegenstelle <span class="font-mono">${esc(e.adresse)}</span>${e.bezeichnung ? ' (' + esc(e.bezeichnung) + ')' : ''} im Block von ${esc(e.fuer)}
+        Gegenstelle <span class="font-mono">${esc(e.adresse)}</span>${e.bezeichnung ? ' (' + esc(e.bezeichnung) + ')' : ''} ${e.zustimmung_wohnung_id ? 'im Block von ' + esc(e.fuer) : 'ausserhalb der Wohnungsblöcke, Freigabe durch die Technik'}
         <span class="${(FREIGABE[e.freigabe] || [])[1] || ''}">${esc((FREIGABE[e.freigabe] || [e.freigabe])[0])}</span>
         ${e.durch_technik && e.freigabe === 'frei' ? `<span class="text-amber-700">(von der Technik für die Wohnung freigegeben${e.vermerk && e.vermerk.am ? ' am ' + esc(new Date(e.vermerk.am).toLocaleString('de-CH')) : ''})</span>` : ''}
         ${e.freigabe !== 'frei' ? `<button onclick="RosenwegVxlan.gegenstelleEntscheid(${Number(e.vxlan_id)}, '${esc(e.adresse)}', 'ja')" class="text-green-700 hover:underline">zustimmen</button>` : ''}
@@ -165,7 +165,7 @@
         <td class="p-1 font-mono">${n.vlan_id ? esc(n.vlan_id) : '<span class="text-gray-400">beantragt</span>'}</td>
         <td class="p-1">${portwl}</td>
         <td class="p-1 whitespace-nowrap"><label class="mr-2"><input type="radio" name="vx-untagged" data-untagged ${innen === 'untagged' ? 'checked' : ''} ${anders ? 'disabled' : ''} onchange="RosenwegVxlan.pruefen()" onclick="RosenwegVxlan.radioUmschalten(this)"> ungetaggt</label>
-          <input type="number" min="1" max="4094" data-tag value="${innen === 'untagged' ? esc(n.vlan_id || '') : esc(innen)}" ${anders ? 'disabled' : ''} class="border rounded px-1 w-20" title="Tag innen" oninput="RosenwegVxlan.pruefen()"></td>
+          <input type="number" min="1" max="4094" data-tag value="${innen === 'untagged' ? esc(n.vlan_id || '') : esc(innen)}" ${anders ? 'disabled' : ''} class="border rounded px-1 w-20" title="Tag innen" oninput="RosenwegVxlan.imSetzen(this); RosenwegVxlan.pruefen()"></td>
       </tr>`;
     }).join('');
     const g = x ? x.gegenstellen : [];
@@ -173,7 +173,7 @@
       + (x && !daten.quellen.some(q => q.ip === x.quelle) ? `<option value="${esc(x.quelle)}" selected>${esc(x.quelle)}</option>` : '');
     const ro = '';   // Teilnehmerinnen beantragen Änderungen, die Besitzerin bewilligt
     const unterlage = x ? x.unterlage : daten.vorgaben.unterlage;
-    const html = `<div data-modal="vxlan" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div data-modal="vxlan" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-2xl w-full p-5 max-h-[92vh] overflow-y-auto text-sm space-y-3">
         <h2 class="font-bold">${x ? `VXLAN «${esc(x.name || 'VXLAN')}» (VNI ${esc(x.vni)})` : 'Neues VXLAN'}</h2>
         <p class="text-xs text-gray-500">Der Usernetz-Router legt eine Brücke zwischen den gewählten Netzen und dem VXLAN an. Adressen, Routing und Sicherheit im Netz gehören dir: der Router macht kein Gateway, kein DHCP und kein NAT.${daten.router ? ` Router: ${esc(daten.router.bezeichnung || '')}.` : ''}</p>
@@ -277,8 +277,15 @@
   // Ein gewaehltes «ungetaggt» laesst sich durch nochmaliges Klicken loesen
   function radioUmschalten(el) {
     if (el.dataset.war === '1') { el.checked = false; el.dataset.war = ''; }
-    else { document.querySelectorAll('[data-modal="vxlan"] [data-untagged]').forEach(r => { r.dataset.war = ''; }); el.dataset.war = '1'; }
+    else { document.querySelectorAll('[data-modal="vxlan"] [data-untagged]').forEach(r => { r.dataset.war = ''; }); el.dataset.war = '1'; imSetzen(el); }
     pruefen();
+  }
+  // Wer «ungetaggt» oder einen Tag wählt, will das Netz im VXLAN: Häkchen der Zeile setzen
+  // (sonst speichert das Formular die Zeile stillschweigend nicht)
+  function imSetzen(el) {
+    if (el.type === 'number' && !String(el.value).trim()) return;
+    const c = el.closest('tr') && el.closest('tr').querySelector('[data-im]');
+    if (c && !c.disabled) c.checked = true;
   }
 
   // Doppelte innere IDs und mehr als ein «ungetaggt» sofort markieren
@@ -364,6 +371,8 @@
       if (t) alert(t);
       await neuLaden();
       if (f.nachher) f.nachher();
+      // die Seite lädt z. B. ihre Netz-Anträge neu (Netze hängen jetzt am VXLAN)
+      window.dispatchEvent(new CustomEvent('rosenweg:vxlan-gespeichert'));
     } catch (e) {
       // VNI belegt: die nächste freie vorschlagen (wer sie hat, sagt die Kern-API nicht)
       const v = e.daten || {};
@@ -382,26 +391,23 @@
     return gAlt !== gNeu || ['name', 'quelle', 'vni', 'port', 'mtu', 'lernen', 'unterlage'].some(k => String(felder[k] ?? '') !== String(x[k] ?? ''));
   }
 
-  // Auswahl der Wohnung fuer ein neues VXLAN (Bewohner: eigene; Technik: Nummer)
+  // Auswahl der Wohnung fuer ein neues VXLAN (Bewohner: eigene; Technik: alle Wohnungen)
   function neu({ admin = zustand.admin, wohnungen = zustand.wohnungen } = {}) {
-    if (admin && !wohnungen.length) {
-      const w = prompt('Wohnung (ID): Besitzerin, bzw. bei «Besitz: Technik» die Wohnung für Router und Quelle:');
-      if (w && /^\d+$/.test(w.trim())) dialog({ wohnungId: Number(w.trim()), admin });
-      return;
-    }
-    if (wohnungen.length === 1) return dialog({ wohnungId: wohnungen[0].wohnung_id, admin });
+    if (!wohnungen.length) { alert(admin ? 'Die Liste der Wohnungen liess sich nicht laden.' : 'Keine Wohnung gefunden.'); return; }
+    if (wohnungen.length === 1 && !admin) return dialog({ wohnungId: wohnungen[0].wohnung_id, admin });
     document.querySelectorAll('[data-modal="vxlan-wohnung"]').forEach(e => e.remove());
-    document.body.insertAdjacentHTML('beforeend', `<div data-modal="vxlan-wohnung" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    document.body.insertAdjacentHTML('beforeend', `<div data-modal="vxlan-wohnung" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-sm w-full p-5 text-sm">
-        <h2 class="font-bold mb-2">Besitzer-Wohnung des VXLANs</h2>
+        <h2 class="font-bold mb-2">${admin ? 'Wohnung für das VXLAN' : 'Besitzer-Wohnung des VXLANs'}</h2>
+        ${admin ? '<p class="text-xs text-gray-500 mb-2">Besitzerin, bzw. bei «Besitz: Technik» die Wohnung für Router und Quelle.</p>' : ''}
         <select id="vx-wohnung-wahl" class="w-full border rounded px-2 py-1">${wohnungen.map(w => `<option value="${Number(w.wohnung_id)}">${esc(w.bezeichnung)}</option>`).join('')}</select>
         <p class="text-xs text-gray-500 mt-1">Die Quelle kommt aus dem Hausblock dieser Wohnung.</p>
         <div class="flex justify-end gap-2 mt-3">
           <button onclick="this.closest('[data-modal]').remove()" class="px-3 py-1.5 bg-gray-100 rounded">Abbrechen</button>
-          <button onclick="const w = Number(document.getElementById('vx-wohnung-wahl').value); this.closest('[data-modal]').remove(); RosenwegVxlan.dialog({ wohnungId: w })" class="px-3 py-1.5 bg-blue-600 text-white rounded">Weiter</button>
+          <button onclick="const w = Number(document.getElementById('vx-wohnung-wahl').value); this.closest('[data-modal]').remove(); RosenwegVxlan.dialog({ wohnungId: w, admin: ${admin ? 'true' : 'false'} })" class="px-3 py-1.5 bg-blue-600 text-white rounded">Weiter</button>
         </div></div></div>`);
   }
 
-  window.RosenwegVxlan = { liste, dialog, neu, speichern, pruefen, radioUmschalten, gegenstelleDazu, vorschlag, annehmen, austreten, zurueckziehen, loeschen, einladen,
+  window.RosenwegVxlan = { liste, dialog, neu, speichern, pruefen, radioUmschalten, imSetzen, gegenstelleDazu, vorschlag, annehmen, austreten, zurueckziehen, loeschen, einladen,
     besitzUebergeben, besitzAnnehmen, besitzAblehnen, technikUebernimmt, gegenstelleEntscheid, aenderungEntscheid, aenderungZurueck, unterlageWechsel, abgleich, GEROUTET_HINWEIS };
 })();
