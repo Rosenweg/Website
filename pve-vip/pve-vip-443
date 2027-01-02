@@ -1,0 +1,16 @@
+#!/bin/sh
+# Cluster-IP ohne Port (#431): TCP 443 an 100.64.2.19 / 2a02:16a:1400:9::19 -> 8006
+# (pveproxy). Steht auf allen Knoten; wirkt nur, wo keepalived die Adresse gerade hat.
+set -e
+V4=100.64.2.19; V6=2a02:16a:1400:9::19
+regel() { # $1 iptables|ip6tables  $2 -A|-D  $3 Kette  $4 Ziel
+  if [ "$2" = -A ]; then $1 -t nat -C "$3" -d "$4" -p tcp --dport 443 -j REDIRECT --to-ports 8006 2>/dev/null \
+      || $1 -t nat -A "$3" -d "$4" -p tcp --dport 443 -j REDIRECT --to-ports 8006 -m comment --comment pve-vip-443
+  else while $1 -t nat -D "$3" -d "$4" -p tcp --dport 443 -j REDIRECT --to-ports 8006 -m comment --comment pve-vip-443 2>/dev/null; do :; done; fi
+}
+case "$1" in
+  an)  a=-A ;;
+  weg) a=-D ;;
+  *) echo "an|weg"; exit 2 ;;
+esac
+for k in PREROUTING OUTPUT; do regel iptables $a $k $V4; regel ip6tables $a $k $V6; done

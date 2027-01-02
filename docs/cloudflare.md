@@ -70,7 +70,7 @@ Weiterleitungen von Nicht-Admins, deren Name in einer unserer Zonen liegt
 | pve2 | A | 100.64.90.21 | Proxmox Host 2 |
 | pve3 | A | 100.64.90.22 | Proxmox Host 3 |
 | pve4 | A | 100.64.99.237 | Proxmox Host 4 |
-| pve-cluster1 | A | 100.64.90.20/21/22 | Cluster VIP (3 Records) |
+| pve-cluster1 | A | 100.64.2.19 | Cluster-IP (keepalived über pve1–3, #431; nur DNS, seit 02.01.2027) |
 | dc1 | A | 100.64.2.44 | Samba DC (veraltet?) |
 | n8n | A | 100.64.2.22 | n8n (veraltet) |
 | npm | A | 100.64.2.22 | Nginx Proxy Manager (veraltet) |

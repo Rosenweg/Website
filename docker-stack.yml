@@ -221,7 +221,7 @@ services:
       ENERGY_DB_PORT: "5432"
       ENERGY_DB_NAME: energy
       ENERGY_DB_USER: energy
-      PVE_API_URL: https://100.64.2.20:8006
+      PVE_API_URL: https://pve-cluster1.rosenweg4303.ch:8006
       DOCS_PATH: /documents
       WG_CONTROL_URL: "${WG_CONTROL_URL:-http://100.64.2.34:3001}"
       # NOC-Public-Dashboard hart offen (OPEN=1), unabhaengig vom Token.

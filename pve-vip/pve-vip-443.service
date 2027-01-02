@@ -1,0 +1,13 @@
+[Unit]
+Description=Cluster-IP ohne Port: 443 -> 8006 (#431)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/pve-vip-443 an
+ExecStop=/usr/local/sbin/pve-vip-443 weg
+
+[Install]
+WantedBy=multi-user.target

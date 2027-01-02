@@ -1,0 +1,6 @@
+#!/bin/sh
+# keepalived (#431): Knoten hält die Cluster-IP nur, wenn die Oberfläche lokal antwortet
+# und er zur Mehrheit gehört (ohne Quorum ist /etc/pve nur lesbar)
+curl -sk --max-time 3 -o /dev/null https://127.0.0.1:8006/ || exit 1
+corosync-quorumtool -s 2>/dev/null | grep -q '^Quorate: *Yes' || exit 1
+exit 0

@@ -383,9 +383,11 @@ const ROLE_DEFAULTS = {
     // Systemvorrat und es braucht kein eigenes CA auf der Station. Über die IP
     // ginge das nicht — sie steht nicht im Zertifikat.
     //
-    // Achtung, pve-cluster1.rosenweg4303.ch zeigt auf den Traefik (100.64.2.27)
-    // und antwortet dort nicht auf 8006. pve1.rosenweg4303.ch zeigt aus dem
-    // Stationsnetz auf 100.64.9.20 und antwortet. Am 3. August gemessen.
+    // pve-cluster1.rosenweg4303.ch ist seit 02.01.2027 die Cluster-IP
+    // 100.64.2.19 (keepalived, #431; vorher zeigte der Name auf den Traefik).
+    // Aus dem Stationsnetz nicht geprüft; pve1.rosenweg4303.ch zeigt dort auf
+    // 100.64.9.20 und antwortet (am 3. August gemessen). Darum bleiben hier
+    // die einzelnen Knoten.
     //
     // Alle drei Knoten, der Reihe nach: fällt einer aus, nimmt das Programm
     // den nächsten. Fragen muss man nur einen — /cluster/resources antwortet

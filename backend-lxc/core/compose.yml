@@ -47,7 +47,7 @@ services:
       # ENERGY_ADMIN_API_KEY (Admin-Token fuer den Collector) kommt aus .env
       UDPXY_BASE: "http://100.64.9.24:4022"
       UDPXY_HOST: "http://100.64.9.24:4022"
-      PVE_API_URL: "https://100.64.2.20:8006"
+      PVE_API_URL: "https://pve-cluster1.rosenweg4303.ch:8006"   # Cluster-IP (keepalived, #431)
       DOCS_PATH: /documents
       WG_CONTROL_URL: "http://100.64.2.34:3001"
       # Messung ins Internet (CT 146, speedtest-lxc/README.md); MESSDIENST_TOKEN nur in .env

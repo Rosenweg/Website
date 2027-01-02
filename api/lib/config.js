@@ -31,7 +31,8 @@ const MQTT_ROPC_CLIENT_SECRET = process.env.MQTT_ROPC_CLIENT_ID
   : AUTHENTIK_CLIENT_SECRET;                       // Fallback: Web-App-Credentials (Paar)
 
 // ─── Proxmox VE Config ──────────────────────────────────────────────
-const PVE_API_URL = process.env.PVE_API_URL || 'https://100.64.2.20:8006';
+// Cluster-IP 100.64.2.19 (keepalived über pve1–3, #431): erreicht immer einen laufenden Knoten
+const PVE_API_URL = process.env.PVE_API_URL || 'https://pve-cluster1.rosenweg4303.ch:8006';
 const PVE_API_TOKEN = process.env.PVE_API_TOKEN || '';
 
 // Welche Hosts duerfen als OAuth-Redirect dienen. Muss mit den in Authentik
