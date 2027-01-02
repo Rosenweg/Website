@@ -1,7 +1,7 @@
-# Proxmox-Cluster: gemeinsame virtuelle IP (Plan)
+# Proxmox-Cluster: gemeinsame virtuelle IP
 
-Stand 01.01.2027, **noch nicht umgesetzt** (Issue #431). Adresse und IPv6 mit
-Stefan am 01.01.2027 festgelegt.
+**Umgesetzt am 02.01.2027** (Issue #431). Adresse und IPv6 mit Stefan am
+01.01.2027 festgelegt. Die Dateien auf den Knoten liegen in [`pve-vip/`](../pve-vip/).
 
 ## Ziel
 
@@ -21,7 +21,9 @@ ausserhalb des DHCP-Bereichs (.100–.254), war beim Prüfen frei (kein Ping, in
 keiner Container-Konfiguration) und braucht darum keine Reservierung auf der UDM.
 Auch `::19` antwortete nicht.
 
-## Ausgangslage (01.01.2027)
+Auch ohne Port: `https://pve-cluster1.rosenweg4303.ch` leitet 443 auf 8006 um (siehe «Ohne Port»).
+
+## Ausgangslage (01.01.2027, vor der Umsetzung)
 
 - `pve-cluster1` ist heute keine virtuelle IP, sondern **drei A-Einträge** (DNS-Round-Robin).
   Fällt ein Knoten aus, scheitert etwa jede dritte Verbindung.
@@ -47,8 +49,15 @@ wandern immer zusammen.
      Ohne Mehrheit ist `/etc/pve` nur lesbar; ein solcher Knoten darf die Adresse nicht haben.
 - Beim Wechsel meldet keepalived die Adresse per Gratuitous ARP bzw. Unsolicited NA;
   Umschaltzeit wenige Sekunden.
-- `virtual_router_id`: vor dem Einrichten prüfen, dass in VLAN 2 kein anderes VRRP läuft
-  (`tcpdump -ni vmbr2 vrrp` einige Minuten).
+- `virtual_router_id` 19: In VLAN 2 läuft schon VRRP, zwischen 100.64.2.27 und .28
+  (vrid 29) und eine IPv6-Instanz (vrid 96), gemessen am 02.01.2027 mit
+  `tcpdump -ni vmbr2 'ip proto 112 or ip6 proto 112'`. vrid 19 ist frei; unsere
+  Instanz meldet sich ohnehin nur per Unicast.
+- **IPv6 mit `preferred_lft 0`:** Ohne diese Angabe nimmt der Knoten die wandernde ::19
+  als Absender, auch für eigene Verbindungen nach draussen; beim Wechsel rissen die ab.
+  Mit `preferred_lft 0` ist ::19 «deprecated»: sie nimmt Verbindungen an, Absender
+  bleibt die eigene Adresse (::20/::21/::22). Gilt erst nach `systemctl restart
+  keepalived`, ein Reload setzt die bestehende Adresse nicht neu.
 
 Entwurf (`/etc/keepalived/keepalived.conf` auf pve1; pve2/pve3 gleich bis auf
 `priority`, `unicast_src_ip` und `unicast_peer`):
@@ -78,7 +87,7 @@ vrrp_instance PVE_VIP {
   unicast_peer { 100.64.2.21 100.64.2.22 }
   virtual_ipaddress { 100.64.2.19/24 dev vmbr2 }
   # IPv6 wandert mit derselben Instanz (VRRP-Meldungen nur über IPv4-Unicast)
-  virtual_ipaddress_excluded { 2a02:16a:1400:9::19/64 dev vmbr2 }
+  virtual_ipaddress_excluded { 2a02:16a:1400:9::19/64 dev vmbr2 preferred_lft 0 }
   track_script { pve_ok }
 }
 ```
@@ -92,18 +101,27 @@ corosync-quorumtool -s 2>/dev/null | grep -q '^Quorate: *Yes' || exit 1
 exit 0
 ```
 
-Die Konfiguration kommt ins Repo (`pve-vip/`), damit sie beim Neuaufsetzen eines Knotens
-nicht fehlt.
+Die Konfiguration liegt im Repo (`pve-vip/`, mit Anleitung), damit sie beim Neuaufsetzen
+eines Knotens nicht fehlt.
+
+## Ohne Port
+
+Die Proxmox-Oberfläche lauscht fest auf 8006. Auf allen drei Knoten leitet die Unit
+`pve-vip-443` (Skript `/usr/local/sbin/pve-vip-443`) TCP 443 an 100.64.2.19 und ::19 per
+iptables `REDIRECT` auf 8006 um, in `PREROUTING` und `OUTPUT`. Die Regel steht überall,
+wirkt aber nur auf dem Knoten, der die Adresse gerade hat. Sonst lauscht auf den Knoten
+nichts auf 443. In Authentik (Provider «Proxmox VE») sind dafür zusätzlich
+`https://pve-cluster1.rosenweg4303.ch`, `https://pve-cluster1.rosenweg4303.ch:8006` und
+`https://100.64.2.19:8006` als Rücksprungadressen eingetragen.
 
 ## Was danach auf die virtuelle IP zeigt
 
 | Stelle | neu |
 |---|---|
-| `PVE_API_URL` in `backend-lxc/core/compose.yml`, `docker-stack.yml`, Vorgabe in `api/lib/config.js` (heute nur pve1) | `https://pve-cluster1.rosenweg4303.ch:8006` |
-| `scripts/rw-web-ausrollen.sh`: Bestandsliste per `pvesh` (`RW_NODE`) | `pve-cluster1` |
-| DNS `pve-cluster1` auf der UDM Rosenweg | ein A-Eintrag 100.64.2.19, ein AAAA `…:9::19` |
-| DNS `pve-cluster1` bei Cloudflare (100.64.90.x) | offen: korrigieren oder löschen |
-| `docs/cloudflare.md`, Kommentar in `api/lib/stationconfig.js` | nachführen |
+| `PVE_API_URL` in `backend-lxc/core/compose.yml`, `docker-stack.yml`, Vorgabe in `api/lib/config.js` (vorher nur pve1) | `https://pve-cluster1.rosenweg4303.ch:8006` |
+| DNS `pve-cluster1` auf der UDM Rosenweg (vorher 3 × A .20–.22) | ein A 100.64.2.19, ein AAAA `…:9::19` (02.01.2027) |
+| DNS `pve-cluster1` bei Cloudflare (vorher 3 × A 100.64.90.x) | ein A 100.64.2.19, nur DNS, kein AAAA (02.01.2027) |
+| `docs/cloudflare.md`, Kommentar in `api/lib/stationconfig.js` | nachgeführt |
 
 **Bleibt beim einzelnen Knoten:**
 
@@ -111,21 +129,28 @@ nicht fehlt.
   Knoten einzeln sehen.
 - Alles mit `pct exec`/`pct push` (Ausroll- und Einrichtskripte, Runner-Wächter):
   `pct` wirkt nur auf dem Knoten, der den Container gerade hat.
+- `scripts/rw-web-ausrollen.sh` (`RW_NODE`, per SSH): Jeder Knoten hat einen eigenen
+  SSH-Host-Schlüssel. Über die Cluster-IP schlüge die Prüfung des Schlüssels fehl, sobald
+  die Adresse wandert. Darum bleibt hier pve1; bei einem Ausfall `RW_NODE` setzen.
+- Die Stationen (`api/lib/stationconfig.js`) und der Traefik-Dienst für die Oberfläche
+  fragen weiter die Knoten einzeln, der Reihe nach bzw. mit Sticky-Cookie.
 
-## Ablauf
+## Umsetzung (02.01.2027)
 
-1. keepalived und Prüfskript auf **pve1** einrichten: Antworten 100.64.2.19 und `::19`?
-   Oberfläche über `https://100.64.2.19:8006` erreichbar?
-2. pve2 und pve3 dazunehmen. Ausfalltest: keepalived auf dem Halter stoppen, die Adresse
-   muss wandern; danach wieder starten, sie darf nicht zurückspringen.
-3. DNS auf der UDM umstellen (ausdrückliches OK von Stefan), dann `PVE_API_URL` und
-   `rw-web-ausrollen.sh` (PR), dann Doku.
+1. pve1: keepalived 2.3.3 (Debian), Prüfskript, Konfiguration. 100.64.2.19 und ::19
+   antworten, Oberfläche über beide mit HTTP 200, Zertifikat für `pve-cluster1` gültig.
+2. pve2 und pve3 dazu. Ausfalltest: keepalived auf dem Halter gestoppt, die Adresse
+   wanderte mit IPv4 und IPv6 auf den nächsten Knoten; von 40 Pings im Abstand von 0,3 s
+   fiel einer aus (Umschaltung rund 1 s). Der zurückgekehrte Knoten holte sie nicht zurück.
+3. DNS auf der UDM und bei Cloudflare umgestellt (OK Stefan), Umleitung 443 → 8006,
+   Rücksprungadressen in Authentik, `PVE_API_URL` (PR).
 
 **Zurück:** `systemctl disable --now keepalived` auf allen Knoten entfernt die Adresse;
 DNS wieder auf die drei Einträge.
 
-## Offen
+## Entscheide
 
-- [ ] Cloudflare-Einträge 100.64.90.x: korrigieren oder löschen (Entscheid Stefan)
-- [ ] OK für die DNS-Änderung auf der UDM Rosenweg (beim Umsetzen)
-- [ ] Umsetzung freigeben
+- Cloudflare: auf 100.64.2.19 korrigiert statt gelöscht, damit auch ein Knoten, der auf
+  1.1.1.1 ausweicht, die richtige Adresse bekommt (Stefan, 02.01.2027).
+- Auch ohne Port erreichbar, per Umleitung auf den Knoten statt über den edge-traefik
+  (kein zusätzlicher Dienst im Weg; Stefan, 02.01.2027).
