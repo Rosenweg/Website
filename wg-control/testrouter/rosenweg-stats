@@ -236,7 +236,10 @@ while :; do
 	[ $((i % 20)) -eq 10 ] && uplink_pruefen
 	# Stündlich (erstmals nach 5 Minuten) die Vorgabe mit der Rosenweg-API abgleichen; im Hintergrund,
 	# weil das Einrichten bei einer Änderung dauert. Ohne Geräte-Token tut der Aufruf nichts.
-	[ $((i % 240)) -eq 20 ] && [ -x /usr/sbin/rosenweg-anmelden ] && /usr/sbin/rosenweg-anmelden abgleich >/dev/null 2>&1 &
+	# War die Anlage nicht erreichbar (z. B. Uplink kam erst später), alle 5 Minuten noch einmal.
+	if [ $((i % 240)) -eq 20 ] || { [ $((i % 20)) -eq 0 ] && [ -e /tmp/rosenweg-abgleich-offen ]; }; then
+		[ -x /usr/sbin/rosenweg-anmelden ] && /usr/sbin/rosenweg-anmelden abgleich >/dev/null 2>&1 &
+	fi
 	# Direkt nach dem Start gibt es noch keinen Uplink: erst nach einer Minute umleiten.
 	[ $i -ge 4 ] && portal_pruefen
 	[ $i -ge 4 ] && notfall_pruefen

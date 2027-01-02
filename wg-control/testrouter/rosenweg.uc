@@ -260,12 +260,17 @@ const methods = {
 		}
 	},
 
-	// Fragt wie die Telefone: liefert das Netz die Haus-Kennung, und ist die Anlage erreichbar?
+	// Fragt wie die Telefone: liefert das Netz die Haus-Kennung, und ist die Anlage erreichbar? Im
+	// Tunnelbetrieb geht die Frage durch den Tunnel an den Router von VLAN 9; der eigene Namensdienst
+	// fragt den Uplink und nennte dessen Haus.
 	pruefen: {
 		call: function() {
-			let txt = lies('nslookup -type=txt location. 127.0.0.1');
+			let gw = cursor().get('network', 'c9', 'gateway');
+			if (!match(gw ?? '', /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/))
+				gw = null;
+			let txt = lies(`nslookup -type=txt location. ${gw ?? '127.0.0.1'}`);
 			let m = match(txt, /text = "([^"]*)"/);
-			let ping = lies('ping -c 1 -W 2 100.64.2.1');
+			let ping = lies(`ping -c 1 -W 2 ${gw ?? '100.64.2.1'}`);
 			let p = match(ping, /time=([0-9.]+)/);
 			return { kennung: m ? m[1] : null, anlage_ms: p ? +p[1] : null };
 		}

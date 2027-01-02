@@ -419,7 +419,7 @@ $('pruefen').addEventListener('click', async () => {
   $('pruefergebnis').textContent = 'prüfe …'; $('pruefergebnis').className = '';
   try {
     const r = await rw('pruefen');
-    const gut = r.kennung && r.anlage_ms != null;
+    const gut = /^Rosenweg/.test(r.kennung || '') && r.anlage_ms != null;
     $('pruefergebnis').textContent = (r.kennung ? 'Kennung «' + r.kennung + '»' : 'keine Haus-Kennung') + ', ' + (r.anlage_ms != null ? 'Anlage antwortet in ' + Math.round(r.anlage_ms) + ' ms' : 'Anlage nicht erreichbar');
     $('pruefergebnis').className = gut ? 'gut' : 'schlecht';
   } catch (e) { $('pruefergebnis').textContent = 'Prüfung fehlgeschlagen.'; }

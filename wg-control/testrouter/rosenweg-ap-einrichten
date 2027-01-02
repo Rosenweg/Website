@@ -256,9 +256,10 @@ if (modus == 'tunnel') {
 		let vw = v.verwaltung;
 		if (n.vlan == TECHNIK_VLAN && vw?.vlan == TECHNIK_VLAN && match(vw.adresse ?? '', /^100\.64\.9\.[0-9]+\/24$/)) {
 			// Feste Verwaltungsadresse aus der Vorgabe (<name>.ap.rosenweg4303.ch). Eigene Tabelle:
-			// der Weg ins Internet und die Namen bleiben beim Uplink.
+			// der Weg ins Internet und die Namen bleiben beim Uplink. Kein «defaultroute 0»: netifd liesse das
+			// Gateway dann auch in der eigenen Tabelle weg, und die Oberfläche antwortete per IPv4 nur VLAN 9.
 			let werte = { device: dev, proto: 'static', ipaddr: vw.adresse, gateway: vw.gateway,
-				ip4table: VERWALTUNG_TABELLE, ip6table: VERWALTUNG_TABELLE, defaultroute: 0, peerdns: 0 };
+				ip4table: VERWALTUNG_TABELLE, ip6table: VERWALTUNG_TABELLE, peerdns: 0 };
 			if (match(vw.adresse6 ?? '', /^[0-9a-f:]+\/64$/))
 				werte.ip6addr = vw.adresse6;
 			satz('network', c, 'interface', werte);
@@ -295,6 +296,9 @@ uci.foreach('dhcp', 'dnsmasq', s => {
 	uci.set('dhcp', s['.name'], 'domainneeded', '1');
 	uci.set('dhcp', s['.name'], 'boguspriv', '1');
 	uci.set('dhcp', s['.name'], 'rebind_protection', '1');
+	// Netze mit Verbindung zur Anlage (z. B. Juro) nennen für www.rosenweg4303.ch die interne Adresse. Der
+	// Rebind-Schutz verwürfe sie, und Anmeldung und Abgleich fänden die API ohne Tunnel nicht.
+	uci.set('dhcp', s['.name'], 'rebind_domain', ['rosenweg4303.ch']);
 	// Das Notfall-Netz hat seinen eigenen Namensdienst (unten): hier nie antworten.
 	uci.set('dhcp', s['.name'], 'notinterface', ['notfall']);
 });

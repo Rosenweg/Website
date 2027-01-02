@@ -100,7 +100,8 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
   (`/etc/rosenweg/tunnel.key`), löst den Code ein, legt Token (`/etc/rosenweg/token`) und Vorgabe ab und ruft
   `rosenweg-ap-einrichten`. Die Vorgabe wird zuerst in einer Kopie der Einstellungen probiert; scheitert das,
   bleiben die bisherigen Einstellungen. Ohne Oberfläche: `echo <code> | rosenweg-anmelden anmelden`.
-- Abgleich: `rosenweg-stats` ruft stündlich `rosenweg-anmelden abgleich`. Neu eingerichtet wird nur, wenn sich die
+- Abgleich: `rosenweg-stats` ruft stündlich `rosenweg-anmelden abgleich`, nach einem Fehlschlag (Anlage nicht
+  erreichbar) alle 5 Minuten, bis er gelingt. Neu eingerichtet wird nur, wenn sich die
   Vorgabe geändert hat. Den Vorab-Schlüssel des Tunnels gibt die API nur beim Anmelden heraus; beim Abgleich bleibt
   der vom Gerät. Antwortet die API mit 401 (gesperrt oder entfernt), zeigt die Oberfläche das an; die
   Einstellungen bleiben, wie sie sind – der Tunnel ist dann ohnehin an der Anlage entfernt.

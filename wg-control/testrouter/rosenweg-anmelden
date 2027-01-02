@@ -24,6 +24,7 @@ TOKEN=$ORDNER/token
 VORGABE=$ORDNER/vorgabe.json
 STAND=/tmp/rosenweg-anmeldung
 ABGLEICH=/tmp/rosenweg-abgleich
+OFFEN=/tmp/rosenweg-abgleich-offen		# Abgleich gescheitert: rosenweg-stats versucht es alle 5 Minuten wieder
 SPERRE=/tmp/rosenweg-anmelden.sperre
 ABBILD=/etc/rosenweg-abbild			# Kennung des laufenden Abbilds (steht im Abbild)
 ABBILD_VERSUCH=$ORDNER/abbild-versuch		# «kennung zahl»: übersteht das Update (liegt in /etc/rosenweg)
@@ -313,10 +314,14 @@ abgleich)
 		case "$status" in
 			401) stand abgewiesen "Die Anlage kennt diesen Access Point nicht mehr (gesperrt oder entfernt)."
 			     logger -t rosenweg "Abgleich: von der Anlage abgewiesen (401)" ;;
-			*) logger -t rosenweg "Abgleich: nicht möglich (Fehler $status), der bisherige Stand gilt weiter" ;;
+			# Nur der erste Fehlversuch kommt ins Protokoll, sonst füllt ein langer Ausfall den kleinen Speicher.
+			*) [ -e $OFFEN ] || logger -t rosenweg "Abgleich: nicht möglich (Fehler $status), der bisherige Stand gilt weiter"
+			   : > $OFFEN; exit 1 ;;
 		esac
+		rm -f $OFFEN
 		exit 1
 	fi
+	rm -f $OFFEN
 	vorgabe_lesen "$TMP/antwort" "$TMP/vorgabe.json" $VORGABE ""
 	vl=$?
 	https_setzen "$TMP/antwort"
