@@ -16,8 +16,8 @@ Von wo sie erreichbar ist (Entscheid Stefan 02.01.2027):
 
 - **Normalbetrieb mit Tunnel:** aus dem Uplink-Netz und für die Technik über die Verwaltungsadresse in VLAN 9. Im
   eigenen WLAN «Rosenweg» brückt der Router nur und hat dort sonst keine Adresse; Bewohner sehen die Seite nicht.
-- **Notbetrieb ohne Tunnel:** aus jedem VLAN des WLANs «Rosenweg» über die Notadresse `100.65.<vlan>.1`.
-- **Notfall-WLAN «Rosenweg-Setup»:** unter `100.65.255.1`, so lässt sich der Uplink auch ohne Kabel einrichten.
+- **Notbetrieb ohne Tunnel:** aus jedem VLAN des WLANs «Rosenweg» über die Notadressen `100.65.<vlan>.1` und `fd10:501c:3a58:<vlan>::1`.
+- **Notfall-WLAN «Rosenweg-Setup»:** unter `100.65.255.1` und `fd10:501c:3a58:255::1`, so lässt sich der Uplink auch ohne Kabel einrichten.
 
 Die Anmeldung von rpcd kennt keine Sperre nach Fehlversuchen – das root-Passwort muss lang sein.
 
@@ -128,6 +128,10 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
   Notbetrieb mit Uplink versucht `rosenweg-notbetrieb` alle 3 Minuten `ifup rw` (Endpunkt neu auflösen).
 - Beim Wechsel in den Notbetrieb trennt `rosenweg-notbetrieb` die Geräte im WLAN «Rosenweg» einmal kurz, damit sie sofort eine
   Notadresse holen und nicht an ihrer alten Adresse aus dem Siedlungsnetz festhalten.
+- IPv6 im Notbetrieb und im Notfall-WLAN (Entscheid Stefan 02.01.2027): feste private Netze `fd10:501c:3a58:<vlan>::/64`
+  (255 = Notfall-WLAN), Adressen 2 Minuten gültig, kein Weg ins Internet. Im Notfall-WLAN kündigt der odhcpd des Systems
+  an, im Notbetrieb ein eigener (`odhcpd -u -c /var/run/rosenweg-nb-ra`), den `rosenweg-notbetrieb` nur dann laufen lässt.
+  Ausserhalb des Notbetriebs verwirft die Tabelle `inet rosenweg_nb` eigene Router-Anzeigen auf `br-rw.*`.
 - DHCP-Sperre: Ausserhalb des Notbetriebs verwirft der Router DHCP-Anfragen auf `br-rw.*`.
   Dafür hat er eine eigene nft-Tabelle `inet rosenweg_nb`, die ein Neuladen der Firewall übersteht.
   `rosenweg-notbetrieb` öffnet sie nur im Notbetrieb und schliesst sie vor dem Entfernen der Notadressen.

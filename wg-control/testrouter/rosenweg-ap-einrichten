@@ -31,6 +31,9 @@ const VXLAN_PORT = 4789;
 // Notbetrieb ohne Tunnel (rosenweg-notbetrieb): eigene kleine Netze 100.65.<vlan>.0/24, laut
 // Netzplan (docs/ip-zuordnung.md) für die Access Points reserviert. Nur VLANs bis 254.
 const AP_NETZ = '100.65';
+// Dasselbe für IPv6 (Entscheid Stefan 02.01.2027): feste private Netze <AP_NETZ6>:<vlan>::/64, Router ::1.
+// Gleicher Wert in rosenweg-notbetrieb; VLAN 255 steht für das Notfall-WLAN.
+const AP_NETZ6 = 'fd10:501c:3a58';
 const NOTBETRIEB_DNSMASQ = '/etc/rosenweg/dnsmasq.d';
 const VXLAN_LISTE = '/etc/rosenweg/vxlan';
 const UMBAU = '/etc/rosenweg/umbau';
@@ -139,7 +142,7 @@ function entferne(konfig, pruefer) {
 entferne('network', s => match(s['.name'], /^(c|devc|vx|bvc)[0-9]+(_6)?$/) || s['.name'] in ['rw', 'rwpeer', 'notfall', 'devnotfall', 'devrw', 'rwl2']);
 entferne('dhcp', s => match(s['.name'], /^c[0-9]+$/) || s['.name'] in ['notfall', 'nfdns']);
 entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb', 'rclweb6', 'rclicmp', 'rclicmp6', 'rrwvx', 'rvxwan', 'rrwssh',
-	'znotfall', 'rnfdns', 'rnfdhcp', 'rnfweb', 'rnficmp']);
+	'rclnbdns6', 'rclnbweb6', 'znotfall', 'rnfdns', 'rnfdhcp', 'rnfweb', 'rnficmp', 'rnfdns6', 'rnfweb6', 'rnficmp6']);
 entferne('wireless', s => match(s['.name'], /^rw[0-9]+(v[0-9]+|s[0-9]+)?$/) || s['.name'] == 'notfall');
 
 function satz(konfig, name, art, werte) {
@@ -181,8 +184,8 @@ if (modus == 'tunnel') {
 	satz('firewall', 'rrwssh', 'rule', { name: 'Tunnel-SSH', src: 'rw', src_ip: VXLAN_GEGENSTELLE, dest_port: 22, proto: 'tcp', target: 'ACCEPT' });
 
 	// Eingehend in den Router aus den WLAN-Netzen (gebrückter Verkehr läuft hier nicht durch): nur
-	// Namensdienst, DHCP und Oberfläche, nur IPv4 – eine IPv4-Adresse hat der Router nur im
-	// Technik-VLAN und im Notbetrieb. Über die Link-Local-Adressen der Brücken bleibt alles zu.
+	// Namensdienst, DHCP und Oberfläche. Adressen hat der Router nur im Technik-VLAN und im Notbetrieb.
+	// Über die Link-Local-Adressen der Brücken bleiben Namensdienst und Oberfläche zu.
 	// Über die Brücken statt über die Netze: firewall4 lädt sonst bei jedem «ifup» eines der
 	// Netze komplett neu – beim Einrichten 17 Mal hintereinander, während hostapd hochfährt.
 	satz('firewall', 'zclients', 'zone', { name: 'clients', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', device: [BRUECKE, ...map(netze, n => `${BRUECKE}.${n.vlan}`)] });
@@ -194,19 +197,29 @@ if (modus == 'tunnel') {
 	let v6 = v.verwaltung?.adresse6 ? split(v.verwaltung.adresse6, '/')[0] : null;
 	if (v6 && match(v6, /^[0-9a-f:]+$/)) {
 		satz('firewall', 'rclweb6', 'rule', { name: 'Clients-Weboberflaeche-v6', src: 'clients', dest_ip: v6, dest_port: '80 443', proto: 'tcp', family: 'ipv6', target: 'ACCEPT' });
-		satz('firewall', 'rclicmp6', 'rule', { name: 'Clients-ICMPv6', src: 'clients', proto: 'icmp', family: 'ipv6',
-			icmp_type: ['echo-request', 'neighbour-solicitation', 'neighbour-advertisement', 'router-advertisement'], target: 'ACCEPT' });
 	}
+	satz('firewall', 'rclicmp6', 'rule', { name: 'Clients-ICMPv6', src: 'clients', proto: 'icmp', family: 'ipv6',
+		icmp_type: ['echo-request', 'neighbour-solicitation', 'neighbour-advertisement', 'router-solicitation', 'router-advertisement'], target: 'ACCEPT' });
+	// Notbetrieb: diese Adressen hat der Router nur dann, sonst greifen die Regeln nicht.
+	satz('firewall', 'rclnbdns6', 'rule', { name: 'Clients-DNS-v6', src: 'clients', dest_ip: `${AP_NETZ6}::/48`, dest_port: 53, proto: 'tcp udp', family: 'ipv6', target: 'ACCEPT' });
+	satz('firewall', 'rclnbweb6', 'rule', { name: 'Clients-Notbetrieb-v6', src: 'clients', dest_ip: `${AP_NETZ6}::/48`, dest_port: '80 443', proto: 'tcp', family: 'ipv6', target: 'ACCEPT' });
 
 	let notbetrieb = ['# Von rosenweg-ap-einrichten. Greift nur, wenn rosenweg-notbetrieb die Adressen setzt.', 'localise-queries'];
 	for (let n in netze) {
 		if (n.vlan > 254) continue;
 		push(notbetrieb, `dhcp-range=set:nb${n.vlan},${AP_NETZ}.${n.vlan}.20,${AP_NETZ}.${n.vlan}.120,255.255.255.0,2m`);
-		push(notbetrieb, `interface-name=router.rosenweg,${BRUECKE}.${n.vlan}`);
+		push(notbetrieb, `interface-name=router.rosenweg,${BRUECKE}.${n.vlan}/4`);
 		// Auch der öffentliche Name zeigt im Notbetrieb auf den Router: sein Zertifikat gilt ohne Internet.
 		if (oeffentlich)
-			push(notbetrieb, `interface-name=${oeffentlich},${BRUECKE}.${n.vlan}`);
+			push(notbetrieb, `interface-name=${oeffentlich},${BRUECKE}.${n.vlan}/4`);
 	}
+	// IPv6: dnsmasq wählt dort nicht nach Netz aus (localise-queries gilt nur für IPv4) und nennte jedem Gerät die
+	// Adressen aller VLANs. Darum eine einzige; aus jedem VLAN führt der Standardweg zum Router. Nicht VLAN 9, dort
+	// käme die Verwaltungsadresse dazu.
+	let nb6 = filter(netze, n => n.vlan <= 254 && n.vlan != TECHNIK_VLAN)[0] ?? filter(netze, n => n.vlan <= 254)[0];
+	if (nb6)
+		for (let name in ['router.rosenweg', ...(oeffentlich ? [oeffentlich] : [])])
+			push(notbetrieb, `interface-name=${name},${BRUECKE}.${nb6.vlan}/6`);
 	// VXLAN-Liste für rosenweg-notbetrieb: «VNI eigene-Adresse Gegenstelle Port» je Zeile. VNI = VLAN,
 	// MTU 1500 wie im Haus; was nicht in den Tunnel passt, zerlegt der Kernel aussen (Entscheid
 	// Stefan 14.12.2026).
@@ -312,15 +325,19 @@ for (let f in funk) {
 // Access Points (docs/ip-zuordnung.md).
 const NOTFALL_SSID = 'Rosenweg-Setup';
 const NOTFALL_ADRESSE = '100.65.255.1';
+const NOTFALL_ADRESSE6 = `${AP_NETZ6}:255::1`;
 satz('network', 'devnotfall', 'device', { name: 'br-notfall', type: 'bridge', bridge_empty: 1 });
-satz('network', 'notfall', 'interface', { device: 'br-notfall', proto: 'static', ipaddr: `${NOTFALL_ADRESSE}/24` });
+satz('network', 'notfall', 'interface', { device: 'br-notfall', proto: 'static', ipaddr: `${NOTFALL_ADRESSE}/24`, ip6addr: `${NOTFALL_ADRESSE6}/64` });
 // Eigener Namensdienst: beantwortet jeden Namen mit der Oberfläche und fragt nie weiter – sonst wäre DNS
 // ein Weg ins Internet (Tunnel über Namensanfragen). Nebenbei öffnet sich so auf Telefonen die Anmeldeseite.
 // notinterface loopback: dnsmasq hängt sich sonst zusätzlich an 127.0.0.1 und der Haupt-dnsmasq startet nicht
 // (Router ohne DNS, Tunnel findet seinen Endpunkt nicht).
-satz('dhcp', 'nfdns', 'dnsmasq', { interface: ['notfall'], notinterface: ['loopback'], noresolv: 1, address: [`/#/${NOTFALL_ADRESSE}`],
+satz('dhcp', 'nfdns', 'dnsmasq', { interface: ['notfall'], notinterface: ['loopback'], noresolv: 1, address: [`/#/${NOTFALL_ADRESSE}`, `/#/${NOTFALL_ADRESSE6}`],
 	authoritative: 1, domainneeded: 1, boguspriv: 1, leasefile: '/tmp/dhcp.leases.notfall', localuse: 0 });
-satz('dhcp', 'notfall', 'dhcp', { interface: 'notfall', instance: 'nfdns', start: 20, limit: 100, leasetime: '2m' });
+// IPv6 kündigt odhcpd an (dieses dnsmasq kann es nicht): Adresse bildet das Gerät selbst, 2 Minuten gültig wie bei IPv4.
+satz('dhcp', 'notfall', 'dhcp', { interface: 'notfall', instance: 'nfdns', start: 20, limit: 100, leasetime: '2m',
+	ra: 'server', dhcpv6: 'disabled', ndp: 'disabled', ra_default: 2, ra_lifetime: 120, ra_maxinterval: 40, ra_mininterval: 15, ra_flags: ['none'], dns: [NOTFALL_ADRESSE6],
+	max_preferred_lifetime: '2m', max_valid_lifetime: '2m' });
 satz('firewall', 'znotfall', 'zone', { name: 'notfall', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: ['notfall'] });
 satz('firewall', 'rnfdns', 'rule', { name: 'Notfall-DNS', src: 'notfall', dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
 satz('firewall', 'rnfdhcp', 'rule', { name: 'Notfall-DHCP', src: 'notfall', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
@@ -328,6 +345,10 @@ satz('firewall', 'rnfdhcp', 'rule', { name: 'Notfall-DHCP', src: 'notfall', dest
 // im Notfall-WLAN bis 02.01.2027 unerreichbar.
 satz('firewall', 'rnfweb', 'rule', { name: 'Notfall-Weboberflaeche', src: 'notfall', dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
 satz('firewall', 'rnficmp', 'rule', { name: 'Notfall-Ping', src: 'notfall', proto: 'icmp', family: 'ipv4', icmp_type: ['echo-request'], target: 'ACCEPT' });
+satz('firewall', 'rnfdns6', 'rule', { name: 'Notfall-DNS-v6', src: 'notfall', dest_ip: NOTFALL_ADRESSE6, dest_port: 53, proto: 'tcp udp', family: 'ipv6', target: 'ACCEPT' });
+satz('firewall', 'rnfweb6', 'rule', { name: 'Notfall-Weboberflaeche-v6', src: 'notfall', dest_ip: NOTFALL_ADRESSE6, dest_port: '80 443', proto: 'tcp', family: 'ipv6', target: 'ACCEPT' });
+satz('firewall', 'rnficmp6', 'rule', { name: 'Notfall-ICMPv6', src: 'notfall', proto: 'icmp', family: 'ipv6',
+	icmp_type: ['echo-request', 'neighbour-solicitation', 'neighbour-advertisement', 'router-solicitation'], target: 'ACCEPT' });
 let funk24 = filter(funk, f => f.band == '2g')[0] ?? funk[0];
 let notfall_an = readfile('/etc/rosenweg/funk-aus') != null || readfile('/tmp/rosenweg-notfall') == 'ein\n';
 // OWE («Enhanced Open»): ohne Passwort wie ein offenes Netz, aber verschlüsselt – sonst ginge das
