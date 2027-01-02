@@ -35,7 +35,7 @@ SPUR_KNAPP=4000		# kB MemAvailable: darunter wird die Spur geschrieben (sonst nu
 
 spur_schreiben() {
 	frei=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
-	if [ ! -e /etc/wlan-probe ]; then
+	if [ ! -e /etc/wlan-probe ] && [ ! -e $NF_PROBE ]; then
 		[ "${frei:-0}" -lt $SPUR_KNAPP ] || return 0
 		# Nur knapp, keine Umstellung: höchstens jede Minute (Flash schonen).
 		[ $((i % 4)) -eq 1 ] || return 0
@@ -51,10 +51,12 @@ spur_schreiben() {
 	} > $SPUR.neu 2>/dev/null && mv $SPUR.neu $SPUR
 }
 
-# Notfall-WLAN («Rosenweg» offen, nur Oberfläche; rosenweg-ap-einrichten legt es an). An, wenn eine Minute
-# kein Uplink da ist oder das WLAN «Rosenweg» aus ist (/etc/rosenweg/funk-aus); aus, wenn der Uplink fünf
-# Minuten steht und «Rosenweg» läuft. Umschalten heisst «wifi reload» – darum mit Verzögerung und wlan-probe.
+# Notfall-WLAN («Rosenweg-Setup» offen, nur Oberfläche; rosenweg-ap-einrichten legt es an). An, wenn eine Minute
+# kein Uplink da ist, der Notbetrieb ohne Tunnel läuft (Stefan 02.01.2027) oder das WLAN «Rosenweg» aus ist
+# (/etc/rosenweg/funk-aus); aus, wenn Uplink und Tunnel fünf Minuten stehen und «Rosenweg» läuft. Umschalten heisst «wifi reload» – darum mit Verzögerung und wlan-probe.
 NOTFALL=/tmp/rosenweg-notfall
+NF_PROBE=/tmp/rosenweg-notfall-probe	# Umschalten läuft: Absturzspur schreiben
+NF_FREI=6000		# kB MemAvailable: darunter im Notbetrieb mit Uplink nicht zusätzlich einschalten
 verwaiste_dhcp() {
 	# Startet netifd neu (z. B. nach Speichermangel), bleiben seine odhcp6c/udhcpc als Waisen
 	# (Elternprozess 1) zurück. Ein verwaistes odhcp6c hält den ubus-Namen odhcp6c.<gerät> fest;
@@ -70,10 +72,17 @@ verwaiste_dhcp() {
 
 notfall_pruefen() {
 	uci -q get wireless.notfall >/dev/null || return 0
-	if [ -e /etc/rosenweg/funk-aus ] || ! ip route show default 2>/dev/null | grep -q .; then
+	if [ -e /etc/rosenweg/funk-aus ] || [ -e $NOTBETRIEB ] || ! ip route show default 2>/dev/null | grep -q .; then
 		nf_mit=0; nf_ohne=$((nf_ohne + 1))
 		[ -e /etc/rosenweg/funk-aus ] || [ "$nf_ohne" -ge 4 ] || return 0
 		soll=ein
+		# Nur der Tunnel fehlt: «Rosenweg-Setup» ist dann ein Zusatz neben «Rosenweg», nicht um den Preis eines Absturzes.
+		if [ ! -e /etc/rosenweg/funk-aus ] && [ "$(uci -q get wireless.notfall.disabled)" != 0 ] \
+			&& ip route show default 2>/dev/null | grep -q . \
+			&& [ "$(awk '/MemAvailable/ {print $2}' /proc/meminfo)" -lt $NF_FREI ]; then
+			[ "$nf_ohne" -eq 4 ] && logger -t rosenweg "Notfall-WLAN: zu wenig Speicher, bleibt aus"
+			return 0
+		fi
 	else
 		nf_ohne=0; nf_mit=$((nf_mit + 1))
 		[ "$nf_mit" -ge 20 ] || return 0
@@ -85,8 +94,10 @@ notfall_pruefen() {
 	logger -t rosenweg "Notfall-WLAN: $soll"
 	uci set "wireless.notfall.disabled=$([ "$soll" = ein ] && echo 0 || echo 1)"
 	uci commit wireless
-	touch /etc/wlan-probe
-	( /sbin/wifi reload; sleep 90; rm -f /etc/wlan-probe ) >/dev/null 2>&1 &
+	# Nicht /etc/wlan-probe: wer den Reiserouter in diesen 90 s aussteckt, hätte danach «Rosenweg» aus. Stürzt er
+	# dabei wirklich ab, greift wlanschutz beim dritten Start in Folge.
+	touch $NF_PROBE
+	( /sbin/wifi reload; sleep 90; rm -f $NF_PROBE ) >/dev/null 2>&1 &
 }
 
 portal_pruefen() {
@@ -98,6 +109,8 @@ portal_pruefen() {
 	if [ -z "$adr" ] && [ -e $NOTBETRIEB ]; then
 		adr=$(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^br-(c[0-9]+|rw\.[0-9]+)(@.*)?$/ && $4 ~ /^100\.65\.[0-9]+\.1\// { sub(/\/.*/, "", $4); print $4; exit }')
 	fi
+	# Dasselbe für IPv6: fd10:501c:3a58:<vlan>::1 (rosenweg-notbetrieb).
+	adr6=$(ip -6 -o addr show 2>/dev/null | awk '$2 ~ /^br-rw\.[0-9]+(@.*)?$/ && $4 ~ /^fd10:501c:3a58:[0-9]+::1\// { sub(/\/.*/, "", $4); print $4; exit }')
 	verz=$(sed -n 's/^conf-dir=//p' /var/etc/dnsmasq.conf.* 2>/dev/null | sed 's|,.*||' | head -n 1)
 	if [ -z "$adr" ] || [ -z "$verz" ]; then
 		# Keine eigenen Client-Netze (Siedlungsbetrieb, oder Schicht 2 mit Tunnel): keine Umleitung. War sie
@@ -115,7 +128,7 @@ portal_pruefen() {
 	[ "$soll" = ein ] && [ "$ohne" -lt 4 ] && return 0
 	[ "$soll" = "$(cat $PORTAL 2>/dev/null || echo aus)" ] && return 0
 	if [ "$soll" = ein ]; then
-		echo "address=/#/$adr" > "$verz/rosenweg-portal.conf"
+		{ echo "address=/#/$adr"; [ -n "$adr6" ] && echo "address=/#/$adr6"; } > "$verz/rosenweg-portal.conf"
 	else
 		rm -f "$verz/rosenweg-portal.conf"
 	fi
@@ -223,7 +236,10 @@ while :; do
 	[ $((i % 20)) -eq 10 ] && uplink_pruefen
 	# Stündlich (erstmals nach 5 Minuten) die Vorgabe mit der Rosenweg-API abgleichen; im Hintergrund,
 	# weil das Einrichten bei einer Änderung dauert. Ohne Geräte-Token tut der Aufruf nichts.
-	[ $((i % 240)) -eq 20 ] && [ -x /usr/sbin/rosenweg-anmelden ] && /usr/sbin/rosenweg-anmelden abgleich >/dev/null 2>&1 &
+	# War die Anlage nicht erreichbar (z. B. Uplink kam erst später), alle 5 Minuten noch einmal.
+	if [ $((i % 240)) -eq 20 ] || { [ $((i % 20)) -eq 0 ] && [ -e /tmp/rosenweg-abgleich-offen ]; }; then
+		[ -x /usr/sbin/rosenweg-anmelden ] && /usr/sbin/rosenweg-anmelden abgleich >/dev/null 2>&1 &
+	fi
 	# Direkt nach dem Start gibt es noch keinen Uplink: erst nach einer Minute umleiten.
 	[ $i -ge 4 ] && portal_pruefen
 	[ $i -ge 4 ] && notfall_pruefen

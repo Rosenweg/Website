@@ -12,9 +12,17 @@ root-Passwort des Routers. Das Zertifikat holt die Kern-API je Access Point (eig
 es unter `/etc/rosenweg/https.crt|key` ab und startet nur uhttpd neu. Alle Umleitungen gehen auf diesen Namen
 (`/etc/rosenweg/oeffentlicher-name`), im Notbetrieb beantwortet der Router ihn selbst. `router.rosenweg` gilt nur noch,
 solange der Router seinen Namen nicht kennt.
-Erreichbar aus dem Uplink-Netz und – im Tunnelbetrieb – aus dem eigenen WLAN «Rosenweg» unter `https://router.rosenweg/`
-(alle VLANs, Entscheid Stefan 13.12.2026): so lässt sich der Uplink auch ohne Kabel einrichten. Die Anmeldung von rpcd
-kennt keine Sperre nach Fehlversuchen – das root-Passwort muss lang sein.
+Von wo sie erreichbar ist (Entscheid Stefan 02.01.2027):
+
+- **Normalbetrieb mit Tunnel:** aus dem Uplink-Netz und für die Technik über die Verwaltungsadresse in VLAN 9. Im
+  eigenen WLAN «Rosenweg» brückt der Router nur und hat dort sonst keine Adresse; Bewohner sehen die Seite nicht.
+- **Notbetrieb ohne Tunnel:** aus jedem VLAN des WLANs «Rosenweg» über die Notadressen `100.65.<vlan>.1` und `fd10:501c:3a58:<vlan>::1`.
+- **Notfall-WLAN «Rosenweg-Setup»:** unter `100.65.255.1` und `fd10:501c:3a58:255::1`, so lässt sich der Uplink auch ohne Kabel einrichten.
+
+Die Firewall lässt die Oberfläche nur auf genau diesen Adressen zu, die Verwaltungsadresse nur aus VLAN 9. Ohne
+Zieladresse in den Regeln wäre sie aus jedem WLAN-VLAN erreichbar, wenn jemand eine Adresse des Routers von Hand ansteuert.
+
+Die Anmeldung von rpcd kennt keine Sperre nach Fehlversuchen – das root-Passwort muss lang sein.
 
 - `index.html` – die Seite (`/www/rosenweg/`)
 - `rosenweg.uc` – Hintergrundmodul für rpcd (`/usr/share/rpcd/ucode/rosenweg`), ubus-Objekt `rosenweg`
@@ -33,7 +41,7 @@ Uplink über ein fremdes WLAN einrichten oder entfernen, WLAN ein/aus, Neustart.
 
 ## Ohne Uplink und Passwort
 
-- **Ohne Uplink** (kein Kabel, kein WLAN-Uplink) beantwortet der Access Point im Tunnelbetrieb jede Namensanfrage mit seiner
+- **Ohne Uplink** (kein Kabel, kein WLAN-Uplink) beantwortet der Access Point im Notbetrieb jede Namensanfrage mit seiner
   eigenen Adresse, und der unverschlüsselte Port leitet jede fremde Adresse auf `https://router.rosenweg/` um (`umleitung.cgi`).
   Ruft man den Router über eine eigene Adresse auf (IP im Uplink- oder internen Netz, Hostname), bleibt die Umleitung
   auf dieser Adresse und wechselt nur auf https – aus dem internen Netz löst niemand `router.rosenweg` auf.
@@ -92,7 +100,8 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
   (`/etc/rosenweg/tunnel.key`), löst den Code ein, legt Token (`/etc/rosenweg/token`) und Vorgabe ab und ruft
   `rosenweg-ap-einrichten`. Die Vorgabe wird zuerst in einer Kopie der Einstellungen probiert; scheitert das,
   bleiben die bisherigen Einstellungen. Ohne Oberfläche: `echo <code> | rosenweg-anmelden anmelden`.
-- Abgleich: `rosenweg-stats` ruft stündlich `rosenweg-anmelden abgleich`. Neu eingerichtet wird nur, wenn sich die
+- Abgleich: `rosenweg-stats` ruft stündlich `rosenweg-anmelden abgleich`, nach einem Fehlschlag (Anlage nicht
+  erreichbar) alle 5 Minuten, bis er gelingt. Neu eingerichtet wird nur, wenn sich die
   Vorgabe geändert hat. Den Vorab-Schlüssel des Tunnels gibt die API nur beim Anmelden heraus; beim Abgleich bleibt
   der vom Gerät. Antwortet die API mit 401 (gesperrt oder entfernt), zeigt die Oberfläche das an; die
   Einstellungen bleiben, wie sie sind – der Tunnel ist dann ohnehin an der Anlage entfernt.
@@ -108,8 +117,7 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
 
 ## Eigenheiten
 
-- LuCI ist im Abbild enthalten, aber abgeschaltet (Einstiegspunkte unter `/www` entfernt). Die Pakete nicht mit `apk del` entfernen:
-  daran hängen `rpcd-mod-ucode` und weitere Teile, die diese Oberfläche braucht.
+- LuCI ist im Abbild nicht enthalten (`abbild-bauen.sh`); die einzige Oberfläche ist diese hier.
 - Das Modul darf keine ubus-Aufrufe machen: im rpcd blockieren sie bis zum Zeitlimit. Alles läuft über Befehle und Dateien.
 - WLAN-Uplink: Ein Funkmodul kann nur einen Kanal. «Rosenweg» zieht auf dem gewählten Band auf den Kanal des Uplinks um.
 - `/etc/init.d/wlanschutz`: Liegt beim Start `/etc/wlan-probe` oder ist es der dritte Start in Folge ohne
@@ -122,6 +130,12 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
 - DNS: Der Router löst Namen über die Uplinks auf (Tunnel-Endpunkt, API). `peerdns=0` auf `wan`/`wwan` (alter
   Aufbau) liess ihn am 15.12.2026 ohne DNS; Einrichtung und erster Start des Abbilds entfernen es. Im
   Notbetrieb mit Uplink versucht `rosenweg-notbetrieb` alle 3 Minuten `ifup rw` (Endpunkt neu auflösen).
+- Beim Wechsel in den Notbetrieb trennt `rosenweg-notbetrieb` die Geräte im WLAN «Rosenweg» einmal kurz, damit sie sofort eine
+  Notadresse holen und nicht an ihrer alten Adresse aus dem Siedlungsnetz festhalten.
+- IPv6 im Notbetrieb und im Notfall-WLAN (Entscheid Stefan 02.01.2027): feste private Netze `fd10:501c:3a58:<vlan>::/64`
+  (255 = Notfall-WLAN), Adressen 2 Minuten gültig, kein Weg ins Internet. Im Notfall-WLAN kündigt der odhcpd des Systems
+  an, im Notbetrieb ein eigener (`odhcpd -u -c /var/run/rosenweg-nb-ra`), den `rosenweg-notbetrieb` nur dann laufen lässt.
+  Ausserhalb des Notbetriebs verwirft die Tabelle `inet rosenweg_nb` eigene Router-Anzeigen auf `br-rw.*`.
 - DHCP-Sperre: Ausserhalb des Notbetriebs verwirft der Router DHCP-Anfragen auf `br-rw.*`.
   Dafür hat er eine eigene nft-Tabelle `inet rosenweg_nb`, die ein Neuladen der Firewall übersteht.
   `rosenweg-notbetrieb` öffnet sie nur im Notbetrieb und schliesst sie vor dem Entfernen der Notadressen.
@@ -129,10 +143,11 @@ WLAN-Passwörter von selbst ankommen. Sperren und Entfernen gehen auf derselben 
 - Stufenweises Einspielen mit Funk an (PR #416) ist zurückgenommen: Am 17.12.2026 stürzte der Testrouter schon
   in der ersten Stufe ab. netifd baut auch bei reinen Netzänderungen die AP-VLAN-Schnittstellen beider Funkmodule
   neu auf (Last 13, 5,8 MB frei). Deshalb Funk-Pause.
-- Notfall-WLAN: «Rosenweg» **offen** auf 2,4 GHz, ohne VLANs, Netz `100.65.255.0/24` (Router `100.65.255.1`,
-  `router.rosenweg`). Erreichbar ist nur die Oberfläche (DHCP, DNS, Web, Ping), nichts wird weitergeleitet.
-  Es sendet, wenn eine Minute kein Uplink da ist oder das WLAN «Rosenweg» aus ist (`funk-aus`, auch nach
-  wlanschutz), und geht aus, wenn der Uplink fünf Minuten steht (`rosenweg-stats`, Stand `/tmp/rosenweg-notfall`).
+- Notfall-WLAN: «Rosenweg-Setup» **ohne Passwort, aber verschlüsselt** (OWE) auf 2,4 GHz, ohne VLANs, Netz `100.65.255.0/24` (Router `100.65.255.1`,
+  `router.rosenweg`). Erreichbar ist nur die Oberfläche (DHCP, DNS, Web auf 80 und 443, Ping), nichts wird weitergeleitet.
+  Es sendet, wenn eine Minute kein Uplink da ist, im Notbetrieb ohne Tunnel (dort zusätzlich zu «Rosenweg»)
+  oder wenn das WLAN «Rosenweg» aus ist (`funk-aus`, auch nach wlanschutz), und geht aus, wenn Uplink und
+  Tunnel fünf Minuten stehen (`rosenweg-stats`, Stand `/tmp/rosenweg-notfall`).
 - Es werden nur VLANs mit WLAN-Passwort (plus VLAN 9 Verwaltung) angelegt; jedes weitere kostete Speicher.
 - Die WLAN-Passwörter (PPSK) stehen nur auf dem Router in `/etc/config/wireless`, nicht in diesem Verzeichnis.
 - 8 MB Flash: keine weiteren Pakete nachinstallieren, das Abbild wurde eigens zusammengestellt.

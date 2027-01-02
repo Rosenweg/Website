@@ -106,7 +106,8 @@ Reserviert am 13. Dezember 2026 für Rosenweg-Access-Points im Tunnelbetrieb
 | `100.65.0.0/24` | ausgenommen: `100.65.0.1` steht bei einigen UniFi-Geräten als zweiter Namensdienst. Ein Netz dazu gibt es in UniFi nicht (siehe unten) |
 | `100.65.<VLAN>.0/24` | Netz dieses VLANs **hinter** einem Access Point ausser Haus, VLAN 1–254 |
 | `100.65.<VLAN>.1` | der Access Point selbst: Gateway, DHCP, Namensdienst, Oberfläche `router.rosenweg` |
-| `100.65.255.0/24` | Notfall-WLAN jedes Access Points («Rosenweg» offen, nur Oberfläche `100.65.255.1`, kein Weiterleiten; sendet nur ohne Uplink oder bei ausgeschaltetem WLAN) |
+| `100.65.255.0/24` | Notfall-WLAN jedes Access Points («Rosenweg-Setup» offen, nur Oberfläche `100.65.255.1`, kein Weiterleiten; sendet nur ohne Uplink, ohne Tunnel oder bei ausgeschaltetem WLAN) |
+| `fd10:501c:3a58:<VLAN>::/64` | dasselbe für IPv6 (privat, `255` = Notfall-WLAN), nur im Notbetrieb; in der Siedlung nicht geroutet |
 
 Dieselbe VLAN-Nummer wie im Hausnetz: wer in der Siedlung in `100.64.99.0/24`
 landet, landet am Access Point ausser Haus in `100.65.99.0/24`.

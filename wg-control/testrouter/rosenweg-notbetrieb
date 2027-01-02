@@ -7,13 +7,18 @@
 # an die Oberfläche, um einen Uplink einzurichten. Dann:
 #   1. VXLAN ab (nichts aus dem Notbetrieb darf in ein echtes VLAN gelangen),
 #   2. je VLAN br-rw.<vlan> die Adresse 100.65.<vlan>.1/24; dnsmasq vergibt dort Adressen mit
-#      2 Minuten Gültigkeit und nennt router.rosenweg (Vorlage: /etc/rosenweg/dnsmasq.d/).
+#      2 Minuten Gültigkeit und nennt router.rosenweg (Vorlage: /etc/rosenweg/dnsmasq.d/),
+#      Ebenso IPv6: <NETZ6>:<vlan>::1/64, angekündigt von einem eigenen odhcpd, der nur jetzt läuft,
+#   3. die Geräte im WLAN einmal kurz trennen: sonst behalten sie ihre alte Adresse aus dem Siedlungsnetz,
+#      bis deren Gültigkeit abläuft, und erreichen die Oberfläche nicht (Entscheid Stefan 02.01.2027).
 # Kommt der Tunnel zurück: zuerst DHCP zu und die Adressen weg, dann VXLAN wieder an. Die Geräte
 # holen sich nach Ablauf der kurzen Leases ihre echte Adresse beim Router des VLANs.
 #
 # DHCP-Sperre: Ausserhalb des Notbetriebs nimmt der Router auf br-rw.* keine DHCP-Anfragen an (eigene
 # nft-Tabelle, übersteht ein Neuladen der Firewall). Am 16.12.2026 bestätigte dnsmasq einem Telefon
 # nach dem Ende des Notbetriebs noch knapp 2 Minuten lang seine Notadresse, im durchgereichten Netz.
+#
+# Dieselbe Tabelle verwirft eigene Router-Anzeigen (IPv6) auf br-rw.*: im echten VLAN kündigt nur dessen Router an.
 #
 # Zustand für Oberfläche und rosenweg-stats: /var/run/rosenweg-notbetrieb (vorhanden = aktiv).
 
@@ -23,6 +28,10 @@ ZUSTAND=/var/run/rosenweg-notbetrieb
 
 LISTE=/etc/rosenweg/vxlan   # von rosenweg-ap-einrichten: «vni <vni> <eigene> <Gegenstelle> <Port>», dann «vlan <n>»
 BRUECKE=br-rw               # VLAN-Brücke; VLAN <n> = br-rw.<n>
+NETZ6=fd10:501c:3a58   # wie AP_NETZ6 in rosenweg-ap-einrichten
+RA=/var/run/rosenweg-nb-ra  # Einstellungen des odhcpd für den Notbetrieb
+DIENST=/var/run/rosenweg-nb.pid     # PID der Hauptschleife
+STOPP=/var/run/rosenweg-nb.stopp    # Dienst angehalten: keine neue Hauptschleife (der Start in init.d löscht es)
 VX=vxrw                     # das eine VXLAN ins Backend, alle VLANs getaggt (Entscheid Stefan 15.12.2026)
 
 dhcp_zu() {
@@ -33,6 +42,10 @@ dhcp_zu() {
 			chain ein {
 				type filter hook input priority -5; policy accept;
 				iifname "$BRUECKE.*" udp dport 67 drop
+			}
+			chain aus {
+				type filter hook output priority -5; policy accept;
+				oifname "$BRUECKE.*" icmpv6 type nd-router-advert drop
 			}
 		}
 	EOF
@@ -49,20 +62,92 @@ tunnel_alter() {
 	[ -n "$hs" ] && [ "$hs" -gt 0 ] && echo $((jetzt - hs)) || echo 999999
 }
 
+ra_an() {
+	# Eigener odhcpd, ohne ubus (-u) und mit eigenen Einstellungen: der des Systems kennt br-rw.* nicht und
+	# soll dort auch nie etwas ankündigen. prefix_filter: in VLAN 9 nie das Netz der Verwaltungsadresse.
+	local v
+	mkdir -p "$RA"
+	for v in $(vlans); do
+		[ "$v" -le 254 ] || continue
+		cat <<-EOF
+			config dhcp 'nb$v'
+				option interface 'nb$v'
+				option ifname '$BRUECKE.$v'
+				option ra 'server'
+				option dhcpv6 'disabled'
+				option ndp 'disabled'
+				option ra_default '2'
+				option ra_lifetime '120'
+				option ra_maxinterval '40'
+				option ra_mininterval '15'
+				list ra_flags 'none'
+				option prefix_filter '$NETZ6:$v::/64'
+				option max_preferred_lifetime '2m'
+				option max_valid_lifetime '2m'
+				list dns '$NETZ6:$v::1'
+		EOF
+	done > "$RA/dhcp"
+	odhcpd -u -c "$RA" </dev/null >/dev/null 2>&1 &
+}
+
+ra_aus() {
+	# Zuerst den Standardweg zurücknehmen (ra_default 0 neu laden, Anzeige folgt nach 1 s), dann beenden: beim
+	# Beenden sendet odhcpd nichts mehr. Die Adressen laufen wie bei IPv4 nach höchstens 2 Minuten ab.
+	# Über die Befehlszeile gesucht: so bleibt auch nach einem Abbruch keiner verwaist zurück.
+	local p i
+	for p in $(pgrep -f "odhcpd .*-c $RA"); do
+		i=0
+		sed -i "s/ra_default '2'/ra_default '0'/" "$RA/dhcp"
+		kill -HUP "$p" 2>/dev/null; sleep 3
+		kill "$p" 2>/dev/null
+		while [ $i -lt 5 ] && kill -0 "$p" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+		kill -9 "$p" 2>/dev/null
+	done
+	rm -rf "$RA"
+}
+
+adressen_weg() {
+	# Nach dem, was wirklich gesetzt ist, nicht nach der Liste: beim Wechsel in den Siedlungsbetrieb ist sie schon leer.
+	local dev adr
+	ip -o addr show 2>/dev/null | awk -v b="$BRUECKE." -v n="$NETZ6:" '
+		index($2, b) == 1 && ($4 ~ /^100\.65\.[0-9]+\.1\/24$/ || index($4, n) == 1) { sub(/@.*/, "", $2); print $2, $4 }' |
+	while read -r dev adr; do ip addr del "$adr" dev "$dev" 2>/dev/null; done
+}
+
+geraete_trennen() {
+	# Ohne Sperrzeit: die Geräte verbinden sich sofort wieder und holen dabei eine neue Adresse.
+	# hostapd.* sind nur eigene Sender; der WLAN-Uplink läuft über wpa_supplicant und bleibt.
+	local o m
+	for o in $(ubus list 'hostapd.*' 2>/dev/null); do
+		# Wer schon im Notfall-WLAN den Uplink einrichtet, bleibt verbunden.
+		ubus call "$o" get_status 2>/dev/null | grep -q '"ssid": *"Rosenweg-Setup"' && continue
+		for m in $(ubus call "$o" get_clients 2>/dev/null | grep -oE '"([0-9a-f]{2}:){5}[0-9a-f]{2}": *\{' | cut -d'"' -f2); do
+			ubus call "$o" del_client "{\"addr\":\"$m\",\"reason\":5,\"deauth\":true,\"ban_time\":0}" >/dev/null 2>&1
+		done
+	done
+}
+
 an() {
 	logger -t rosenweg-notbetrieb "Tunnel weg: Notbetrieb an"
+	# Merker zuerst: sonst schaltete vxlan_anlegen (Hotplug) das VXLAN ein, während hier schon DHCP offen ist.
+	touch "$ZUSTAND"
 	ip link set "$VX" down 2>/dev/null
 	for v in $(vlans); do
-		[ "$v" -le 254 ] && ip addr replace "100.65.$v.1/24" dev "$BRUECKE.$v" 2>/dev/null
+		[ "$v" -le 254 ] || continue
+		ip addr replace "100.65.$v.1/24" dev "$BRUECKE.$v" 2>/dev/null
+		ip addr replace "$NETZ6:$v::1/64" dev "$BRUECKE.$v" nodad 2>/dev/null
 	done
 	dhcp_auf
-	touch "$ZUSTAND"
+	ra_an
+	geraete_trennen
 }
 
 aus() {
 	logger -t rosenweg-notbetrieb "Tunnel zurück: Notbetrieb aus"
-	dhcp_zu
-	for v in $(vlans); do ip addr del "100.65.$v.1/24" dev "$BRUECKE.$v" 2>/dev/null; done
+	ra_aus
+	# Ohne Sperre bleibt das VXLAN unten; die Hauptschleife versucht es nach $TAKT Sekunden wieder.
+	dhcp_zu || { logger -t rosenweg-notbetrieb "DHCP-Sperre lässt sich nicht setzen, Notbetrieb bleibt"; return 1; }
+	adressen_weg
 	ip link set "$VX" up 2>/dev/null
 	rm -f "$ZUSTAND"
 	# Was mit dem Tunnel weggefallen ist, wieder anlegen.
@@ -120,26 +205,43 @@ aufraeumen() {
 	# die VXLAN wieder hoch (das übernimmt netifd bzw. aus()).
 	# NUR auf Brücken mit VXLAN: im alten Tunnelaufbau (ohne vx) ist 100.65.<vlan>.1 die echte,
 	# von netifd gesetzte Adresse und muss bleiben (am 14.12.2026 so gelöscht worden).
+	ra_aus
 	dhcp_zu
-	for v in $(vlans); do
-		ip addr del "100.65.$v.1/24" dev "$BRUECKE.$v" 2>/dev/null
-	done
+	adressen_weg
 	rm -f "$ZUSTAND"
 }
 
 # Aufräumen geht immer, auch mit leerer Liste (Wechsel in den Siedlungsbetrieb).
 [ "$1" = vxlan_weg ] && { vxlan_weg; exit 0; }
+if [ "$1" = aufraeumen ]; then
+	# Aufruf beim Anhalten des Dienstes: zuerst die Hauptschleife beenden, sonst schaltet sie den Notbetrieb
+	# gleich wieder ein (procd beendet sie erst danach).
+	: > "$STOPP"
+	p=$(cat "$DIENST" 2>/dev/null)
+	if [ -n "$p" ] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qF rosenweg-notbetrieb; then
+		kill "$p" 2>/dev/null
+		i=0; while [ $i -lt 5 ] && kill -0 "$p" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+		kill -9 "$p" 2>/dev/null
+	fi
+	rm -f "$DIENST"
+	aufraeumen
+	ip link set "$VX" up 2>/dev/null
+	exit 0
+fi
 # Ohne VXLAN (alter Tunnelaufbau, Siedlung) gibt es nichts zu tun – und nichts anzufassen.
 [ -n "$(vlans)" ] || exit 0
 
 case "$1" in
-	aufraeumen) aufraeumen; ip link set "$VX" up 2>/dev/null; exit 0 ;;
 	vxlan) vxlan_anlegen; exit 0 ;;
 	# Aufruf aus /etc/hotplug.d/iface: im Notbetrieb jedes VXLAN sofort wieder herunter.
 	hotplug) exit 0 ;;
 esac
 
+[ -e "$STOPP" ] && exit 0
+echo $$ > "$DIENST"
 aufraeumen
+# Nach einem Absturz im Notbetrieb stünde das VXLAN sonst still, auch wenn der Tunnel trägt.
+ip link set "$VX" up 2>/dev/null
 # Nach dem Start bekommt der Tunnel Zeit, sich zu melden.
 sleep "$AUS_NACH"
 neu_versuch=0
