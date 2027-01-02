@@ -110,6 +110,7 @@ Stand 16.12.2026:
     - Input-Kette: aus dem Usernetz nur DHCP und ICMP.
     - IPv6 bekommt Quellprüfung und lässt eingehend nur established/related und ICMPv6 durch.
     - Das DHCP-Netz ist auf RouterOS global. Gleiche Netze mehrerer Einheiten teilen sich darum einen Eintrag (Kommentar `rosenweg: un-<a>,un-<b>`), sofern das Gateway gleich ist.
+    - Überlappende Netze verschiedener Grösse lehnt die Einrichtung ab (#542), z. B. `192.168.99.0/29` in einer Einheit und `192.168.99.0/28` in einer anderen. RouterOS wählt für einen Client das genaueste passende Netz über alle VRFs hinweg; ein Client im /28 bekäme sonst Maske und Optionen des /29. Das gilt auch gegenüber Einträgen ohne `rosenweg`-Kommentar. Nebeneinander liegende Netze (`.0/29` und `.8/29`) sind nicht betroffen, die Linux-Router-CTs auch nicht (eigener dnsmasq je VLAN).
     - Vor dem Anlegen von `.n0` prüft die CRS309 ihre ARP-Tabelle. Kennt sie dort eine fremde MAC für `.n0`, bricht sie ab. Ping geht über REST nicht, auch nicht mit den Rechten test, local, reboot und policy. Zweite Sicherung: Der Umzug entfernt `.n0` zuerst auf CT 509.
 - Schritt 3 auf der CRS309 bestanden (16.12.):
   - Test-Usernetz in VLAN 901, eingerichtet von der Bibliothek selbst.

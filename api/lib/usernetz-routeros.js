@@ -268,6 +268,22 @@ function erstelleUsernetzRouteros({ anfrage, warte = ms => new Promise(r => setT
         throw new UsernetzRouterosFehler(`DHCP-Netz ${x.netz} gibt es schon mit Gateway ${gleichesNetz.gateway} (${tags.join(', ')}) — gleiche Netze brauchen dasselbe Gateway`);
       }
     }
+    // Überlappendes DHCP-Netz anderer Grösse (#542): RouterOS wählt für einen Client
+    // das genaueste passende Netz, über alle VRFs hinweg. Ein Client im /28 bekäme
+    // sonst Maske und Optionen eines /29 aus einer anderen Einheit. Eigene Einträge
+    // (Kommentar nennt dieses Usernetz) zählen nicht.
+    const bx = vrfLib.cidrBereich(x.netz);
+    const ueber = netze.find(e => {
+      if (e.address === x.netz) return false;
+      const tags = unListe(e.comment);
+      if (tags && tags.includes(x.iface)) return false;
+      const b = vrfLib.cidrBereich(e.address);
+      return !!b && b.start <= bx.ende && bx.start <= b.ende;
+    });
+    if (ueber) {
+      const tags = unListe(ueber.comment);
+      throw new UsernetzRouterosFehler(`DHCP-Netz ${x.netz} überlappt mit ${ueber.address}${tags ? ` (${tags.join(', ')})` : ' (ohne rosenweg-Kommentar)'} — auf RouterOS gelten DHCP-Netze für den ganzen Router, überlappende Netze brauchen dieselbe Grösse`);
+    }
 
     // 1) VLAN-Interface zuerst ausgeschaltet; erst am Ende einschalten
     let vl = vlans.find(v => v.comment === kUn(x.vlan));
