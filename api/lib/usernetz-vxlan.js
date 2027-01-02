@@ -27,10 +27,16 @@ const TRANSFER_PRAEFIX = '100.127';
 const VORGABEN = Object.freeze({
   unterlage: 'wireguard', port: 4789, mtu: 1500, lernen: false,
   port_wireguard: 51820, mtu_wireguard: 1370,
+  // klar auf RouterOS (Entscheid Stefan 02.01.2027, Hardware-Test #429): die CRS309
+  // verwirft bei innen 1500 Pakete mit DF ohne ICMP-Meldung; 1450 geht durch
+  mtu_klar_routeros: 1450,
 });
-function vorgabenFuer(unterlage) {
-  return unterlage === 'wireguard' ? { port: VORGABEN.port_wireguard, mtu: VORGABEN.mtu_wireguard } : { port: VORGABEN.port, mtu: VORGABEN.mtu };
+function vorgabenFuer(unterlage, { routeros = false } = {}) {
+  if (unterlage === 'wireguard') return { port: VORGABEN.port_wireguard, mtu: VORGABEN.mtu_wireguard };
+  return { port: VORGABEN.port, mtu: routeros ? VORGABEN.mtu_klar_routeros : VORGABEN.mtu };
 }
+// Vorschlag für das Formular je Unterlage auf diesem Router
+const mtuVorschlag = opt => ({ klar: vorgabenFuer('klar', opt).mtu, wireguard: vorgabenFuer('wireguard', opt).mtu });
 
 // Offene Fragen des Entwurfs: hier die dort genannten Vorschläge, an EINER Stelle,
 // damit ein anderer Entscheid nur hier geändert wird (siehe PR «zu bestätigen»).
@@ -208,7 +214,7 @@ function beteiligteWohnungen(vxlan) {
 }
 
 // VXLAN-Felder prüfen (Anlegen/Ändern). ctx: { block, belegung, verboten, alt,
-// besitz ('wohnung'|'technik'), clientVlan, routerEigene }.
+// besitz ('wohnung'|'technik'), clientVlan, routerEigene, routeros }.
 // alt: bestehender Eintrag (fehlende Felder bleiben dann wie sie sind). Wechselt
 // die Unterlage, folgen Port und MTU, die noch auf der alten Vorgabe stehen, der neuen.
 function vxlanPruefen(e, ctx = {}) {
@@ -219,12 +225,14 @@ function vxlanPruefen(e, ctx = {}) {
   const name = String(nimm('name', '') || '').trim();
   if (name && !NAME_RE.test(name)) throw new VxlanFehler('Name: 1–32 Zeichen, nur Buchstaben, Ziffern, Leerzeichen und . _ -');
   const unterlage = unterlagePruefen(nimm('unterlage', VORGABEN.unterlage));
-  const vorg = vorgabenFuer(unterlage);
+  const vorg = vorgabenFuer(unterlage, { routeros: !!ctx.routeros });
   const wechsel = hat('unterlage') && alt.unterlage !== unterlage;
   const nimmV = k => {
     if (e[k] !== undefined) return e[k];
     if (!hat(k)) return vorg[k];
-    return wechsel && Number(alt[k]) === vorgabenFuer(alt.unterlage)[k] ? vorg[k] : alt[k];
+    // auf der alten Vorgabe: dieses Routers oder die allgemeine (vor der RouterOS-Vorgabe)
+    const altVorgabe = [vorgabenFuer(alt.unterlage, { routeros: !!ctx.routeros })[k], vorgabenFuer(alt.unterlage)[k]];
+    return wechsel && altVorgabe.includes(Number(alt[k])) ? vorg[k] : alt[k];
   };
   const vni = ganz(nimm('vni', null), GRENZEN.vni, 'VNI');
   const port = ganz(nimmV('port'), GRENZEN.port, 'Port');
@@ -673,7 +681,7 @@ function routerosEingabe(vxlan, netze, router) {
 
 module.exports = {
   VORGABEN, OFFENE_FRAGEN, GRENZEN, UNTERLAGEN, TUNNEL_PORT, WG_MTU, TRANSFER_PRAEFIX, VxlanFehler,
-  vorgabenFuer, unterlagePruefen, schluesselPruefen, SCHLUESSEL_RE,
+  vorgabenFuer, mtuVorschlag, unterlagePruefen, schluesselPruefen, SCHLUESSEL_RE,
   innenPruefen, innenText, gegenstellenPruefen, quellePruefen, quelleTechnikPruefen, quellenOptionen, gegenstellenVorschlaege, beteiligteWohnungen,
   vxlanPruefen, vniKonflikt, portKonflikt, naechsterFreierPort, ueberzaehligeVlans, transfernetzVergeben, transferRouter, transferZuteilen,
   blockVonAdresse, zustimmungenBestimmen, naechsteFreieVni,

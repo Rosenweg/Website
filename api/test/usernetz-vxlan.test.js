@@ -92,6 +92,23 @@ test('Unterlage: wireguard ist Vorgabe (Port 51820, MTU 1370), Schlüssel je Geg
   assert.deepEqual([w2.port, w2.mtu], [5000, 1400]);
 });
 
+test('MTU-Vorgabe klar auf RouterOS 1450 (Hardware-Test #429), sonst 1500; wireguard überall 1370', () => {
+  assert.deepEqual(vx.mtuVorschlag({ routeros: true }), { klar: 1450, wireguard: 1370 });
+  assert.deepEqual(vx.mtuVorschlag({}), { klar: 1500, wireguard: 1370 });
+  assert.equal(vx.vxlanPruefen({ vni: 900, unterlage: 'klar', gegenstellen: ['100.64.99.92'] }, { block: BLOCK57, routeros: true }).mtu, 1450);
+  assert.equal(vx.vxlanPruefen({ vni: 900, unterlage: 'klar', gegenstellen: ['100.64.99.92'] }, { block: BLOCK57 }).mtu, 1500);
+  // eigener Wert bleibt
+  assert.equal(vx.vxlanPruefen({ vni: 900, unterlage: 'klar', mtu: 1500, gegenstellen: ['100.64.99.92'] }, { block: BLOCK57, routeros: true }).mtu, 1500);
+  // Wechsel auf RouterOS: wireguard -> klar nimmt 1450; klar (1500 oder 1450) -> wireguard nimmt 1370
+  const S = { adresse: '100.64.99.92', schluessel: `${'A'.repeat(42)}E=` };
+  const altWg = { vni: 900, port: 51820, mtu: 1370, unterlage: 'wireguard', quelle: '100.64.99.90', gegenstellen: [S] };
+  assert.deepEqual([vx.vxlanPruefen({ unterlage: 'klar' }, { block: BLOCK57, alt: altWg, routeros: true })].map(p => [p.port, p.mtu])[0], [4789, 1450]);
+  for (const m of [1500, 1450]) {
+    const altKlar = { vni: 900, port: 4789, mtu: m, unterlage: 'klar', quelle: '100.64.99.90', gegenstellen: [S] };
+    assert.equal(vx.vxlanPruefen({ unterlage: 'wireguard' }, { block: BLOCK57, alt: altKlar, routeros: true }).mtu, 1370);
+  }
+});
+
 test('Schlüssel: 44 Zeichen Base64 eines 32-Byte-Schlüssels', () => {
   assert.equal(vx.schluesselPruefen(` ${S1} `), S1);
   for (const f of ['', 'x', `${'A'.repeat(42)}Z=`, `${'A'.repeat(44)}=`, `${'A'.repeat(42)}B=`, `${'A'.repeat(42)}E==`, `${'A'.repeat(41)}-E=`, `${S1}x`]) {

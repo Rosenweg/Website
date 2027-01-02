@@ -379,7 +379,9 @@ Kabel am Hausnetz hängen.
 **RouterOS (Hardware-Test #429):** Die CRS309 fragmentiert das äussere Paket nur, wenn
 das innere Paket kein DF trägt (innen 1500 und 3000 gingen durch). Mit DF gehen bei
 `klar` innen nur 1450 Byte durch; grössere verwirft die CRS309 ohne ICMP-Meldung, in
-beide Richtungen. Path-MTU-Discovery im Usernetz sieht das nicht. Bei `wireguard`
+beide Richtungen. Path-MTU-Discovery im Usernetz sieht das nicht. Darum ist auf
+RouterOS-Routern die Vorgabe für `klar` innen **1450** (Entscheid Stefan 02.01.2027);
+auf den Router-CTs bleibt sie 1500. Ein eigener Wert bleibt möglich. Bei `wireguard`
 (Vorgabe 1370) passt die MTU.
 
 **Linux-Gegenstelle in einem LXC:** Ohne `ethtool -K vx<vni> tx off` brach TCP von der
@@ -421,6 +423,4 @@ Das ist Juro-seitig und gehört ins Juro-Repo.
 2. Grenzwert für Broadcast und Multicast auf `vx<vni>`: gar keiner, damit die Wohnung frei bleibt, oder ein grosszügiger Schutz für den Router?
 3. Altbestand ohne Einheit (kein VRF): VXLAN nur mit Einheit?
 4. ~~CRS309: Software-Brücke und Durchsatz~~ geprüft (#429), siehe «RouterOS».
-5. MTU-Vorgabe für `klar` auf RouterOS: 1450 statt 1500, damit Pakete mit DF nicht
-   stillschweigend verworfen werden? Oder `dont-fragment` am VXLAN anders setzen (noch
-   nicht getestet)?
+5. ~~MTU-Vorgabe für `klar` auf RouterOS~~ entschieden 02.01.2027: 1450, siehe «MTU».
