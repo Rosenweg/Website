@@ -355,7 +355,7 @@ satz('firewall', 'rnfdhcp', 'rule', { name: 'Notfall-DHCP', src: 'notfall', dest
 // 80 und 443: Port 80 leitet immer auf https um (start.html, umleitung.cgi). Nur mit 80 blieb die Seite
 // im Notfall-WLAN bis 02.01.2027 unerreichbar.
 satz('firewall', 'rnfweb', 'rule', { name: 'Notfall-Weboberflaeche', src: 'notfall', dest_ip: NOTFALL_ADRESSE, dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
-satz('firewall', 'rnficmp', 'rule', { name: 'Notfall-Ping', src: 'notfall', proto: 'icmp', family: 'ipv4', icmp_type: ['echo-request'], target: 'ACCEPT' });
+satz('firewall', 'rnficmp', 'rule', { name: 'Notfall-Ping', src: 'notfall', dest_ip: NOTFALL_ADRESSE, proto: 'icmp', family: 'ipv4', icmp_type: ['echo-request'], target: 'ACCEPT' });
 satz('firewall', 'rnfdns6', 'rule', { name: 'Notfall-DNS-v6', src: 'notfall', dest_ip: NOTFALL_ADRESSE6, dest_port: 53, proto: 'tcp udp', family: 'ipv6', target: 'ACCEPT' });
 satz('firewall', 'rnfweb6', 'rule', { name: 'Notfall-Weboberflaeche-v6', src: 'notfall', dest_ip: NOTFALL_ADRESSE6, dest_port: '80 443', proto: 'tcp', family: 'ipv6', target: 'ACCEPT' });
 satz('firewall', 'rnficmp6', 'rule', { name: 'Notfall-ICMPv6', src: 'notfall', proto: 'icmp', family: 'ipv6',

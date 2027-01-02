@@ -35,7 +35,7 @@ SPUR_KNAPP=4000		# kB MemAvailable: darunter wird die Spur geschrieben (sonst nu
 
 spur_schreiben() {
 	frei=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
-	if [ ! -e /etc/wlan-probe ]; then
+	if [ ! -e /etc/wlan-probe ] && [ ! -e $NF_PROBE ]; then
 		[ "${frei:-0}" -lt $SPUR_KNAPP ] || return 0
 		# Nur knapp, keine Umstellung: höchstens jede Minute (Flash schonen).
 		[ $((i % 4)) -eq 1 ] || return 0
@@ -55,6 +55,8 @@ spur_schreiben() {
 # kein Uplink da ist, der Notbetrieb ohne Tunnel läuft (Stefan 02.01.2027) oder das WLAN «Rosenweg» aus ist
 # (/etc/rosenweg/funk-aus); aus, wenn Uplink und Tunnel fünf Minuten stehen und «Rosenweg» läuft. Umschalten heisst «wifi reload» – darum mit Verzögerung und wlan-probe.
 NOTFALL=/tmp/rosenweg-notfall
+NF_PROBE=/tmp/rosenweg-notfall-probe	# Umschalten läuft: Absturzspur schreiben
+NF_FREI=6000		# kB MemAvailable: darunter im Notbetrieb mit Uplink nicht zusätzlich einschalten
 verwaiste_dhcp() {
 	# Startet netifd neu (z. B. nach Speichermangel), bleiben seine odhcp6c/udhcpc als Waisen
 	# (Elternprozess 1) zurück. Ein verwaistes odhcp6c hält den ubus-Namen odhcp6c.<gerät> fest;
@@ -74,6 +76,13 @@ notfall_pruefen() {
 		nf_mit=0; nf_ohne=$((nf_ohne + 1))
 		[ -e /etc/rosenweg/funk-aus ] || [ "$nf_ohne" -ge 4 ] || return 0
 		soll=ein
+		# Nur der Tunnel fehlt: «Rosenweg-Setup» ist dann ein Zusatz neben «Rosenweg», nicht um den Preis eines Absturzes.
+		if [ ! -e /etc/rosenweg/funk-aus ] && [ "$(uci -q get wireless.notfall.disabled)" != 0 ] \
+			&& ip route show default 2>/dev/null | grep -q . \
+			&& [ "$(awk '/MemAvailable/ {print $2}' /proc/meminfo)" -lt $NF_FREI ]; then
+			[ "$nf_ohne" -eq 4 ] && logger -t rosenweg "Notfall-WLAN: zu wenig Speicher, bleibt aus"
+			return 0
+		fi
 	else
 		nf_ohne=0; nf_mit=$((nf_mit + 1))
 		[ "$nf_mit" -ge 20 ] || return 0
@@ -85,8 +94,10 @@ notfall_pruefen() {
 	logger -t rosenweg "Notfall-WLAN: $soll"
 	uci set "wireless.notfall.disabled=$([ "$soll" = ein ] && echo 0 || echo 1)"
 	uci commit wireless
-	touch /etc/wlan-probe
-	( /sbin/wifi reload; sleep 90; rm -f /etc/wlan-probe ) >/dev/null 2>&1 &
+	# Nicht /etc/wlan-probe: wer den Reiserouter in diesen 90 s aussteckt, hätte danach «Rosenweg» aus. Stürzt er
+	# dabei wirklich ab, greift wlanschutz beim dritten Start in Folge.
+	touch $NF_PROBE
+	( /sbin/wifi reload; sleep 90; rm -f $NF_PROBE ) >/dev/null 2>&1 &
 }
 
 portal_pruefen() {
