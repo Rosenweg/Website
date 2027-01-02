@@ -7,7 +7,9 @@
 # an die Oberfläche, um einen Uplink einzurichten. Dann:
 #   1. VXLAN ab (nichts aus dem Notbetrieb darf in ein echtes VLAN gelangen),
 #   2. je VLAN br-rw.<vlan> die Adresse 100.65.<vlan>.1/24; dnsmasq vergibt dort Adressen mit
-#      2 Minuten Gültigkeit und nennt router.rosenweg (Vorlage: /etc/rosenweg/dnsmasq.d/).
+#      2 Minuten Gültigkeit und nennt router.rosenweg (Vorlage: /etc/rosenweg/dnsmasq.d/),
+#   3. die Geräte im WLAN einmal kurz trennen: sonst behalten sie ihre alte Adresse aus dem Siedlungsnetz,
+#      bis deren Gültigkeit abläuft, und erreichen die Oberfläche nicht (Entscheid Stefan 02.01.2027).
 # Kommt der Tunnel zurück: zuerst DHCP zu und die Adressen weg, dann VXLAN wieder an. Die Geräte
 # holen sich nach Ablauf der kurzen Leases ihre echte Adresse beim Router des VLANs.
 #
@@ -49,6 +51,19 @@ tunnel_alter() {
 	[ -n "$hs" ] && [ "$hs" -gt 0 ] && echo $((jetzt - hs)) || echo 999999
 }
 
+geraete_trennen() {
+	# Ohne Sperrzeit: die Geräte verbinden sich sofort wieder und holen dabei eine neue Adresse.
+	# hostapd.* sind nur eigene Sender; der WLAN-Uplink läuft über wpa_supplicant und bleibt.
+	local o m
+	for o in $(ubus list 'hostapd.*' 2>/dev/null); do
+		# Wer schon im Notfall-WLAN den Uplink einrichtet, bleibt verbunden.
+		ubus call "$o" get_status 2>/dev/null | grep -q '"ssid": *"Rosenweg-Setup"' && continue
+		for m in $(ubus call "$o" get_clients 2>/dev/null | grep -oE '"([0-9a-f]{2}:){5}[0-9a-f]{2}": *\{' | cut -d'"' -f2); do
+			ubus call "$o" del_client "{\"addr\":\"$m\",\"reason\":5,\"deauth\":true,\"ban_time\":0}" >/dev/null 2>&1
+		done
+	done
+}
+
 an() {
 	logger -t rosenweg-notbetrieb "Tunnel weg: Notbetrieb an"
 	ip link set "$VX" down 2>/dev/null
@@ -57,6 +72,7 @@ an() {
 	done
 	dhcp_auf
 	touch "$ZUSTAND"
+	geraete_trennen
 }
 
 aus() {

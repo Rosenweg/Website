@@ -306,10 +306,11 @@ for (let f in funk) {
 		satz('wireless', `${kurz}s${i++}`, 'wifi-station', { iface: kurz, mac: ['00:00:00:00:00:00'], vid: p.vlan, key: p.passwort });
 }
 // ---------- Notfall-WLAN (Entscheid Stefan 15.12.2026) ----------
-// «Rosenweg» offen, nur auf 2,4 GHz, ohne VLANs: führt allein zur Oberfläche (100.65.255.1, router.rosenweg),
+// «Rosenweg-Setup» (Name: Stefan 02.01.2027) offen, nur auf 2,4 GHz, ohne VLANs: führt allein zur Oberfläche (100.65.255.1, router.rosenweg),
 // nirgends sonst hin. Es sendet nur, wenn kein Uplink da ist oder das WLAN «Rosenweg» ausgeschaltet ist
 // (rosenweg-stats schaltet es, wlanschutz beim Start). Das Netz 100.65.255.0/24 gehört zum Bereich der
 // Access Points (docs/ip-zuordnung.md).
+const NOTFALL_SSID = 'Rosenweg-Setup';
 const NOTFALL_ADRESSE = '100.65.255.1';
 satz('network', 'devnotfall', 'device', { name: 'br-notfall', type: 'bridge', bridge_empty: 1 });
 satz('network', 'notfall', 'interface', { device: 'br-notfall', proto: 'static', ipaddr: `${NOTFALL_ADRESSE}/24` });
@@ -323,13 +324,15 @@ satz('dhcp', 'notfall', 'dhcp', { interface: 'notfall', instance: 'nfdns', start
 satz('firewall', 'znotfall', 'zone', { name: 'notfall', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: ['notfall'] });
 satz('firewall', 'rnfdns', 'rule', { name: 'Notfall-DNS', src: 'notfall', dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
 satz('firewall', 'rnfdhcp', 'rule', { name: 'Notfall-DHCP', src: 'notfall', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
-satz('firewall', 'rnfweb', 'rule', { name: 'Notfall-Weboberflaeche', src: 'notfall', dest_port: 80, proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
+// 80 und 443: Port 80 leitet immer auf https um (start.html, umleitung.cgi). Nur mit 80 blieb die Seite
+// im Notfall-WLAN bis 02.01.2027 unerreichbar.
+satz('firewall', 'rnfweb', 'rule', { name: 'Notfall-Weboberflaeche', src: 'notfall', dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
 satz('firewall', 'rnficmp', 'rule', { name: 'Notfall-Ping', src: 'notfall', proto: 'icmp', family: 'ipv4', icmp_type: ['echo-request'], target: 'ACCEPT' });
 let funk24 = filter(funk, f => f.band == '2g')[0] ?? funk[0];
 let notfall_an = readfile('/etc/rosenweg/funk-aus') != null || readfile('/tmp/rosenweg-notfall') == 'ein\n';
 // OWE («Enhanced Open»): ohne Passwort wie ein offenes Netz, aber verschlüsselt – sonst ginge das
 // Router-Passwort bei der Anmeldung im Klartext durch die Luft (Android ab 10, iOS ab 13).
-satz('wireless', 'notfall', 'wifi-iface', { device: funk24.name, mode: 'ap', ssid, encryption: 'owe', ieee80211w: 2, network: 'notfall',
+satz('wireless', 'notfall', 'wifi-iface', { device: funk24.name, mode: 'ap', ssid: NOTFALL_SSID, encryption: 'owe', ieee80211w: 2, network: 'notfall',
 	isolate: 1, disabled: notfall_an ? 0 : 1 });
 
 // Die werkseitigen offenen Netze «OpenWrt» dürfen nie mit eingeschaltet werden.
