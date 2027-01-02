@@ -9,7 +9,8 @@
   <script src="/js/authentik-auth.js?v=6"></script>
   <script src="/js/nav.js?v=isp6"></script>
   <script src="/js/qrious.min.js"></script>
-  <script src="/js/vxlan-formular.js?v=7"></script>
+  <script src="/js/vxlan-formular.js?v=8"></script>
+  <script src="/js/dialoge.js?v=1"></script>
   <style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap'); body { font-family: 'Inter', sans-serif; }</style>
 </head>
 <body class="bg-gray-50 min-h-screen">
@@ -217,7 +218,7 @@
     document.querySelectorAll('[data-modal="erschl"]').forEach(el => el.remove());
     const objekte = erschlDaten.objekte.map(o => `<option value="${Number(o.wohnung_id)}">${esc(o.bezeichnung)}${ERSCHL_OBJEKT[o.art] ? ' (' + ERSCHL_OBJEKT[o.art] + ')' : ''}</option>`).join('');
     const arten = erschlDaten.arten.map(a => `<option value="${esc(a.wert)}">${esc(a.text)}</option>`).join('');
-    const html = `<div data-modal="erschl" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div data-modal="erschl" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">Antrag auf Erschliessung</h2>
         <p class="text-xs text-gray-500 mb-3">Für ein Objekt, das noch keinen Anschluss hat. Die Technik prüft den Antrag und legt den Anschluss an.</p>
@@ -401,7 +402,7 @@
     return /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(s) ? s : '';
   }
   function reservierenDialog(id, ip, mac) {
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">Adresse reservieren</h2>
         <p class="text-xs text-gray-500 mb-3 font-mono">${esc(ip)}</p>
@@ -539,7 +540,7 @@
     const cfg = v.config || '';
     const fname = vpnConfName(v);
     const qrImgId = 'qr-img-' + v.id + '-' + Math.random().toString(36).slice(2, 8);
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-2xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-2">VPN-Konto — IP ${esc(v.assigned_ip || '?')}${v.vlan ? ' (VLAN ' + v.vlan + ')' : ''}</h2>
         <p class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 mb-3">
@@ -575,7 +576,7 @@
   }
   function showVorlage(v) {
     const vorlage = String(v.config_vorlage || '').replace(v.platzhalter || '%PRIVATKEY%', '<privater Schlüssel Ihres Geräts>');
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-2xl w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-2">VPN-Konto — IP ${esc(v.assigned_ip || '?')}${v.vlan ? ' (VLAN ' + v.vlan + ')' : ''}</h2>
         <p class="text-xs text-green-800 bg-green-50 border border-green-200 rounded p-2 mb-3">
@@ -599,7 +600,7 @@
   }
   function showVpnQr(id) {
     const qrImgId = 'qr-img-' + id + '-' + Math.random().toString(36).slice(2, 8);
-    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const modal = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl p-5 text-center">
         <h2 class="font-bold mb-3">QR-Code</h2>
         <img id="${qrImgId}" alt="QR" class="border rounded" style="min-width:200px;min-height:200px;background:#f9fafb">
@@ -624,7 +625,7 @@
             <select id="v-vlan" class="w-full border rounded px-2 py-1">
               ${opts.map((o,i) => `<option value="${esc(o.vlan)}"${i===0?' selected':''}>${kindIcon[o.kind]||''} ${esc(o.bezeichnung)} — ${kindLabel[o.kind]||esc(o.kind)} (VLAN ${esc(o.vlan)})</option>`).join('')}
             </select></div>`;
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">Neues WireGuard-Konto</h2>
         <p class="text-xs text-gray-500 mb-3"><strong>Empfohlen:</strong> den Schlüssel auf dem Gerät erzeugen (WireGuard-App: „+" → „Leer erstellen", dort wird ein Schlüsselpaar erzeugt) und hier nur den <em>öffentlichen</em> Schlüssel eintragen. Dann bleibt der private Schlüssel auf Ihrem Gerät.<br>
@@ -744,7 +745,7 @@
         `<option value="a:${Number(a.id)}:${esc(g.ip)}">${esc(g.bezeichnung || g.ip)} — ${esc(g.ip)} (${esc(a.label || 'Anschluss')})</option>`)),
       ...pfDaten.usernetze.map(u => `<option value="u:${Number(u.id)}"${u.grund ? ' disabled' : ''}>Usernetz ${esc(u.name)} — ${esc(u.subnet_v4 || '')}${u.grund ? ' (' + esc(u.grund) + ')' : ''}</option>`),
     ];
-    const html = `<div data-modal="portfreigabe" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div data-modal="portfreigabe" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">Portweiterleitung beantragen</h2>
         <p class="text-xs text-gray-500 mb-3">Wird erst nach der Bewilligung durch die Technik eingerichtet. Die öffentliche Portnummer vergibt das System (Hausnummer + laufende Nummer, z. B. 9001).</p>
@@ -919,7 +920,7 @@
       const wert = `${Number(a.id)}|${g.mac}`;
       return `<option value="${esc(wert)}"${belegt.has(wert) ? ' disabled' : ''}>${esc(g.bezeichnung || g.ip)} — ${esc(g.ip)} (${esc(a.label || 'Anschluss')})${belegt.has(wert) ? ' – schon beantragt' : ''}</option>`;
     }));
-    const html = `<div data-modal="v6c" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div data-modal="v6c" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">IPv6-Präfix für eigenen Router beantragen</h2>
         <p class="text-xs text-gray-500 mb-3">Der Router bekommt ein /60 aus dem Block Ihres Hauses (2a02:16a:1400:f200::/56 … ff00::/56), statisch an seine WAN-Adresse geroutet. Wählen Sie das Gerät, dessen WAN-Anschluss Sie reserviert haben.</p>
@@ -1001,7 +1002,7 @@
     document.querySelectorAll('[data-modal="allg"]').forEach(el => el.remove());
     const anschl = allgDaten.anschluesse.map(a => `<option value="${Number(a.id)}">${esc(a.label || 'Anschluss ' + a.id)}</option>`).join('');
     const ports = allgDaten.ports.map(p => `<option value="${Number(p.id)}">${p.haus != null ? 'Haus ' + esc(p.haus) + ' – ' : ''}${esc(p.bezeichnung)}</option>`).join('');
-    const html = `<div data-modal="allg" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div data-modal="allg" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">Gerät an einem allgemeinen Anschluss anmelden</h2>
         <p class="text-xs text-gray-500 mb-3">Die Technik prüft den Antrag. Erst nach der Freigabe ist die Adresse für das Gerät reserviert.</p>
@@ -1084,6 +1085,8 @@
     } catch {}
     await RosenwegVxlan.liste(document.getElementById('vx-liste'), { wohnungen: vxWohnungen });
   }
+  // Nach dem Speichern eines VXLANs hängen Netze anders: Anträge neu laden
+  window.addEventListener('rosenweg:vxlan-gespeichert', () => { loadVlan(); });
   async function loadVlan() {
     const r = await AuthentikAuth.apiFetch('/api/isp/vlan-requests?nur=meine');
     if (!r.ok) return;
@@ -1104,6 +1107,7 @@
           <div>
             <span class="text-xs ${v.status === 'pending' ? 'bg-amber-100 text-amber-800' : v.status === 'approved' ? 'bg-blue-100 text-blue-800' : v.status === 'deployed' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'} px-2 py-0.5 rounded">${esc(v.status)}</span>
             <strong class="ml-2 text-sm">${esc(v.gewuenschter_name || 'unbenannt')}</strong>
+            <span class="ml-1 text-xs text-gray-400 font-mono" title="Antrags-ID">#${Number(v.id)}</span>
             ${sharedBadge}
           </div>
           ${v.is_owner || v.is_mitnutzer ? `<button onclick="delVlan(${v.id})" class="text-xs text-red-600 hover:underline">Zurueckziehen</button>` : ''}
@@ -1194,7 +1198,7 @@
     const v = vlanRequests.find(x => x.id === id);
     if (!v) return;
     document.querySelectorAll('[data-modal="wlan-pw"]').forEach(el => el.remove());
-    const html = `<div data-modal="wlan-pw" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div data-modal="wlan-pw" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">WLAN-Passwort ändern</h2>
         <p class="text-xs text-gray-500 mb-3">Netz «${esc(v.gewuenschter_name || 'unbenannt')}» im WLAN «Rosenweg»</p>
@@ -1296,7 +1300,7 @@
           </select>
           <p class="text-xs text-gray-500 mt-1">VLAN-ID wird im Schema dieses Objekts vergeben.</p>
         </div>`;
-    const html = `<div data-modal="vlan-antrag" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div data-modal="vlan-antrag" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Netz beantragen</h2>
         <p class="text-xs text-gray-500 mb-3">Eine einzelne Adresse für ein Gerät reservieren Sie oben beim Anschluss Ihrer Wohnung.</p>
@@ -1396,7 +1400,7 @@
     const v = vlanRequests.find(x => x.id === id);
     if (!v) return;
     document.querySelectorAll('[data-modal="vrf-wechsel"]').forEach(el => el.remove());
-    document.body.insertAdjacentHTML('beforeend', `<div data-modal="vrf-wechsel" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    document.body.insertAdjacentHTML('beforeend', `<div data-modal="vrf-wechsel" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">VRF für «${esc(v.gewuenschter_name || 'Netz')}»</h2>
         <p class="text-xs text-gray-500 mb-3">Netze im selben VRF erreichen sich gegenseitig, Netze in verschiedenen VRFs nicht.${v.status === 'deployed' ? ' Beim Wechsel sind bestehende Verbindungen des Netzes kurz unterbrochen.' : ''}</p>
@@ -1487,7 +1491,7 @@
   // wirksam (kein Freigabeschritt).
   function adresseReservierenDialog() {
     document.querySelectorAll('[data-modal="adresse-reservieren"]').forEach(el => el.remove());
-    const html = `<div data-modal="adresse-reservieren" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div data-modal="adresse-reservieren" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-1">Adresse reservieren</h2>
         <p class="text-xs text-gray-500 mb-3">Sofort wirksam, ohne Freigabe. Das Gerät wird damit auch an der Netzwerkdose deines Anschlusses freigeschaltet.</p>
@@ -1666,7 +1670,7 @@
     const zeile = (k, v) => v && v.length
       ? `<dt class="text-gray-500">${k}</dt><dd class="font-mono break-all">${esc(Array.isArray(v) ? v.join(', ') : v)}</dd>` : '';
     const ziel = d.target || {};
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-lg w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-1">DNS-Prüfung</h2>
         <p class="text-xs text-gray-500 mb-3 font-mono">${esc(d.hostname || '')}</p>
@@ -1703,7 +1707,7 @@
     // DNS-Info holen
     let dnsInfo = {};
     try { dnsInfo = await (await AuthentikAuth.apiFetch('/api/isp/dns-info')).json(); } catch {}
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Reverse-Proxy-Route</h2>
         <div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs space-y-1">
@@ -1793,7 +1797,7 @@
 
   // Umleitungen
   async function openRedirModal() {
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Umleitung erstellen</h2>
         <div class="bg-violet-50 border border-violet-200 rounded p-3 mb-3 text-xs text-violet-800">
@@ -1929,7 +1933,7 @@
     let dnsInfo = {};
     try { dnsInfo = await (await AuthentikAuth.apiFetch('/api/isp/dns-info')).json(); } catch {}
     const pmgMx = dnsInfo.pmg_hostname || 'pmg.rosenweg4303.ch';
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto">
         <h2 class="font-bold mb-3">Mail-Relay erfassen</h2>
         <div class="bg-blue-50 border border-blue-200 rounded p-3 mb-3 text-xs space-y-1">
@@ -2115,7 +2119,7 @@
       ? fullNameDefault.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'')
           .replace(/ß/g,'ss').replace(/[^a-z0-9 .-]/g,'').trim().replace(/\s+/g,'.')
       : '';
-    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onclick="this.remove()">
+    const html = `<div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div onclick="event.stopPropagation()" class="bg-white rounded-lg shadow-xl max-w-md w-full p-5">
         <h2 class="font-bold mb-3">Mailbox beantragen</h2>
         <p class="text-xs text-gray-500 mb-3">Mit Standard-Vorgaben (1024 MB Quota, ohne Notiz) wird die Mailbox <strong>sofort</strong> angelegt — Sie sehen das Initial-Passwort direkt nach dem Antrag.</p>
