@@ -142,7 +142,7 @@ function entferne(konfig, pruefer) {
 entferne('network', s => match(s['.name'], /^(c|devc|vx|bvc)[0-9]+(_6)?$/) || s['.name'] in ['rw', 'rwpeer', 'notfall', 'devnotfall', 'devrw', 'rwl2']);
 entferne('dhcp', s => match(s['.name'], /^c[0-9]+$/) || s['.name'] in ['notfall', 'nfdns']);
 entferne('firewall', s => match(s['.name'], /^natc[0-9]+$/) || s['.name'] in ['zclients', 'zrw', 'fclrw', 'fclwan', 'rcldns', 'rcldhcp', 'rclweb', 'rclweb6', 'rclicmp', 'rclicmp6', 'rrwvx', 'rvxwan', 'rrwssh',
-	'rclnbdns6', 'rclnbweb6', 'znotfall', 'rnfdns', 'rnfdhcp', 'rnfweb', 'rnficmp', 'rnfdns6', 'rnfweb6', 'rnficmp6']);
+	'rclvw', 'rclnbdns6', 'rclnbweb6', 'znotfall', 'rnfdns', 'rnfdhcp', 'rnfweb', 'rnficmp', 'rnfdns6', 'rnfweb6', 'rnficmp6']);
 entferne('wireless', s => match(s['.name'], /^rw[0-9]+(v[0-9]+|s[0-9]+)?$/) || s['.name'] == 'notfall');
 
 function satz(konfig, name, art, werte) {
@@ -189,20 +189,31 @@ if (modus == 'tunnel') {
 	// Über die Brücken statt über die Netze: firewall4 lädt sonst bei jedem «ifup» eines der
 	// Netze komplett neu – beim Einrichten 17 Mal hintereinander, während hostapd hochfährt.
 	satz('firewall', 'zclients', 'zone', { name: 'clients', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', device: [BRUECKE, ...map(netze, n => `${BRUECKE}.${n.vlan}`)] });
-	satz('firewall', 'rcldns', 'rule', { name: 'Clients-DNS', src: 'clients', dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
+	// Immer mit Zieladresse: Linux nimmt auf jeder Schnittstelle Pakete an alle eigenen Adressen an. Ohne sie käme
+	// man aus jedem WLAN-VLAN von Hand an die Adresse des Notfall-WLANs und der Verwaltung, also auch im
+	// Normalbetrieb an die Oberfläche (die ist dort nur für die Technik, Entscheid Stefan 02.01.2027).
+	// Die Notadressen hat der Router nur im Notbetrieb, sonst greifen diese Regeln nicht.
+	let nb = filter(netze, n => n.vlan <= 254);
+	let nb_adr4 = map(nb, n => `${AP_NETZ}.${n.vlan}.1`), nb_adr6 = map(nb, n => `${AP_NETZ6}:${n.vlan}::1`);
+	satz('firewall', 'rcldns', 'rule', { name: 'Clients-DNS', src: 'clients', dest_ip: nb_adr4, dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
 	satz('firewall', 'rcldhcp', 'rule', { name: 'Clients-DHCP', src: 'clients', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
-	satz('firewall', 'rclweb', 'rule', { name: 'Clients-Weboberflaeche', src: 'clients', dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
+	satz('firewall', 'rclweb', 'rule', { name: 'Clients-Notbetrieb', src: 'clients', dest_ip: nb_adr4, dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
+	// Verwaltung: nur was aus VLAN 9 kommt (Technik aus anderen Netzen kommt über den Router des VLANs auch dort an).
+	let vw_dev = `${BRUECKE}.${TECHNIK_VLAN}`;
+	let vw4 = match(v.verwaltung?.adresse ?? '', /^100\.64\.9\.[0-9]+\/24$/) ? split(v.verwaltung.adresse, '/')[0] : null;
+	satz('firewall', 'rclvw', 'rule', { name: 'Verwaltung-Weboberflaeche', src: 'clients', device: vw_dev, direction: 'in',
+		// Ohne feste Adresse (ältere Vorgabe) holt sie der Router per DHCP: dann das ganze VLAN-Netz.
+		dest_ip: vw4 ?? '100.64.9.0/24', dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
 	satz('firewall', 'rclicmp', 'rule', { name: 'Clients-Ping', src: 'clients', proto: 'icmp', family: 'ipv4', icmp_type: ['echo-request'], target: 'ACCEPT' });
 	// IPv6 wie IPv4: Oberfläche und Ping über die feste Adresse (nie über Link-Local), dazu Nachbarsuche.
 	let v6 = v.verwaltung?.adresse6 ? split(v.verwaltung.adresse6, '/')[0] : null;
 	if (v6 && match(v6, /^[0-9a-f:]+$/)) {
-		satz('firewall', 'rclweb6', 'rule', { name: 'Clients-Weboberflaeche-v6', src: 'clients', dest_ip: v6, dest_port: '80 443', proto: 'tcp', family: 'ipv6', target: 'ACCEPT' });
+		satz('firewall', 'rclweb6', 'rule', { name: 'Verwaltung-Weboberflaeche-v6', src: 'clients', device: vw_dev, direction: 'in', dest_ip: v6, dest_port: '80 443', proto: 'tcp', family: 'ipv6', target: 'ACCEPT' });
 	}
 	satz('firewall', 'rclicmp6', 'rule', { name: 'Clients-ICMPv6', src: 'clients', proto: 'icmp', family: 'ipv6',
 		icmp_type: ['echo-request', 'neighbour-solicitation', 'neighbour-advertisement', 'router-solicitation', 'router-advertisement'], target: 'ACCEPT' });
-	// Notbetrieb: diese Adressen hat der Router nur dann, sonst greifen die Regeln nicht.
-	satz('firewall', 'rclnbdns6', 'rule', { name: 'Clients-DNS-v6', src: 'clients', dest_ip: `${AP_NETZ6}::/48`, dest_port: 53, proto: 'tcp udp', family: 'ipv6', target: 'ACCEPT' });
-	satz('firewall', 'rclnbweb6', 'rule', { name: 'Clients-Notbetrieb-v6', src: 'clients', dest_ip: `${AP_NETZ6}::/48`, dest_port: '80 443', proto: 'tcp', family: 'ipv6', target: 'ACCEPT' });
+	satz('firewall', 'rclnbdns6', 'rule', { name: 'Clients-DNS-v6', src: 'clients', dest_ip: nb_adr6, dest_port: 53, proto: 'tcp udp', family: 'ipv6', target: 'ACCEPT' });
+	satz('firewall', 'rclnbweb6', 'rule', { name: 'Clients-Notbetrieb-v6', src: 'clients', dest_ip: nb_adr6, dest_port: '80 443', proto: 'tcp', family: 'ipv6', target: 'ACCEPT' });
 
 	let notbetrieb = ['# Von rosenweg-ap-einrichten. Greift nur, wenn rosenweg-notbetrieb die Adressen setzt.', 'localise-queries'];
 	for (let n in netze) {
@@ -339,11 +350,11 @@ satz('dhcp', 'notfall', 'dhcp', { interface: 'notfall', instance: 'nfdns', start
 	ra: 'server', dhcpv6: 'disabled', ndp: 'disabled', ra_default: 2, ra_lifetime: 120, ra_maxinterval: 40, ra_mininterval: 15, ra_flags: ['none'], dns: [NOTFALL_ADRESSE6],
 	max_preferred_lifetime: '2m', max_valid_lifetime: '2m' });
 satz('firewall', 'znotfall', 'zone', { name: 'notfall', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', network: ['notfall'] });
-satz('firewall', 'rnfdns', 'rule', { name: 'Notfall-DNS', src: 'notfall', dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
+satz('firewall', 'rnfdns', 'rule', { name: 'Notfall-DNS', src: 'notfall', dest_ip: NOTFALL_ADRESSE, dest_port: 53, proto: 'tcp udp', family: 'ipv4', target: 'ACCEPT' });
 satz('firewall', 'rnfdhcp', 'rule', { name: 'Notfall-DHCP', src: 'notfall', dest_port: 67, proto: 'udp', family: 'ipv4', target: 'ACCEPT' });
 // 80 und 443: Port 80 leitet immer auf https um (start.html, umleitung.cgi). Nur mit 80 blieb die Seite
 // im Notfall-WLAN bis 02.01.2027 unerreichbar.
-satz('firewall', 'rnfweb', 'rule', { name: 'Notfall-Weboberflaeche', src: 'notfall', dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
+satz('firewall', 'rnfweb', 'rule', { name: 'Notfall-Weboberflaeche', src: 'notfall', dest_ip: NOTFALL_ADRESSE, dest_port: '80 443', proto: 'tcp', family: 'ipv4', target: 'ACCEPT' });
 satz('firewall', 'rnficmp', 'rule', { name: 'Notfall-Ping', src: 'notfall', proto: 'icmp', family: 'ipv4', icmp_type: ['echo-request'], target: 'ACCEPT' });
 satz('firewall', 'rnfdns6', 'rule', { name: 'Notfall-DNS-v6', src: 'notfall', dest_ip: NOTFALL_ADRESSE6, dest_port: 53, proto: 'tcp udp', family: 'ipv6', target: 'ACCEPT' });
 satz('firewall', 'rnfweb6', 'rule', { name: 'Notfall-Weboberflaeche-v6', src: 'notfall', dest_ip: NOTFALL_ADRESSE6, dest_port: '80 443', proto: 'tcp', family: 'ipv6', target: 'ACCEPT' });

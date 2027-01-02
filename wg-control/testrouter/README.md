@@ -19,6 +19,9 @@ Von wo sie erreichbar ist (Entscheid Stefan 02.01.2027):
 - **Notbetrieb ohne Tunnel:** aus jedem VLAN des WLANs «Rosenweg» über die Notadressen `100.65.<vlan>.1` und `fd10:501c:3a58:<vlan>::1`.
 - **Notfall-WLAN «Rosenweg-Setup»:** unter `100.65.255.1` und `fd10:501c:3a58:255::1`, so lässt sich der Uplink auch ohne Kabel einrichten.
 
+Die Firewall lässt die Oberfläche nur auf genau diesen Adressen zu, die Verwaltungsadresse nur aus VLAN 9. Ohne
+Zieladresse in den Regeln wäre sie aus jedem WLAN-VLAN erreichbar, wenn jemand eine Adresse des Routers von Hand ansteuert.
+
 Die Anmeldung von rpcd kennt keine Sperre nach Fehlversuchen – das root-Passwort muss lang sein.
 
 - `index.html` – die Seite (`/www/rosenweg/`)
